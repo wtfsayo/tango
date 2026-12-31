@@ -31,6 +31,10 @@ public enum DeviceEffect: Sendable, Equatable {
     case haptic(style: String)
     case sound(name: String, volume: Double)
     case capturePhoto
+    case mouseCursor(index: Int, image: String, size: Size2)
+    case snapshot(layer: String, name: String)
+    case freezeImage(source: String, name: String)
+    case mapSnapshot(id: String, name: String, center: Point2, span: Point2, size: Size2, showPOI: Bool)
 }
 
 /// The declared type of a port: fixed, or following the patch's chosen value type.

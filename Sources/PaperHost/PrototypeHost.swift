@@ -23,6 +23,8 @@ public final class PrototypeHost {
     /// WebSocket patches' sockets.
     public let sockets = PrototypeSockets()
     public let hardware = PrototypeHardware()
+    private let maps = OrigamiMapSnapshots()
+    private let allowsMapRequests: Bool
     /// Add this to the view's layer. It holds the renderer's root.
     public let layer = CALayer()
     /// The document's files: what `update(assets:)` set, or what `assetSource` reads.
@@ -78,6 +80,7 @@ public final class PrototypeHost {
 
     private func cancelRequests() {
         photoPicker.cancel()
+        maps.cancel()
         for task in inFlight.values { task.cancel() }
         inFlight.removeAll()
         for lookup in lookups.values { lookup.cancel() }
@@ -132,6 +135,7 @@ public final class PrototypeHost {
         loadsModelsInBackground: Bool = false
     ) {
         self.restartToken = restartToken
+        self.allowsMapRequests = sendsRequests
         self.reachesLocalNetwork = reachesLocalNetwork
         let registry = registry ?? Self.registry(for: package)
         self.registry = registry
@@ -484,7 +488,29 @@ public final class PrototypeHost {
             hardware.sync(runtime.hardwareRequests)
         }
         profiler?.tickMS = (CACurrentMediaTime() - start) * 1000
-        for effect in runtime.takeEffects() { onEffect?(effect) }
+        for effect in runtime.takeEffects() {
+            switch effect {
+            case let .snapshot(layer, name):
+                renderCurrent()
+                if let id = UUID(uuidString: layer), let image = renderer.snapshot(layer: id) {
+                    pictures.keep(image, named: name)
+                }
+            case let .freezeImage(source, name):
+                if let image = pictures.picture(named: source, assets: assets, registry: registry) {
+                    pictures.keep(image, named: name)
+                }
+            case let .mapSnapshot(id, name, center, span, size, showPOI):
+                if allowsMapRequests {
+                    maps.request(id: id, center: center, span: span, size: size, showPOI: showPOI) { [weak self] image in
+                        guard let self else { return }
+                        self.pictures.keep(image, named: name)
+                        self.onWake?()
+                    }
+                }
+            default:
+                onEffect?(effect)
+            }
+        }
     }
 
     /// Draws the current resolved frame to the renderer, refitting the screen if its size changed.

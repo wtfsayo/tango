@@ -35,6 +35,12 @@ extension ResolvedLayer {
 
     private var takesPartInLayout: Bool { !isPage && !value(.absolute).boolValue }
 
+    private func margin(_ axis: Axis) -> (start: Double, end: Double) {
+        let edges = value(.margin).arrayValue
+        guard edges.count == 4 else { return (0, 0) }
+        return axis == .horizontal ? (edges[3].numberValue, edges[1].numberValue) : (edges[0].numberValue, edges[2].numberValue)
+    }
+
     /// A screen fills the device whatever the root does with its other children. Where it
     /// is told to be (by the runtime, while it moves in or out) counts from the corner.
     private mutating func placePages(in size: Size2) {
@@ -44,7 +50,8 @@ extension ResolvedLayer {
             let anchor = children[index].anchor
             children[index].overrides[.size] = .size(size)
             children[index].overrides[.position] = .point(Point2(
-                x: (offset.x + anchor.x * size.width).clampedFinite, y: (offset.y + anchor.y * size.height).clampedFinite
+                x: (offset.x + children[index].value(.pageOffsetX).numberValue + anchor.x * size.width).clampedFinite,
+                y: (offset.y + anchor.y * size.height).clampedFinite
             ))
         }
     }
@@ -136,8 +143,9 @@ extension ResolvedLayer {
                 flowCount += 1
                 let wanted = known?[childSlot].size ?? child.preferredSize()
                 let growsOnMain = child.mode(axis == .horizontal ? .widthMode : .heightMode) == "Grow"
-                main += growsOnMain ? 0 : (axis == .horizontal ? wanted.width : wanted.height)
-                crossLength = max(crossLength, axis == .horizontal ? wanted.height : wanted.width)
+                let along = child.margin(axis), across = child.margin(cross)
+                main += along.start + along.end + (growsOnMain ? 0 : (axis == .horizontal ? wanted.width : wanted.height))
+                crossLength = max(crossLength, across.start + across.end + (axis == .horizontal ? wanted.height : wanted.width))
             }
             // Huge children or spacing overflow, and infinity less infinity is not a number.
             main = (main + spacing * Double(max(flowCount - 1, 0)) + mainPadding.start + mainPadding.end).clampedFinite
@@ -254,17 +262,45 @@ extension ResolvedLayer {
         let slots = childSlots(known: known, at: slot) ?? []
         guard let axis = arrangement else {
             for index in children.indices {
-                children[index].layout(width: nil, height: nil, known: memo(known, for: index), at: slots[index])
+                let width = isMaskGroup && children[index].mode(.widthMode) == "Grow" ? size.width : nil
+                let height = isMaskGroup && children[index].mode(.heightMode) == "Grow" ? size.height : nil
+                children[index].layout(width: width, height: height, known: memo(known, for: index), at: slots[index])
             }
             return
         }
 
+        let plan = stackPlan(axis, size: size, slots: slots, known: known)
+        var cursor = plan.start
+        for index in children.indices {
+            guard children[index].takesPartInLayout else {
+                children[index].layout(width: nil, height: nil, known: memo(known, for: index), at: slots[index])
+                continue
+            }
+            let along = children[index].margin(axis)
+            let across = children[index].margin(axis == .horizontal ? .vertical : .horizontal)
+            let room = (plan.crossLength - across.start - across.end).clampedFinite
+            let main = children[index].mode(axis == .horizontal ? .widthMode : .heightMode) == "Grow" ? plan.grow : nil
+            let cross = children[index].mode(axis == .horizontal ? .heightMode : .widthMode) == "Grow" ? max(room, 0) : nil
+            children[index].layout(width: axis == .horizontal ? main : cross, height: axis == .horizontal ? cross : main,
+                                   known: known, at: slots[index])
+            cursor += along.start
+            cursor += children[index].placeInStack(axis, cursor: cursor, cross: plan.crossStart + across.start,
+                                                   room: room, alignment: plan.alignment) + along.end + plan.spacing
+        }
+    }
+
+    // Keep measurement temporaries off the recursive layout stack.
+    private struct StackPlan {
+        let start, spacing, grow, crossStart, crossLength: Double
+        let alignment: String
+    }
+
+    private mutating func stackPlan(_ axis: Axis, size: Size2, slots: [Int], known: [Wanted]) -> StackPlan {
         let mainPadding = padding(axis)
         let crossPadding = padding(axis == .horizontal ? .vertical : .horizontal)
         var spacing = value(.spacing).numberValue
         let alignment = value(.alignment).textValue
         let mainMode: LayerProperty = axis == .horizontal ? .widthMode : .heightMode
-        let crossMode: LayerProperty = axis == .horizontal ? .heightMode : .widthMode
         let mainLength = axis == .horizontal ? size.width : size.height
         let crossLength = ((axis == .horizontal ? size.height : size.width) - crossPadding.start - crossPadding.end).clampedFinite
 
@@ -273,6 +309,8 @@ extension ResolvedLayer {
         var growCount = 0
         for index in children.indices where children[index].takesPartInLayout {
             flowCount += 1
+            let margins = children[index].margin(axis)
+            fixedTotal += margins.start + margins.end
             if children[index].mode(mainMode) == "Grow" {
                 growCount += 1
             } else {
@@ -297,39 +335,25 @@ extension ResolvedLayer {
             }
         }
         if value(.scrolls).boolValue { cursor += value(.contentOffset).numberValue }
-        for index in children.indices {
-            guard children[index].takesPartInLayout else {
-                children[index].layout(width: nil, height: nil, known: memo(known, for: index), at: slots[index])
-                continue
-            }
-            let growsMain = children[index].mode(mainMode) == "Grow"
-            let growsCross = children[index].mode(crossMode) == "Grow"
-            let main: Double? = growsMain ? growLength : nil
-            let cross: Double? = growsCross ? max(crossLength, 0) : nil
-            if axis == .horizontal {
-                children[index].layout(width: main, height: cross, known: known, at: slots[index])
-            } else {
-                children[index].layout(width: cross, height: main, known: known, at: slots[index])
-            }
+        return StackPlan(start: cursor, spacing: spacing, grow: growLength, crossStart: crossPadding.start,
+                         crossLength: crossLength, alignment: alignment)
+    }
 
-            let placed = children[index].size
-            let childMain = axis == .horizontal ? placed.width : placed.height
-            let childCross = axis == .horizontal ? placed.height : placed.width
-            let crossOffset: Double
-            switch alignment {
-            case "Center": crossOffset = crossPadding.start + (crossLength - childCross) / 2
-            case "End": crossOffset = crossPadding.start + crossLength - childCross
-            default: crossOffset = crossPadding.start
-            }
-            let origin = axis == .horizontal
-                ? Point2(x: cursor, y: crossOffset)
-                : Point2(x: crossOffset, y: cursor)
-            let anchor = children[index].anchor
-            children[index].overrides[.position] = .point(Point2(
-                x: (origin.x + anchor.x * placed.width).clampedFinite, y: (origin.y + anchor.y * placed.height).clampedFinite
-            ))
-            cursor += childMain + spacing
+    private mutating func placeInStack(_ axis: Axis, cursor: Double, cross: Double, room: Double, alignment: String) -> Double {
+        let placed = size
+        let childCross = axis == .horizontal ? placed.height : placed.width
+        let offset: Double
+        switch alignment {
+        case "Center": offset = cross + (room - childCross) / 2
+        case "End": offset = cross + room - childCross
+        default: offset = cross
         }
+        let origin = axis == .horizontal ? Point2(x: cursor, y: offset) : Point2(x: offset, y: cursor)
+        let anchor = self.anchor
+        overrides[.position] = .point(Point2(
+            x: (origin.x + anchor.x * placed.width).clampedFinite, y: (origin.y + anchor.y * placed.height).clampedFinite
+        ))
+        return axis == .horizontal ? placed.width : placed.height
     }
 }
 

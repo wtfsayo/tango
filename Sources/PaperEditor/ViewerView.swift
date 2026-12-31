@@ -232,7 +232,13 @@ public final class ViewerView: NSView {
             self.host.choosePhoto(from: self, request: request)
         }
         host.onEffect = { [weak self] effect in
-            guard let self, self.usesDevice else { return }
+            guard let self else { return }
+            if case .mouseCursor = effect {
+                self.services?.perform(effect, assets: self.host.assets)
+                self.window?.invalidateCursorRects(for: self)
+                return
+            }
+            guard self.usesDevice else { return }
             if case .sound = effect, !self.isVisibleOnScreen { return }
             self.services?.perform(effect, assets: self.host.assets)
         }
@@ -1652,6 +1658,7 @@ public final class ViewerView: NSView {
         }
         // In 3D mode the cell's open hand is the cursor over the phone.
         if isTiltInspecting, !isTouching { return }
+        if let cursor = services?.prototypeCursor { cursor.set(); return }
         (isTouching ? Self.pressedTouchCursor : Self.touchCursor).set()
     }
 
@@ -1671,7 +1678,7 @@ public final class ViewerView: NSView {
 
     public override func resetCursorRects() {
         if isTiltInspecting, !isTouching, !isPickingView() { return }
-        let cursor = (!isTouching && isPickingView()) ? NSCursor.crosshair : (isTouching ? Self.pressedTouchCursor : Self.touchCursor)
+        let cursor = (!isTouching && isPickingView()) ? NSCursor.crosshair : (services?.prototypeCursor ?? (isTouching ? Self.pressedTouchCursor : Self.touchCursor))
         addCursorRect(bounds, cursor: cursor)
     }
 

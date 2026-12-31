@@ -61,6 +61,7 @@ public final class PlayerView: UIView, UIKeyInput {
         camera.onChange = { [weak self] in self?.wake() }
         self.camera = camera
         host.renderer.cameraLayerProvider = { [weak self] in self?.camera?.previewLayer }
+        host.pictures.captured = { [weak self] name in self?.camera?.streamImage(named: name) }
         let device = PlayerDevice(runtime: host.runtime, camera: AVCaptureDevice.default(for: .video) == nil ? nil : camera) { [weak self] in
             self?.traitCollection ?? UITraitCollection.current
         }
@@ -123,6 +124,10 @@ public final class PlayerView: UIView, UIKeyInput {
     public override func layoutSubviews() {
         super.layoutSubviews()
         host.layout(in: bounds, fills: true, backingScale: window?.screen.scale ?? traitCollection.displayScale)
+        let keyboard = keyboardLayoutGuide.layoutFrame
+        let height = max(0, bounds.intersection(keyboard).height - safeAreaInsets.bottom)
+        host.runtime.setDevice("keyboard.height", .number(height / max(host.scale, 0.001)))
+        if host.runtime.needsAnotherFrame { wake() }
     }
 
     public override func didMoveToWindow() {

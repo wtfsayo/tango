@@ -40,7 +40,8 @@ let inspectorSections: [(title: String, symbol: String, rows: [InspectorRow])] =
     ("Frame", "rectangle.dashed", [
         .group("Position", ["x", "y"], ["X", "Y"]),
         .group("Size", ["width", "height"], ["W", "H"]),
-        .one("anchor"), .one("rotation"), .one("scale"),
+        .one("positionZ"), .one("anchor"), .one("pivot"), .one("pivotZ"),
+        .one("rotation"), .one("rotationX"), .one("rotationY"), .one("scale"),
     ]),
     ("In a Stack or Grid", "rectangle.split.3x1", [.one("widthMode"), .one("heightMode"), .one("absolute")]),
     ("Children", "square.grid.2x2", [
@@ -58,7 +59,8 @@ let inspectorSections: [(title: String, symbol: String, rows: [InspectorRow])] =
     ("Appearance", "paintpalette", [
         .one("visible"), .one("opacity"), .one("fill"), .one("backgroundBlur"), .one("cornerRadius"),
         .group("Stroke", ["strokeColor", "strokeWidth"], ["", "W"]),
-        .one("clips"),
+        .group("Trim", ["strokeStart", "strokeEnd"], ["Start", "End"]),
+        .one("shapePath"), .one("clips"),
     ]),
     ("Text", "textformat", [
         .one("text"), .one("placeholder"), .one("fontFamily"),

@@ -17,6 +17,7 @@ final class DeviceServices: NSObject {
     var activeCapabilities: Set<DeviceCapability> { active }
     var isClockRunning: Bool { clock != nil }
 
+    private(set) var prototypeCursor: NSCursor?
     private let voiceInput: VoiceInput
 
     init(runtime: Runtime, voiceInput: VoiceInput = VoiceInput()) {
@@ -58,6 +59,7 @@ final class DeviceServices: NSObject {
 
     func stop() {
         assetSounds.stop()
+        prototypeCursor = nil
         sync([])
     }
 
@@ -71,6 +73,40 @@ final class DeviceServices: NSObject {
             if !assetSounds.play(name, volume: volume, assets: assets) { play(name, volume: volume) }
         case .capturePhoto:
             capturePhoto()
+        case let .mouseCursor(index, image, size):
+            let cursor: NSCursor?
+            switch index {
+            case 0:
+                let blank = NSImage(size: NSSize(width: 1, height: 1))
+                cursor = NSCursor(image: blank, hotSpot: .zero)
+            case 1:
+                if let data = assets[image], let picture = NSImage(data: data) {
+                    picture.size = NSSize(width: max(1, size.width), height: max(1, size.height))
+                    cursor = NSCursor(image: picture, hotSpot: .zero)
+                } else { cursor = nil }
+            case 2: cursor = .arrow
+            case 3: cursor = .iBeam
+            case 4: cursor = .crosshair
+            case 5: cursor = .closedHand
+            case 6: cursor = .openHand
+            case 7: cursor = .pointingHand
+            case 8: cursor = .resizeLeft
+            case 9: cursor = .resizeRight
+            case 10: cursor = .resizeLeftRight
+            case 11: cursor = .resizeUp
+            case 12: cursor = .resizeDown
+            case 13: cursor = .resizeUpDown
+            case 14: cursor = .disappearingItem
+            case 15: cursor = .iBeamCursorForVerticalLayout
+            case 16: cursor = .operationNotAllowed
+            case 17: cursor = .dragLink
+            case 18: cursor = .dragCopy
+            case 19: cursor = .contextualMenu
+            default: cursor = nil
+            }
+            if let cursor { prototypeCursor = cursor; cursor.set() }
+        case .snapshot, .mapSnapshot, .freezeImage:
+            break // Handled by PrototypeHost.
         }
     }
 
@@ -272,6 +308,7 @@ final class DeviceServices: NSObject {
     private var cameraObservers: [NSObjectProtocol] = []
     private var cameraInterrupted = false
     private lazy var tracking = LiveTracking { [weak self] key, value in self?.set(key, value) }
+    private lazy var stream = CameraStream { [weak self] name in self?.set("camera.stream", .text(name)) }
     private var photoOutput: AVCapturePhotoOutput?
     private var photos: [String: CGImage] = [:]
     private var photoOrder: [String] = []
@@ -280,7 +317,7 @@ final class DeviceServices: NSObject {
     private(set) var previewLayer: AVCaptureVideoPreviewLayer?
 
     /// A photo taken by the Camera patch, by the name its Photo output carries.
-    func photo(named name: String) -> CGImage? { photos[name] }
+    func photo(named name: String) -> CGImage? { photos[name] ?? stream.image(named: name) }
 
     private func startCamera() {
         set("camera.available", .bool(false))
@@ -299,6 +336,7 @@ final class DeviceServices: NSObject {
                 let preview = AVCaptureVideoPreviewLayer(session: session)
                 preview.videoGravity = .resizeAspectFill
                 self.session = session
+                self.stream.start(session: session)
                 self.photoOutput = output
                 self.previewLayer = preview
                 self.watchCamera(session)
@@ -344,6 +382,8 @@ final class DeviceServices: NSObject {
         cameraObservers.removeAll()
         cameraInterrupted = false
         tracking.stop()
+        stream.stop()
+        set("camera.stream", .text(""))
         if let session {
             nonisolated(unsafe) let captureSession = session
             Self.cameraQueue.async { captureSession.stopRunning() }

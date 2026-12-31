@@ -86,10 +86,14 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     case opacity
     case scale
     case rotation
+    case rotationX, rotationY, positionZ, pivot, pivotZ
     case fill
     case cornerRadius
     case strokeColor
     case strokeWidth
+    case strokeStart
+    case strokeEnd
+    case shapePath
     case shadowColor
     case shadowRadius
     case shadowOffset
@@ -147,6 +151,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     case paddingBottom
     case paddingLeft
     case paddingRight
+    case margin, textStyles, pageOffsetX, shimmer
     case alignment
     /// What a stack does with space its children leave along its axis.
     case distribution
@@ -171,10 +176,18 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .opacity: "Opacity"
         case .scale: "Scale"
         case .rotation: "Rotation"
+        case .rotationX: "Rotation X"
+        case .rotationY: "Rotation Y"
+        case .positionZ: "Position Z"
+        case .pivot: "Pivot"
+        case .pivotZ: "Pivot Z"
         case .fill: "Fill"
         case .cornerRadius: "Corner Radius"
         case .strokeColor: "Stroke Color"
         case .strokeWidth: "Stroke Width"
+        case .strokeStart: "Stroke Start"
+        case .strokeEnd: "Stroke End"
+        case .shapePath: "Shape"
         case .shadowColor: "Shadow Color"
         case .shadowRadius: "Shadow Radius"
         case .shadowOffset: "Shadow Offset"
@@ -211,6 +224,10 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .paddingBottom: "Bottom Padding"
         case .paddingLeft: "Left Padding"
         case .paddingRight: "Right Padding"
+        case .margin: "Margin"
+        case .textStyles: "Text Styles"
+        case .pageOffsetX: "Screen X Offset"
+        case .shimmer: "Shimmer Progress"
         case .alignment: "Alignment"
         case .distribution: "Distribution"
         case .columns: "Columns"
@@ -250,9 +267,12 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
 
     public var type: PortType {
         switch self {
-        case .position, .anchor, .shadowOffset: .point
+        case .position, .anchor, .shadowOffset, .pivot: .point
+        case .margin, .textStyles: .array
+        case .pageOffsetX, .shimmer: .number
         case .size: .size
-        case .opacity, .scale, .rotation, .cornerRadius, .strokeWidth, .shadowRadius, .backgroundBlur, .fontSize, .fontWeight,
+        case .shapePath: .array
+        case .opacity, .scale, .rotation, .rotationX, .rotationY, .positionZ, .pivotZ, .cornerRadius, .strokeWidth, .strokeStart, .strokeEnd, .shadowRadius, .backgroundBlur, .fontSize, .fontWeight,
              .spacing, .padding, .paddingHorizontal, .paddingVertical, .paddingTop, .paddingBottom, .paddingLeft, .paddingRight,
              .columns, .pageSize, .contentOffset, .volume, .playbackRate, .time,
              .scrollDeceleration, .scrollRubberBand, .scrollPageProjection, .scrollPagePadding,
@@ -281,7 +301,8 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .anchor: return .point(.zero)
         case .opacity: return .number(1)
         case .scale: return .number(1)
-        case .rotation: return .number(0)
+        case .rotation, .rotationX, .rotationY, .positionZ, .pivotZ: return .number(0)
+        case .pivot: return .point(Point2(x: 0.5, y: 0.5))
         case .fill:
             switch kind {
             case .screen: return .color(.white)
@@ -294,6 +315,9 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .cornerRadius: return .number(kind == .textField ? 10 : 0)
         case .strokeColor: return .color(.black)
         case .strokeWidth: return .number(0)
+        case .strokeStart: return .number(0)
+        case .strokeEnd: return .number(1)
+        case .shapePath: return .array([])
         case .shadowColor: return .color(ColorValue(white: 0, alpha: 0.25))
         case .shadowRadius, .backgroundBlur: return .number(0)
         case .shadowOffset: return .point(Point2(x: 0, y: 2))
@@ -320,6 +344,9 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .axis: return .text("Vertical")
         case .spacing: return .number(0)
         case .padding: return .number(kind == .textField ? 12 : 0)
+        case .margin, .textStyles: return .array([])
+        case .pageOffsetX: return .number(0)
+        case .shimmer: return .number(-1)
         case .paddingHorizontal, .paddingVertical, .paddingTop, .paddingBottom, .paddingLeft, .paddingRight: return .number(0)
         case .alignment: return .text("Start")
         case .distribution: return .text("Start")
@@ -348,6 +375,9 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         }
     }
 
+    private static let geometry: [LayerProperty] = [
+        .position, .size, .positionZ, .anchor, .pivot, .pivotZ, .opacity, .scale, .rotation, .rotationX, .rotationY,
+    ]
     static let paddings: [LayerProperty] = [.paddingHorizontal, .paddingVertical, .paddingTop, .paddingBottom, .paddingLeft, .paddingRight]
     static let stackSettings: [LayerProperty] = [.axis, .spacing] + paddings + [.alignment, .distribution]
     static let gridSettings: [LayerProperty] = [.columns, .spacing] + paddings + [.alignment]
@@ -360,8 +390,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     /// The properties a type of view shows, in Inspector order. A stack, a grid and a
     /// scroll view are views with their own settings added.
     public static func properties(for type: ViewType) -> [LayerProperty] {
-        let geometry: [LayerProperty] = [.position, .size, .anchor, .opacity, .scale, .rotation]
-        let look: [LayerProperty] = [.fill, .backgroundBlur, .cornerRadius, .strokeColor, .strokeWidth, .shadowColor, .shadowRadius, .shadowOffset, .clips, .enabled]
+        let look: [LayerProperty] = [.fill, .backgroundBlur, .cornerRadius, .strokeColor, .strokeWidth, .strokeStart, .strokeEnd, .shapePath, .shadowColor, .shadowRadius, .shadowOffset, .clips, .enabled]
         let child: [LayerProperty] = [.visible, .widthMode, .heightMode, .absolute]
         switch type {
         case .screen: return [.size, .fill, .cornerRadius, .layout]
@@ -384,7 +413,6 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
 
     /// Every property a stored kind can hold, whichever type of view it is at the moment.
     public static func properties(for kind: LayerKind) -> [LayerProperty] {
-        let geometry: [LayerProperty] = [.position, .size, .anchor, .opacity, .scale, .rotation]
         let shadow: [LayerProperty] = [.shadowColor, .shadowRadius, .shadowOffset]
         let container: [LayerProperty] = [.layout, .axis, .columns, .spacing] + paddings + [.alignment, .distribution]
         let child: [LayerProperty] = [.visible, .widthMode, .heightMode, .absolute]
@@ -392,10 +420,10 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .screen:
             return [.size, .fill, .cornerRadius] + container
         case .view:
-            return geometry + [.fill, .backgroundBlur, .cornerRadius, .strokeColor, .strokeWidth] + shadow + [.clips, .enabled]
+            return geometry + [.fill, .backgroundBlur, .cornerRadius, .strokeColor, .strokeWidth, .strokeStart, .strokeEnd, .shapePath] + shadow + [.clips, .enabled]
                 + container + [.scrolls] + scrollSettings + child
         case .ellipse:
-            return geometry + [.fill, .strokeColor, .strokeWidth] + shadow + [.enabled] + child
+            return geometry + [.fill, .strokeColor, .strokeWidth, .strokeStart, .strokeEnd] + shadow + [.enabled] + child
         case .text:
             return geometry + [.text, .fontFamily, .fontSize, .fontWeight, .italic, .textColor, .textAlignment, .singleLine, .enabled] + child
         case .image:
@@ -420,9 +448,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
 
     /// The properties a component instance sets for itself. Everything else about how it
     /// looks comes from the component's definition.
-    public static let instanceOwned: [LayerProperty] = [
-        .position, .size, .anchor, .opacity, .scale, .rotation, .enabled, .visible, .widthMode, .heightMode, .absolute,
-    ]
+    public static let instanceOwned: [LayerProperty] = geometry + [.enabled, .visible, .widthMode, .heightMode, .absolute]
 
 }
 
@@ -627,6 +653,8 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     /// fills the device, and only the one being shown is there while the prototype runs.
     /// A document with none has one screen, the root itself.
     public var page: Bool?
+    /// In a mask group the first child supplies alpha for the remaining children.
+    public var maskGroup: Bool?
     /// Where this view came from when the screen was sketched from code: a note an agent
     /// writes, such as `ProfileHeader.swift:42`, and reads back when it carries changes home.
     public var source: String?
@@ -635,7 +663,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     /// which is right for a stack, a grid and a component's root.
     public static let viewFill = ColorValue(white: 0.85)
 
-    private enum CodingKeys: String, CodingKey { case id, name, kind, properties, children, component, shader, custom, scene, page, source }
+    private enum CodingKeys: String, CodingKey { case id, name, kind, properties, children, component, shader, custom, scene, page, maskGroup, source }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -649,6 +677,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         custom = try container.decodeIfPresent(CustomViewUse.self, forKey: .custom)
         scene = try container.decodeIfPresent(SceneUse.self, forKey: .scene)
         page = try container.decodeIfPresent(Bool.self, forKey: .page)
+        maskGroup = try container.decodeIfPresent(Bool.self, forKey: .maskGroup)
         source = try container.decodeIfPresent(String.self, forKey: .source)
         // A version 2 rectangle was gray unless told otherwise.
         if try container.decode(String.self, forKey: .kind) == "rectangle", properties[.fill] == nil {

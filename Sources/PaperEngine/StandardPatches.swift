@@ -13,7 +13,8 @@ enum StandardPatches {
         let core = input + state + [dragValue] + logic + math + animation + [impulse]
         let services = loops + data + [webSocket] + ai + media + device + HardwarePatches.all + controls + utility
         let interactions = motionPhysics + motionComposition + collectionOperators + particlePatches
-        return core + services + [Script.definition] + components + spatial + interactions
+        let imported = origamiPresentation + origamiSpatial + origamiScroll + origamiSignals + origamiShapes + origamiMedia
+        return core + services + [Script.definition] + components + spatial + interactions + imported
     }
 
     // MARK: Input
@@ -33,6 +34,7 @@ enum StandardPatches {
             name: "Interaction",
             category: .input,
             summary: "Reports touches on a view: whether a finger is down, taps, double taps, long presses, and how far it has dragged.",
+            inputs: [PortSpec("enabled", "Enabled", .bool, .bool(true))],
             outputs: [
                 PortSpec("down", "Down", .bool),
                 PortSpec("tap", "Tap", .pulse),
@@ -93,11 +95,21 @@ enum StandardPatches {
                 PortSpec("min", "Min", .number, .number(-400)),
                 PortSpec("max", "Max", .number, .number(0)),
                 PortSpec("page", "Page Size", .number, .number(0)),
+                PortSpec("settings", "Settings", .json),
+                PortSpec("modeX", "Scroll X", .number, .number(-1)),
+                PortSpec("modeY", "Scroll Y", .number, .number(-1)),
+                PortSpec("viewportWidth", "Viewport Width", .number),
+                PortSpec("viewportHeight", "Viewport Height", .number),
+                PortSpec("enabled", "Enable", .bool, .bool(true)),
+                PortSpec("contentWidth", "Content Width", .number),
+                PortSpec("contentHeight", "Content Height", .number),
             ],
             outputs: [
                 PortSpec("offset", "Offset", .number),
                 PortSpec("velocity", "Velocity", .number),
                 PortSpec("dragging", "Dragging", .bool),
+                PortSpec("pageX", "Page X", .number),
+                PortSpec("pageY", "Page Y", .number),
             ]
         ),
         // Text Input, the gestures (Tap, Long Press, Pan, Swipe, Pinch, Rotation) and Hover
@@ -351,6 +363,9 @@ enum StandardPatches {
                 PortSpec("min", "Minimum", .number),
                 PortSpec("max", "Maximum", .number),
                 PortSpec("start", "Start", .number),
+                PortSpec("jump", "Jump", .pulse),
+                PortSpec("jumpTo", "Jump to Number", .number),
+                PortSpec("modulus", "Maximum Count", .number),
             ],
             outputs: [PortSpec("value", "Value", .number)]
         ) { ctx in
@@ -364,6 +379,12 @@ enum StandardPatches {
             if ctx.pulse(0) { state.value += ctx.number(3) }
             if ctx.pulse(1) { state.value -= ctx.number(3) }
             if ctx.pulse(2) { state.value = start }
+            if ctx.pulse(7) { state.value = ctx.number(8) }
+            let modulus = ctx.number(9).rounded(.towardZero)
+            if modulus > 0 {
+                state.value = state.value.truncatingRemainder(dividingBy: modulus)
+                if state.value < 0 { state.value += modulus }
+            }
             // Limits count only when they leave room between them.
             let (low, high) = (ctx.number(4), ctx.number(5))
             if low < high { state.value = min(max(state.value, low), high) }
@@ -381,7 +402,7 @@ enum StandardPatches {
                 .generic("value", "Value"),
             ],
             outputs: [.generic("value", "Value")],
-            genericTypes: anyValue,
+            genericTypes: anyValue + [.array],
             variableInputs: VariableInputs(standard: 3, range: 1...24)
         ) { ctx in
             let option = min(max(ctx.number(0).whole, 0), ctx.inputs.count - 2)
@@ -487,6 +508,7 @@ enum StandardPatches {
             inputs: [
                 .generic("value", "Value"),
                 PortSpec("duration", "Duration", .number, .number(0.3)),
+                PortSpec("style", "Style", .number),
             ],
             outputs: [.generic("value", "Value")],
             genericTypes: anyValue
@@ -500,6 +522,14 @@ enum StandardPatches {
             let duration = rawDuration.isFinite ? max(rawDuration, 0) : 0
             if !DelayState.same(state.last, ctx.inputs[0]) {
                 state.last = ctx.inputs[0]
+                let style = ctx.number(2)
+                let current = ctx.outputs[0].numberValue
+                if (style == 1 && ctx.number(0) <= current) || (style == 2 && ctx.number(0) >= current) {
+                    state.queue.removeAll(keepingCapacity: true)
+                    ctx.outputs[0] = ctx.inputs[0]
+                    ctx.state = state
+                    return
+                }
                 let due = (ctx.time + duration).clampedFinite
                 let entry = DelayState.Entry(due: due, value: ctx.inputs[0])
                 // Keep the queue ordered by due time so decreasing duration doesn't head-of-line block newer values.
@@ -1146,10 +1176,11 @@ enum StandardPatches {
                 PortSpec("photo", "Photo", .text),
                 PortSpec("captured", "Captured", .pulse),
                 PortSpec("available", "Available", .bool),
+                PortSpec("stream", "Stream", .text),
             ]
         ) { ctx in
             if ctx.pulse(0) { ctx.effects.append(.capturePhoto) }
-        }.device(.camera, outputs: ["camera.photo", "camera.captured", "camera.available"]),
+        }.device(.camera, outputs: ["camera.photo", "camera.captured", "camera.available", "camera.stream"]),
         PatchDefinition(
             kind: "photoLibrary", name: "Photo Library", category: .device,
             summary: "Opens the system photo picker. Connect Photo to an Image view to show the chosen picture.",
@@ -1366,7 +1397,7 @@ enum StandardPatches {
             summary: "Holds a value to share with several inputs.",
             inputs: [.generic("value", "Value")],
             outputs: [.generic("value", "Value")],
-            genericTypes: anyValue
+            genericTypes: anyValue + [.array, .pulse]
         ) { ctx in ctx.outputs[0] = ctx.inputs[0] },
         // Broadcast and Receive are joined by the runtime: same name, same type.
         PatchDefinition(

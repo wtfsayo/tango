@@ -27,6 +27,7 @@ import PaperEngine
             runtime.startPage = page.id
             runtime.restart()
             runtime.tick(dt: 1.0 / 60)
+            #expect(runtime.resolved.find(page.id)?.size == runtime.resolved.size)
             let point = try #require(ViewerSnapshot.center(of: control.id, in: runtime.resolved))
             let hits = runtime.resolved.hits(at: point).map(\.layer)
             #expect(hits.first == control.id)
@@ -197,7 +198,7 @@ private enum OrigamiFixture {
         b.link(b.slot(patch, 3), hierarchy)
         let children = b.vector(3)
         b.link(b.slot(hierarchy, 1), children)
-        for (index, prototype) in ["ios.Screen", "ios.Screen", "builtin.layer.layer"].enumerated() {
+        for (index, prototype) in ["ios.Screen", "desktop.Screen", "builtin.layer.layer"].enumerated() {
             let id = UInt64(index + 1)
             let child = b.table(3, [0])
             b.link(children + 4 * (index + 1), child)

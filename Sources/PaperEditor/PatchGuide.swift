@@ -181,12 +181,14 @@ public struct PatchGuide: Sendable {
         "high": "Treble energy above 2 kHz, scaled from 0 to 1.",
         "frequency": "Strongest frequency in Hz, zero in silence. Harmonics can be stronger than the voice's pitch.",
         "waveform": "32 signed peaks in time order from −1 to 1. Empty when the source stops.",
+        "spectrum": "Frequency amplitudes from low to high. Empty when no spectrum is available.",
     ]
 
     static let patches: [String: PatchGuide] = {
         var all: [String: PatchGuide] = [:]
         for group in [input, spatial, dynamics, state, logic, math, animation, loops, data, sockets, media, device,
-                      utility, interactionDesign, trackingGuides, hardwareGuides, particleGuides] {
+                      utility, interactionDesign, trackingGuides, hardwareGuides, particleGuides,
+                      origamiPresentation, origamiSpatial, origamiScroll, origamiSignals, origamiShapes, origamiMedia] {
             all.merge(group) { first, _ in first }
         }
         return all
@@ -197,6 +199,7 @@ public struct PatchGuide: Sendable {
         "interaction": PatchGuide(
             "Attach it to a view to make that view respond to touch. It reports whether a finger is down on the view, pulses on a tap, a double tap and a long press, and follows a drag: how far the finger has moved since it came down, where it is, and how fast it is going. A tap only counts when the finger lifts near where it came down.",
             tip: "Down into a Spring Animation's Target, and its Value through a Transition (1 to 0.95) into the view's Scale, makes a button that presses in.",
+            inputs: ["enabled": "Off ignores touches and clears the current gesture."],
             outputs: [
                 "down": "On while a finger is touching the view.",
                 "tap": "Pulses when a finger comes down and lifts on the view without moving far.",
@@ -464,6 +467,9 @@ public struct PatchGuide: Sendable {
                 "min": "The least it can be, when it is below Maximum.",
                 "max": "The most it can be, when it is above Minimum.",
                 "start": "What it counts from. Changing it sets the count to it.",
+                "jump": "A pulse sets the count to Jump to Number.",
+                "jumpTo": "Where to go on a Jump.",
+                "modulus": "A positive count wraps the value from the last index back to zero.",
             ],
             outputs: ["value": "The current count."],
             tags: ["count", "increment", "decrement", "stepper", "index", "page", "number", "state", "tally", "plus minus"]
@@ -504,6 +510,7 @@ public struct PatchGuide: Sendable {
             inputs: [
                 "value": "The value to delay.",
                 "duration": "How long to wait, in seconds.",
+                "style": "Delay every change (0), only increases (1), or only decreases (2). Other changes clear the queue.",
             ],
             outputs: ["value": "The input as it was Duration seconds ago."],
             tags: ["wait", "timeout", "settimeout", "after", "stagger", "lag", "later", "timer", "sleep", "debounce"]
@@ -1301,6 +1308,7 @@ public struct PatchGuide: Sendable {
             outputs: [
                 "photo": "The last photo taken.",
                 "captured": "Pulses when a photo has been taken.",
+                "stream": "The current live camera image while access is enabled.",
                 "available": "On when a camera can be used.",
             ],
             tags: ["photo", "picture", "shutter", "capture", "snapshot", "selfie", "take photo", "avcapture"]

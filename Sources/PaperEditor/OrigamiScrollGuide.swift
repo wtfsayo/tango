@@ -1,0 +1,23 @@
+extension PatchGuide {
+    static let origamiScroll: [String: PatchGuide] = [
+        "origamiScrollSettings": PatchGuide("Configures an imported scroll.", inputs: [
+            "contentSize": "Override the measured content size.", "directionLocking": "Constrain motion to the active axis.",
+            "pageSize": "Width and height of a page.", "pagePadding": "Gap between pages on each axis.",
+            "jumpStyleX": "How to reach the horizontal destination.", "jumpX": "Trigger the horizontal jump.", "jumpPositionX": "Horizontal destination.",
+            "jumpStyleY": "How to reach the vertical destination.", "jumpY": "Trigger the vertical jump.", "jumpPositionY": "Vertical destination.",
+            "deceleration": "How quickly a released scroll slows down.",
+        ], outputs: ["settings": "Connect to Scroll’s Settings input."], tags: ["scroll", "paging", "jump"]),
+        "origamiDragSettings": PatchGuide("Bundles clipping bounds and momentum for a drag.", inputs: [
+            "clip": "Keep the position inside the bounds.", "min": "Smallest X and Y.", "max": "Largest X and Y.",
+            "momentum": "Coast on release.", "friction": "How quickly the drag slows down.",
+        ], outputs: ["settings": "Connect to Drag Position."], tags: ["drag", "bounds", "momentum"]),
+        "origamiDragPosition": PatchGuide("Accumulates movement across touches.", inputs: [
+            "enabled": "Allow the drag to move.", "start": "Position before the first drag.", "reset": "Return to Start.",
+            "settings": "Clipping and momentum from Drag Settings.", "down": "Whether a finger is touching.",
+            "translation": "Distance since the finger landed.", "velocity": "Release speed in points per second.",
+        ], outputs: ["position": "Current accumulated position.", "enabled": "Enables the attached Interaction."], tags: ["drag", "position"]),
+        "origamiScrollaway": PatchGuide("Hides and reveals a bar after the scroll changes direction.", inputs: [
+            "position": "Current scroll offset.", "offset": "Half the travel for a full change.", "bottom": "Lower limit.", "top": "Upper limit.",
+        ], outputs: ["progress": "Visibility from zero to one."], tags: ["scroll", "header"]),
+    ]
+}

@@ -467,6 +467,8 @@ public final class Runtime {
         /// Reads the input of the Broadcast patch with the same name (nil when there is none).
         case receive(broadcaster: Int?)
         case keyboard
+        case origamiMouse
+        case origamiSingleTouch
         case unknown
     }
 
@@ -557,6 +559,7 @@ public final class Runtime {
         /// Where paging decided the content should come to rest.
         var pageTarget: Double?
         var jumpTarget: Double?
+        var holdOutside = false
         var pageLength = 0.0
         /// The range the offset rests in, as of the last frame.
         var low = 0.0, high = 0.0
@@ -620,7 +623,7 @@ public final class Runtime {
     private var focusCandidate: (id: Int, hit: ResolvedLayer.Hit?, start: Point2)?
 
     /// Whether any patch listens for a pointer that is not touching.
-    public var usesHover: Bool { !hoverLayers.isEmpty || !sceneHoverLayers.isEmpty }
+    public var usesHover: Bool { !hoverLayers.isEmpty || !sceneHoverLayers.isEmpty || nodes.contains { $0.kind == "origamiMouse" } }
 
     /// Whether a text field has focus, so typing belongs to it.
     public var isEditingText: Bool { focus != nil }
@@ -941,6 +944,10 @@ public final class Runtime {
                 role = .receive(broadcaster: broadcaster(for: node, in: graph).flatMap { indexByID[$0] })
             } else if node.kind == "keyboard" {
                 role = .keyboard
+            } else if node.kind == "origamiMouse" {
+                role = .origamiMouse
+            } else if node.kind == "origamiSingleTouch" {
+                role = .origamiSingleTouch
             } else if let definition = registry.definition(node.kind),
                       !SpatialPatches.readers.contains(where: { $0.kind == node.kind }),
                       !["interaction", "scenePick", "drag3D", "scroll", "layerSize", PatchKind.videoTime, "networkRequest", "textInput", "swipe", "pinch", "hover",
@@ -1188,7 +1195,9 @@ public final class Runtime {
                 targets.gestures[layer, default: []].append((index, kind))
             }
             switch node.role {
-            case let .interaction(layer), let .scenePick(layer), let .drag3D(layer): listen(layer, .touch)
+            case let .interaction(layer):
+                if setting(index, 0)?.boolValue != false { listen(layer, .touch) }
+            case let .scenePick(layer), let .drag3D(layer): listen(layer, .touch)
             case let .swipe(layer): listen(layer, .swipe(fingers: max(count(index, 0, 1), 1)))
             case let .tap(layer):
                 listen(layer, .tap(taps: max(count(index, 0, 1), 1), fingers: max(count(index, 1, 1), 1)))
@@ -1208,8 +1217,12 @@ public final class Runtime {
                 guard scrollOwners[layer] == index else { break }
                 targets.scrolls[layer] = (index, shownScrollView(layer)?.value(.axis).textValue == "Horizontal")
             case let .scroll(layer):
-                guard scrollOwners[layer] == index else { break }
-                targets.scrolls[layer] = (index, setting(index, 0)?.textValue == "Horizontal")
+                guard scrollOwners[layer] == index, setting(index, 9)?.boolValue != false else { break }
+                let x = setting(index, 5)?.numberValue ?? -1
+                let y = setting(index, 6)?.numberValue ?? -1
+                guard x < 0 || y < 0 || x > 0 || y > 0 else { break }
+                let horizontal = x >= 0 && y >= 0 ? y <= 0 && x > 0 : setting(index, 0)?.textValue == "Horizontal"
+                targets.scrolls[layer] = (index, horizontal)
             default: break
             }
         }
@@ -1570,7 +1583,7 @@ public final class Runtime {
                 }
                 if let slot = node.frameSlot { outputs[index] = frameRows(at: index, slot: slot, of: layer) }
             case let .interaction(layer):
-                evaluateInteraction(at: index, layer: layer)
+                evaluateInteraction(at: index, layer: layer, enabled: inputs[0])
             case let .scenePick(layer):
                 evaluatePick(at: index, layer: layer, targets: inputs.first ?? [])
             case let .sceneRead(layer):
@@ -1579,7 +1592,51 @@ public final class Runtime {
                 evaluateSceneDrag(index, layer, inputs)
             case let .scroll(layer):
                 let single = zip(inputs, node.ports.inputs).map { $0.first ?? $1.defaultValue }
-                evaluateScroll(at: index, layer: layer, inputs: single, dt: dt)
+                if single.count > 9, !single[9].boolValue {
+                    if var state = states[index].first as? ScrollState {
+                        state.velocity = 0
+                        state.grab = nil
+                        state.jumpTarget = nil
+                        states[index] = [state]
+                    }
+                    wantsFrame[index] = false
+                } else if single.count > 11, single[5].numberValue >= 0, single[6].numberValue >= 0 {
+                    let horizontal = single[6].numberValue <= 0 && single[5].numberValue > 0
+                    let mode = single[horizontal ? 5 : 6].numberValue
+                    let viewport = single[horizontal ? 7 : 8].numberValue
+                    let options: [String: Value]
+                    if case let .object(value) = single[4] { options = value } else { options = [:] }
+                    func dimension(_ key: String) -> Double {
+                        let value = options[key]?.sizeValue ?? .zero
+                        return horizontal ? value.width : value.height
+                    }
+                    let content = dimension("ContentSize")
+                    let measuredContent = single[horizontal ? 10 : 11].numberValue
+                    let low = min(0, viewport - (content > 0.01 ? content : measuredContent))
+                    let configuredPage = dimension("PageSize")
+                    let page = mode == 2 ? (configuredPage > 0 ? configuredPage : viewport) : 0
+                    let suffix = horizontal ? "X" : "Y"
+                    let jump = options["Jump" + suffix]?.boolValue ?? false
+                    let style = options["JumpStyle" + suffix]?.numberValue ?? 1
+                    evaluateScroll(at: index, layer: layer, inputs: [
+                        .text(horizontal ? "Horizontal" : "Vertical"), .number(low), single[2], .number(page),
+                        .number(options["DecelerationRate"]?.numberValue == 1 ? 0.99 : 0.998),
+                        .number(0.55), .number(0.18), .number(dimension("PagePadding")),
+                        .number(0.4), .number(1), .number(0.45), .number(1),
+                        options["JumpPosition" + suffix] ?? .number(0), .bool(style != 1), .pulse(jump), .bool(true),
+                    ], dt: dt)
+                    if var row = outputs[index].first, row.count >= 5 {
+                        let length = page > 0 ? page + dimension("PagePadding") : viewport
+                        let target = (states[index].first as? ScrollState)?.pageTarget ?? row[0].numberValue
+                        let pageIndex = length > 0 && (mode == 2 || jump) ? max(0, (-target / length).rounded()) : 0
+                        row[3] = .number(horizontal ? pageIndex : 0)
+                        row[4] = .number(horizontal ? 0 : pageIndex)
+                        outputs[index] = [row]
+                    }
+                } else {
+                    // Only the first four slots match Scroll View. The rest configure Origami, not physics.
+                    evaluateScroll(at: index, layer: layer, inputs: single.prefix(4), dt: dt)
+                }
             case let .layerSize(layer):
                 outputs[index] = sizeRows(of: layer)
             case let .videoTime(layer):
@@ -1689,6 +1746,11 @@ public final class Runtime {
                     if mine, let hoverPoint { rows[row][1] = .point(hoverPoint) }
                 }
                 outputs[index] = rows
+            case .origamiMouse:
+                outputs[index] = [[.point(arena.fingersDown.first?.current ?? hoverPoint ?? .zero)]]
+            case .origamiSingleTouch:
+                let touch = arena.fingersDown.first
+                outputs[index] = [[.bool(touch != nil), .point(touch?.current ?? .zero)]]
             case let .device(definition, keys):
                 if hardwareRequests.count < 16, let request = HardwareRequest.make(kind: node.kind, inputs: inputs) {
                     hardwareRequests[node.id] = request
@@ -1845,6 +1907,10 @@ public final class Runtime {
                 outputs[index][0][0] = .bool(keysDown.contains(key))
                 outputs[index][0][1] = .pulse(keysPressed.contains(key))
             case let .patch(definition):
+                if node.kind == "origamiConvertPosition" {
+                    outputs[index] = spatialConversionRows(inputs)
+                    break
+                }
                 // A pulse that arrives two frames running is two pulses, though the inputs
                 // look the same as last frame: two taps a frame apart count twice.
                 let pulsed = inputs.contains { $0.contains(where: \.pulseValue) }
@@ -1968,6 +2034,9 @@ public final class Runtime {
         for (index, node) in nodes.enumerated() where !stillActive {
             if case let .sceneRead(layer) = node.role, let inputs = lastInputs[index],
                sceneRows(index, layer, inputs) != outputs[index] { stillActive = true }
+        }
+        for (index, node) in nodes.enumerated() where !stillActive && node.kind == "origamiConvertPosition" {
+            if let inputs = lastInputs[index], spatialConversionRows(inputs) != outputs[index] { stillActive = true }
         }
         // Video Time patches report where each video was at the end of this frame.
         for (index, node) in nodes.enumerated() where !stillActive {
@@ -2196,6 +2265,13 @@ public final class Runtime {
             }
         }
         return values
+    }
+
+    private func spatialConversionRows(_ inputs: [[Value]]) -> [[Value]] {
+        let count = inputs.contains(where: \.isEmpty) ? 0 : (inputs.map(\.count).max() ?? 1)
+        return (0..<count).map { row in
+            OrigamiSpatialConversion.convert(inputs.map { $0[row % $0.count] }, in: resolved, instance: row)
+        }
     }
 
     private func evaluate(_ definition: PatchDefinition, at index: Int, inputs: [[Value]], dt: Double) {
@@ -2461,7 +2537,7 @@ public final class Runtime {
         outputs[index] = rows
     }
 
-    private func evaluateInteraction(at index: Int, layer: LayerID) {
+    private func evaluateInteraction(at index: Int, layer: LayerID, enabled: [Value]) {
         // Outputs: down, tap, drag, position, velocity. One row per repetition of the layer.
         // A layer that an empty loop has removed still reports one (idle) touch state.
         // Otherwise its own empty outputs, wired back into its properties, would keep it
@@ -2472,6 +2548,10 @@ public final class Runtime {
         rows.removeLast(max(rows.count - count, 0))
         while rows.count < count { rows.append(defaults) }
         for row in 0..<count {
+            guard !enabled.isEmpty, enabled[row % enabled.count].boolValue else {
+                rows[row] = defaults
+                continue
+            }
             let reading = arena.reading(owner: index, hit: ResolvedLayer.Hit(layer: layer, instance: row))
             rows[row][1] = .pulse(reading?.tapped == true)
             rows[row][5] = .pulse(reading?.doubleTapped == true)
@@ -2560,7 +2640,7 @@ public final class Runtime {
 
     /// Scroll physics: follow the finger (rubber-banding past the ends), then coast with
     /// friction on release and spring back if the content was left past an end.
-    private func evaluateScroll(at index: Int, layer: LayerID, inputs: [Value], dt: Double) {
+    private func evaluateScroll(at index: Int, layer: LayerID, inputs: ArraySlice<Value>, dt: Double) {
         // The first four inputs also belong to the retired Scroll patch.
         func number(_ index: Int, _ fallback: Double, _ range: ClosedRange<Double>) -> Double {
             guard inputs.indices.contains(index) else { return fallback }
@@ -2616,6 +2696,7 @@ public final class Runtime {
             state.grab = grab
             state.pageTarget = nil
             state.jumpTarget = nil
+            state.holdOutside = false
             state.raw = (grab + distance).clampedFinite
             let next = banded(state.raw)
             if dt.isFinite, dt > 0 {
@@ -2627,8 +2708,11 @@ public final class Runtime {
         } else {
             state.grab = nil
             if inputs.count > 14, inputs[14].pulseValue {
-                let target = min(max(number(12, 0, -1e9...1e9), low), high)
+                let requested = number(12, 0, -1e9...1e9)
+                let unbounded = inputs.count > 15 && inputs[15].boolValue
+                let target = unbounded ? requested : min(max(requested, low), high)
                 state.pageTarget = target
+                state.holdOutside = unbounded && !inputs[13].boolValue
                 if inputs[13].boolValue {
                     state.jumpTarget = target
                 } else {
@@ -2638,7 +2722,7 @@ public final class Runtime {
                 }
             }
             if let jumpTarget = state.jumpTarget {
-                let target = min(max(jumpTarget, low), high)
+                let target = inputs.count > 15 && inputs[15].boolValue ? jumpTarget : min(max(jumpTarget, low), high)
                 let next = Spring.step(position: state.offset, velocity: state.velocity, target: target,
                                        response: snapResponse, dampingRatio: snapDamping, dt: dt)
                 state.offset = next.position
@@ -2650,6 +2734,8 @@ public final class Runtime {
                 } else {
                     moving = true
                 }
+            } else if state.holdOutside {
+                state.velocity = 0
             } else if page > 0, !(inputs.count > 14 && inputs[14].pulseValue) {
                 // Paging: pick the page the flick was heading for, once, and spring to it.
                 let computed = ((state.offset + state.velocity * projection) / page).rounded() * page

@@ -12,6 +12,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
     public let name: String
     /// Whether this is one of the prototype's screens: the root's layout makes it fill the device.
     public let isPage: Bool
+    public let isMaskGroup: Bool
     public var overrides: [LayerProperty: Value]
     private let stored: [LayerProperty: Value]
     public var children: [ResolvedLayer]
@@ -133,6 +134,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         kind = layer.kind
         name = layer.name
         isPage = layer.isPage
+        isMaskGroup = layer.maskGroup == true
         stored = layer.properties
         shader = layer.shader.map { ResolvedShader(source: $0.source, values: $0.inputs) }
         custom = layer.custom.map { ResolvedCustom(kind: $0.kind, values: $0.inputs) }
@@ -159,6 +161,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         kind = layer.kind
         name = layer.name
         isPage = layer.isPage
+        isMaskGroup = layer.maskGroup == true
         stored = layer.properties
         shader = layer.shader.map { ResolvedShader(source: $0.source, values: $0.inputs) }
         custom = layer.custom.map { ResolvedCustom(kind: $0.kind, values: $0.inputs) }
@@ -207,6 +210,10 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         return counts
     }
 
+    public func hasValue(_ property: LayerProperty) -> Bool {
+        overrides[property] != nil || stored[property] != nil
+    }
+
     public func value(_ property: LayerProperty) -> Value {
         if let own = overrides[property] ?? stored[property] { return own }
         if let followed = property.follows { return value(followed) }
@@ -219,6 +226,11 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
     public var opacity: Double { value(.opacity).numberValue }
     public var scale: Double { kind == .screen ? 1 : value(.scale).numberValue }
     public var rotation: Double { kind == .screen ? 0 : value(.rotation).numberValue }
+    public var rotationX: Double { kind == .screen ? 0 : value(.rotationX).numberValue }
+    public var rotationY: Double { kind == .screen ? 0 : value(.rotationY).numberValue }
+    public var positionZ: Double { kind == .screen ? 0 : value(.positionZ).numberValue }
+    public var pivot: Point2 { value(.pivot).pointValue }
+    public var pivotZ: Double { value(.pivotZ).numberValue }
     public var isEnabled: Bool { value(.enabled).boolValue }
     /// A view whose `visible` is off is left out of the tree: not drawn, not laid out, not touched.
     var isThere: Bool { value(.visible).boolValue }
@@ -262,15 +274,20 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
     }
 
     /// Maps the layer's own coordinates (0,0 at its top-left) into its parent's coordinates.
-    /// Scale and rotation pivot around the layer's center.
+    /// Orthographic projection of the 3D transform, also used for hit testing.
     public var transformToParent: CGAffineTransform {
-        let size = self.size
-        let origin = self.origin
-        let center = CGPoint(x: size.width / 2, y: size.height / 2)
-        return CGAffineTransform(translationX: -center.x, y: -center.y)
-            .concatenating(CGAffineTransform(scaleX: scale, y: scale))
-            .concatenating(CGAffineTransform(rotationAngle: rotation * .pi / 180))
-            .concatenating(CGAffineTransform(translationX: center.x + origin.x, y: center.y + origin.y))
+        let x = rotationX * .pi / 180, y = rotationY * .pi / 180, z = rotation * .pi / 180
+        let cx = cos(x), sx = sin(x), cy = cos(y), sy = sin(y), cz = cos(z), sz = sin(z)
+        let a = scale * (cy * cz + sy * sx * sz)
+        let b = scale * cx * sz
+        let c = scale * (-cy * sz + sy * sx * cz)
+        let d = scale * cx * cz
+        let px = pivot.x * size.width, py = pivot.y * size.height
+        let depthX = scale * sy * cx * pivotZ
+        let depthY = -scale * sx * pivotZ
+        return CGAffineTransform(a: a, b: b, c: c, d: d,
+                                 tx: origin.x + px - a * px - c * py - depthX,
+                                 ty: origin.y + py - b * px - d * py - depthY)
     }
 
     public func find(_ id: LayerID) -> ResolvedLayer? {
@@ -350,8 +367,16 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         let inside = local.x >= 0 && local.y >= 0 && local.x <= size.width && local.y <= size.height
         if clips, !inside { return }
 
-        for child in children.reversed() {
-            child.collectHits(local, options: options, into: &result)
+        if children.contains(where: { $0.positionZ != 0 }) {
+            for (_, child) in children.enumerated().sorted(by: {
+                $0.element.positionZ == $1.element.positionZ ? $0.offset > $1.offset : $0.element.positionZ > $1.element.positionZ
+            }) {
+                child.collectHits(local, options: options, into: &result)
+            }
+        } else {
+            for child in children.reversed() {
+                child.collectHits(local, options: options, into: &result)
+            }
         }
         if inside { result.append(Hit(layer: id, instance: instance)) }
     }

@@ -122,6 +122,7 @@ public final class PlayerDevice {
             if !assetSounds.play(name, volume: volume, assets: assets) { sound(name, volume) }
         // Only while the camera runs: off screen it does not.
         case .capturePhoto: if active.contains(.camera) { camera?.capture() }
+        case .mouseCursor, .snapshot, .mapSnapshot, .freezeImage: break
         }
     }
 

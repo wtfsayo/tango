@@ -98,6 +98,11 @@ final class PlayerCamera: NSObject {
         self?.report(key, value)
         self?.onChange?()
     }
+    private lazy var stream = CameraStream { [weak self] name in
+        self?.report("camera.stream", .text(name))
+        self?.onChange?()
+    }
+    func streamImage(named name: String) -> CGImage? { stream.image(named: name) }
     private var tracksFace = false
     private var tracksHand = false
     private var photoOutput: AVCapturePhotoOutput?
@@ -128,6 +133,7 @@ final class PlayerCamera: NSObject {
             let preview = AVCaptureVideoPreviewLayer(session: session)
             preview.videoGravity = .resizeAspectFill
             self.session = session
+            stream.start(session: session)
             photoOutput = output
             previewLayer = preview
             watch = SessionWatch(
@@ -155,6 +161,8 @@ final class PlayerCamera: NSObject {
     func stop() {
         wanted = false
         tracking.stop()
+        stream.stop()
+        report("camera.stream", .text(""))
         watch = nil
         if let session { CameraAccess.halt(session) }
         previewLayer?.removeFromSuperlayer()

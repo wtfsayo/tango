@@ -9,9 +9,11 @@ import QuartzCore
 #if canImport(AppKit)
 import AppKit
 typealias PlatformFont = NSFont
+private typealias PlatformColor = NSColor
 #else
 import UIKit
 typealias PlatformFont = UIFont
+private typealias PlatformColor = UIColor
 #endif
 
 /// Draws a resolved layer tree with Core Animation.
@@ -31,6 +33,21 @@ public final class LayerRenderer {
     }
 
     private var layers: [Key: CALayer] = [:]
+    /// Captures the first rendered instance of a view in its own coordinate space.
+    public func snapshot(layer id: LayerID) -> CGImage? {
+        guard let layer = layers[Key(id: id, instance: 0)] else { return nil }
+        finishGPUWork()
+        let width = (layer.bounds.width * safeContentsScale).rounded(.up)
+        let height = (layer.bounds.height * safeContentsScale).rounded(.up)
+        guard width.isFinite, height.isFinite, width >= 1, height >= 1, width <= 4096, height <= 4096,
+              let context = CGContext(data: nil, width: Int(width), height: Int(height), bitsPerComponent: 8,
+                                      bytesPerRow: Int(width) * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        context.scaleBy(x: safeContentsScale, y: safeContentsScale)
+        layer.render(in: context)
+        return context.makeImage()
+    }
     private var kinds: [Key: LayerKind] = [:]
     /// For a view that clips its content and also casts a shadow: the layer inside it that
     /// does the clipping. Clipping the view's own layer would cut the shadow off too.
@@ -700,7 +717,7 @@ public final class LayerRenderer {
 
     private func makeLayer(for kind: LayerKind) -> CALayer {
         switch kind {
-        case .ellipse:
+        case .ellipse, .view:
             return CAShapeLayer()
         case .text:
             let text = CATextLayer()
@@ -784,6 +801,24 @@ public final class LayerRenderer {
             return layer
         }
         var children = node.children.map { sync($0, seen: &seen) }
+        let mask = node.isMaskGroup && !children.isEmpty ? children.removeFirst() : nil
+        // Offscreen CALayer.render(in:) paints in sublayer order, ignoring zPosition.
+        if children.contains(where: { $0.zPosition != 0 }) {
+            children.sort { $0.zPosition < $1.zPosition }
+        }
+        if layer.mask !== mask {
+            mask?.removeFromSuperlayer()
+            layer.mask = mask
+        }
+        if node.hasValue(.shimmer), case let .number(progress) = node.value(.shimmer), progress >= 0 {
+            let highlight = layer.sublayers?.last as? CAGradientLayer ?? CAGradientLayer()
+            highlight.frame = layer.bounds
+            highlight.colors = [ColorValue.clear.cgColor, ColorValue(white: 1, alpha: 0.75).cgColor, ColorValue.clear.cgColor]
+            let x = progress * 1.6 - 0.3
+            highlight.startPoint = CGPoint(x: x - 0.25, y: 0.45)
+            highlight.endPoint = CGPoint(x: x + 0.25, y: 0.55)
+            children.append(highlight)
+        }
         // What an extension drew goes under the views inside the view.
         if let drawing = node.drawing {
             children.insert(drawn(drawing, for: key, in: layer), at: 0)
@@ -872,16 +907,28 @@ public final class LayerRenderer {
         let scaleFactor = safeContentsScale
 
         layer.bounds = bounds
-        layer.position = CGPoint(x: finite(finite(origin.x) + width / 2), y: finite(finite(origin.y) + height / 2))
+        let pivot = node.pivot
+        let px = finite(pivot.x, or: 0.5), py = finite(pivot.y, or: 0.5)
+        layer.anchorPoint = CGPoint(x: px, y: py)
+        layer.anchorPointZ = finite(node.pivotZ)
+        layer.position = CGPoint(x: finite(finite(origin.x) + width * px), y: finite(finite(origin.y) + height * py))
+        layer.zPosition = finite(node.positionZ)
         let scale = finite(node.scale, or: 1)
-        let rotation = finite(node.rotation)
-        let transform = CGAffineTransform(rotationAngle: rotation * .pi / 180).scaledBy(x: scale, y: scale)
-        if transform.a.isFinite, transform.b.isFinite, transform.c.isFinite,
-           transform.d.isFinite, transform.tx.isFinite, transform.ty.isFinite {
-            layer.setAffineTransform(transform)
-        } else {
-            layer.setAffineTransform(.identity)
-        }
+        let x = finite(node.rotationX) * .pi / 180
+        let y = finite(node.rotationY) * .pi / 180
+        let z = finite(node.rotation) * .pi / 180
+        let cx = cos(x), sx = sin(x), cy = cos(y), sy = sin(y), cz = cos(z), sz = sin(z)
+        var transform = CATransform3DIdentity
+        transform.m11 = scale * (cy * cz + sy * sx * sz)
+        transform.m12 = scale * cx * sz
+        transform.m13 = scale * (-sy * cz + cy * sx * sz)
+        transform.m21 = scale * (-cy * sz + sy * sx * cz)
+        transform.m22 = scale * cx * cz
+        transform.m23 = scale * (sy * sz + cy * sx * cz)
+        transform.m31 = scale * sy * cx
+        transform.m32 = -scale * sx
+        transform.m33 = scale * cy * cx
+        layer.transform = transform
         layer.opacity = Float(min(max(finite(node.opacity, or: 1), 0), 1))
         if layer.contentsScale != scaleFactor {
             layer.contentsScale = scaleFactor
@@ -947,15 +994,25 @@ public final class LayerRenderer {
             )
 
         case .view:
-            layer.backgroundColor = node.value(.fill).colorValue.cgColor
+            guard let shape = layer as? CAShapeLayer else { break }
+            let customPath = node.hasValue(.shapePath)
+            let trimmed = node.value(.strokeStart).numberValue != 0 || node.value(.strokeEnd).numberValue != 1
+            let path = customPath ? origamiShapePath(node.value(.shapePath)) : CGPath(
+                roundedRect: bounds, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil
+            )
+            shape.path = customPath || trimmed ? path : nil
+            shape.fillColor = customPath ? node.value(.fill).colorValue.cgColor : nil
+            shape.strokeColor = customPath || trimmed ? node.value(.strokeColor).colorValue.cgColor : nil
+            shape.lineWidth = max(finite(node.value(.strokeWidth).numberValue), 0)
+            shape.lineCap = customPath ? .round : .butt
+            shape.strokeStart = finite(node.value(.strokeStart).numberValue).clampedFinite(0...1)
+            shape.strokeEnd = finite(node.value(.strokeEnd).numberValue, or: 1).clampedFinite(0...1)
+            layer.backgroundColor = customPath ? nil : node.value(.fill).colorValue.cgColor
             layer.cornerRadius = cornerRadius
             layer.cornerCurve = .continuous
-            layer.borderWidth = max(finite(node.value(.strokeWidth).numberValue), 0)
+            layer.borderWidth = customPath || trimmed ? 0 : shape.lineWidth
             layer.borderColor = node.value(.strokeColor).colorValue.cgColor
-            applyShadow(node, to: layer, path: CGPath(
-                roundedRect: bounds, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil
-            ))
-            // A shadow lies outside the bounds, so a view with one clips in `contentHost`.
+            applyShadow(node, to: layer, path: path)
             layer.masksToBounds = node.clips && layer.shadowOpacity == 0
 
         case .ellipse:
@@ -965,14 +1022,20 @@ public final class LayerRenderer {
             shape.fillColor = node.value(.fill).colorValue.cgColor
             let stroke = max(finite(node.value(.strokeWidth).numberValue), 0)
             shape.lineWidth = stroke
+            shape.strokeStart = finite(node.value(.strokeStart).numberValue).clampedFinite(0...1)
+            shape.strokeEnd = finite(node.value(.strokeEnd).numberValue, or: 1).clampedFinite(0...1)
             shape.strokeColor = stroke > 0 ? node.value(.strokeColor).colorValue.cgColor : nil
             applyShadow(node, to: layer, path: path)
 
         case .text:
             guard let text = layer as? CATextLayer else { break }
             let fontSize = finite(node.value(.fontSize).numberValue, or: 1).clampedFinite(FontBook.sizes)
-            text.string = node.value(.text).textValue
-            text.font = font(of: node, size: fontSize)
+            let baseFont = font(of: node, size: fontSize)
+            let string = node.value(.text).textValue
+            let styles = node.value(.textStyles).arrayValue
+            if styles.isEmpty { text.string = string }
+            else { text.string = styledText(string, styles: styles, font: baseFont, color: node.value(.textColor).colorValue) }
+            text.font = baseFont
             text.fontSize = fontSize
             text.foregroundColor = node.value(.textColor).colorValue.cgColor
             let singleLine = node.value(.singleLine).boolValue
@@ -1190,6 +1253,39 @@ public final class LayerRenderer {
         } else {
             caret.removeAnimation(forKey: "blink")
         }
+    }
+
+    private func styledText(_ string: String, styles: [Value], font: CTFont, color: ColorValue) -> NSAttributedString {
+        var base: [NSAttributedString.Key: Any] = [.font: font]
+        base[.foregroundColor] = PlatformColor(cgColor: color.cgColor)
+        let result = NSMutableAttributedString(string: string, attributes: base)
+        for style in styles {
+            let fields = style.arrayValue
+            guard fields.count == 11 else { continue }
+            let start = max(0, fields[0].numberValue.whole)
+            guard start < result.length else { continue }
+            var range = NSRange(location: start, length: min(result.length - start, max(0, fields[1].numberValue.whole)))
+            let transform = fields[10].numberValue
+            if transform == 1 || transform == 2 {
+                let part = result.attributedSubstring(from: range).string
+                let replacement = transform == 1 ? part.uppercased() : part.lowercased()
+                result.replaceCharacters(in: range, with: replacement)
+                range.length = replacement.utf16.count
+            }
+            let family = fields[2].textValue
+            let face = FontBook.font(family: family.hasPrefix("System-") ? "" : family,
+                                     size: fields[3].numberValue.clampedFinite(FontBook.sizes),
+                                     weight: family.contains("Bold") ? 700 : 400, italic: family.contains("Italic"))
+            var attributes: [NSAttributedString.Key: Any] = [.font: face, .strokeWidth: fields[7].numberValue]
+            for (key, index) in [(NSAttributedString.Key.foregroundColor, 4), (.backgroundColor, 5), (.strokeColor, 6)] {
+                attributes[key] = PlatformColor(cgColor: fields[index].colorValue.cgColor)
+            }
+            if fields[8].numberValue != -10000 { attributes[.kern] = fields[8].numberValue }
+            if fields[9].numberValue == 1 { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+            if fields[9].numberValue == 2 { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            result.addAttributes(attributes, range: range)
+        }
+        return result
     }
 
     /// The font a text or a text field is set in: the same `FontBook` face layout measured.

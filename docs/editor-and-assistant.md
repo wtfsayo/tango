@@ -666,7 +666,9 @@ Choose **File > Import from Origami or Figma…**, or run `swift run papertool i
 
 For Figma, load `Integrations/figma/manifest.json` as a development plugin and export a selection, or use a REST file or nodes response. Text and common layouts stay editable. Complex vectors use the plugin’s PNG previews.
 
-Origami’s Present and Dismiss use Tango’s screen stack. A Pop Switch becomes a Spring Switch with Tango’s timing. Check the starting screen, release behavior and bounds in the Viewer. Unsupported components, masks, effects and patch kinds can change appearance or leave connections out. Review the import warnings and inspect those connections in the Patch Editor.
+Origami’s mobile and desktop artboards become screens. Present and Dismiss use Tango’s screen stack. An embedded layer component becomes editable layers and patches for each instance. Its published inputs still drive that instance, including loops. Double Tap and Long Press use the Interaction patch’s own outputs. Tango may add patches to convert values, so cable counts can differ.
+
+Check the starting screen, gesture timing, scroll bounds and masks in the Viewer. A Pop Switch uses Tango’s spring timing. Maps use snapshots, particles use a 3D emitter, and a missing tap target can become a new button. Review the warnings for repairs, unsupported components and omitted connections. Camera, microphone and location inputs need permission in the Viewer or player.
 
 Claude Code, Codex or any MCP client can do what the built-in assistant does, on the documents open in the running app. Not in the product spec.
 

@@ -1,0 +1,161 @@
+import Foundation
+import PaperModel
+
+extension StandardPatches {
+    struct OrigamiSliderState: Sendable {
+        var value: Double
+        var lastInput: Double
+        var base: Double
+        var wasDown: Bool
+    }
+
+    static let origamiMedia: [PatchDefinition] = [
+        PatchDefinition(
+            kind: "origamiCameraSample", name: "Sample Camera", category: .media,
+            summary: "Samples the current camera frame while Sample is on and keeps it on release.",
+            inputs: [PortSpec("value", "Value", .text), PortSpec("sample", "Sample", .bool),
+                     PortSpec("reset", "Reset", .pulse), PortSpec("identity", "Identity", .text)],
+            outputs: [PortSpec("value", "Value", .text)]
+        ) { ctx in
+            if ctx.bool(1), !ctx.text(0).isEmpty {
+                let count = (ctx.state(as: Int.self) ?? 0) + 1
+                ctx.state = count
+                let name = "ai:camera-sample:\(ctx.text(3)):\(count)"
+                ctx.effects.append(.freezeImage(source: ctx.text(0), name: name))
+                ctx.outputs[0] = .text(name)
+            } else if ctx.pulse(2) {
+                ctx.outputs[0] = .text("")
+            }
+        },
+        PatchDefinition(
+            kind: "origamiMap", name: "Map", category: .media,
+            summary: "Draws a map centered at the specified latitude and longitude.",
+            inputs: [PortSpec("center", "Map Center", .point, .point(.init(x: 36.4585911, y: -92.913428))),
+                     PortSpec("span", "Map Span", .point, .point(.init(x: 0.0647711474, y: 0.0868023957))),
+                     PortSpec("width", "Width", .number, .number(300)), PortSpec("height", "Height", .number, .number(300)),
+                     PortSpec("showPOI", "Show POI", .bool, .bool(true)), PortSpec("identity", "Identity", .text)],
+            outputs: [PortSpec("image", "Image", .text)]
+        ) { ctx in
+            let count = (ctx.state(as: Int.self) ?? 0) + 1
+            ctx.state = count
+            let id = ctx.text(5)
+            let name = "ai:map:\(id):\(count)"
+            ctx.outputs[0] = .text(name)
+            ctx.effects.append(.mapSnapshot(id: id, name: name, center: ctx.point(0), span: ctx.point(1),
+                                            size: .init(width: ctx.number(2), height: ctx.number(3)), showPOI: ctx.bool(4)))
+        },
+        PatchDefinition(
+            kind: "origamiSnapshot", name: "Snapshot", category: .media,
+            summary: "Captures the selected view when Sample pulses.",
+            inputs: [PortSpec("layer", "Layer", .text), PortSpec("sample", "Sample", .pulse),
+                     PortSpec("identity", "Identity", .text)],
+            outputs: [PortSpec("image", "Image", .text)]
+        ) { ctx in
+            guard ctx.pulse(1), !ctx.text(0).isEmpty else { return }
+            let count = (ctx.state(as: Int.self) ?? 0) + 1
+            ctx.state = count
+            let name = "ai:snapshot:\(ctx.text(2)):\(count)"
+            ctx.outputs[0] = .text(name)
+            ctx.effects.append(.snapshot(layer: ctx.text(0), name: name))
+        },
+        PatchDefinition(
+            kind: "origamiSlider", name: "Slider", category: .input,
+            summary: "Tracks a slider's input and a drag on its track.",
+            inputs: [PortSpec("input", "Progress", .number, .number(0.5)), PortSpec("disabled", "Disabled", .bool),
+                     PortSpec("down", "Down", .bool), PortSpec("drag", "Drag", .point),
+                     PortSpec("width", "Width", .number, .number(300)), PortSpec("thumbSize", "Thumb Size", .number, .number(28))],
+            outputs: [PortSpec("progress", "Progress", .number), PortSpec("scrubbing", "Scrubbing", .bool),
+                      PortSpec("thumbX", "Thumb X", .number)]
+        ) { ctx in
+            let input = ctx.number(0).clampedFinite(0...1)
+            var state = ctx.state(as: OrigamiSliderState.self) ?? OrigamiSliderState(value: input, lastInput: input, base: input, wasDown: false)
+            let down = ctx.bool(2)
+            if input != state.lastInput { state.value = input; state.lastInput = input }
+            if down && !ctx.bool(1) {
+                if !state.wasDown { state.base = state.value }
+                let travel = max(1, ctx.number(4) - ctx.number(5))
+                state.value = (state.base + ctx.inputs[3].pointValue.x / travel).clampedFinite(0...1)
+            }
+            state.wasDown = down
+            ctx.state = state
+            ctx.outputs = [.number(state.value), .bool(down),
+                           .number((state.value - 0.5) * max(0, ctx.number(4) - ctx.number(5)))]
+        },
+        PatchDefinition(
+            kind: "origamiLocation", name: "Location Override", category: .device,
+            summary: "Chooses the device location or a simulated location.",
+            inputs: [PortSpec("override", "Override", .number), PortSpec("latitude", "Device Latitude", .number),
+                     PortSpec("longitude", "Device Longitude", .number)],
+            outputs: [PortSpec("latitude", "Latitude", .number), PortSpec("longitude", "Longitude", .number),
+                      PortSpec("name", "Location Name", .text)]
+        ) { ctx in
+            let places: [(String, Double, Double)] = [
+                ("", 0, 0), ("London, England", 51.50998, -0.1337),
+                ("Johannesburg, South Africa", -26.2041028, 28.0473051), ("Moscow, Russia", 55.755786, 37.617633),
+                ("Mumbai, India", 19.0176147, 72.8561644), ("Tokyo, Japan", 35.7020691, 139.7753269),
+                ("Sydney, Australia", -33.8634, 151.211), ("Hong Kong, China", 22.284681, 114.158177),
+                ("Honolulu, HI, USA", 21.2827778, -157.8294444), ("San Francisco, CA, USA", 37.7873589, -122.408227),
+                ("Menlo Park, CA, USA", 37.4846, -122.1495), ("Mexico City, Mexico", 19.4354778, -99.1364789),
+                ("New York, NY", 40.759211, -73.984638), ("Rio de Janeiro, Brazil", -22.9035393, -43.2095869),
+            ]
+            let index = min(places.count - 1, max(0, ctx.number(0).whole))
+            let place = places[index]
+            ctx.outputs = [.number(index == 0 ? ctx.number(1) : place.1),
+                           .number(index == 0 ? ctx.number(2) : place.2), .text(place.0)]
+        },
+        PatchDefinition(
+            kind: "origamiMicrophone", name: "Microphone Metering", category: .media,
+            summary: "Packages the live microphone spectrum and levels for an audio meter.",
+            inputs: [PortSpec("enable", "Enable", .bool), PortSpec("spectrum", "Spectrum", .array),
+                     PortSpec("level", "Level", .number), PortSpec("peak", "Peak", .number)],
+            outputs: [PortSpec("metering", "Metering", .array)]
+        ) { ctx in
+            guard ctx.bool(0) else { ctx.outputs[0] = .array([]); return }
+            ctx.outputs[0] = .array([.number(ctx.number(2)), .number(ctx.number(3))] + ctx.inputs[1].arrayValue)
+        },
+        PatchDefinition(
+            kind: "origamiAudioMeter", name: "Audio Metering", category: .media,
+            summary: "Measures microphone volume and frequency bands at a chosen resolution.",
+            inputs: [PortSpec("metering", "Metering", .array), PortSpec("resolution", "Resolution", .number, .number(3)),
+                     PortSpec("format", "Format", .number)],
+            outputs: [PortSpec("volume", "Volume", .number), PortSpec("peak", "Peak Volume", .number),
+                      PortSpec("bands", "Frequency Bands", .array)]
+        ) { ctx in
+            let data = ctx.inputs[0].arrayValue
+            let count = min(512, max(3, ctx.number(1).whole))
+            let decibels = ctx.number(2) == 1
+            func convert(_ amplitude: Double) -> Double {
+                decibels ? 20 * log10(max(amplitude, 0.00001)) : amplitude
+            }
+            func linear(_ normalized: Double) -> Double {
+                normalized <= 0 ? 0 : pow(10, (normalized - 1) / 0.4)
+            }
+            ctx.outputs[0] = .number(data.count >= 2 ? convert(linear(data[0].numberValue)) : 0)
+            ctx.outputs[1] = .number(data.count >= 2 ? convert(linear(data[1].numberValue)) : 0)
+            let n = max(0, data.count - 2)
+            var bands: [Value] = []
+            bands.reserveCapacity(count)
+            for i in 0..<count {
+                let start = i * n / count, end = (i + 1) * n / count
+                var sum = 0.0
+                if end > start {
+                    for bin in start..<end { sum += data[bin + 2].numberValue }
+                }
+                let value = end > start ? sum / Double(end - start) : 0
+                bands.append(.number(n == 0 ? 0 : convert(value)))
+            }
+            ctx.outputs[2] = .array(bands)
+        },
+        PatchDefinition(
+            kind: "origamiVideoScrub", name: "Video Scrub", category: .media,
+            summary: "Seeks to the supplied time while scrubbing and holds the last seek afterward.",
+            inputs: [PortSpec("scrub", "Scrub", .bool), PortSpec("time", "Scrub Time", .number)],
+            outputs: [PortSpec("time", "Time", .number)]
+        ) { ctx in
+            var time = ctx.state(as: Double.self) ?? 0
+            if ctx.bool(0) { time = ctx.number(1) }
+            ctx.state = time
+            ctx.outputs[0] = .number(time)
+        },
+    ]
+}

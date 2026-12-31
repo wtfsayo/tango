@@ -51,12 +51,14 @@ nonisolated public final class AudioAnalyzer: Sendable {
         func level(_ amplitude: Double) -> Double { (1 + 0.4 * log10(max(amplitude, 0.00001))).clampedFinite(0...1) }
         let rms = level(sqrt(sum / Double(samples.count)))
         var low = 0.0, mid = 0.0, high = 0.0, strongest = 0.0, frequency = 0.0
+        var spectrum = [Double](repeating: 0, count: n / 2)
         // Hann window and one-sided power, corrected for the window's 3/8 mean square.
         if rms > 0, let (real, imag) = transform.withLock({ $0?.transform(real: vDSP.multiply(input, window), imaginary: zeros) }) {
             for bin in 1..<(n / 2) {
                 let hz = Double(bin) * sampleRate / Double(n)
                 guard hz >= 40, hz <= 20_000 else { continue }
                 let power = Double(real[bin] * real[bin] + imag[bin] * imag[bin])
+                spectrum[bin] = min(1, sqrt(power) * 4 / Double(n))
                 if power > strongest { frequency = hz; strongest = power }
                 if hz < 250 { low += power }
                 else if hz < 2_000 { mid += power }
@@ -66,6 +68,6 @@ nonisolated public final class AudioAnalyzer: Sendable {
         let scale = 16.0 / (3 * Double(n * n))
         return AudioReading(level: rms, peak: level(peak), low: level(sqrt(low * scale)),
                             mid: level(sqrt(mid * scale)), high: level(sqrt(high * scale)),
-                            frequency: frequency, waveform: wave)
+                            frequency: frequency, waveform: wave, spectrum: spectrum)
     }
 }
