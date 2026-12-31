@@ -654,8 +654,8 @@ The chat and shared MCP server prepare staged scene files and terrain maps off t
 
 ### Edit and measure an interaction
 
-1. Read `get_document`. Pass its `documentRevision` and an `operations` array to `edit_transaction` to make one undoable change or none. On a stale revision, read `changes_since` with the old `documentRevision`, then refresh and reconcile before retrying. Use `edit_document` instead when successful steps should survive a later error.
-2. Read `render_tree` for the running Viewer's screen-space bounds and parent indices. Pass `next` back as `offset` for another page. `runtime_values` reads live ports without advancing time. For example, `ports: [{node: \"<patch id>\", port: \"value\"}]` reads an output. Add `direction: \"input\"` for the value arriving on a cable.
+1. Read `get_document`. Pass its `documentRevision` and an `operations` array to `edit_transaction` to make one undoable change or none. The server checks the revision after preparing scene files. A rejected transaction won’t restart playback, show tools or move the graph. On a stale revision, read `changes_since` with the old `documentRevision`, then refresh and reconcile before retrying. Read any fields marked `omitted` with `get_document`; the change history limits field data to 1 MB per reply. Use `edit_document` instead when successful steps should survive a later error.
+2. Read `runtime_diagnostics` to check whether a Viewer is attached, playing or frozen, which screen is running and which device inputs are available. It reports app-wide error and log counts for the document’s extensions, not message text. Read `render_tree` for screen-space bounds and parent indices. Pass `next` back as `offset` for another page. `runtime_values` reads live ports without advancing time. For example, `ports: [{node: "<patch id>", port: "value"}]` reads an output. Add `direction: "input"` for the value arriving on a cable.
 3. Run `watch_values`, `motion_trace` or `gesture_trace` with `steps` from `interact_prototype`. Use `frames` for settling time after the last step. These tools run a fresh simulation; they don't advance the person's Viewer. Gesture events identify the owning patch, view and repetition.
 4. To use a real gesture instead, start from a restarted prototype and call `record_interaction` with `action: \"start\"`, perform the gesture, then call it with `action: \"stop\"`. Input can include typed text. Avoid private data. Pass the resulting `recording` ID instead of `steps` to `replay_interaction` or the trace tools. Replay reproduces the input, not prior Viewer state, network responses or physical sensors.
 5. Use `create_variation` to change one tuning. Call `compare_motion` with the original document, `other` set to the variation ID and the same `ports`. Compare the traces before applying a variation. `get_changes` reports the motion settings and where a target platform needs custom behavior.
@@ -665,6 +665,10 @@ The chat and shared MCP server prepare staged scene files and terrain maps off t
 Choose **File > Import from Origami or Figma…**, or run `swift run papertool import input.origami copy.tango` with a new destination. For Figma, use a JSON export rather than a `.fig` file. The command prints conversion warnings to standard error. Inspect the result before relying on a translated interaction; neither importer writes back to the source format.
 
 For Figma, load `Integrations/figma/manifest.json` as a development plugin and export a selection, or use a REST file or nodes response. Text and common layouts stay editable. Complex vectors use the plugin’s PNG previews.
+
+Origami can interpret the same RGB values in different display profiles. Tango assumes Display P3. If the project was authored with Origami’s sRGB setting, run `swift run papertool import input.origami copy.tango --source-profile srgb`. This changes color interpretation, not layout or opacity. For the iPhone 6 preset, Tango starts in portrait unless the saved Interface Orientation settings select landscape. The import uses the saved inputs once; it doesn’t simulate device rotation.
+
+The seven [recording editions](../Examples/Origami/) are editable adaptations of the [Origami welcome examples](https://github.com/facebookincubator/origami-oss/tree/main/Apps/Diamond/WelcomeWindowAssets/WelcomeWindowExternal), copyright Meta Platforms, Inc. and affiliates, under the [Apache License 2.0](../LICENSE-Origami). They use colors sampled from the recordings and, in Layer Padding, shorter rows and no extra bottom padding on the cells. Import the original files instead to keep their authored values.
 
 Origami’s mobile and desktop artboards become screens. Present and Dismiss use Tango’s screen stack. An embedded layer component becomes editable layers and patches for each instance. Its published inputs still drive that instance, including loops. Tap Sequence distinguishes single and double taps after the last tap’s delay. Delayed Hold stays on until release. Both delays are editable. Tango may add patches to convert values, so cable counts can differ.
 
@@ -698,7 +702,8 @@ To try it by hand: `curl -s http://127.0.0.1:47821/mcp -H 'Content-Type: applica
 
 ### Tools, resources and prompts
 
-- **Tools:** `get_reference`, `list_documents`, `new_document` (opens a blank or gallery document), `get_document`, `edit_document`, `view_prototype`, `interact_prototype`, `profile_scene`, `capture_debug_view`, `inspect_material`, `compare_render_quality`, `create_variation`, `apply_variation`, `clear_variations`, `set_window`, `undo`, `redo`, and for sketches of code `mark_baseline`, `get_changes`, `compare_prototype`. All document edits go through `AssistantToolbox` as the undo step "Agent Edit".
+- **Tools:** `get_reference`, `list_documents`, `new_document` (opens a blank or gallery document), `get_document`, `edit_transaction`, `changes_since`, `edit_document`, `view_prototype`, `interact_prototype`, `profile_scene`, `capture_debug_view`, `inspect_material`, `compare_render_quality`, `create_variation`, `apply_variation`, `clear_variations`, `set_window`, `undo`, `redo`, and for sketches of code `mark_baseline`, `get_changes`, `compare_prototype`. All document edits go through `AssistantToolbox` as the undo step "Agent Edit".
+- **Playback:** `runtime_diagnostics`, `runtime_values` and `render_tree` read the Viewer. `record_interaction`, `replay_interaction`, `watch_values`, `gesture_trace`, `motion_trace` and `compare_motion` let you reproduce and compare gestures. When editing a component, use the IDs from `get_document`. Render-tree rows, frames and gesture events list fields in `runningOnly` when their IDs have no match at the current editing level, such as a view inside a nested instance or the component preview’s screen.
 - **`get_reference`** takes `topics` (`core`, `patches`, `components`, `tools`, `shaders`, `scenes`, `assets`, `sketch`, `all`). By default it returns `pacingGuide` + core + a topic index, to save tokens; `["all"]` returns everything.
 - **Resources:** `tango://documents`, `tango://document/front`, `tango://reference/core` and `tango://reference/{topic}`.
 - **Prompts:** `sketch_from_code`, `apply_changes`, `ideate_variations` and `add_design_tools`.
@@ -709,7 +714,7 @@ To try it by hand: `curl -s http://127.0.0.1:47821/mcp -H 'Content-Type: applica
 
 ### Outside agents build in steps
 
-Their calls reach the app whole, so the live building the built-in assistant gets cannot happen for them. `AgentServer.pacingGuide` (first in `get_reference`, since Claude Code saves an answer that long to a file and its agent may read only the start; and a clause in `instructions`) asks for one `edit_document` per screen or section of a big build, so the person sees it grow. It overrides the reference's "as few calls as you can" for them only.
+Outside agents send complete calls, not a stream of edits. `AgentServer.pacingGuide` asks for one transaction or edit per screen or section of a big build, so the person sees it grow.
 
 ### The built-in assistant's share
 

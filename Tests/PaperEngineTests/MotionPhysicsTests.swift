@@ -54,6 +54,52 @@ import PaperModel
         #expect(!runtime.needsAnotherFrame)
     }
 
+    @Test func momentumRegrabsMidSnapAndUsesReleaseFrameVelocity() {
+        var graph = Graph()
+        let key = graph.add(PatchNode(kind: "keyboard", inputs: ["key": .text("a")]))
+        let device = graph.add(PatchNode(kind: "deviceMotion"))
+        let motion = graph.add(PatchNode(kind: "momentum", inputs: [
+            "initial": .number(40), "detents": .array([.number(0), .number(100)]),
+        ]))
+        graph.connect(from: .init(node: key, port: "down"), to: .init(node: motion, port: "hold"))
+        graph.connect(from: .init(node: device, port: "roll"), to: .init(node: motion, port: "drag"))
+        graph.connect(from: .init(node: device, port: "yaw"), to: .init(node: motion, port: "releaseVelocity"))
+        let runtime = Runtime(document: Document(graph: graph))
+        runtime.tick(dt: 0)
+        runtime.send(.keyDown("a")); runtime.tick(dt: 0)
+        runtime.setDevice("motion.yaw", .number(200))
+        runtime.send(.keyUp("a")); runtime.tick(dt: 0)
+        #expect(output(runtime, motion, "velocity") == 200)
+        runtime.tick(dt: 0.02)
+        let caught = output(runtime, motion, "value")
+        #expect(caught > 40 && caught < 50)
+        runtime.setDevice("motion.roll", .number(1000))
+        runtime.send(.keyDown("a")); runtime.tick(dt: 0.01)
+        #expect(output(runtime, motion, "value") == caught)
+        runtime.setDevice("motion.roll", .number(995)); runtime.tick(dt: 0.01)
+        #expect(abs(output(runtime, motion, "value") - (caught - 5)) < 1e-10)
+        runtime.setDevice("motion.yaw", .number(0))
+        runtime.send(.keyUp("a")); runtime.tick(dt: 0)
+        #expect(output(runtime, motion, "velocity") == 0)
+        runtime.tick(dt: 0.02)
+        #expect(output(runtime, motion, "value") < caught - 5)
+        #expect(runtime.settle(within: 3))
+        #expect(output(runtime, motion, "value") == 0)
+    }
+
+    @Test func subthresholdMomentumReleaseSleeps() {
+        var graph = Graph()
+        let key = graph.add(PatchNode(kind: "keyboard", inputs: ["key": .text("a")]))
+        let motion = graph.add(PatchNode(kind: "momentum", inputs: ["releaseVelocity": .number(0.001)]))
+        graph.connect(from: .init(node: key, port: "down"), to: .init(node: motion, port: "hold"))
+        let runtime = Runtime(document: Document(graph: graph))
+        runtime.tick(dt: 0)
+        runtime.send(.keyDown("a")); runtime.tick(dt: 0)
+        runtime.send(.keyUp("a")); runtime.tick(dt: 0.01)
+        #expect(output(runtime, motion, "velocity") == 0)
+        #expect(!runtime.needsAnotherFrame)
+    }
+
     @Test func springSwitchCanDragTowardANegativeStopAndReset() {
         var graph = Graph()
         let key = graph.add(PatchNode(kind: "keyboard", inputs: ["key": .text("a")]))

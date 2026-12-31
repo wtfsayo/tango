@@ -233,13 +233,21 @@ Building `chat` found four gaps in the engine, each now fixed and held by `Engin
 
 - **Components are expanded, not interpreted.** `ComponentExpansion` replaces every instance with a private copy of the definition's layers and patches, with ids derived from the instance id, so the runtime only ever sees a flat tree and graph. A component's interface is its `component.input` / `component.output` patches.
 - **A view whose input receives a loop is repeated** once per value; everything inside a repeated view repeats with it. Layout then arranges the copies.
+  - A repeated scroll view keeps separate offsets, velocities and drag states. A finger at the boundary of one copy can hand off to its parent even when another copy can still scroll. Removing a copy from the loop discards its scroll state.
   - A copy whose `visible` is off is left out of the tree but keeps its row: the patches attached to a repeated view have one row per copy up to the last one there (`ResolvedLayer.instanceCounts`), so a tap on the copy after a hidden one is that copy's.
   - The loop has to reach the view that should repeat as a whole: one that reaches only some of its children repeats those apart.
   - Loop Select, Loop Count and Loop Builder take every type a loop can hold, JSON included (`StandardPatches.loopValue`).
 
 ### Shaping motion and repeated views (spec 6.4, 7.2, 7.4 and 8)
 
-For a sheet, connect **Pan** to **Momentum**: use Panning for Hold, the vertical translation for Drag and vertical velocity for Release Velocity. Set Detents to an array of positions in points. On release, Projection Time looks ahead in seconds and picks the nearest stop. With no detents the sheet coasts. Grabbing it again starts at its current position. To make movement past an edge harder without clipping the finger's input, put **Rubber Band** between the position and the view.
+To make a sheet you can catch while it springs:
+
+1. Attach **Pan** to the sheet. Set Direction to Vertical. If the sheet contains a scrolling list, turn on **Handoff** on the sheet's Pan so you can keep pulling at the list's edge without lifting.
+2. Connect **Panning** to **Momentum → Hold**. Split the translation and velocity points. Connect their Y values to **Drag** and **Release Velocity**, respectively. Set **Detents** to the resting positions in points. **Projection Time** looks ahead in seconds to pick the nearest stop. Leave Detents empty to coast instead.
+3. Connect **Momentum → Moving** back to **Pan → Moving**. A finger landing during a snap or coast catches the sheet immediately. Without this cable the sheet keeps moving until the drag crosses the pan threshold.
+4. Connect **Value** to the sheet's Y position. Feed the same value to transitions for size, corner radius and dimming, rather than reading the previous frame's layout. Put **Rubber Band** before the position input if you want resistance past an edge.
+
+**Fluid Spring Animation** (`origamiFluidSpring`) accepts a number, point, size, color or numeric array. Change the target, Response or Damping mid-flight to redirect it. While **Gesture Active** is on it follows the input. On release it uses the last active **Gesture Velocity**. A number applies to every channel; a point gives X and Y independent speeds. Each loop copy starts at its own target. **Settled** reports target equality, not zero velocity: the spring can cross its target and still need another frame.
 
 - **Detent Snap** selects a target without animating it. Use **Velocity**, **Smooth Value**, **Decay**, **Magnetic Attraction** and **Hysteresis** to build a different response. **Fluid Spring Parameters** converts the spring settings. **Spring Animation** estimates velocity unless Use Release Velocity is on; then it takes Release Velocity when Hold turns off.
 - **Spring Switch** combines two stops with a drag and Flip, Turn On and Turn Off events. It follows the finger between the stops, then projects 180 ms ahead to choose a destination. Use **Within Tolerance** to tell when a position is close enough to a stop.
@@ -250,7 +258,7 @@ For a sheet, connect **Pan** to **Momentum**: use Panning for Hold, the vertical
 
 ## Input, touches and gestures
 
-Tap, Long Press, Pan, Swipe, Pinch and Rotation can coordinate. Higher **Priority** goes first at touch-down. A shared nonempty **Simultaneous Group** lets two recognizers win together. Choose another gesture in **Require Failure** to wait for it to lose. In agent edits supply the other patch's ID or an earlier ref. **Directional Lock** keeps a pan on its initial axis. **Handoff** lets movement pass to an enclosing scroll view. With the defaults, recognition follows the rules below.
+Tap, Long Press, Pan, Swipe, Pinch and Rotation can coordinate. Higher **Priority** goes first at touch-down. A shared nonempty **Simultaneous Group** lets two recognizers win together. Choose another gesture in **Require Failure** to wait for it to lose. In agent edits supply the other patch's ID or an earlier ref. **Directional Lock** keeps a pan on its initial axis. **Handoff** lets movement pass to an enclosing scroll view or, at a scroll boundary, to an enclosing Pan that accepts the drag direction. With the defaults, recognition follows the rules below.
 
 ### Input is fed by the runtime, not by patches
 
@@ -350,7 +358,7 @@ On a Scroll View, Deceleration is the velocity retained per millisecond. Rubber 
   - A Pan with a Direction fails the other way, which is how a row that slides sideways shares a vertical list.
 - A scroll view takes one finger: a second finger on a view that listens for two (Pinch, Rotation, a Pan that allows two) before it began fails it; one already scrolling keeps the touch and they never begin.
 - A finger that lands on a scroll view still moving faster than `caughtScrollSpeed` catches it at once, and is not offered to what was passing under it.
-- A scroll view keeps one offset, so a carousel cannot be a repeated view: build each as its own view.
+- A repeated scroll view keeps its own offset, velocity and drag state for each copy. Read the corresponding row of its outputs to follow that copy.
 - `Fixtures.nestedScroll()`, `NestedScrollViewTests` and `GesturePatchTests` hold this.
 
 ### Coordinates and layout

@@ -44,10 +44,10 @@ extension PatchGuide {
             inputs: ["value": "Where the spring settles.", "mass": "Heavier moves more slowly.", "tension": "Stiffness; higher pulls harder.", "friction": "Damping; higher settles with less bounce.", "gestureActive": "Follow the number directly while on.", "gestureVelocity": "Starting speed when the gesture ends."],
             outputs: ["value": "The springing value."], tags: ["spring", "tension", "friction", "mass", "physics", "origami"]),
         "origamiFluidSpring": PatchGuide(
-            "A spring set by SwiftUI's response and damping fraction and solved exactly every frame, so it moves the same at any frame rate. While Gesture Active is on it follows its value; on release it starts with Gesture Velocity.",
+            "The spring starts at Value. Change Value while it moves and it turns toward the new target without losing speed. While Gesture Active is on, it follows Value directly. On release it uses the last velocity recorded during the gesture.",
             tip: "Feed Response and Damping from a Fluid Spring Converter to set it by duration and bounce.",
-            inputs: ["value": "Where the spring settles.", "response": "Seconds for one swing; zero jumps at once.", "damping": "1 settles without overshoot; lower bounces.", "gestureActive": "Follow the value directly while on.", "gestureVelocity": "Starting speed when the gesture ends."],
-            outputs: ["value": "The springing value.", "settled": "On once it rests on its value."], tags: ["spring", "swiftui", "response", "damping", "fluid", "origami"]),
+            inputs: ["value": "Where the spring settles.", "response": "Seconds for one swing. Zero or less jumps to Value.", "damping": "1 is critically damped. Lower values bounce. At 0 the spring keeps oscillating.", "gestureActive": "Follow Value directly while on.", "gestureVelocity": "Units per second. A number drives every component equally. Connect Pan’s Velocity for separate X and Y speeds."],
+            outputs: ["value": "The springing value.", "settled": "On at the target, including the first frame. Off while dragging. A spring passing through its target can still have velocity."], tags: ["spring", "swiftui", "response", "damping", "fluid", "origami"]),
         "origamiFluidSpringConverter": PatchGuide(
             "Converts SwiftUI's spring duration and bounce into a response and damping fraction. Bounce runs from −1 to 1: 0 just stops overshooting, above it bounces and below it settles more slowly.",
             tip: "Connect both outputs to a Fluid Spring Animation.",

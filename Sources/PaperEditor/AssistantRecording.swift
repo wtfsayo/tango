@@ -127,7 +127,9 @@ struct AssistantRecording {
                         for event in frame.events { host.runtime.send(event) }
                         break
                     }
-                    if let id = playback.missing.first {
+                    if let running = playback.missing.first {
+                        // The steps aim at running ids (`interactionSteps`): named back here.
+                        let id = EditorIDs(store).editor(running) ?? running
                         throw Problem("Could not find a visible view for \(store.document.layer(id)?.name ?? id.uuidString).")
                     }
                     host.tick(of: ViewerSnapshot.frameLength)

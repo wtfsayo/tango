@@ -2,7 +2,103 @@ import Foundation
 import PaperEngine
 import PaperModel
 
+extension DocumentStore {
+    /// The id a view or patch that get_document names runs under in `runtimeDocument`.
+    func runningID(_ id: UUID) -> UUID { runtimeInspectionMap?(id) ?? id }
+}
+
+/// A component preview runs under a stand-in instance. Map its full IDs back to those
+/// in `get_document` before shortening them: two running IDs can share a prefix.
+struct EditorIDs {
+    private let editorByRunning: [UUID: UUID]
+
+    init(_ store: DocumentStore) {
+        let document = store.document
+        let map = store.runtimeInspectionMap ?? { $0 }
+        var back: [UUID: UUID] = [:]
+        for layer in document.screen.flattened { back[map(layer.id)] = layer.id }
+        for node in document.graph.nodes { back[map(node.id)] = node.id }
+        editorByRunning = back
+    }
+
+    func editor(_ running: UUID) -> UUID? { editorByRunning[running] }
+
+    /// For `ViewerSnapshot.frames` and `runDynamic`: the id a view is reported by.
+    func naming(_ running: UUID) -> (id: UUID, runningOnly: Bool) {
+        editorByRunning[running].map { ($0, false) } ?? (running, true)
+    }
+
+    /// Writes `running` into `row[key]` as get_document's id, or as it is, noted in `runningOnly`.
+    func write(_ running: UUID, as key: String, in row: inout [String: Any]) {
+        if let id = editorByRunning[running] {
+            row[key] = id.uuidString
+        } else {
+            row[key] = running.uuidString
+            row["runningOnly"] = (row["runningOnly"] as? [String] ?? []) + [key]
+        }
+    }
+}
+
 extension AgentServer {
+    /// The most extensions, and items of each, `runtime_diagnostics` lists.
+    static let diagnosticExtensions = 32, diagnosticItems = 16
+
+    /// `runtime_diagnostics`: what the app already knows about the running prototype, as
+    /// identifiers, counts and states. No message text: an extension's log lines and errors
+    /// can hold whatever its script was given, and its log is shared by every document
+    /// that uses the extension.
+    static func runtimeDiagnostics(store: DocumentStore) -> [String: Any] {
+        let viewers = store.runningViewers
+        var viewer: [String: Any] = [
+            "attached": store.runtime != nil,
+            "viewers": viewers.count,
+            "playing": viewers.count { $0.isPlaying },
+            "inspectionFrozen": viewers.contains { $0.inspectionFrozen },
+            "recordingInteraction": InteractionReplay.isRecording(store),
+            "recordingMovie": store.isRecording,
+        ]
+        if let runtime = store.runtime {
+            var running: [String: Any] = [
+                "frame": runtime.frameCount, "time": AssistantToolbox.coordinate(runtime.time),
+                "wantsFrame": runtime.needsAnotherFrame, "editingText": runtime.isEditingText,
+                "capabilities": runtime.capabilities.map(\.rawValue).sorted(),
+            ]
+            if runtime.navigation.hasPages, let page = runtime.navigation.current {
+                var screen: [String: Any] = ["id": AssistantToolbox.short(page)]
+                screen["name"] = runtime.resolved.find(page)?.name
+                running["screen"] = screen
+            }
+            viewer["runtime"] = running
+        }
+        var extensions: [[String: Any]] = []
+        let used = store.usedExtensionIDs.sorted()
+        for id in used.prefix(diagnosticExtensions) {
+            let entries = ExtensionLog.shared.entries(for: id)
+            var errors = 0, logs = 0
+            var failures: Set<String> = []
+            for entry in entries {
+                if entry.isError {
+                    errors += entry.count
+                    failures.insert(entry.item)
+                } else {
+                    logs += entry.count
+                }
+            }
+            let items = failures.sorted()
+            var row: [String: Any] = [
+                "id": id,
+                "errors": errors,
+                "logs": logs,
+                "failingItems": Array(items.prefix(diagnosticItems)),
+            ]
+            if items.count > diagnosticItems { row["moreFailingItems"] = items.count - diagnosticItems }
+            extensions.append(row)
+        }
+        var result: [String: Any] = ["viewer": viewer, "extensions": extensions, "extensionCountsAreAppWide": true]
+        if used.count > diagnosticExtensions { result["moreExtensions"] = used.count - diagnosticExtensions }
+        return result
+    }
+
     static func renderTree(store: DocumentStore, input: [String: Any]) throws -> [String: Any] {
         guard let runtime = store.runtime else {
             throw AssistantToolbox.Problem("Open the Viewer to inspect its current layout.")
@@ -12,6 +108,7 @@ extension AgentServer {
             throw AssistantToolbox.Problem("Use a nonnegative whole number for offset.")
         }
         let root = runtime.resolved
+        let ids = EditorIDs(store)
         let viewport = CGRect(x: 0, y: 0, width: root.size.width, height: root.size.height)
         var rows: [[String: Any]] = []
         var index = 0
@@ -26,7 +123,7 @@ extension AgentServer {
             let visible = clip.intersection(frame)
             if Double(order) >= offset {
                 var row: [String: Any] = [
-                    "index": order, "id": view.id.uuidString, "instance": view.instance,
+                    "index": order, "instance": view.instance,
                     "name": view.name, "kind": view.kind.rawValue, "clips": view.clips,
                     "frame": ["x": AssistantToolbox.coordinate(frame.minX), "y": AssistantToolbox.coordinate(frame.minY),
                               "width": AssistantToolbox.coordinate(frame.width), "height": AssistantToolbox.coordinate(frame.height)],
@@ -34,6 +131,7 @@ extension AgentServer {
                     "visible": alpha > 0 && !visible.isEmpty,
                 ]
                 row["parent"] = parent
+                ids.write(view.id, as: "id", in: &row)
                 rows.append(row)
             }
             for child in view.children {

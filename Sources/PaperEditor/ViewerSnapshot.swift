@@ -448,7 +448,12 @@ public enum ViewerSnapshot {
     }
 
     /// Resolved screen-space bounding boxes for visible named views (excluding the root screen).
-    public static func frames(in resolved: ResolvedLayer, limit: Int = 60) -> [[String: Any]] {
+    /// `naming` gives the id each view is reported by (`EditorIDs.naming`), and whether that is
+    /// only the id it runs under, listed then in `runningOnly`.
+    public static func frames(
+        in resolved: ResolvedLayer, limit: Int = 60,
+        naming: (LayerID) -> (id: LayerID, runningOnly: Bool) = { ($0, false) }
+    ) -> [[String: Any]] {
         var out: [[String: Any]] = []
         func walk(_ layer: ResolvedLayer, transform: CGAffineTransform) {
             guard out.count < limit else { return }
@@ -456,14 +461,17 @@ public enum ViewerSnapshot {
             if layer.kind != .screen && !layer.isPage && layer.opacity > 0 {
                 let rect = CGRect(origin: .zero, size: CGSize(width: layer.size.width, height: layer.size.height)).applying(own)
                 if rect.origin.x.isFinite, rect.origin.y.isFinite, rect.size.width.isFinite, rect.size.height.isFinite {
-                    out.append([
-                        "id": AssistantToolbox.short(layer.id),
+                    let named = naming(layer.id)
+                    var frame: [String: Any] = [
+                        "id": AssistantToolbox.short(named.id),
                         "name": layer.name,
                         "x": Double(rect.minX).whole,
                         "y": Double(rect.minY).whole,
                         "width": Double(rect.width).whole,
                         "height": Double(rect.height).whole,
-                    ])
+                    ]
+                    if named.runningOnly { frame["runningOnly"] = ["id"] }
+                    out.append(frame)
                 }
             }
             for child in layer.children { walk(child, transform: own) }
@@ -483,7 +491,8 @@ public enum ViewerSnapshot {
         margin: CGFloat = 0,
         scale: Int = 1,
         limit: Double = 30,
-        startScreen: LayerID? = nil
+        startScreen: LayerID? = nil,
+        naming: (LayerID) -> (id: LayerID, runningOnly: Bool) = { ($0, false) }
     ) -> (bitmaps: [NSBitmapImageRep], resolvedSteps: [Step], frames: [[String: Any]], missingViews: [LayerID]) {
         let host = host(of: document, assets: assets, registry: registry, margin: margin, startScreen: startScreen)
         var pictures: [NSBitmapImageRep] = []
@@ -500,7 +509,7 @@ public enum ViewerSnapshot {
                 }
             }
         }
-        return (pictures, playback.resolved, frames(in: host.runtime.resolved), playback.missing)
+        return (pictures, playback.resolved, frames(in: host.runtime.resolved, naming: naming), playback.missing)
     }
 
     /// Both snapshots and recordings resolve named targets just before their first frame.

@@ -104,9 +104,10 @@ struct OrigamiExampleTests {
     }
 
     @Test(arguments: [
-        ("Component_Shimmer", 375.0, 667.0), ("Loop_Expand", 667.0, 375.0), ("Interaction_Hover", 1440.0, 900.0),
+        ("Component_Shimmer", 375.0, 667.0), ("Loop_Expand", 375.0, 667.0), ("Loop_Sum", 375.0, 667.0),
+        ("Navigation_Pull to Refresh", 375.0, 667.0), ("Interaction_Hover", 1440.0, 900.0),
     ])
-    func viewportUsesSelectedDeviceOnlyWhenSizeIsUnset(_ name: String, width: Double, height: Double) throws {
+    func viewportUsesDeviceOrientationNotEditorRotation(_ name: String, width: Double, height: Double) throws {
         let runtime = try open(name)
         #expect(runtime.resolved.size == Size2(width: width, height: height))
     }
@@ -185,6 +186,32 @@ struct OrigamiExampleTests {
         let rowsAgain = try cards()
         #expect(rowsAgain.count == 4)
         #expect(rowsAgain.allSatisfy { $0.size == Size2(width: 315, height: 126.75) })
+    }
+
+    @Test func accordionKeepsAuthoredPaddingAndSwitchesAllThreeCells() throws {
+        let runtime = try open("Layer_Padding")
+        let list = try #require(runtime.document.screen.flattened.first { $0.name == "Accordion List" })
+        func cells() throws -> [ResolvedLayer] {
+            try #require(runtime.resolved.find(list.id)).children.sorted { $0.origin.y < $1.origin.y }
+        }
+        let initial = try cells()
+        try #require(initial.count == 3)
+        let expanded = initial[0].size.height
+        let collapsed = initial[1].size.height
+        // The saved component has six 28 pt rows. Its 256 pt margin change hides only part of the group.
+        let group = try #require(initial[0].children.first { $0.name == "Group" })
+        #expect(group.children.map(\.size.height) == Array(repeating: 28, count: 6))
+        #expect(abs(expanded - collapsed - 256) < 0.01)
+        for (index, y) in [(1, 415.0), (2, 585.0), (0, 80.0)] {
+            let point = Point2(x: 180, y: y)
+            runtime.send(.touchDown(point))
+            runtime.tick(dt: 1 / 60)
+            runtime.send(.touchUp(point))
+            runtime.advance(seconds: 0.25)
+            for (row, cell) in try cells().enumerated() {
+                #expect(abs(cell.size.height - (index == row ? expanded : collapsed)) < 0.01)
+            }
+        }
     }
 
     @Test func aTapInsideScrollableContentStillExpandsTheCard() throws {

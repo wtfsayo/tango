@@ -686,7 +686,7 @@ import PaperModel
         #expect(outsideOnly == [
             "get_reference", "list_documents", "new_document", "create_variation", "apply_variation",
             "clear_variations", "set_window", "mark_baseline", "get_changes", "compare_prototype",
-            "edit_transaction", "changes_since", "runtime_values", "render_tree", "record_interaction",
+            "edit_transaction", "changes_since", "runtime_values", "render_tree", "runtime_diagnostics", "record_interaction",
             "replay_interaction", "watch_values", "gesture_trace", "motion_trace", "compare_motion",
         ])
         for tool in tools {

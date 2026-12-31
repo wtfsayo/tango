@@ -585,26 +585,36 @@ public final class Runtime {
     }
     /// The patch that stands for each scroll view in the arena: the first that scrolls it.
     private var scrollOwners: [LayerID: Int] = [:]
-    /// The scroll views of `resolved`, each the first of its layer as `find` would give
-    /// it, found in one walk when first asked for: let go when `resolved` is laid out
-    /// again or the scroll views change.
-    private var shownScrollViews: [LayerID: ResolvedLayer]?
+    /// The scroll views of `resolved`, each copy of a repeated one at its instance (nil
+    /// for a copy left out), found in one walk when first asked for: let go when
+    /// `resolved` is laid out again or the scroll views change.
+    private var shownScrollViews: [LayerID: [ResolvedLayer?]]?
 
-    /// A scroll view as it was last laid out.
-    private func shownScrollView(_ layer: LayerID) -> ResolvedLayer? {
-        if let shownScrollViews { return shownScrollViews[layer] }
-        var found: [LayerID: ResolvedLayer] = [:]
-        var done = false
-        func walk(_ node: ResolvedLayer) {
-            if scrollOwners[node.id] != nil, found[node.id] == nil {
-                found[node.id] = node
-                if found.count == scrollOwners.count { done = true }
+    /// A copy of a scroll view as it was last laid out.
+    private func shownScrollView(_ layer: LayerID, instance: Int = 0) -> ResolvedLayer? {
+        if shownScrollViews == nil {
+            var found: [LayerID: [ResolvedLayer?]] = [:]
+            // The walk stops once every copy the last layout counted is found: one walk
+            // to the first of each when nothing repeats.
+            var missing = scrollOwners.keys.reduce(0) { $0 + max(instanceCounts[$1] ?? 0, 1) }
+            func walk(_ node: ResolvedLayer) {
+                if scrollOwners[node.id] != nil, node.instance < 10_000 {
+                    let known = found[node.id]?.count ?? 0
+                    if known <= node.instance {
+                        found[node.id, default: []].append(contentsOf: repeatElement(nil, count: node.instance + 1 - known))
+                    }
+                    if found[node.id]?[node.instance] == nil {
+                        found[node.id]?[node.instance] = node
+                        missing -= 1
+                    }
+                }
+                for child in node.children where missing > 0 { walk(child) }
             }
-            for child in node.children where !done { walk(child) }
+            if !scrollOwners.isEmpty { walk(resolved) }
+            shownScrollViews = found
         }
-        if !scrollOwners.isEmpty { walk(resolved) }
-        shownScrollViews = found
-        return found[layer]
+        guard let copies = shownScrollViews?[layer], copies.indices.contains(instance) else { return nil }
+        return copies[instance]
     }
 
     /// Two taps on a layer within this many seconds are a double tap.
@@ -865,8 +875,14 @@ public final class Runtime {
         func visit(_ id: NodeID) {
             guard byID[id] != nil, !visited.contains(id), !visiting.contains(id) else { return }
             visiting.insert(id)
-            for connection in incoming[id] ?? [] {
-                visit(connection.from.node)
+            // A gesture patch's inputs are read when a finger lands, from the last frame,
+            // never while it runs: what it is cabled from need not run first, so a cable back
+            // from what the gesture drives (Momentum's Moving into Pan's) leaves the gesture
+            // ahead of it, and what it drives reads it in the same frame.
+            if byID[id]?.isCoordinatedGesture != true {
+                for connection in incoming[id] ?? [] {
+                    visit(connection.from.node)
+                }
             }
             // A Receive depends on the Broadcast it listens to.
             if let node = byID[id], node.kind == "receive", let source = broadcaster(for: node, in: graph) {
@@ -1021,7 +1037,9 @@ public final class Runtime {
             switch node.role {
             case let .interaction(id), let .scenePick(id), let .sceneRead(id), let .drag3D(id),
                  let .textInput(id), let .swipe(id), let .tap(id), let .longPress(id),
-                 let .pan(id), let .pinch(id), let .rotation(id), let .hover(id): id
+                 let .pan(id), let .pinch(id), let .rotation(id), let .hover(id),
+                 // Each copy of a repeated scroll view scrolls by itself.
+                 let .view(id, _, true), let .scroll(id): id
             default: nil
             }
         })
@@ -1177,19 +1195,33 @@ public final class Runtime {
         /// The patches that listen for touches on each layer, in the order they run, as
         /// the arena's recognizers.
         var gestures: [LayerID: [(owner: Int, kind: GestureArena.Kind)]] = [:]
-        /// Scroll views: the patch that stands for each, and whether it scrolls sideways.
-        var scrolls: [LayerID: (owner: Int, horizontal: Bool)] = [:]
     }
 
     /// What an input of a patch holds now: its stored value, or what its cable last brought.
-    private func setting(_ index: Int, _ slot: Int) -> Value? {
+    private func setting(_ index: Int, _ slot: Int, instance: Int = 0) -> Value? {
         guard slot < nodes[index].sources.count else { return nil }
         switch nodes[index].sources[slot] {
         case let .literal(value): return value
         case let .cable(from, output):
-            guard let row = outputs[from].first, output < row.count else { return nil }
-            return row[output]
+            let rows = outputs[from]
+            guard !rows.isEmpty else { return nil }
+            let row = rows[instance % rows.count]
+            return row.indices.contains(output) ? row[output] : nil
         }
+    }
+
+    // Scroll eligibility and direction belong to the copy under the finger, not the first loop row.
+    private func scrollTarget(_ hit: ResolvedLayer.Hit) -> (owner: Int, horizontal: Bool)? {
+        guard let owner = scrollOwners[hit.layer] else { return nil }
+        if case .view = nodes[owner].role {
+            return (owner, shownScrollView(hit.layer, instance: hit.instance)?.value(.axis).textValue == "Horizontal")
+        }
+        func input(_ slot: Int) -> Value? { setting(owner, slot, instance: hit.instance) }
+        guard input(9)?.boolValue != false else { return nil }
+        let x = input(5)?.numberValue ?? -1, y = input(6)?.numberValue ?? -1
+        if x < 0 || y < 0 { return (owner, input(0)?.textValue == "Horizontal") }
+        guard x > 0 || y > 0 else { return nil }
+        return (owner, y <= 0 && x > 0)
     }
 
     private func touchTargets() -> TouchTargets {
@@ -1220,29 +1252,21 @@ public final class Runtime {
                 listen(layer, .pan(direction: direction, minFingers: max(count(index, 1, 1), 1), maxFingers: count(index, 2, 0)))
             case let .pinch(layer): listen(layer, .pinch)
             case let .rotation(layer): listen(layer, .rotation)
-            case let .view(layer, _, true):
-                guard scrollOwners[layer] == index else { break }
-                targets.scrolls[layer] = (index, shownScrollView(layer)?.value(.axis).textValue == "Horizontal")
-            case let .scroll(layer):
-                guard scrollOwners[layer] == index, setting(index, 9)?.boolValue != false else { break }
-                let x = setting(index, 5)?.numberValue ?? -1
-                let y = setting(index, 6)?.numberValue ?? -1
-                guard x < 0 || y < 0 || x > 0 || y > 0 else { break }
-                let horizontal = x >= 0 && y >= 0 ? y <= 0 && x > 0 : setting(index, 0)?.textValue == "Horizontal"
-                targets.scrolls[layer] = (index, horizontal)
             default: break
             }
         }
         return targets
     }
 
-    /// Whether a scroll view is coasting, bouncing or settling on a page.
-    private func isScrolling(_ layer: LayerID) -> Bool {
-        nodes.indices.contains { index in
+    /// Whether a copy of a scroll view is coasting, bouncing or settling on a page.
+    private func isScrolling(_ hit: ResolvedLayer.Hit) -> Bool {
+        let layer = hit.layer
+        return nodes.indices.contains { index in
             switch nodes[index].role {
             case .view(layer, _, true), .scroll(layer):
                 // A finger at rest on it leaves no speed; a flick, a bounce or a page settling does.
-                guard let state = states[index].first as? ScrollState else { return false }
+                guard states[index].indices.contains(hit.instance),
+                      let state = states[index][hit.instance] as? ScrollState else { return false }
                 return max(abs(state.velocity), abs(state.velocityX), abs(state.velocityY)) > Runtime.caughtScrollSpeed
             default: return false
             }
@@ -1250,9 +1274,12 @@ public final class Runtime {
     }
 
     /// Whether a finger moving `along` (points, positive toward a higher offset) could still
-    /// move the content of the scroll view a patch runs before it reaches an end.
-    private func canScroll(_ owner: Int, _ along: Double) -> Bool {
-        guard states.indices.contains(owner), let state = states[owner].first as? ScrollState else { return true }
+    /// move the content of the copy of a scroll view the arena's key names before it
+    /// reaches an end. Copies of a repeated scroll view share their owner, not their state.
+    private func canScroll(_ key: GestureArena.Key, _ along: Double) -> Bool {
+        let owner = key.owner
+        guard states.indices.contains(owner), states[owner].indices.contains(key.hit.instance),
+              let state = states[owner][key.hit.instance] as? ScrollState else { return true }
         if state.origami != nil {
             func can(_ offset: Double, _ low: Double, _ high: Double) -> Bool {
                 along > 0 ? offset < high - 0.5 : offset > low + 0.5
@@ -1265,14 +1292,7 @@ public final class Runtime {
     private func gestureCoordination(_ index: Int, instance: Int) -> GestureArena.Coordination {
         func value(_ name: String) -> Value? {
             guard let slot = nodes[index].ports.inputs.firstIndex(where: { $0.id == name }) else { return nil }
-            switch nodes[index].sources[slot] {
-            case let .literal(value): return value
-            case let .cable(from, output):
-                guard outputs[from].indices.contains(instance), outputs[from][instance].indices.contains(output) else {
-                    return setting(index, slot)
-                }
-                return outputs[from][instance][output]
-            }
+            return setting(index, slot, instance: instance)
         }
         var options = GestureArena.Coordination()
         options.priority = value("priority")?.numberValue.clampedFinite ?? 0
@@ -1280,6 +1300,7 @@ public final class Runtime {
         options.requireFailure = value("requireFailure").flatMap { UUID(uuidString: $0.textValue) }
         options.directionalLock = value("directionalLock")?.boolValue ?? false
         options.handoff = value("handoff")?.boolValue ?? false
+        options.moving = value("moving")?.boolValue ?? false
         return options
     }
 
@@ -1312,6 +1333,15 @@ public final class Runtime {
             focusCandidate = (id, hits.first.flatMap { isTextField($0) ? $0 : nil }, point)
         }
         let target = hits.first { targets.gestures[$0.layer] != nil }
+        // Handoff on a gesture of that view, or of a view it is in, lets the scroll views
+        // inside it under the finger take part too: the innermost moves first and hands the
+        // touch out at its end (a list in a sheet hands it to the sheet's Pan).
+        let handsOff = target.map { target in
+            hits.contains { hit in
+                (hit == target || layersByID[hit.layer]?.contains(target.layer) == true)
+                    && targets.gestures[hit.layer]?.contains { gestureCoordination($0.owner, instance: hit.instance).handoff } == true
+            }
+        } ?? false
         let touched = hits.first { hit in
             targets.gestures[hit.layer]?.contains { gesture in
                 if case .swipe = gesture.kind { true } else { gesture.kind == .touch }
@@ -1321,28 +1351,49 @@ public final class Runtime {
         var seen: Set<LayerID> = []
         var caught = false
         for hit in hits {
-            let holdsTarget = target.map { hit == $0 || (hit.layer != $0.layer && layersByID[hit.layer]?.contains($0.layer) == true) }
+            let holdsTarget = target.map {
+                hit == $0 || (hit.layer != $0.layer && layersByID[hit.layer]?.contains($0.layer) == true)
+                    || (handsOff && hit.layer != $0.layer && layersByID[$0.layer]?.contains(hit.layer) == true)
+            }
             for gesture in targets.gestures[hit.layer] ?? [] {
                 guard gesture.kind == .touch ? hit == touched : holdsTarget == true else { continue }
                 candidates.append(gestureCandidate(gesture.owner, hit, gesture.kind))
             }
-            if let scroll = targets.scrolls[hit.layer], holdsTarget != false, seen.insert(hit.layer).inserted {
-                // One still moving is caught by the finger at once.
-                let moving = isScrolling(hit.layer)
+            if let scroll = scrollTarget(hit), holdsTarget != false, seen.insert(hit.layer).inserted {
+                let moving = isScrolling(hit)
                 caught = caught || moving
                 candidates.append(gestureCandidate(
-                    scroll.owner, ResolvedLayer.Hit(layer: hit.layer, instance: 0),
-                    .scroll(horizontal: scroll.horizontal, moving: moving)
+                    scroll.owner, hit, .scroll(horizontal: scroll.horizontal, moving: moving)
                 ))
             }
         }
         // A finger that catches moving content stops it, and does not reach what was
         // passing under it.
-        if caught { candidates.removeAll { if case .scroll = $0.kind { false } else { true } } }
+        // A Pan around it with Handoff stays, to take the touch once the content reaches its end.
+        if caught {
+            let coasting = candidates.compactMap { candidate -> LayerID? in
+                if case .scroll(_, moving: true) = candidate.kind { candidate.hit.layer } else { nil }
+            }
+            candidates.removeAll { candidate in
+                switch candidate.kind {
+                case .scroll: return false
+                case .pan:
+                    return !handsOff || !coasting.contains { layer in
+                        layer != candidate.hit.layer && layersByID[candidate.hit.layer]?.contains(layer) == true
+                    }
+                default: return true
+                }
+            }
+        }
         // Enabling handoff on a participating gesture also enables it for the scroll chain.
+        // A handoff goes outward only, so each is told which views under the finger it is in.
         if candidates.contains(where: { $0.coordination.handoff }) {
             for index in candidates.indices {
                 if case .scroll = candidates[index].kind { candidates[index].coordination.handoff = true }
+                let layer = candidates[index].hit.layer
+                candidates[index].enclosing = Set(hits.lazy.map(\.layer).filter { other in
+                    other != layer && self.layersByID[other]?.contains(layer) == true
+                })
             }
         }
         candidates = candidates.enumerated().sorted {
@@ -1543,6 +1594,8 @@ public final class Runtime {
         var driven: [LayerID: [String: [Value]]] = [:]
         var drivenByInstance: [LayerID: [String: [Value]]] = [:]
         var repeats: [LayerID: Int] = [:]
+        // Where each copy of a repeated scroll view has scrolled to, by layer and instance.
+        var contentOffsets: [LayerID: [Value]] = [:]
         var stillActive = !pendingEvents.isEmpty
 
         for index in nodes.indices {
@@ -1572,28 +1625,38 @@ public final class Runtime {
                     }
                 }
                 if scrolls {
-                    // How far it can move comes from the last layout: content longer than
-                    // the view scrolls by the difference.
-                    let shown = shownScrollView(layer)
-                    let axis = shown?.value(.axis) ?? .text("Vertical")
-                    let size = shown?.size ?? .zero
-                    let room = (axis.textValue == "Horizontal" ? size.width : size.height) - (shown?.contentLength ?? 0)
-                    func setting(_ property: LayerProperty) -> Value {
-                        if let slot = node.ports.inputs.firstIndex(where: { $0.id == property.rawValue }),
-                           let value = inputs[slot].first {
-                            return value
+                    // Each copy of a repeated scroll view scrolls by itself, with what its
+                    // own row of each input brings.
+                    let count = max(instanceCounts[layer] ?? 0, 1)
+                    let properties = Runtime.scrollViewSettings
+                    let slots = properties.map { property in node.ports.inputs.firstIndex { $0.id == property.rawValue } }
+                    runScrolls(at: index, layer: layer, count: count) { row, state, finger in
+                        // How far it can move comes from the last layout: content longer
+                        // than the view scrolls by the difference.
+                        let shown = shownScrollView(layer, instance: row)
+                        // A copy left out of the last layout keeps where it was until it is back.
+                        if shown == nil, count > 1 { return holdScroll(&state) }
+                        let axis = shown?.value(.axis) ?? .text("Vertical")
+                        let size = shown?.size ?? .zero
+                        let room = (axis.textValue == "Horizontal" ? size.width : size.height) - (shown?.contentLength ?? 0)
+                        var settings: [Value] = [axis, .number(min(room, 0)), .number(0)]
+                        settings.reserveCapacity(3 + properties.count)
+                        for (property, slot) in zip(properties, slots) {
+                            if let slot, !inputs[slot].isEmpty {
+                                settings.append(inputs[slot][row % inputs[slot].count])
+                            } else {
+                                settings.append(shown?.value(property) ?? property.defaultValue(for: .view))
+                            }
                         }
-                        return shown?.value(property) ?? property.defaultValue(for: .view)
+                        return scrollStep(&state, finger: finger, inputs: settings[...], dt: dt)
                     }
-                    evaluateScroll(at: index, layer: layer, inputs: [
-                        axis, .number(min(room, 0)), .number(0), setting(.pageSize),
-                        setting(.scrollDeceleration), setting(.scrollRubberBand),
-                        setting(.scrollPageProjection), setting(.scrollPagePadding),
-                        setting(.scrollSnapResponse), setting(.scrollSnapDamping),
-                        setting(.scrollBoundaryResponse), setting(.scrollBoundaryDamping),
-                        setting(.scrollJumpOffset), setting(.scrollJumpAnimated), setting(.scrollJump),
-                    ], dt: dt)
-                    overrides[layer, default: [:]][.contentOffset] = [outputs[index][0][0]]
+                    if count == 1 {
+                        overrides[layer, default: [:]][.contentOffset] = [outputs[index][0][0]]
+                    } else {
+                        // Put on the tree rather than fed in as a loop, so the offsets never
+                        // decide how many copies there are.
+                        contentOffsets[layer] = outputs[index].map { $0[0] }
+                    }
                 }
                 if let slot = node.frameSlot { outputs[index] = frameRows(at: index, slot: slot, of: layer) }
             case let .interaction(layer):
@@ -1605,23 +1668,24 @@ public final class Runtime {
             case let .drag3D(layer):
                 evaluateSceneDrag(index, layer, inputs)
             case let .scroll(layer):
-                let single = zip(inputs, node.ports.inputs).map { $0.first ?? $1.defaultValue }
-                if single.count > 9, !single[9].boolValue {
-                    if var state = states[index].first as? ScrollState {
+                // One row per copy of the layer it scrolls, each from its own row of the inputs.
+                let ports = node.ports.inputs
+                runScrolls(at: index, layer: layer, count: max(instanceCounts[layer] ?? 0, 1)) { row, state, finger in
+                    let single = zip(inputs, ports).map { loop, port in loop.isEmpty ? port.defaultValue : loop[row % loop.count] }
+                    if single.count > 9, !single[9].boolValue {
                         state.velocity = 0
                         state.velocityX = 0
                         state.velocityY = 0
                         state.grab = nil
                         state.jumpTarget = nil
                         state.origami?.disable()
-                        states[index] = [state]
+                        return (false, [])
+                    } else if single.count > 11, single[5].numberValue >= 0, single[6].numberValue >= 0 {
+                        return origamiScrollStep(&state, finger: finger, single: single, dt: dt)
+                    } else {
+                        // Only the first four slots match Scroll View. The rest configure Origami, not physics.
+                        return scrollStep(&state, finger: finger, inputs: single.prefix(4), dt: dt)
                     }
-                    wantsFrame[index] = false
-                } else if single.count > 11, single[5].numberValue >= 0, single[6].numberValue >= 0 {
-                    evaluateOrigamiScroll(at: index, layer: layer, single: single, dt: dt)
-                } else {
-                    // Only the first four slots match Scroll View. The rest configure Origami, not physics.
-                    evaluateScroll(at: index, layer: layer, inputs: single.prefix(4), dt: dt)
                 }
             case let .layerSize(layer):
                 outputs[index] = sizeRows(of: layer)
@@ -1960,6 +2024,7 @@ public final class Runtime {
             if !covering.isEmpty { tree.liftToTop(covering) }
         }
         if !fieldText.isEmpty { tree.setTyped(fieldText) }
+        if !contentOffsets.isEmpty { tree.setContentOffsets(contentOffsets) }
         if hasShaders {
             var inputs: [LayerID: [String: [Value]]] = [:]
             var code: [LayerID: [Value]] = [:]
@@ -2131,12 +2196,13 @@ public final class Runtime {
     }
 
     /// Output rows of a view's patch with its frame outputs filled in: one per repetition
-    /// of the view, each keeping the other outputs (a scroll view's offset) of the first row.
+    /// of the view, each keeping the other outputs (a scroll view's offset) of its own row.
     private func frameRows(at index: Int, slot: Int, of layer: LayerID) -> [[Value]] {
-        let base = outputs[index].first ?? nodes[index].ports.outputs.map(\.defaultValue)
-        guard slot + 3 < base.count else { return outputs[index] }
-        return laidOutFrames(of: layer).map { frame in
-            var row = base
+        let rows = outputs[index]
+        let ports = nodes[index].ports.outputs
+        guard slot + 3 < (rows.first?.count ?? ports.count) else { return rows }
+        return laidOutFrames(of: layer).enumerated().map { copy, frame in
+            var row = copy < rows.count ? rows[copy] : ports.map(\.defaultValue)
             row[slot] = .number(frame.x)
             row[slot + 1] = .number(frame.y)
             row[slot + 2] = .number(frame.width)
@@ -2630,9 +2696,59 @@ public final class Runtime {
         return changed
     }
 
-    /// Scroll physics: follow the finger (rubber-banding past the ends), then coast with
-    /// friction on release and spring back if the content was left past an end.
-    private func evaluateScroll(at index: Int, layer: LayerID, inputs: ArraySlice<Value>, dt: Double) {
+    /// What a scroll view's patch hands `scrollStep` after its axis and bounds, in order.
+    private static let scrollViewSettings: [LayerProperty] = [
+        .pageSize, .scrollDeceleration, .scrollRubberBand, .scrollPageProjection,
+        .scrollPagePadding, .scrollSnapResponse, .scrollSnapDamping,
+        .scrollBoundaryResponse, .scrollBoundaryDamping,
+        .scrollJumpOffset, .scrollJumpAnimated, .scrollJump,
+    ]
+
+    /// Runs the scrolling of each of `count` copies of a scroll view for one frame: each
+    /// copy keeps its own state and output row, and follows only the finger the arena gave
+    /// that copy. Rows of copies that are gone are let go, so a copy that comes back
+    /// starts at rest. `step` moves one copy and gives whether it is still moving and the
+    /// first outputs of its row.
+    private func runScrolls(
+        at index: Int, layer: LayerID, count: Int,
+        _ step: (_ row: Int, _ state: inout ScrollState, _ finger: GestureArena.Reading?) -> (moving: Bool, values: [Value])
+    ) {
+        let owner = scrollOwners[layer] ?? index
+        var rowStates = states[index]
+        var rows = outputs[index]
+        rowStates.removeLast(max(rowStates.count - count, 0))
+        rows.removeLast(max(rows.count - count, 0))
+        var moving = false
+        for row in 0..<count {
+            var state = row < rowStates.count ? rowStates[row] as? ScrollState ?? ScrollState() : ScrollState()
+            let finger = arena.reading(owner: owner, hit: ResolvedLayer.Hit(layer: layer, instance: row))
+            let result = step(row, &state, finger)
+            if result.moving { moving = true }
+            if row < rowStates.count { rowStates[row] = state } else { rowStates.append(state) }
+            if row >= rows.count { rows.append(nodes[index].ports.outputs.map(\.defaultValue)) }
+            for (slot, value) in result.values.enumerated() where slot < rows[row].count { rows[row][slot] = value }
+        }
+        states[index] = rowStates
+        outputs[index] = rows
+        wantsFrame[index] = moving
+    }
+
+    /// A copy of a scroll view that is not in the layout: it stays where it was, at rest.
+    private func holdScroll(_ state: inout ScrollState) -> (moving: Bool, values: [Value]) {
+        state.velocity = 0
+        state.velocityX = 0
+        state.velocityY = 0
+        state.grab = nil
+        state.jumpTarget = nil
+        return (false, [.number(state.offset), .number(0), .bool(false)])
+    }
+
+    /// Scroll physics for one copy of a scroll view: follow the finger (rubber-banding past
+    /// the ends), then coast with friction on release and spring back if the content was
+    /// left past an end. Returns whether it is still moving and its first outputs.
+    private func scrollStep(
+        _ state: inout ScrollState, finger: GestureArena.Reading?, inputs: ArraySlice<Value>, dt: Double
+    ) -> (moving: Bool, values: [Value]) {
         // The first four inputs also belong to the retired Scroll patch.
         func number(_ index: Int, _ fallback: Double, _ range: ClosedRange<Double>) -> Double {
             guard inputs.indices.contains(index) else { return fallback }
@@ -2649,7 +2765,6 @@ public final class Runtime {
         let snapDamping = number(9, 1, 0.05...5)
         let boundaryResponse = number(10, 0.45, 0.02...10)
         let boundaryDamping = number(11, 1, 0.05...5)
-        var state = states[index].first as? ScrollState ?? ScrollState()
         if state.pageLength != page {
             state.pageTarget = nil
             state.pageLength = page
@@ -2676,7 +2791,6 @@ public final class Runtime {
 
         // The finger that scrolls it, once the arena has given it the touch: how far it
         // has gone since then.
-        let finger = arena.reading(owner: scrollOwners[layer] ?? index, hit: ResolvedLayer.Hit(layer: layer, instance: 0))
         var moving = false
         if let finger, finger.isActive {
             let travel = finger.translation
@@ -2699,6 +2813,12 @@ public final class Runtime {
             moving = true
         } else {
             state.grab = nil
+            // On transfer the next recognizer owns the fling. Undo any rubber band
+            // from the frame that crossed the boundary.
+            if finger?.handedOff == true {
+                state.velocity = 0
+                state.offset = min(max(state.offset, low), high)
+            }
             if inputs.count > 14, inputs[14].pulseValue {
                 let requested = number(12, 0, -1e9...1e9)
                 let unbounded = inputs.count > 15 && inputs[15].boolValue
@@ -2779,27 +2899,25 @@ public final class Runtime {
         state.origami = nil
         state.velocityX = horizontal ? state.velocity : 0
         state.velocityY = horizontal ? 0 : state.velocity
-        states[index] = [state]
-        wantsFrame[index] = moving
-        // Only the first three outputs are the scroll's: a scroll view's patch has its
-        // frame outputs after them.
-        var row = outputs[index].first ?? nodes[index].ports.outputs.map(\.defaultValue)
-        let values: [Value] = [
+        // Only the first outputs are the scroll's: a scroll view's patch has its frame
+        // outputs after them.
+        return (moving, [
             .number(state.offset),
             .number(state.velocity),
             .bool(finger?.isActive == true),
             horizontal ? .number(state.offset) : .number(0),
             horizontal ? .number(0) : .number(state.offset),
-        ]
-        for (slot, value) in values.enumerated() where slot < row.count { row[slot] = value }
-        outputs[index] = [row]
+        ])
     }
 
-    /// A Scroll imported from Origami: `OrigamiScroll` moves the content the finger the
-    /// gesture arena gave it, from the viewport and content sizes the importer cabled in
-    /// and the settings Origami's Scroll Settings patch makes. It reports the legacy
-    /// Offset on the axis the importer chose, and both axes on Offset X and Offset Y.
-    private func evaluateOrigamiScroll(at index: Int, layer: LayerID, single: [Value], dt: Double) {
+    /// A Scroll imported from Origami, for one copy of the layer it scrolls:
+    /// `OrigamiScroll` moves the content the finger the gesture arena gave that copy, from
+    /// the viewport and content sizes the importer cabled in and the settings Origami's
+    /// Scroll Settings patch makes. It reports the legacy Offset on the axis the importer
+    /// chose, and both axes on Offset X and Offset Y.
+    private func origamiScrollStep(
+        _ state: inout ScrollState, finger: GestureArena.Reading?, single: [Value], dt: Double
+    ) -> (moving: Bool, values: [Value]) {
         func style(_ value: Value) -> OrigamiScroll.Style {
             OrigamiScroll.Style(rawValue: min(max(Int(value.numberValue.clampedFinite.rounded()), 0), 2)) ?? .off
         }
@@ -2843,10 +2961,8 @@ public final class Runtime {
         let container = pair(single[7].numberValue, single[8].numberValue)
         let layerSize = pair(single[10].numberValue, single[11].numberValue)
 
-        var state = states[index].first as? ScrollState ?? ScrollState()
         var physics = state.origami ?? OrigamiScroll()
 
-        let finger = arena.reading(owner: scrollOwners[layer] ?? index, hit: ResolvedLayer.Hit(layer: layer, instance: 0))
         var touch: SIMD2<Double>?
         if let finger, finger.isActive {
             let position = SIMD2(finger.position.x.clampedFinite, finger.position.y.clampedFinite)
@@ -2862,7 +2978,7 @@ public final class Runtime {
         }
 
         let output = physics.step(OrigamiScroll.Frame(
-            dt: dt, time: time, touch: touch,
+            dt: dt, time: time, touch: touch, handedOff: finger?.handedOff == true,
             xStyle: xStyle, yStyle: yStyle,
             settings: settings,
             layerSize: layerSize,
@@ -2893,17 +3009,11 @@ public final class Runtime {
         state.highX = 0
         state.lowY = yStyle == .off ? 0 : min(0, container.y - content.y)
         state.highY = 0
-        states[index] = [state]
-        wantsFrame[index] = output.needsFrame || touch != nil
-
-        var row = outputs[index].first ?? nodes[index].ports.outputs.map(\.defaultValue)
-        let values: [Value] = [
+        return (output.needsFrame || touch != nil, [
             .number(output.position[axis]), .number(output.velocity[axis]), .bool(touch != nil),
             .number(Double(output.page.x)), .number(Double(output.page.y)),
             .number(output.position.x), .number(output.position.y),
-        ]
-        for (slot, value) in values.enumerated() where slot < row.count { row[slot] = value }
-        outputs[index] = [row]
+        ])
     }
 
     // MARK: Inspection

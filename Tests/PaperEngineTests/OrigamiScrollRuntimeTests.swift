@@ -81,6 +81,55 @@ import PaperModel
         #expect(!runtime.needsAnotherFrame)
     }
 
+    @Test func repeatedScrollUsesTheTouchedRowsModeAndOffset() throws {
+        let viewport = Layer(kind: .view, properties: [.size: .size(Size2(width: 120, height: 200))])
+        let scroll = PatchNode(kind: "scroll", inputs: [
+            "axis": .text("Vertical"), "modeX": .number(0), "viewportWidth": .number(120),
+            "viewportHeight": .number(200), "contentWidth": .number(120), "contentHeight": .number(600),
+        ], layerID: viewport.id)
+        let loop = PatchNode(kind: "loop", inputs: ["count": .number(2)])
+        let spacing = PatchNode(kind: "multiply", inputs: ["b": .number(130)])
+        var document = Document(screen: Layer(kind: .screen, children: [viewport]), graph: Graph(nodes: [scroll, loop, spacing]))
+        let view = try #require(document.graph.viewNode(layer: viewport.id))
+        let index = PortRef(node: loop.id, port: "index")
+        document.graph.connect(from: index, to: PortRef(node: spacing.id, port: "a"))
+        document.graph.connect(from: PortRef(node: spacing.id, port: "result"), to: PortRef(node: view.id, port: "x"))
+        // The first copy is off, the second scrolls freely.
+        document.graph.connect(from: index, to: PortRef(node: scroll.id, port: "modeY"))
+        let runtime = Runtime(document: document)
+        runtime.tick(dt: frame)
+        runtime.tick(dt: frame)
+        flick(runtime, from: Point2(x: 170, y: 150), step: Point2(x: 0, y: -12), frames: 5, lift: false)
+        #expect(runtime.outputValues(PortRef(node: scroll.id, port: "dragging")) == [.bool(false), .bool(true)])
+        #expect(runtime.outputValues(PortRef(node: scroll.id, port: "offsetY")) == [.number(0), .number(-50)])
+    }
+
+    @Test func handoffToTheCardStopsTheImportedListAtItsEdge() {
+        let list = Layer(kind: .view, properties: [.size: .size(Size2(width: 200, height: 300))])
+        let card = Layer(kind: .view, properties: [.size: .size(Size2(width: 300, height: 600))], children: [list])
+        let pan = PatchNode(kind: "pan", inputs: ["direction": .text("Vertical"), "handoff": .bool(true)], layerID: card.id)
+        let scroll = PatchNode(kind: "scroll", inputs: [
+            "modeX": .number(0), "modeY": .number(1),
+            "viewportWidth": .number(200), "viewportHeight": .number(300),
+            "contentWidth": .number(200), "contentHeight": .number(900),
+        ], layerID: list.id)
+        let runtime = Runtime(document: Document(screen: Layer(kind: .screen, children: [card]), graph: Graph(nodes: [pan, scroll])))
+        runtime.tick(dt: frame)
+        flick(runtime, from: Point2(x: 100, y: 200), step: Point2(x: 0, y: -12), frames: 5, lift: false)
+        #expect(offset(runtime, scroll.id) == -50)
+        for y in stride(from: 152, through: 212, by: 12) {
+            runtime.send(.touchMoved(Point2(x: 100, y: Double(y))))
+            runtime.tick(dt: frame)
+        }
+        #expect(output(runtime, pan.id, "panning") == .bool(true))
+        #expect(output(runtime, scroll.id, "dragging") == .bool(false))
+        for _ in 0..<6 {
+            #expect(offset(runtime, scroll.id) == 0)
+            #expect(offset(runtime, scroll.id, "velocity") == 0)
+            runtime.tick(dt: frame)
+        }
+    }
+
     @Test func aPagedScrollTurnsOnePageOnAFlickAndStaysOnAShortDrag() {
         // Three pages of 200.
         let (runtime, node) = make(viewport: (200, 200), content: (600, 200), axis: "Horizontal", modeX: 2, modeY: 0)

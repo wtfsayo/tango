@@ -30,6 +30,7 @@ struct OrigamiScroll: Sendable {
         var time: Double
         /// The finger on the content, or nil while none is down.
         var touch: SIMD2<Double>?
+        var handedOff = false
         var xStyle: Style
         var yStyle: Style
         var settings: Settings
@@ -384,6 +385,14 @@ struct OrigamiScroll: Sendable {
             if previousHadTouch {
                 delta = currentTouchLocation - touchLocation
                 velocity = delta / dt
+            }
+        } else if f.handedOff {
+            // A transfer ends the drag without lifting. Clamp in zero-anchor coordinates
+            // before restoring the layer's anchor, and leave the velocity to the new owner.
+            velocity = .zero
+            for axis in 0..<2 where (axis == 0 ? f.xStyle : f.yStyle) != .off {
+                let low = min(0, containerSize[axis] - layerSize[axis])
+                position[axis] = min(max(position[axis], low), 0)
             }
         } else if previousHadTouch {
             // The frame after the finger lifted: the speed of the last few samples, so a

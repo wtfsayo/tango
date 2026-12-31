@@ -77,7 +77,7 @@ public struct PatchGuide: Sendable {
 
     /// What a scroll view's patch reports.
     public static let scrollOutputs: [String: String] = [
-        "offset": "How far the content has scrolled, in points. Grows as the content moves up (or left).",
+        "offset": "Content displacement in points. Moving up or left gives a negative offset. Each repeated view has its own value.",
         "velocity": "How fast the content is moving, in points per second.",
         "dragging": "On while a finger is on the content.",
     ]
@@ -330,6 +330,7 @@ public struct PatchGuide: Sendable {
                 "direction": "Any drag, or only one that starts sideways (Horizontal) or up and down (Vertical). A drag that starts the other way is left to whatever else listens, such as a scroll view.",
                 "minFingers": "The fewest fingers that make it a pan. 2 leaves one-finger drags to something else.",
                 "maxFingers": "The most fingers it follows; 0 is any number.",
+                "moving": "Connect Momentum’s Moving output to catch a moving view at touch-down, before the finger starts dragging.",
             ],
             outputs: [
                 "translation": "How far the fingers have travelled since the pan began, in points. It keeps its last value when they lift.",
@@ -414,7 +415,7 @@ public struct PatchGuide: Sendable {
             "simultaneousGroup": "Gestures with the same nonempty group can recognize together.",
             "requireFailure": "The patch ID of a gesture that must fail before this one can begin.",
             "directionalLock": "For a pan, lock translation to the axis chosen when the gesture begins.",
-            "handoff": "Allow a scroll gesture to hand its touch to another scroll view at a boundary.",
+            "handoff": "Pass a drag to an enclosing scroll view. On a Pan around a list, take over when the list reaches its edge.",
         ]
         for kind in ["tap", "longPress", "pan", "swipe", "pinch", "rotation"] {
             if let guide = guides[kind] {

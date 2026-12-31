@@ -1,0 +1,1530 @@
+{
+  "components" : [
+
+  ],
+  "graph" : {
+    "comments" : [
+      {
+        "id" : "42E24601-F1CD-45CD-A745-53BC51D30753",
+        "origin" : {
+          "x" : -1320,
+          "y" : 36
+        },
+        "size" : {
+          "height" : 288,
+          "width" : 936
+        },
+        "text" : "Calculate Layer edge Bounds"
+      },
+      {
+        "id" : "855D9B07-808E-42BF-83EA-CA91B286E99F",
+        "origin" : {
+          "x" : -360,
+          "y" : 48
+        },
+        "size" : {
+          "height" : 264,
+          "width" : 300
+        },
+        "text" : "Accompanying Settings for the Drag patch"
+      },
+      {
+        "id" : "1D38F914-94C3-4479-9062-D7EE9C2F100C",
+        "origin" : {
+          "x" : -36,
+          "y" : 0
+        },
+        "size" : {
+          "height" : 276,
+          "width" : 576
+        },
+        "text" : "Drag a layer in any direction"
+      },
+      {
+        "id" : "F544E752-DF4F-4C57-9E32-27717F162CE7",
+        "origin" : {
+          "x" : -324,
+          "y" : -336
+        },
+        "size" : {
+          "height" : 612,
+          "width" : 1212
+        },
+        "text" : "Snap to origin"
+      },
+      {
+        "id" : "90BB020A-5614-44C6-9DFA-EF92E319A852",
+        "origin" : {
+          "x" : 12,
+          "y" : -300
+        },
+        "size" : {
+          "height" : 408,
+          "width" : 804
+        },
+        "text" : "Here we use the Equals patch with tolerance to instruct to trigger a reset of the drag patch on interaction off when in the center of the screen (tolerance 100 pt on the X & Y)"
+      }
+    ],
+    "connections" : [
+      {
+        "from" : {
+          "node" : "DC675656-15D1-462C-9448-C0C16184A6D3",
+          "port" : "result"
+        },
+        "to" : {
+          "node" : "580963E3-1F58-450D-A96D-79CFDE0EB45A",
+          "port" : "a"
+        }
+      },
+      {
+        "from" : {
+          "node" : "DD55F329-CD93-4678-8CB9-134C710F6EFB",
+          "port" : "x"
+        },
+        "to" : {
+          "node" : "8E0695A1-D4BC-45C3-8265-6D617389868B",
+          "port" : "x"
+        }
+      },
+      {
+        "from" : {
+          "node" : "DD55F329-CD93-4678-8CB9-134C710F6EFB",
+          "port" : "y"
+        },
+        "to" : {
+          "node" : "8E0695A1-D4BC-45C3-8265-6D617389868B",
+          "port" : "y"
+        }
+      },
+      {
+        "from" : {
+          "node" : "8E0695A1-D4BC-45C3-8265-6D617389868B",
+          "port" : "point"
+        },
+        "to" : {
+          "node" : "F6D6C81E-C2D0-4977-94B7-E4A2AFACDE19",
+          "port" : "position"
+        }
+      },
+      {
+        "from" : {
+          "node" : "DD55F329-CD93-4678-8CB9-134C710F6EFB",
+          "port" : "z"
+        },
+        "to" : {
+          "node" : "F6D6C81E-C2D0-4977-94B7-E4A2AFACDE19",
+          "port" : "positionZ"
+        }
+      },
+      {
+        "from" : {
+          "node" : "EDAAE729-110A-4DE5-B5F1-E78EC10901EB",
+          "port" : "enabled"
+        },
+        "to" : {
+          "node" : "7105E679-1A03-4446-A965-EB38E1E2959A",
+          "port" : "enabled"
+        }
+      },
+      {
+        "from" : {
+          "node" : "7105E679-1A03-4446-A965-EB38E1E2959A",
+          "port" : "down"
+        },
+        "to" : {
+          "node" : "EDAAE729-110A-4DE5-B5F1-E78EC10901EB",
+          "port" : "down"
+        }
+      },
+      {
+        "from" : {
+          "node" : "7105E679-1A03-4446-A965-EB38E1E2959A",
+          "port" : "drag"
+        },
+        "to" : {
+          "node" : "EDAAE729-110A-4DE5-B5F1-E78EC10901EB",
+          "port" : "translation"
+        }
+      },
+      {
+        "from" : {
+          "node" : "7105E679-1A03-4446-A965-EB38E1E2959A",
+          "port" : "velocity"
+        },
+        "to" : {
+          "node" : "EDAAE729-110A-4DE5-B5F1-E78EC10901EB",
+          "port" : "velocity"
+        }
+      },
+      {
+        "from" : {
+          "node" : "D1FAF28C-BE2F-402D-909A-3338DCD38FA1",
+          "port" : "size"
+        },
+        "to" : {
+          "node" : "F332FF66-E2B5-4C92-A142-CA739A359F59",
+          "port" : "a"
+        }
+      },
+      {
+        "from" : {
+          "node" : "F332FF66-E2B5-4C92-A142-CA739A359F59",
+          "port" : "result"
+        },
+        "to" : {
+          "node" : "0A43EC6D-B1C3-4499-9343-11B0CE33B48B",
+          "port" : "a"
+        }
+      },
+      {
+        "from" : {
+          "node" : "06715C54-295F-44A7-AEA1-2ED3D264B582",
+          "port" : "value"
+        },
+        "to" : {
+          "node" : "DD55F329-CD93-4678-8CB9-134C710F6EFB",
+          "port" : "vector"
+        }
+      },
+      {
+        "from" : {
+          "node" : "A129D957-2968-43CF-9D5F-50963EAA9C23",
+          "port" : "x"
+        },
+        "to" : {
+          "node" : "D44637F1-9C58-409A-9178-FFC640A6A0DA",
+          "port" : "a"
+        }
+      },
+      {
+        "from" : {
+          "node" : "A129D957-2968-43CF-9D5F-50963EAA9C23",
+          "port" : "y"
+        },
+        "to" : {
+          "node" : "72E8E85E-11C5-40D3-8F41-13C996A7097B",
+          "port" : "a"
+        }
+      },
+      {
+        "from" : {
+          "node" : "D44637F1-9C58-409A-9178-FFC640A6A0DA",
+          "port" : "result"
+        },
+        "to" : {
+          "node" : "DC675656-15D1-462C-9448-C0C16184A6D3",
+          "port" : "a"
+        }
+      },
+      {
+        "from" : {
+          "node" : "72E8E85E-11C5-40D3-8F41-13C996A7097B",
+          "port" : "result"
+        },
+        "to" : {
+          "node" : "DC675656-15D1-462C-9448-C0C16184A6D3",
+          "port" : "b"
+        }
+      },
+      {
+        "from" : {
+          "node" : "4C2369CA-02B3-4F49-A01E-78DEACF5B19D",
+          "port" : "result"
+        },
+        "to" : {
+          "node" : "580963E3-1F58-450D-A96D-79CFDE0EB45A",
+          "port" : "b"
+        }
+      },
+      {
+        "from" : {
+          "node" : "580963E3-1F58-450D-A96D-79CFDE0EB45A",
+          "port" : "result"
+        },
+        "to" : {
+          "node" : "0A923553-FF49-4D89-8028-DB041425D61D",
+          "port" : "value"
+        }
+      },
+      {
+        "from" : {
+          "node" : "AA6530F2-75EE-40C6-A8AC-F46F93BE5582",
+          "port" : "down"
+        },
+        "to" : {
+          "node" : "4C2369CA-02B3-4F49-A01E-78DEACF5B19D",
+          "port" : "value"
+        }
+      },
+      {
+        "from" : {
+          "node" : "AA6530F2-75EE-40C6-A8AC-F46F93BE5582",
+          "port" : "down"
+        },
+        "to" : {
+          "node" : "2D039F8A-1869-468D-8E25-3B96C09B470D",
+          "port" : "option"
+        }
+      },
+      {
+        "from" : {
+          "node" : "2D039F8A-1869-468D-8E25-3B96C09B470D",
+          "port" : "value"
+        },
+        "to" : {
+          "node" : "09825B88-0DB2-4DED-B9D7-A1D80B8893E5",
+          "port" : "value"
+        }
+      },
+      {
+        "from" : {
+          "node" : "09825B88-0DB2-4DED-B9D7-A1D80B8893E5",
+          "port" : "value"
+        },
+        "to" : {
+          "node" : "F6D6C81E-C2D0-4977-94B7-E4A2AFACDE19",
+          "port" : "opacity"
+        }
+      },
+      {
+        "from" : {
+          "node" : "0A923553-FF49-4D89-8028-DB041425D61D",
+          "port" : "turnedOn"
+        },
+        "to" : {
+          "node" : "EDAAE729-110A-4DE5-B5F1-E78EC10901EB",
+          "port" : "reset"
+        }
+      },
+      {
+        "from" : {
+          "node" : "EDAAE729-110A-4DE5-B5F1-E78EC10901EB",
+          "port" : "position"
+        },
+        "to" : {
+          "node" : "94025A88-FEE1-4626-8C0E-32F8204B8BFD",
+          "port" : "point"
+        }
+      },
+      {
+        "from" : {
+          "node" : "94025A88-FEE1-4626-8C0E-32F8204B8BFD",
+          "port" : "x"
+        },
+        "to" : {
+          "node" : "AD7EA446-F680-4392-80CE-285DA8DD484B",
+          "port" : "x"
+        }
+      },
+      {
+        "from" : {
+          "node" : "94025A88-FEE1-4626-8C0E-32F8204B8BFD",
+          "port" : "y"
+        },
+        "to" : {
+          "node" : "AD7EA446-F680-4392-80CE-285DA8DD484B",
+          "port" : "y"
+        }
+      },
+      {
+        "from" : {
+          "node" : "AD7EA446-F680-4392-80CE-285DA8DD484B",
+          "port" : "vector"
+        },
+        "to" : {
+          "node" : "06715C54-295F-44A7-AEA1-2ED3D264B582",
+          "port" : "value"
+        }
+      },
+      {
+        "from" : {
+          "node" : "EDAAE729-110A-4DE5-B5F1-E78EC10901EB",
+          "port" : "position"
+        },
+        "to" : {
+          "node" : "A129D957-2968-43CF-9D5F-50963EAA9C23",
+          "port" : "point"
+        }
+      },
+      {
+        "from" : {
+          "node" : "F332FF66-E2B5-4C92-A142-CA739A359F59",
+          "port" : "result"
+        },
+        "to" : {
+          "node" : "5F8C3474-E12C-4180-8AA9-3ED936A741F3",
+          "port" : "max"
+        }
+      },
+      {
+        "from" : {
+          "node" : "0A43EC6D-B1C3-4499-9343-11B0CE33B48B",
+          "port" : "result"
+        },
+        "to" : {
+          "node" : "5F8C3474-E12C-4180-8AA9-3ED936A741F3",
+          "port" : "min"
+        }
+      },
+      {
+        "from" : {
+          "node" : "5F8C3474-E12C-4180-8AA9-3ED936A741F3",
+          "port" : "settings"
+        },
+        "to" : {
+          "node" : "EDAAE729-110A-4DE5-B5F1-E78EC10901EB",
+          "port" : "settings"
+        }
+      }
+    ],
+    "nodes" : [
+      {
+        "id" : "76273C51-7C4F-4C13-AC8A-56E223B264FE",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "793394F5-6759-4BB7-91F0-870710401B76",
+        "position" : {
+          "x" : 1464,
+          "y" : -264
+        }
+      },
+      {
+        "id" : "D73D07C7-091C-4ED6-A8FC-85416620F214",
+        "inputs" : {
+          "margin" : {
+            "type" : "array",
+            "value" : [
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              }
+            ]
+          }
+        },
+        "kind" : "view",
+        "layerID" : "18D1C46D-6208-4184-A9B5-52C1C2852565",
+        "position" : {
+          "x" : 276,
+          "y" : 36
+        }
+      },
+      {
+        "id" : "7105E679-1A03-4446-A965-EB38E1E2959A",
+        "inputs" : {
+          "enabled" : {
+            "type" : "bool",
+            "value" : true
+          }
+        },
+        "kind" : "interaction",
+        "layerID" : "18D1C46D-6208-4184-A9B5-52C1C2852565",
+        "name" : "Drag",
+        "position" : {
+          "x" : -12,
+          "y" : 36
+        }
+      },
+      {
+        "id" : "5F8C3474-E12C-4180-8AA9-3ED936A741F3",
+        "inputs" : {
+          "clip" : {
+            "type" : "bool",
+            "value" : true
+          },
+          "friction" : {
+            "type" : "number",
+            "value" : 4
+          },
+          "max" : {
+            "type" : "point",
+            "value" : {
+              "x" : 0,
+              "y" : 0
+            }
+          },
+          "min" : {
+            "type" : "point",
+            "value" : {
+              "x" : 0,
+              "y" : 0
+            }
+          },
+          "momentum" : {
+            "type" : "bool",
+            "value" : true
+          }
+        },
+        "kind" : "origamiDragSettings",
+        "name" : "Drag Settings",
+        "position" : {
+          "x" : -336,
+          "y" : 84
+        }
+      },
+      {
+        "id" : "D1FAF28C-BE2F-402D-909A-3338DCD38FA1",
+        "inputs" : {
+
+        },
+        "kind" : "layerSize",
+        "layerID" : "18D1C46D-6208-4184-A9B5-52C1C2852565",
+        "name" : "Layer Info",
+        "position" : {
+          "x" : -1296,
+          "y" : 72
+        }
+      },
+      {
+        "id" : "F332FF66-E2B5-4C92-A142-CA739A359F59",
+        "inputs" : {
+          "a" : {
+            "type" : "size",
+            "value" : {
+              "height" : 0,
+              "width" : 0
+            }
+          },
+          "b" : {
+            "type" : "size",
+            "value" : {
+              "height" : 2,
+              "width" : 2
+            }
+          }
+        },
+        "kind" : "divide",
+        "name" : "∕",
+        "position" : {
+          "x" : -1032,
+          "y" : 96
+        },
+        "valueType" : "size"
+      },
+      {
+        "id" : "0A43EC6D-B1C3-4499-9343-11B0CE33B48B",
+        "inputs" : {
+          "a" : {
+            "type" : "size",
+            "value" : {
+              "height" : 0,
+              "width" : 0
+            }
+          },
+          "b" : {
+            "type" : "size",
+            "value" : {
+              "height" : -1,
+              "width" : -1
+            }
+          }
+        },
+        "kind" : "multiply",
+        "name" : "×",
+        "position" : {
+          "x" : -708,
+          "y" : 96
+        },
+        "valueType" : "size"
+      },
+      {
+        "id" : "F6D6C81E-C2D0-4977-94B7-E4A2AFACDE19",
+        "inputs" : {
+          "margin" : {
+            "type" : "array",
+            "value" : [
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              }
+            ]
+          }
+        },
+        "kind" : "view",
+        "layerID" : "235E10C1-5C78-498A-9968-EB811109ED1E",
+        "position" : {
+          "x" : -12,
+          "y" : -144
+        }
+      },
+      {
+        "id" : "06715C54-295F-44A7-AEA1-2ED3D264B582",
+        "inputs" : {
+          "value" : {
+            "type" : "array",
+            "value" : [
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              }
+            ]
+          }
+        },
+        "kind" : "value",
+        "name" : "Position",
+        "position" : {
+          "x" : 888,
+          "y" : 36
+        },
+        "valueType" : "array"
+      },
+      {
+        "id" : "AA6530F2-75EE-40C6-A8AC-F46F93BE5582",
+        "inputs" : {
+          "enabled" : {
+            "type" : "bool",
+            "value" : true
+          }
+        },
+        "kind" : "interaction",
+        "layerID" : "235E10C1-5C78-498A-9968-EB811109ED1E",
+        "name" : "Interaction",
+        "position" : {
+          "x" : -300,
+          "y" : -144
+        }
+      },
+      {
+        "id" : "6AD77911-F113-48D8-AA25-C2C74DEC6601",
+        "inputs" : {
+          "margin" : {
+            "type" : "array",
+            "value" : [
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              }
+            ]
+          }
+        },
+        "kind" : "view",
+        "layerID" : "AC890619-345D-4ABC-AE22-6A104E51526D",
+        "position" : {
+          "x" : -12,
+          "y" : 120
+        }
+      },
+      {
+        "id" : "D44637F1-9C58-409A-9178-FFC640A6A0DA",
+        "inputs" : {
+          "a" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "b" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "tolerance" : {
+            "type" : "number",
+            "value" : 100
+          }
+        },
+        "kind" : "approximatelyEqual",
+        "name" : "Equals",
+        "position" : {
+          "x" : 216,
+          "y" : -264
+        }
+      },
+      {
+        "id" : "72E8E85E-11C5-40D3-8F41-13C996A7097B",
+        "inputs" : {
+          "a" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "b" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "tolerance" : {
+            "type" : "number",
+            "value" : 100
+          }
+        },
+        "kind" : "approximatelyEqual",
+        "name" : "Equals",
+        "position" : {
+          "x" : 216,
+          "y" : -204
+        }
+      },
+      {
+        "id" : "A129D957-2968-43CF-9D5F-50963EAA9C23",
+        "inputs" : {
+          "point" : {
+            "type" : "point",
+            "value" : {
+              "x" : 0,
+              "y" : 0
+            }
+          }
+        },
+        "kind" : "splitPoint",
+        "name" : "Point Unpack",
+        "position" : {
+          "x" : 36,
+          "y" : -228
+        }
+      },
+      {
+        "id" : "DC675656-15D1-462C-9448-C0C16184A6D3",
+        "inputs" : {
+          "a" : {
+            "type" : "bool",
+            "value" : false
+          },
+          "b" : {
+            "type" : "bool",
+            "value" : false
+          }
+        },
+        "kind" : "and",
+        "name" : "And",
+        "position" : {
+          "x" : 444,
+          "y" : -240
+        }
+      },
+      {
+        "id" : "4C2369CA-02B3-4F49-A01E-78DEACF5B19D",
+        "inputs" : {
+          "value" : {
+            "type" : "bool",
+            "value" : false
+          }
+        },
+        "kind" : "not",
+        "name" : "Not",
+        "position" : {
+          "x" : 276,
+          "y" : -144
+        }
+      },
+      {
+        "id" : "0A923553-FF49-4D89-8028-DB041425D61D",
+        "inputs" : {
+          "value" : {
+            "type" : "bool",
+            "value" : false
+          }
+        },
+        "kind" : "origamiPulse",
+        "name" : "Pulse",
+        "position" : {
+          "x" : 540,
+          "y" : -240
+        }
+      },
+      {
+        "id" : "2D039F8A-1869-468D-8E25-3B96C09B470D",
+        "inputCount" : 2,
+        "inputs" : {
+          "option" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "value0" : {
+            "type" : "number",
+            "value" : 0.5
+          },
+          "value1" : {
+            "type" : "number",
+            "value" : 1
+          }
+        },
+        "kind" : "origamiOptionPicker",
+        "name" : "Option Picker",
+        "position" : {
+          "x" : 456,
+          "y" : -96
+        },
+        "valueType" : "number"
+      },
+      {
+        "id" : "09825B88-0DB2-4DED-B9D7-A1D80B8893E5",
+        "inputs" : {
+          "value" : {
+            "type" : "number",
+            "value" : 1
+          }
+        },
+        "kind" : "value",
+        "name" : "Opacity",
+        "position" : {
+          "x" : 672,
+          "y" : -96
+        },
+        "valueType" : "number"
+      },
+      {
+        "id" : "580963E3-1F58-450D-A96D-79CFDE0EB45A",
+        "inputs" : {
+          "b" : {
+            "type" : "bool",
+            "value" : false
+          }
+        },
+        "kind" : "and",
+        "position" : {
+          "x" : 732,
+          "y" : -240
+        }
+      },
+      {
+        "id" : "DD55F329-CD93-4678-8CB9-134C710F6EFB",
+        "inputs" : {
+
+        },
+        "kind" : "split3D",
+        "position" : {
+          "x" : -300,
+          "y" : 0
+        }
+      },
+      {
+        "id" : "8E0695A1-D4BC-45C3-8265-6D617389868B",
+        "inputs" : {
+
+        },
+        "kind" : "makePoint",
+        "position" : {
+          "x" : -150,
+          "y" : 0
+        }
+      },
+      {
+        "id" : "EDAAE729-110A-4DE5-B5F1-E78EC10901EB",
+        "inputs" : {
+          "enabled" : {
+            "type" : "bool",
+            "value" : true
+          },
+          "start" : {
+            "type" : "point",
+            "value" : {
+              "x" : 0,
+              "y" : 0
+            }
+          }
+        },
+        "kind" : "origamiDragPosition",
+        "name" : "Drag",
+        "position" : {
+          "x" : -12,
+          "y" : 36
+        }
+      },
+      {
+        "id" : "94025A88-FEE1-4626-8C0E-32F8204B8BFD",
+        "inputs" : {
+
+        },
+        "kind" : "splitPoint",
+        "position" : {
+          "x" : 312,
+          "y" : 36
+        }
+      },
+      {
+        "id" : "AD7EA446-F680-4392-80CE-285DA8DD484B",
+        "inputs" : {
+
+        },
+        "kind" : "vector3D",
+        "position" : {
+          "x" : 600,
+          "y" : 36
+        }
+      },
+      {
+        "id" : "122E2AC5-1A0F-4D45-8396-1CDEB22733E1",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "D2227352-1BCB-4DFF-8223-F82D8FF115F7",
+        "position" : {
+          "x" : 1176,
+          "y" : -264
+        }
+      }
+    ]
+  },
+  "screen" : {
+    "children" : [
+      {
+        "children" : [
+          {
+            "children" : [
+              {
+                "children" : [
+
+                ],
+                "id" : "235E10C1-5C78-498A-9968-EB811109ED1E",
+                "kind" : "view",
+                "name" : "Rectangle",
+                "origamiTransform" : true,
+                "properties" : {
+                  "absolute" : {
+                    "type" : "bool",
+                    "value" : true
+                  },
+                  "alignment" : {
+                    "type" : "text",
+                    "value" : "Start"
+                  },
+                  "anchor" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0.5,
+                      "y" : 0.5
+                    }
+                  },
+                  "axis" : {
+                    "type" : "text",
+                    "value" : "Vertical"
+                  },
+                  "clips" : {
+                    "type" : "bool",
+                    "value" : true
+                  },
+                  "cornerRadius" : {
+                    "type" : "number",
+                    "value" : 15
+                  },
+                  "distribution" : {
+                    "type" : "text",
+                    "value" : "Start"
+                  },
+                  "fill" : {
+                    "type" : "color",
+                    "value" : {
+                      "alpha" : 1,
+                      "blue" : 1,
+                      "green" : 1,
+                      "red" : 1
+                    }
+                  },
+                  "heightMode" : {
+                    "type" : "text",
+                    "value" : "Fixed"
+                  },
+                  "layout" : {
+                    "type" : "text",
+                    "value" : "Stack"
+                  },
+                  "margin" : {
+                    "type" : "array",
+                    "value" : [
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      }
+                    ]
+                  },
+                  "opacity" : {
+                    "type" : "number",
+                    "value" : 1
+                  },
+                  "paddingBottom" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "paddingLeft" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "paddingRight" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "paddingTop" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "pivot" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0.5,
+                      "y" : 0.5
+                    }
+                  },
+                  "pivotZ" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "position" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0,
+                      "y" : 0
+                    }
+                  },
+                  "positionZ" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "rotation" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "rotationX" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "rotationY" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "scale" : {
+                    "type" : "number",
+                    "value" : 1
+                  },
+                  "size" : {
+                    "type" : "size",
+                    "value" : {
+                      "height" : 120,
+                      "width" : 120
+                    }
+                  },
+                  "spacing" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "strokeColor" : {
+                    "type" : "color",
+                    "value" : {
+                      "alpha" : 1,
+                      "blue" : 0,
+                      "green" : 0,
+                      "red" : 0
+                    }
+                  },
+                  "strokeEnd" : {
+                    "type" : "number",
+                    "value" : 1
+                  },
+                  "strokeStart" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "strokeWidth" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "visible" : {
+                    "type" : "bool",
+                    "value" : true
+                  },
+                  "widthMode" : {
+                    "type" : "text",
+                    "value" : "Fixed"
+                  }
+                }
+              },
+              {
+                "children" : [
+
+                ],
+                "id" : "AC890619-345D-4ABC-AE22-6A104E51526D",
+                "kind" : "view",
+                "name" : "Rectangle",
+                "origamiTransform" : true,
+                "properties" : {
+                  "absolute" : {
+                    "type" : "bool",
+                    "value" : true
+                  },
+                  "alignment" : {
+                    "type" : "text",
+                    "value" : "Start"
+                  },
+                  "anchor" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0.5,
+                      "y" : 0.5
+                    }
+                  },
+                  "axis" : {
+                    "type" : "text",
+                    "value" : "Vertical"
+                  },
+                  "clips" : {
+                    "type" : "bool",
+                    "value" : true
+                  },
+                  "cornerRadius" : {
+                    "type" : "number",
+                    "value" : 15
+                  },
+                  "distribution" : {
+                    "type" : "text",
+                    "value" : "Start"
+                  },
+                  "fill" : {
+                    "type" : "color",
+                    "value" : {
+                      "alpha" : 1,
+                      "blue" : 1,
+                      "green" : 1,
+                      "red" : 1
+                    }
+                  },
+                  "heightMode" : {
+                    "type" : "text",
+                    "value" : "Fixed"
+                  },
+                  "layout" : {
+                    "type" : "text",
+                    "value" : "Stack"
+                  },
+                  "margin" : {
+                    "type" : "array",
+                    "value" : [
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      }
+                    ]
+                  },
+                  "opacity" : {
+                    "type" : "number",
+                    "value" : 1
+                  },
+                  "paddingBottom" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "paddingLeft" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "paddingRight" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "paddingTop" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "pivot" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0.5,
+                      "y" : 0.5
+                    }
+                  },
+                  "pivotZ" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "position" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0,
+                      "y" : 0
+                    }
+                  },
+                  "rotation" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "rotationX" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "rotationY" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "scale" : {
+                    "type" : "number",
+                    "value" : 1
+                  },
+                  "size" : {
+                    "type" : "size",
+                    "value" : {
+                      "height" : 120,
+                      "width" : 120
+                    }
+                  },
+                  "spacing" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "strokeColor" : {
+                    "type" : "color",
+                    "value" : {
+                      "alpha" : 1,
+                      "blue" : 0,
+                      "green" : 0,
+                      "red" : 0
+                    }
+                  },
+                  "strokeEnd" : {
+                    "type" : "number",
+                    "value" : 1
+                  },
+                  "strokeStart" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "strokeWidth" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "visible" : {
+                    "type" : "bool",
+                    "value" : true
+                  },
+                  "widthMode" : {
+                    "type" : "text",
+                    "value" : "Fixed"
+                  }
+                }
+              }
+            ],
+            "id" : "18D1C46D-6208-4184-A9B5-52C1C2852565",
+            "kind" : "view",
+            "name" : "Frame",
+            "origamiTransform" : true,
+            "properties" : {
+              "absolute" : {
+                "type" : "bool",
+                "value" : false
+              },
+              "alignment" : {
+                "type" : "text",
+                "value" : "Center"
+              },
+              "anchor" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 0.5,
+                  "y" : 0.5
+                }
+              },
+              "axis" : {
+                "type" : "text",
+                "value" : "Vertical"
+              },
+              "clips" : {
+                "type" : "bool",
+                "value" : true
+              },
+              "cornerRadius" : {
+                "type" : "number",
+                "value" : 20
+              },
+              "distribution" : {
+                "type" : "text",
+                "value" : "Center"
+              },
+              "fill" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 0.396078431372549,
+                  "blue" : 0.8352941176470589,
+                  "green" : 0.8862745098039215,
+                  "red" : 0.8509803921568627
+                }
+              },
+              "heightMode" : {
+                "type" : "text",
+                "value" : "Grow"
+              },
+              "layout" : {
+                "type" : "text",
+                "value" : "Stack"
+              },
+              "margin" : {
+                "type" : "array",
+                "value" : [
+                  {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  {
+                    "type" : "number",
+                    "value" : 0
+                  }
+                ]
+              },
+              "opacity" : {
+                "type" : "number",
+                "value" : 1
+              },
+              "paddingBottom" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "paddingLeft" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "paddingRight" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "paddingTop" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "pivot" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 0.5,
+                  "y" : 0.5
+                }
+              },
+              "pivotZ" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "position" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 0,
+                  "y" : 0
+                }
+              },
+              "positionZ" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "rotation" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "rotationX" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "rotationY" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "scale" : {
+                "type" : "number",
+                "value" : 1
+              },
+              "shadowColor" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 0.1,
+                  "blue" : 0,
+                  "green" : 0,
+                  "red" : 0
+                }
+              },
+              "shadowOffset" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 0,
+                  "y" : 0
+                }
+              },
+              "shadowRadius" : {
+                "type" : "number",
+                "value" : 1
+              },
+              "size" : {
+                "type" : "size",
+                "value" : {
+                  "height" : 569,
+                  "width" : 335
+                }
+              },
+              "spacing" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "strokeColor" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 0.05000000074505806,
+                  "blue" : 0,
+                  "green" : 0,
+                  "red" : 0
+                }
+              },
+              "strokeEnd" : {
+                "type" : "number",
+                "value" : 1
+              },
+              "strokeStart" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "strokeWidth" : {
+                "type" : "number",
+                "value" : 0.5
+              },
+              "visible" : {
+                "type" : "bool",
+                "value" : true
+              },
+              "widthMode" : {
+                "type" : "text",
+                "value" : "Grow"
+              }
+            }
+          }
+        ],
+        "id" : "793394F5-6759-4BB7-91F0-870710401B76",
+        "kind" : "view",
+        "name" : "Artboard 1",
+        "origamiTransform" : true,
+        "page" : true,
+        "properties" : {
+          "alignment" : {
+            "type" : "text",
+            "value" : "Center"
+          },
+          "axis" : {
+            "type" : "text",
+            "value" : "Vertical"
+          },
+          "clips" : {
+            "type" : "bool",
+            "value" : true
+          },
+          "distribution" : {
+            "type" : "text",
+            "value" : "Center"
+          },
+          "fill" : {
+            "type" : "color",
+            "value" : {
+              "alpha" : 1,
+              "blue" : 0.8470588235294118,
+              "green" : 0.39215686274509803,
+              "red" : 0.8392156862745098
+            }
+          },
+          "layout" : {
+            "type" : "text",
+            "value" : "Stack"
+          },
+          "paddingBottom" : {
+            "type" : "number",
+            "value" : 30
+          },
+          "paddingLeft" : {
+            "type" : "number",
+            "value" : 30
+          },
+          "paddingRight" : {
+            "type" : "number",
+            "value" : 30
+          },
+          "paddingTop" : {
+            "type" : "number",
+            "value" : 30
+          },
+          "spacing" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "visible" : {
+            "type" : "bool",
+            "value" : true
+          }
+        }
+      }
+    ],
+    "id" : "D2227352-1BCB-4DFF-8223-F82D8FF115F7",
+    "kind" : "screen",
+    "name" : "Imported screen",
+    "properties" : {
+      "size" : {
+        "type" : "size",
+        "value" : {
+          "height" : 667,
+          "width" : 375
+        }
+      }
+    }
+  },
+  "version" : 5
+}

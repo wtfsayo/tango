@@ -86,7 +86,7 @@ extension PatchGuide {
                       "on": "Whether End Value is the destination."], tags: ["pop switch", "snap", "toggle", "swipe", "spring"]),
         "momentum": PatchGuide(
             "Follows Drag while held without jumping, including when caught mid-flight. On release it coasts, or springs to the detent nearest the velocity-projected position when detents are supplied.",
-            tip: "Split a Pan's translation and velocity, connect Panning to Hold, and use Value to position a draggable sheet.",
+            tip: "Connect Pan’s Panning to Hold and its vertical translation and velocity to Drag and Release Velocity. Connect Moving back to Pan’s Moving input to catch the sheet at touch-down.",
             inputs: ["initial": "Starting position on first evaluation.", "hold": "On while dragging.", "drag": "Drag translation along one axis.", "releaseVelocity": "Release speed in units per second.", "rate": "Exponential decay rate while coasting without detents.", "detents": "Array of resting positions; empty permits a coast.", "projection": "Seconds of release velocity used to select a detent.", "response": "Detent spring response in seconds.", "damping": "Detent spring damping ratio."],
             outputs: ["value": "Current position.", "velocity": "Current speed in units per second.", "moving": "On while coasting or settling after release."],
             tags: ["drag", "inertia", "throw", "fling", "snap", "sheet"]),

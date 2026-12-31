@@ -102,10 +102,110 @@ import PaperModel
             "create_variation", "apply_variation", "clear_variations",
             "set_window", "undo", "redo",
             "mark_baseline", "get_changes", "compare_prototype",
-            "edit_transaction", "changes_since", "runtime_values", "render_tree", "record_interaction",
+            "edit_transaction", "changes_since", "runtime_values", "render_tree", "runtime_diagnostics", "record_interaction",
             "replay_interaction", "watch_values", "gesture_trace", "motion_trace", "compare_motion",
         ])
         for tool in tools { #expect((tool["inputSchema"] as? [String: Any])?["type"] as? String == "object") }
+        // The revision-checked path is what the server tells a client to use.
+        let instructions = try #require(result["instructions"] as? String)
+        #expect(instructions.contains("edit_transaction") && instructions.contains("documentRevision") && instructions.contains("changes_since"))
+        let readOnly = Dictionary(uniqueKeysWithValues: tools.compactMap { tool -> (String, Bool)? in
+            guard let name = tool["name"] as? String else { return nil }
+            return (name, (tool["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool ?? false)
+        })
+        #expect(readOnly["runtime_diagnostics"] == true && readOnly["edit_transaction"] == false)
+    }
+
+    /// What the app knows of the running prototype, as states and counts: never an
+    /// extension's message text, nor what another extension reported.
+    @Test func runtimeDiagnosticsReportsStatesAndCountsWithoutMessageText() throws {
+        let extensionID = "com.example.diagnostics-\(UUID().uuidString.prefix(8).lowercased())"
+        let unused = extensionID + "-unused"
+        defer {
+            ExtensionLog.shared.clear(extensionID)
+            ExtensionLog.shared.clear(unused)
+        }
+        let probe = PatchNode(kind: ExtensionKind.make(extensionID, "probe"))
+        let store = DocumentStore(package: DocumentPackage(document: PaperModel.Document(graph: Graph(nodes: [probe]))))
+        let server = server(("Diagnose", store))
+        func report() throws -> (text: String, fields: [String: Any]) {
+            let result = try call(server, "runtime_diagnostics")
+            #expect(!result.isError, "\(result.text)")
+            return (result.text, try #require(JSONSerialization.jsonObject(with: Data(result.text.utf8)) as? [String: Any]))
+        }
+
+        var viewer = try #require(try report().fields["viewer"] as? [String: Any])
+        #expect(viewer["attached"] as? Bool == false && viewer["runtime"] == nil)
+
+        ExtensionLog.shared.note("token sk-secret the person typed", from: "Probe", in: extensionID, isError: true)
+        ExtensionLog.shared.note("token sk-secret the person typed", from: "Probe", in: extensionID, isError: true)
+        ExtensionLog.shared.note("console line with private text", from: "Probe", in: extensionID, isError: false)
+        ExtensionLog.shared.note("another extension failed", from: "Elsewhere", in: unused, isError: true)
+        let runtime = Runtime(document: store.runtimeDocument, registry: store.runtimeRegistry)
+        store.runtime = runtime
+        runtime.tick(dt: 1.0 / 60)
+        runtime.tick(dt: 1.0 / 60)
+
+        let (text, fields) = try report()
+        #expect(!text.contains("secret") && !text.contains("private") && !text.contains("Elsewhere") && !text.contains(unused))
+        viewer = try #require(fields["viewer"] as? [String: Any])
+        #expect(viewer["attached"] as? Bool == true)
+        #expect(viewer["recordingInteraction"] as? Bool == false)
+        #expect((viewer["runtime"] as? [String: Any])?["frame"] as? Int == runtime.frameCount)
+        let extensions = try #require(fields["extensions"] as? [[String: Any]])
+        #expect(extensions.count == 1)
+        #expect(extensions.first?["id"] as? String == extensionID)
+        #expect(extensions.first?["errors"] as? Int == 2 && extensions.first?["logs"] as? Int == 1)
+        #expect(extensions.first?["failingItems"] as? [String] == ["Probe"])
+        #expect(fields["extensionCountsAreAppWide"] as? Bool == true)
+
+        // Nothing to page or filter: an argument is refused, as for every tool.
+        #expect(try call(server, "runtime_diagnostics", ["limit": 5]).isError)
+    }
+
+    /// edit_transaction over the live listener prepares scene files as edit_document does,
+    /// and the revision is checked after the preparation, against the document as it is then.
+    @Test func liveTransactionsPrepareScenesAndCheckTheRevisionAfterward() async throws {
+        let documents = OpenDocuments()
+        let store = DocumentStore()
+        documents.open(store, name: "Scene")
+        let server = AgentServer(documents: documents)
+        let recipe = try JSONSerialization.jsonObject(with: Data(AssistantPrompt.sceneRecipe.utf8))
+        func request(_ name: String, _ arguments: [String: Any]) throws -> Data {
+            let params: [String: Any] = ["name": name, "arguments": arguments]
+            return try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params] as [String: Any])
+        }
+        func outcome(_ data: Data?) throws -> (text: String, isError: Bool) {
+            let data = try #require(data)
+            let reply = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let result = try #require(reply["result"] as? [String: Any])
+            let text = (result["content"] as? [[String: Any]])?.first?["text"] as? String ?? ""
+            return (text, result["isError"] as? Bool ?? false)
+        }
+
+        // The person edits while the scene's files are prepared: the stale batch changes nothing.
+        let person = try request("edit_document", ["operations": [["op": "add_view", "name": "Newer", "kind": "view"]]])
+        var events: [String] = []
+        server.onActivity = { name in
+            events.append(name ?? "idle")
+            if events.count == 1 { _ = server.handle(person) }
+        }
+        let stale = try outcome(await server.handleLive(try request("edit_transaction", [
+            "documentRevision": store.documentRevision, "operations": [recipe],
+        ])))
+        #expect(stale.isError && stale.text.contains("revision mismatch"))
+        #expect(events.first == "edit_transaction")
+        #expect(store.document.screen.children.map(\.name) == ["Newer"])
+        #expect(store.assets.isEmpty)
+
+        server.onActivity = nil
+        let revision = store.documentRevision
+        let saved = try outcome(await server.handleLive(try request("edit_transaction", [
+            "documentRevision": revision, "operations": [recipe],
+        ])))
+        #expect(!saved.isError, "\(saved.text)")
+        #expect(saved.text.contains("\"documentRevision\":\(revision + 1)"))
+        #expect(store.assets.count == 2)
     }
 
     @Test func inspectionReadsTheLiveFrameAndChecksRevision() throws {
@@ -592,7 +692,7 @@ import PaperModel
             "get_document", "edit_document", "view_prototype", "interact_prototype",
             "profile_scene", "capture_debug_view", "inspect_material", "compare_render_quality",
             "apply_variation", "undo", "redo", "mark_baseline", "get_changes", "compare_prototype",
-            "edit_transaction", "changes_since", "runtime_values", "render_tree", "record_interaction",
+            "edit_transaction", "changes_since", "runtime_values", "render_tree", "runtime_diagnostics", "record_interaction",
             "replay_interaction", "watch_values", "gesture_trace", "motion_trace", "compare_motion",
         ]
         for tool in tools {

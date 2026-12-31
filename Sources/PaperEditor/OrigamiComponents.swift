@@ -95,7 +95,7 @@ nonisolated extension OrigamiGraph {
             let depth = depths[id, default: 0]
             guard depth < 16 else { throw OrigamiImport.Error.invalidGraph }
             let body = try buffer.scalar(children[0], 0, 8), owner = try buffer.scalar(root, 0, 8)
-            var inner = OrigamiGraph(data: buffer.data, assets: assets)
+            var inner = OrigamiGraph(data: buffer.data, assets: assets, sourceProfile: sourceProfile)
             inner.resourceNames = resourceNames
             try inner.readValues(buffer.table(definition, 1))
             try inner.collect(root, depth: 0, isRoot: true)

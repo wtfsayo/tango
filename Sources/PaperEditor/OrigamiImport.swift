@@ -17,7 +17,13 @@ public nonisolated enum OrigamiImport {
         }
     }
 
-    public static func load(_ data: Data) throws -> (package: DocumentPackage, warnings: [String]) {
+    /// Origami interprets color components in its display space or the user's sRGB preference.
+    public enum SourceProfile: String, Sendable {
+        case displayP3 = "display-p3"
+        case sRGB = "srgb"
+    }
+
+    public static func load(_ data: Data, sourceProfile: SourceProfile = .displayP3) throws -> (package: DocumentPackage, warnings: [String]) {
         guard data.count <= OrigamiArchive.limit else { throw Error.invalidArchive }
         // FlatBuffer and ZIP offsets are relative to the start of the supplied slice.
         let data = data.startIndex == 0 ? data : Data(data)
@@ -44,7 +50,7 @@ public nonisolated enum OrigamiImport {
                 }
             }
         }
-        var importer = OrigamiGraph(data: graph, assets: assets)
+        var importer = OrigamiGraph(data: graph, assets: assets, sourceProfile: sourceProfile)
         let document = try importer.load()
         warnings.append(contentsOf: importer.warnings)
         return (DocumentPackage(document: document, assets: assets), warnings)
@@ -53,6 +59,7 @@ public nonisolated enum OrigamiImport {
 
 nonisolated struct OrigamiGraph {
     let buffer: OrigamiFlatbuffer
+    let sourceProfile: OrigamiImport.SourceProfile
     var warnings: [String] = []
     var patches: [UInt64: SourcePatch] = [:]
     var patchOrder: [UInt64] = []
@@ -77,8 +84,9 @@ nonisolated struct OrigamiGraph {
     var componentChildren: [UInt64: (table: Int, ids: [UInt64: UInt64])] = [:]
     var dimensionModes = OrigamiDimensionModes()
 
-    init(data: Data, assets: [String: Data]) {
+    init(data: Data, assets: [String: Data], sourceProfile: OrigamiImport.SourceProfile = .displayP3) {
         buffer = OrigamiFlatbuffer(data: data)
+        self.sourceProfile = sourceProfile
         self.assets = assets
     }
 
@@ -99,6 +107,8 @@ nonisolated struct OrigamiGraph {
         var outputs: [SourcePort]
         var position: Point2?
         var componentRoot: UInt64?
+
+        var isInterfaceOrientation: Bool { builtin == 5013 || prototype == "builtin.deviceOrientation" }
     }
 
     mutating func load() throws -> PaperModel.Document {
@@ -185,12 +195,8 @@ nonisolated struct OrigamiGraph {
             warnings.append("Several screens start visible. Tango shows one screen at a time.")
         }
         var screen = Layer(name: "Imported screen", kind: .screen, children: children)
-        if let size = try buffer.editorPair(patch, key: "selectedScreenSize"),
-           (1...8192).contains(size.x), (1...8192).contains(size.y) {
-            screen.set(.size, .size(Size2(width: size.x, height: size.y)))
-        } else if try buffer.selectedDevice(patch) == "iPhone6" {
-            // A zero selectedScreenSize asks the named device for its native viewport.
-            screen.set(.size, .size(Size2(width: 375, height: 667)))
+        if let size = try viewportSize(device: buffer.selectedDevice(patch), selected: buffer.editorPair(patch, key: "selectedScreenSize")) {
+            screen.set(.size, .size(size))
         }
         let viewport = screen.value(.size)
         func sizeNestedScreens(_ layer: inout Layer, depth: Int) {
@@ -292,6 +298,32 @@ nonisolated struct OrigamiGraph {
         "acceleration", "size range", "size delta", "color start", "color end",
         "random seed", "scale", "blend mode", "effects",
     ]
+
+    func viewportSize(device: String?, selected: Point2?) -> Size2? {
+        let size = selected.flatMap { point in
+            (1...8192).contains(point.x) && (1...8192).contains(point.y) ? Size2(width: point.x, height: point.y) : nil
+        }
+        // selectedScreenSize can record an editor rotation, not a playback lock.
+        // Only reinterpret the known device's native dimensions, never a custom canvas.
+        let portrait = Size2(width: 375, height: 667), landscape = Size2(width: 667, height: 375)
+        guard device == "iPhone6", size == nil || size == portrait || size == landscape else { return size }
+
+        var initial = portrait
+        for id in patchOrder {
+            guard let patch = patches[id], patch.isInterfaceOrientation else { continue }
+            func input(_ tag: UInt64) -> Value? {
+                guard let port = patch.inputs.first(where: { $0.tag == tag }) else { return nil }
+                return values[port.id] ?? port.defaultValue
+            }
+            // Tags 102–105 follow Start In's enum order, not the visible port order.
+            let start = (input(101)?.numberValue ?? 0).rounded(.towardZero).whole
+            let allowed = (102...105).map { tag in input(UInt64(tag))?.boolValue ?? (tag != 105) }
+            let orientation = allowed.indices.contains(start) && allowed[start] ? start : allowed.firstIndex(of: true) ?? 0
+            initial = orientation == 1 || orientation == 2 ? landscape : portrait
+            if start != -1 { break }
+        }
+        return initial
+    }
 
     func setting(_ name: String, on id: UInt64) -> Value? {
         guard let port = patches[id]?.inputs.first(where: { $0.name == name }) else { return nil }
@@ -511,21 +543,21 @@ nonisolated struct OrigamiGraph {
             func readPorts(_ index: Int) throws -> [SourcePort] {
                 try buffer.vector(table, index).map { port in
                     let table = try buffer.table(port, 4)
-                    let value = try table.flatMap { try buffer.value($0) }
+                    var value = try table.flatMap { try buffer.value($0) }
                     let info = try buffer.table(port, 3)
                     let id = try buffer.scalar(port, 0, 8)
                     let subtype = try info.map { try buffer.scalar($0, 1, 1) } ?? 0
-                    // A four-vector can also be margins, padding or radii. Only color ports use P3.
-                    if subtype == 4, case let .color(color)? = values[id] {
-                        values[id] = .color(color.origamiSRGB)
+                    let type = try info.map { try buffer.scalar($0, 0, 1) }
+                    // Legacy Float4 colors share their representation with insets and radii.
+                    let isColor = type == 30 || (type == 3 && subtype == 4)
+                    if isColor, case let .color(color)? = values[id] {
+                        values[id] = .color(sourceProfile.sRGBColor(color))
                     }
-                    var result = try SourcePort(id: id, name: buffer.string(port, 2) ?? "", defaultValue: value, defaultTable: table,
-                                                type: info.map { try buffer.scalar($0, 0, 1) }, subtype: subtype,
-                                                tag: buffer.scalar(port, 1, 8))
-                    if subtype == 4, case let .color(color)? = value {
-                        result.defaultValue = .color(color.origamiSRGB)
+                    if isColor, case let .color(color)? = value {
+                        value = .color(sourceProfile.sRGBColor(color))
                     }
-                    return result
+                    return try SourcePort(id: id, name: buffer.string(port, 2) ?? "", defaultValue: value, defaultTable: table,
+                                          type: type, subtype: subtype, tag: buffer.scalar(port, 1, 8))
                 }
             }
             let source = try SourcePatch(builtin: buffer.scalar(table, 1, 2), prototype: buffer.string(table, 2) ?? "",
@@ -588,6 +620,10 @@ nonisolated struct OrigamiGraph {
         var unplaced = 0
         for id in patchOrder {
             let source = patches[id]!
+            if source.isInterfaceOrientation {
+                warnings.append("Interface Orientation uses the stored settings at import. The screen won’t rotate during playback.")
+                continue
+            }
             if handlesSpatial(source) || handlesScroll(source) || handlesMedia(source) || handlesShapes(source) || handlesSignals(source) { continue }
             if source.builtin == 1019, let position = source.position {
                 let size = source.inputs.first { $0.name == "Size" }.flatMap { (values[$0.id] ?? $0.defaultValue)?.pointValue }

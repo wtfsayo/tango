@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import PaperModel
 @testable import PaperEngine
@@ -361,6 +362,144 @@ import PaperModel
         // Its velocity is the distance to go's: −500 carries the value past its number.
         let released = spring.frame([.number(40), .number(1), .number(130.5), .number(18.85), .bool(false), .number(-500)], dt: 1.0 / 60)
         #expect(released.numberValue > 40)
+    }
+
+    @Test func fluidHandoffUsesLastActiveVelocityAndSeparatesEqualityFromRest() throws {
+        var fluid = try Driver("origamiFluidSpring")
+        func inputs(_ active: Bool, _ speed: Double, response: Double = 0.5) -> [Value] {
+            [.number(20), .number(response), .number(1), .bool(active), .number(speed)]
+        }
+        // New items start settled even when the gesture is already active.
+        fluid.frame(inputs(true, 400), dt: 0)
+        #expect(fluid.outputs == [.number(20), .bool(true)])
+        fluid.frame(inputs(false, 400), dt: 0.02)
+        #expect(!fluid.wants && fluid.outputs[0] == .number(20))
+
+        fluid.frame(inputs(true, -200), dt: 0)
+        #expect(fluid.outputs == [.number(20), .bool(false)] && !fluid.wants)
+        fluid.frame(inputs(true, 800), dt: 0.01)
+        fluid.frame(inputs(false, 0), dt: 0)
+        #expect(fluid.outputs == [.number(20), .bool(true)] && fluid.wants)
+        let released = fluid.frame(inputs(false, -900), dt: 0.05).numberValue
+        #expect(abs(released - (20 + 40 * exp(-0.2 * Double.pi))) < 1e-10)
+        #expect(fluid.outputs[1] == .bool(false))
+        fluid.frame(inputs(false, 800, response: 0), dt: 0)
+        fluid.frame(inputs(false, 800), dt: 0.05)
+        #expect(fluid.outputs == [.number(20), .bool(true)] && !fluid.wants)
+    }
+
+    @Test func fluidSnapPreservesResidualVelocityUntilReset() throws {
+        var fluid = try Driver("origamiFluidSpring")
+        func inputs(_ target: Double, active: Bool = false, speed: Double = 0) -> [Value] {
+            [.number(target), .number(1), .number(1), .bool(active), .number(speed)]
+        }
+        fluid.frame(inputs(0), dt: 0)
+        fluid.frame(inputs(0, active: true, speed: 0.00008), dt: 0)
+        fluid.frame(inputs(0), dt: 0)
+        #expect(fluid.outputs == [.number(0), .bool(true)] && !fluid.wants)
+        // Like the reference, the stability snap changes position, not velocity.
+        let retarget = fluid.frame(inputs(1), dt: 0.05).numberValue
+        let fromRest = 1 - (1 + 0.1 * Double.pi) * exp(-0.1 * Double.pi)
+        #expect(abs(retarget - fromRest - 0.000004 * exp(-0.1 * Double.pi)) < 1e-12)
+        fluid.frame(inputs(0, active: true), dt: 0)
+        let reset = fluid.frame(inputs(1), dt: 0.05).numberValue
+        #expect(abs(reset - fromRest) < 1e-12)
+    }
+
+    @Test func fluidVelocityCablesSurviveReopening() throws {
+        var graph = Graph()
+        let vector = graph.add(PatchNode(kind: "makePoint", inputs: ["x": .number(60), "y": .number(-120)]))
+        let scalar = graph.add(PatchNode(kind: "value", inputs: ["value": .number(60)], valueType: .number))
+        let key = graph.add(PatchNode(kind: "keyboard", inputs: ["key": .text("a")]))
+        let sources = [PortRef(node: vector, port: "point"), PortRef(node: scalar, port: "value")]
+        var springs: [NodeID] = []
+        for source in sources {
+            let spring = graph.add(PatchNode(kind: "origamiFluidSpring", valueType: .point))
+            let input = PortRef(node: spring, port: "gestureVelocity")
+            #expect(PatchRegistry.standard.canConnect(from: source, to: input, in: graph))
+            graph.connect(from: source, to: input)
+            graph.connect(from: .init(node: key, port: "down"), to: .init(node: spring, port: "gestureActive"))
+            springs.append(spring)
+        }
+        let unconnected = graph.add(PatchNode(kind: "origamiFluidSpring", valueType: .point))
+        let data = try JSONEncoder().encode(Document(graph: graph))
+        let reopened = try JSONDecoder().decode(Document.self, from: data)
+        let node = try #require(reopened.graph.node(unconnected))
+        let velocity = try #require(PatchRegistry.standard.ports(for: node).input("gestureVelocity"))
+        #expect(PatchRegistry.standard.literal(for: velocity, of: node) == .number(0))
+        let runtime = Runtime(document: reopened)
+        runtime.tick(dt: 0)
+        runtime.send(.keyDown("a")); runtime.tick(dt: 0.01)
+        runtime.send(.keyUp("a")); runtime.tick(dt: 0.01)
+        let points = try springs.map { id in
+            try #require(runtime.outputValue(.init(node: id, port: "value"))).pointValue
+        }
+        #expect(points[0].x > 0 && points[0].y == -2 * points[0].x)
+        #expect(points[1].x == points[0].x && points[1].y == points[1].x)
+    }
+
+    @Test func fluidRetargetCarriesSizeVelocityAcrossParameterChanges() throws {
+        var fluid = try Driver("origamiFluidSpring", .size)
+        func inputs(_ width: Double, _ height: Double, response: Double, damping: Double) -> [Value] {
+            [.size(.init(width: width, height: height)), .number(response), .number(damping), .bool(false), .number(0)]
+        }
+        fluid.frame(inputs(0, 30, response: 1, damping: 0), dt: 0)
+        // A quarter period brings both axes to target at peak velocity.
+        fluid.frame(inputs(10, 10, response: 1, damping: 0), dt: 0.25)
+        let reverse = inputs(0, 30, response: 0.5, damping: 1)
+        let next = fluid.frame(reverse, dt: 0.01).sizeValue
+        let x = (10 + 0.6 * Double.pi) * exp(-0.04 * Double.pi)
+        #expect(abs(next.width - x) < 1e-10 && abs(next.height - (30 - 2 * x)) < 1e-10)
+        fluid.frame(reverse, dt: 2)
+        #expect(fluid.outputs == [reverse[0], .bool(true)] && !fluid.wants)
+    }
+
+    @Test func fluidFourChannelVelocityAndVectorResize() throws {
+        let lift = Value.array([.number(2), .number(-1), .number(0), .number(3)])
+        for type in [PortType.color, .array] {
+            var fluid = try Driver("origamiFluidSpring", type)
+            let base = type == .color ? Value.color(.init(red: 0, green: 0, blue: 0, alpha: 0)) :
+                .array(Array(repeating: .number(0), count: 4))
+            let idle: [Value] = [base, .number(1), .number(1), .bool(false), .number(0)]
+            fluid.frame(idle, dt: 0)
+            fluid.frame([base, .number(1), .number(1), .bool(true), lift], dt: 0)
+            let result = fluid.frame(idle, dt: 0.05)
+            let c = result.colorValue
+            let channels = type == .color ? [c.red, c.green, c.blue, c.alpha] : result.arrayValue.map(\.numberValue)
+            let step = 0.05 * exp(-0.1 * Double.pi)
+            #expect(channels.elementsEqual([2 * step, -step, 0, 3 * step]) { abs($0 - $1) < 1e-12 })
+            if type == .array {
+                var smaller = idle
+                smaller[0] = .array([.number(0), .number(0)])
+                fluid.frame(smaller, dt: 0)
+                let grown = fluid.frame(idle, dt: 0.01).arrayValue
+                #expect(grown.suffix(2) == [.number(0), .number(0)])
+                let first = try #require(grown.first)
+                #expect(first.numberValue > channels[0])
+            }
+        }
+    }
+
+    @Test func fluidLoopRegrowthStartsFreshWithoutStoppingExistingMotion() throws {
+        var graph = Graph()
+        let loop = graph.add(PatchNode(kind: "loopOverArray", inputs: ["array": .array([.number(0), .number(40)])], valueType: .number))
+        let spring = graph.add(PatchNode(kind: "origamiFluidSpring"))
+        graph.connect(from: .init(node: loop, port: "value"), to: .init(node: spring, port: "value"))
+        var document = Document(graph: graph)
+        let runtime = Runtime(document: document)
+        runtime.tick(dt: 0)
+        for targets in [[100.0, 0], [100], [100, 80]] {
+            document.graph.update(loop) { $0.inputs["array"] = .array(targets.map(Value.number)) }
+            runtime.update(document: document)
+            runtime.tick(dt: 0.01)
+        }
+        let values = runtime.outputValues(.init(node: spring, port: "value"))
+        let first = try #require(values.first)
+        #expect(first.numberValue > 0 && first.numberValue < 100)
+        #expect(values.last == .number(80))
+        #expect(runtime.outputValues(.init(node: spring, port: "settled")) == [.bool(false), .bool(true)])
+        #expect(runtime.settle(within: 3))
+        #expect(runtime.outputValues(.init(node: spring, port: "value")) == [.number(100), .number(80)])
     }
 
     @Test func fluidSpringIsSolvedExactly() throws {

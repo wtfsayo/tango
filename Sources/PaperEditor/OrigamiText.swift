@@ -61,13 +61,9 @@ nonisolated extension OrigamiGraph {
                     else { fields[index] = .number(try buffer.field(optional, 1).map { try buffer.double($0) } ?? 0) }
                 }
                 for index in 4...6 {
-                    var color = try buffer.field(run, index - 1)
-                    if let gradient = try buffer.table(run, index + 11), let stop = try buffer.vector(gradient, 0).first {
-                        color = try buffer.field(stop, 1)
-                    }
-                    if let color {
-                        fields[index] = .color(try ColorValue(red: buffer.double(color), green: buffer.double(color + 8),
-                                                              blue: buffer.double(color + 16), alpha: buffer.double(color + 24)).origamiSRGB)
+                    let stop = try buffer.table(run, index + 11).flatMap(buffer.firstStop)
+                    if let color = try stop ?? buffer.field(run, index - 1).map(buffer.color) {
+                        fields[index] = .color(sourceProfile.sRGBColor(color))
                     }
                 }
                 if tag == 188, runs.count == 1, start == 0, length == (try buffer.scalar(attributes, 0, 8)) {

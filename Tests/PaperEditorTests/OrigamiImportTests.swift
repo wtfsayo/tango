@@ -6,6 +6,59 @@ import PaperEngine
 
 @MainActor
 @Suite struct OrigamiImportTests {
+    @Test func phoneStartsInAnAllowedOrientationWithoutChangingCustomScreens() {
+        var graph = OrigamiGraph(data: Data(), assets: [:])
+        let portrait = Size2(width: 375, height: 667), landscape = Size2(width: 667, height: 375)
+        let rotated = Point2(x: 667, y: 375)
+        #expect(graph.viewportSize(device: "iPhone6", selected: rotated) == portrait)
+        #expect(graph.viewportSize(device: "Custom", selected: rotated) == landscape)
+        #expect(graph.viewportSize(device: "iPhone6", selected: Point2(x: 640, y: 400)) == Size2(width: 640, height: 400))
+
+        let inputs = [101, 102, 104, 103, 105].map { tag in
+            OrigamiGraph.SourcePort(id: UInt64(tag), name: "", defaultValue: nil, defaultTable: nil, tag: UInt64(tag))
+        }
+        graph.patchOrder = [1]
+        graph.patches[1] = .init(builtin: 5013, prototype: "", name: "", inputs: inputs, outputs: [], position: nil)
+        graph.values = [101: .number(1)]
+        #expect(graph.viewportSize(device: "iPhone6", selected: .zero) == landscape)
+        graph.values[103] = .bool(false)
+        #expect(graph.viewportSize(device: "iPhone6", selected: rotated) == portrait)
+        graph.values[102] = .bool(false)
+        #expect(graph.viewportSize(device: "iPhone6", selected: nil) == landscape)
+        graph.values[104] = .bool(false)
+        #expect(graph.viewportSize(device: "iPhone6", selected: rotated) == portrait)
+        graph.patches[2] = .init(builtin: 5013, prototype: "", name: "", inputs: [
+            .init(id: 201, name: "", defaultValue: .number(2), defaultTable: nil, tag: 101)
+        ], outputs: [], position: nil)
+        graph.patchOrder.append(2)
+        #expect(graph.viewportSize(device: "iPhone6", selected: rotated) == portrait)
+        graph.values[101] = .number(-1)
+        #expect(graph.viewportSize(device: "iPhone6", selected: nil) == landscape)
+    }
+
+    @Test func sourceProfileAppliesToViewGraphAndFormattedTextButNotInsets() throws {
+        let data = OrigamiFixture.colors()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).origami")
+        try data.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let standard = try PrototypeImport.load(url, sourceProfile: .sRGB).package.document
+        let wide = try OrigamiImport.load(data).package.document
+        let original = ColorValue(red: 0.25, green: 0.75, blue: 0.5, alpha: 0.625)
+        for document in [standard, wide] {
+            let card = try #require(document.screen.children.first { $0.kind == .view })
+            let text = try #require(document.screen.children.first { $0.kind == .text })
+            let node = try #require(document.graph.nodes.first { $0.kind == "value" })
+            let fill = card.value(.fill)
+            #expect(text.value(.textColor) == fill)
+            #expect(node.inputs["value"] == fill)
+            #expect(fill.colorValue.alpha == original.alpha)
+            #expect(card.value(.paddingRight) == .number(original.green))
+            #expect(card.value(.paddingLeft) == .number(original.alpha))
+        }
+        #expect(standard.screen.children.first { $0.kind == .view }?.value(.fill) == .color(original))
+        #expect(try #require(wide.screen.children.first { $0.kind == .view }).value(.fill).colorValue.red < 0.15)
+    }
+
     @Test func importsAnEditableNestedView() throws {
         let result = try OrigamiImport.load(OrigamiFixture.graph())
         let group = try #require(result.package.document.screen.children.first)
@@ -605,6 +658,91 @@ private enum OrigamiFixture {
                 cable(&b, vector: cables, index: cableIndex, from: (counterPatch, counterOutputPort), to: (45, 112))
             }
         }
+        return b.data
+    }
+
+    static func colors() -> Data {
+        var b = Builder()
+        let root = b.table(5, [3, 4])
+        b.number(0, UInt64(root), 4)
+        let patch = b.table(10, [9])
+        b.link(b.slot(root, 4), patch)
+        let patches = b.vector(3)
+        b.link(b.slot(patch, 9), patches)
+        let map = b.table(1, [0])
+        b.link(b.slot(root, 3), map)
+        let entries = b.vector(1)
+        b.link(b.slot(map, 0), entries)
+        let entry = b.table(2, [0, 1])
+        b.link(entries + 4, entry)
+        b.number(b.slot(entry, 0), 10, 8)
+
+        func inputs(_ index: Int, builtin: UInt64, count: Int) -> Int {
+            let patch = b.table(6, [0, 1, 5])
+            b.link(patches + 4 * (index + 1), patch)
+            b.number(b.slot(patch, 0), UInt64(index + 1), 8)
+            b.number(b.slot(patch, 1), builtin, 2)
+            let ports = b.vector(count)
+            b.link(b.slot(patch, 5), ports)
+            return ports
+        }
+        func port(_ location: Int, id: UInt64, name: String, type: UInt64, subtype: UInt64 = 0, tag: UInt64 = 0) -> Int {
+            let port = b.table(5, [0, 1, 2, 3, 4])
+            b.link(location, port)
+            b.number(b.slot(port, 0), id, 8)
+            b.number(b.slot(port, 1), tag, 8)
+            let label = b.string(name)
+            b.link(b.slot(port, 2), label)
+            let info = typeInfo(&b, type: type, subtype: subtype)
+            b.link(b.slot(port, 3), info)
+            return b.slot(port, 4)
+        }
+        func writeColor(_ offset: Int) {
+            for (component, value) in [0.25, 0.75, 0.5, 0.625].enumerated() {
+                b.number(offset + component * 8, value.bitPattern, 8)
+            }
+        }
+        let card = inputs(0, builtin: 7000, count: 2)
+        let background = port(card + 4, id: 10, name: "Background", type: 3, subtype: 4)
+        let padding = port(card + 8, id: 11, name: "Padding", type: 3, subtype: 12)
+        let clear = b.table(1, [0])
+        b.number(b.slot(clear, 0), 3, 1)
+        b.link(background, clear)
+        let vector = b.table(8, [0, 4])
+        b.number(b.slot(vector, 0), 3, 1)
+        writeColor(b.slot(vector, 4))
+        b.link(b.slot(entry, 1), vector)
+        b.link(padding, vector)
+
+        let binding = inputs(1, builtin: 4001, count: 1)
+        let literal = port(binding + 4, id: 12, name: "Value", type: 30)
+        let value = b.table(21, [0, 20])
+        b.link(literal, value)
+        b.number(b.slot(value, 0), 30, 1)
+        let gradient = b.table(1, [0])
+        b.link(b.slot(value, 20), gradient)
+        let stops = b.vector(1)
+        b.link(b.slot(gradient, 0), stops)
+        let stop = b.table(5, [1])
+        b.link(stops + 4, stop)
+        writeColor(b.slot(stop, 1))
+
+        let text = inputs(2, builtin: 7002, count: 1)
+        let style = port(text + 4, id: 13, name: "Text Attributes", type: 18, tag: 188)
+        let formatted = b.table(14, [0, 13])
+        b.link(style, formatted)
+        b.number(b.slot(formatted, 0), 18, 1)
+        let attributes = b.table(2, [0, 1])
+        b.link(b.slot(formatted, 13), attributes)
+        b.number(b.slot(attributes, 0), 1, 8)
+        let runs = b.vector(1)
+        b.link(b.slot(attributes, 1), runs)
+        let run = b.table(7, [0, 3])
+        b.link(runs + 4, run)
+        let range = b.table(2, [1])
+        b.link(b.slot(run, 0), range)
+        b.number(b.slot(range, 1), 1, 8)
+        writeColor(b.slot(run, 3))
         return b.data
     }
 

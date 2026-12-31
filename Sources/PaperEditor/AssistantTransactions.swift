@@ -16,7 +16,7 @@ extension AssistantToolbox {
     func editTransaction(_ input: [String: Any]) throws -> [String: Any] {
         let revision = try requestedRevision(input)
         guard revision == store.documentRevision else {
-            throw Problem("Document revision mismatch: expected \(revision), current \(store.documentRevision).")
+            throw Problem("Document revision mismatch: expected \(revision), current \(store.documentRevision). Nothing was changed. Read changes_since with documentRevision \(revision) (or get_document), reconcile, then retry with documentRevision \(store.documentRevision).")
         }
         guard store.canCommitAtomicEdit else {
             throw Problem("Cannot commit an atomic edit while another edit is in progress.")
@@ -31,6 +31,7 @@ extension AssistantToolbox {
         staged.selectedNodes = store.selectedNodes
         staged.previewScreen = store.previewScreen
         staged.agentRefs = store.agentRefs
+        let effects = store.prepareEffects(of: staged)
         var toolbox = AssistantToolbox(store: staged, editName: editName)
         toolbox.preparation = preparation
         toolbox.sceneReview = sceneReview
@@ -45,9 +46,14 @@ extension AssistantToolbox {
         }
         guard !result.isError else { throw Problem(result.text) }
         store.commitAtomicEdit(from: staged, actionName: editName)
+        store.replay(effects, from: staged)
         answer["documentRevision"] = store.documentRevision
         return answer
     }
+
+    /// The most `changes_since` writes of before and after values; beyond it a field is named
+    /// with `omitted`, and get_document has it.
+    static let changesByteLimit = 1_000_000
 
     /// Returns each retained transition, including undo and redo, in revision order.
     func changesSince(_ input: [String: Any]) throws -> [String: Any] {
@@ -63,23 +69,34 @@ extension AssistantToolbox {
             return object
         }
         var changes: [[String: Any]] = []
+        var bytes = 0
+        var omitted = false
         if snapshots.count > 1 {
             var before = try fields(snapshots[0].document)
             for snapshot in snapshots.dropFirst() {
                 let after = try fields(snapshot.document)
                 var fieldsChanged: [String: Any] = [:]
-                for key in Set(before.keys).union(after.keys) {
+                for key in Set(before.keys).union(after.keys).sorted() {
                     let old = before[key], new = after[key]
                     if let old = old as? NSObject, let new, old.isEqual(new) { continue }
                     var change: [String: Any] = [:]
                     if let old { change["before"] = old }
                     if let new { change["after"] = new }
-                    fieldsChanged[key] = change
+                    let size = try JSONSerialization.data(withJSONObject: change).count
+                    if bytes + size > Self.changesByteLimit {
+                        fieldsChanged[key] = ["omitted": true]
+                        omitted = true
+                    } else {
+                        bytes += size
+                        fieldsChanged[key] = change
+                    }
                 }
                 changes.append(["documentRevision": snapshot.revision, "fields": fieldsChanged])
                 before = after
             }
         }
-        return ["documentRevision": store.documentRevision, "changes": changes]
+        var answer: [String: Any] = ["documentRevision": store.documentRevision, "changes": changes]
+        if omitted { answer["omitted"] = "Some fields exceed the 1 MB limit; read them with get_document." }
+        return answer
     }
 }

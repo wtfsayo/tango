@@ -130,6 +130,14 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         for index in children.indices { children[index].setTyped(typed) }
     }
 
+    /// Gives each copy of a repeated scroll view where its own scrolling has taken its
+    /// content (`offsets`: by layer, one per instance). Put on the tree rather than fed in
+    /// as a loop, so it never decides how many copies there are.
+    mutating func setContentOffsets(_ offsets: [LayerID: [Value]]) {
+        if let loop = offsets[id], loop.indices.contains(instance) { overrides[.contentOffset] = loop[instance] }
+        for index in children.indices { children[index].setContentOffsets(offsets) }
+    }
+
     public init(_ layer: Layer, overrides: [LayerID: [LayerProperty: Value]] = [:]) {
         id = layer.id
         instance = 0

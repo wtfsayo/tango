@@ -223,8 +223,11 @@ extension StandardPatches {
         var state = ctx.state(as: MotionPhysics.MomentumState.self) ?? .init(position: MotionPhysics.finite(ctx.number(0)))
         if ctx.bool(1) {
             let drag = MotionPhysics.finite(ctx.number(2))
-            if state.offset == nil { state.offset = MotionPhysics.finite(state.position - drag) }
-            state.position = MotionPhysics.finite(drag + (state.offset ?? 0))
+            if let offset = state.offset {
+                state.position = MotionPhysics.finite(drag + offset)
+            } else {
+                state.offset = state.position - drag
+            }
             state.velocity = MotionPhysics.finite(ctx.number(3))
             state.destination = nil
         } else {
@@ -243,8 +246,10 @@ extension StandardPatches {
                 if Spring.isAtRest(position: state.position, velocity: state.velocity, target: target) {
                     state.position = target; state.velocity = 0; state.destination = nil
                 }
-            } else if abs(state.velocity) >= 0.005 {
-                (state.position, state.velocity) = MotionPhysics.decay(position: state.position, velocity: state.velocity, rate: ctx.number(4), dt: ctx.dt)
+            } else {
+                if abs(state.velocity) >= 0.005 {
+                    (state.position, state.velocity) = MotionPhysics.decay(position: state.position, velocity: state.velocity, rate: ctx.number(4), dt: ctx.dt)
+                }
                 if abs(state.velocity) < 0.005 { state.velocity = 0 }
             }
         }

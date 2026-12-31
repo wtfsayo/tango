@@ -33,7 +33,8 @@ import PaperModel
         }
 
         /// Moves fingers to new places over `frames` frames, all together.
-        mutating func move(_ targets: [Int: Point2], frames: Int = 6, canScroll: @escaping (Int, Double) -> Bool = { _, _ in true }) {
+        mutating func move(_ targets: [Int: Point2], frames: Int = 6,
+                           canScroll: @escaping (GestureArena.Key, Double) -> Bool = { _, _ in true }) {
             let starts = targets.keys.reduce(into: [Int: Point2]()) { $0[$1] = arena.touch($1)?.current ?? .zero }
             for step in 1...frames {
                 let t = Double(step) / Double(frames)
@@ -468,7 +469,7 @@ import PaperModel
         #expect(bench.arena.reading(owner: 8, hit: list)?.isActive == true)
         bench = Bench()
         bench.down(0, 200, 300, stacked)
-        bench.move([0: point(200, 380)], canScroll: { owner, _ in owner == 9 })
+        bench.move([0: point(200, 380)], canScroll: { key, _ in key.owner == 9 })
         #expect(bench.arena.reading(owner: 9, hit: page)?.isActive == true)
         #expect(bench.arena.reading(owner: 8, hit: list)?.isActive == false)
     }

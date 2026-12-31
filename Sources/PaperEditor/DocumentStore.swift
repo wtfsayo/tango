@@ -206,6 +206,32 @@ public final class DocumentStore {
         previewScreen = staged.previewScreen
     }
 
+    /// What an edit on a staged copy asked of the window beyond the document (show the Tools
+    /// or the Viewer, fit the graph, start the prototype over), done here once the edit is
+    /// committed: a staged store has no window of its own, so these would otherwise be lost.
+    struct StagedEffects {
+        fileprivate let showsTools: Bool
+        fileprivate let showsViewer: Bool
+        fileprivate let restartToken: Int
+        fileprivate let fitRequest: Int
+    }
+
+    /// Gives `staged` this window's Tools and Viewer settings and notes its requests, so
+    /// `replay(_:from:)` sees only what the staged edit changed.
+    func prepareEffects(of staged: DocumentStore) -> StagedEffects {
+        staged.showsTools = showsTools
+        staged.showsViewer = showsViewer
+        return StagedEffects(showsTools: showsTools, showsViewer: showsViewer,
+                             restartToken: staged.restartToken, fitRequest: staged.fitRequest)
+    }
+
+    func replay(_ effects: StagedEffects, from staged: DocumentStore) {
+        if staged.showsTools != effects.showsTools { showsTools = staged.showsTools }
+        if staged.showsViewer != effects.showsViewer { showsViewer = staged.showsViewer }
+        if staged.fitRequest != effects.fitRequest { requestFitPatches() }
+        if staged.restartToken != effects.restartToken { restartPrototype() }
+    }
+
     /// Set while a step of a drag that only changed values is stored: saving and keeping web
     /// assets wait for the end of the drag (`finishSkippedSettling`).
     @ObservationIgnored private var changesQuietly = false
@@ -861,15 +887,18 @@ public final class DocumentStore {
         return preview
     }
 
-    private func syncRuntimeScope() {
-        guard let runtime else { return }
-        guard let scope, let definition = fullDocument.component(scope) else {
-            runtime.inspectionMap = nil
-            return
-        }
+    /// How the ids the editor shows (`document`) name what runs in `runtimeDocument`: nil
+    /// outside a component, where they are the same. Any runtime of this store's prototype
+    /// reads its values through it, the Viewer's and a fresh replay's alike.
+    var runtimeInspectionMap: ((UUID) -> UUID)? {
+        guard let scope, let definition = fullDocument.component(scope) else { return nil }
         let instance = previewInstance(of: scope)
         let root = definition.root.id
-        runtime.inspectionMap = { $0 == root ? instance : ComponentExpansion.derive(instance, $0) }
+        return { $0 == root ? instance : ComponentExpansion.derive(instance, $0) }
+    }
+
+    private func syncRuntimeScope() {
+        runtime?.inspectionMap = runtimeInspectionMap
     }
 
     /// Starts editing the inside of a component. `restoring` returns to the level and

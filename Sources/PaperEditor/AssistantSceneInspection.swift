@@ -173,7 +173,7 @@ extension AssistantToolbox {
             }
             let capture = SceneReview.Capture(state: sceneReview ?? SceneReview(), scene: id, key: key)
             result.review = capture
-            let target = scope.map { id == edited.screen.id ? $0 : ComponentExpansion.derive($0, id) } ?? id
+            let target = store.runningID(id)
             // Read the camera at the exact frame used for the hero, including any cables.
             result.pendingShots.append {
                 let frames = ViewerSnapshot.bitmaps(of: scope == nil ? edited : preview, assets: assets,

@@ -430,7 +430,7 @@ public struct AssistantToolbox {
             let size = viewer.host.screenSize
             var text = "Live Viewer frame, \(Value.format(size.width)) × \(Value.format(size.height)) points (current interactive state). One pixel is one point."
             if wantFrames {
-                text += "\nFrames: " + Self.json(ViewerSnapshot.frames(in: viewer.host.runtime.resolved))
+                text += "\nFrames: " + Self.json(ViewerSnapshot.frames(in: viewer.host.runtime.resolved, naming: EditorIDs(store).naming))
             }
             return AssistantToolResult(text: text, image: image, summary: "Looked at the live Viewer")
         }
@@ -441,11 +441,13 @@ public struct AssistantToolbox {
         let image: Data?
         var resolvedFrames: [[String: Any]]?
         var tappedDescription = ""
+        // Frames named as get_document names the views (`EditorIDs`).
+        let ids = EditorIDs(store)
         if let targetView {
             let run = ViewerSnapshot.runDynamic(
                 of: document, assets: store.assets, registry: store.runtimeRegistry,
-                steps: [.tapView(targetView), .concrete(.wait(seconds)), .concrete(.look)],
-                startScreen: start
+                steps: [.tapView(store.runningID(targetView)), .concrete(.wait(seconds)), .concrete(.look)],
+                startScreen: start, naming: ids.naming
             )
             if !run.missingViews.isEmpty {
                 let name = store.document.layer(targetView)?.name ?? "that view"
@@ -464,7 +466,7 @@ public struct AssistantToolbox {
             steps += [.concrete(.wait(seconds)), .concrete(.look)]
             let run = ViewerSnapshot.runDynamic(
                 of: document, assets: store.assets, registry: store.runtimeRegistry,
-                steps: steps, startScreen: start
+                steps: steps, startScreen: start, naming: ids.naming
             )
             image = run.bitmaps.first.flatMap { ViewerSnapshot.jpeg(from: $0) }
             resolvedFrames = run.frames
@@ -521,12 +523,17 @@ public struct AssistantToolbox {
         let pictures: [Data]
         var resolvedFrames: [[String: Any]]?
         if usesDynamic || wantFrames {
+            let ids = EditorIDs(store)
             let run = ViewerSnapshot.runDynamic(
                 of: document, assets: store.assets, registry: store.runtimeRegistry,
-                steps: steps, startScreen: start
+                steps: steps, startScreen: start, naming: ids.naming
             )
             if !run.missingViews.isEmpty {
-                let names = run.missingViews.map { store.document.layer($0)?.name ?? Self.short($0) }.joined(separator: ", ")
+                // The steps aim at running ids: named back as the person knows them.
+                let names = run.missingViews.map { running in
+                    let id = ids.editor(running) ?? running
+                    return store.document.layer(id)?.name ?? Self.short(id)
+                }.joined(separator: ", ")
                 told.append("could not find visible view(s): \(names)")
             }
             pictures = run.bitmaps.compactMap { ViewerSnapshot.jpeg(from: $0) }
@@ -550,6 +557,8 @@ public struct AssistantToolbox {
         return AssistantToolResult(text: text, images: pictures, summary: "Used the prototype and looked")
     }
 
+    /// The steps aim at views by the ids they run under in `runtimeDocument` (`runningID`),
+    /// which is what every fresh run is made from; `told` names them as the person does.
     typealias Interaction = (steps: [ViewerSnapshot.DynamicStep], usesDynamic: Bool, told: [String])
 
     func interactionSteps(_ list: [[String: Any]]) throws -> Interaction {
@@ -575,7 +584,7 @@ public struct AssistantToolbox {
                     do {
                         let id = try layerID(viewKey, lookup)
                         usesDynamic = true
-                        steps.append(.tapView(id))
+                        steps.append(.tapView(store.runningID(id)))
                         told.append("tapped \"\(store.document.layer(id)?.name ?? "\(viewKey)")\"")
                     } catch { throw Problem("Step \(index): \(error)") }
                 } else {
@@ -594,7 +603,7 @@ public struct AssistantToolbox {
                             throw Problem("Step \(index): drag with `view` needs `by` {x, y} or `to_view`.")
                         }
                         usesDynamic = true
-                        steps.append(.dragView(from: fromID, to: toID, by: by, seconds: seconds))
+                        steps.append(.dragView(from: store.runningID(fromID), to: toID.map(store.runningID), by: by, seconds: seconds))
                         let fromName = store.document.layer(fromID)?.name ?? "\(viewKey)"
                         if let toID {
                             told.append("dragged \"\(fromName)\" to \"\(store.document.layer(toID)?.name ?? "view")\"")
@@ -614,7 +623,7 @@ public struct AssistantToolbox {
                     do {
                         let id = try layerID(viewKey, lookup)
                         usesDynamic = true
-                        steps.append(.downView(id, finger: finger))
+                        steps.append(.downView(store.runningID(id), finger: finger))
                         down.insert(finger)
                         told.append("\(which) down on \"\(store.document.layer(id)?.name ?? "\(viewKey)")\"")
                     } catch { throw Problem("Step \(index): \(error)") }
@@ -661,7 +670,7 @@ public struct AssistantToolbox {
                     do {
                         let id = try layerID(viewKey, lookup)
                         usesDynamic = true
-                        steps.append(.pinchView(id, scale: scale, rotation: rotation, seconds: seconds, pan: pan))
+                        steps.append(.pinchView(store.runningID(id), scale: scale, rotation: rotation, seconds: seconds, pan: pan))
                         down = []
                         told.append("pinched \"\(store.document.layer(id)?.name ?? "\(viewKey)")\" to \(Value.format(scale))×")
                     } catch { throw Problem("Step \(index): \(error)") }
@@ -677,7 +686,7 @@ public struct AssistantToolbox {
                     do {
                         let id = try layerID(viewKey, lookup)
                         usesDynamic = true
-                        steps.append(.hoverView(id))
+                        steps.append(.hoverView(store.runningID(id)))
                         told.append("hovered \"\(store.document.layer(id)?.name ?? "\(viewKey)")\"")
                     } catch { throw Problem("Step \(index): \(error)") }
                 } else {

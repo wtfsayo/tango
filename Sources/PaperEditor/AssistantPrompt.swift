@@ -158,7 +158,9 @@ public enum AssistantPrompt {
         once; otherwise the first gesture to begin takes the touch. A scroll view that starts \
         scrolling takes the touch from what is inside it: an `interaction` there goes `down` off \
         and does not tap. Use `priority`, `simultaneousGroup`, `requireFailure` (another gesture's ref or ID), \
-        `directionalLock` and `handoff` to coordinate gestures. Also `hover` and `layerSize`. \
+        `directionalLock` and `handoff` to coordinate gestures. On a card around a scrolling list, \
+        turn on the card Pan’s `handoff` to take over at the list’s edge. Connect `momentum.moving` \
+        back to `pan.moving` to catch a moving card at touch-down. Also `hover` and `layerSize`. \
         A `lottie` view takes a bundled Lottie JSON asset in `video`. Both `video` and `lottie` report playback \
         through an attached `videoTime` patch (time, duration, progress, playing, ended).
         - Every view's patch also has outputs for where layout put it: `frameX`, `frameY`, \

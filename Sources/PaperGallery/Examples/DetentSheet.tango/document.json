@@ -99,6 +99,16 @@
           "node" : "8D380227-3DA4-4D04-A364-1FB2101698FA",
           "port" : "y"
         }
+      },
+      {
+        "from" : {
+          "node" : "C6343B49-DB32-4338-859B-494A7E9F747F",
+          "port" : "moving"
+        },
+        "to" : {
+          "node" : "07ACEB4C-A3C7-4ADC-966E-31B0B41B7FFF",
+          "port" : "moving"
+        }
       }
     ],
     "nodes" : [

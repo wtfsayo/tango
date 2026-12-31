@@ -2,16 +2,16 @@ import CoreGraphics
 import Foundation
 import PaperModel
 
-nonisolated extension ColorValue {
+nonisolated extension OrigamiImport.SourceProfile {
     private static let sourceSpace = CGColorSpace(name: CGColorSpace.displayP3)!
     private static let targetSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
-    var origamiSRGB: ColorValue {
-        guard red != green || green != blue,
-              let color = CGColor(colorSpace: Self.sourceSpace, components: [red, green, blue, alpha]),
+    func sRGBColor(_ value: ColorValue) -> ColorValue {
+        guard self == .displayP3, value.red != value.green || value.green != value.blue,
+              let color = CGColor(colorSpace: Self.sourceSpace, components: [value.red, value.green, value.blue, value.alpha]),
               let rgb = color.converted(to: Self.targetSpace, intent: .relativeColorimetric, options: nil)?.components
-        else { return self }
-        return ColorValue(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: alpha)
+        else { return value }
+        return ColorValue(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: value.alpha)
     }
 }
 
@@ -104,16 +104,27 @@ nonisolated struct OrigamiFlatbuffer {
         return nil
     }
 
+    func color(_ offset: Int) throws -> ColorValue {
+        try ColorValue(red: double(offset), green: double(offset + 8), blue: double(offset + 16), alpha: double(offset + 24))
+    }
+
+    func firstStop(_ gradient: Int) throws -> ColorValue? {
+        guard let stop = try vector(gradient, 0).first, let offset = try field(stop, 1) else { return nil }
+        return try color(offset)
+    }
+
     func value(_ table: Int) throws -> Value? {
-        switch try scalar(table, 0, 1) {
+        let type = try scalar(table, 0, 1)
+        switch type {
         case 0:
             return .number(try field(table, 1).map { try double($0) } ?? 0)
         case 1, 2:
-            guard let p = try field(table, try scalar(table, 0, 1) == 1 ? 2 : 3) else { return .point(.zero) }
+            guard let p = try field(table, type == 1 ? 2 : 3) else { return .point(.zero) }
             return .point(Point2(x: try double(p), y: try double(p + 8)))
         case 3, 30:
+            if type == 30, let gradient = try self.table(table, 20), let first = try firstStop(gradient) { return .color(first) }
             guard let p = try field(table, 4) else { return .color(.clear) }
-            return .color(ColorValue(red: try double(p), green: try double(p + 8), blue: try double(p + 16), alpha: try double(p + 24)))
+            return .color(try color(p))
         case 5: return .bool(try scalar(table, 6, 1) != 0)
         case 6: return .number(Double(Int64(bitPattern: try scalar(table, 7, 8))))
         case 11: return .text(try string(table, 8) ?? "")

@@ -1,0 +1,3033 @@
+{
+  "components" : [
+
+  ],
+  "graph" : {
+    "comments" : [
+      {
+        "id" : "D0607E03-37A1-495D-B434-B89A21293D61",
+        "origin" : {
+          "x" : -564,
+          "y" : -312
+        },
+        "size" : {
+          "height" : 228,
+          "width" : 528
+        },
+        "text" : "Get a [0-1 Progress Value] from the [Start of scroll - -160 pt] of the scroll view and make sure we don't exceed 0-1"
+      },
+      {
+        "id" : "2D1EE2AF-F603-41DA-9AB6-85BA1129C8BC",
+        "origin" : {
+          "x" : 252,
+          "y" : -456
+        },
+        "size" : {
+          "height" : 516,
+          "width" : 540
+        },
+        "text" : "Adjust the height of the navigation bar and position and font size of the main title"
+      },
+      {
+        "id" : "61711758-DFFF-42B2-9C8E-6DE11B7E7E7A",
+        "origin" : {
+          "x" : -24,
+          "y" : -180
+        },
+        "size" : {
+          "height" : 360,
+          "width" : 828
+        },
+        "text" : "Make the scale and opacity of the Profile Pic only transition over the first half - hence the progress 0-0.5"
+      }
+    ],
+    "connections" : [
+      {
+        "from" : {
+          "node" : "D1B62DE0-875B-4B59-85C6-763401EC2190",
+          "port" : "frameHeight"
+        },
+        "to" : {
+          "node" : "5EC67998-B3FE-41CE-B8C1-54E1617CBA2E",
+          "port" : "a"
+        }
+      },
+      {
+        "from" : {
+          "node" : "45D653B4-BCEF-4BBA-8E12-59555955A81F",
+          "port" : "frameHeight"
+        },
+        "to" : {
+          "node" : "5EC67998-B3FE-41CE-B8C1-54E1617CBA2E",
+          "port" : "b"
+        }
+      },
+      {
+        "from" : {
+          "node" : "5EC67998-B3FE-41CE-B8C1-54E1617CBA2E",
+          "port" : "result"
+        },
+        "to" : {
+          "node" : "A6269664-BA09-40E1-835D-9AB36C5839F4",
+          "port" : "min"
+        }
+      },
+      {
+        "from" : {
+          "node" : "4A8C6C04-AFA4-4A73-894E-7DD86C18110E",
+          "port" : "x"
+        },
+        "to" : {
+          "node" : "B2A09B2E-D297-46D3-9A49-CD433CFDE83A",
+          "port" : "x"
+        }
+      },
+      {
+        "from" : {
+          "node" : "4A8C6C04-AFA4-4A73-894E-7DD86C18110E",
+          "port" : "y"
+        },
+        "to" : {
+          "node" : "B2A09B2E-D297-46D3-9A49-CD433CFDE83A",
+          "port" : "y"
+        }
+      },
+      {
+        "from" : {
+          "node" : "B2A09B2E-D297-46D3-9A49-CD433CFDE83A",
+          "port" : "point"
+        },
+        "to" : {
+          "node" : "45D653B4-BCEF-4BBA-8E12-59555955A81F",
+          "port" : "position"
+        }
+      },
+      {
+        "from" : {
+          "node" : "4A8C6C04-AFA4-4A73-894E-7DD86C18110E",
+          "port" : "z"
+        },
+        "to" : {
+          "node" : "45D653B4-BCEF-4BBA-8E12-59555955A81F",
+          "port" : "positionZ"
+        }
+      },
+      {
+        "from" : {
+          "node" : "F39002A4-ABF7-4164-8EA7-D250265A2CE6",
+          "port" : "x"
+        },
+        "to" : {
+          "node" : "1F17ADFE-E2C3-4B8F-9B12-9A2F9A51C4F6",
+          "port" : "x"
+        }
+      },
+      {
+        "from" : {
+          "node" : "F39002A4-ABF7-4164-8EA7-D250265A2CE6",
+          "port" : "y"
+        },
+        "to" : {
+          "node" : "1F17ADFE-E2C3-4B8F-9B12-9A2F9A51C4F6",
+          "port" : "y"
+        }
+      },
+      {
+        "from" : {
+          "node" : "1F17ADFE-E2C3-4B8F-9B12-9A2F9A51C4F6",
+          "port" : "point"
+        },
+        "to" : {
+          "node" : "6D9136FE-846A-4947-9A18-4B6B83FCAC93",
+          "port" : "position"
+        }
+      },
+      {
+        "from" : {
+          "node" : "F39002A4-ABF7-4164-8EA7-D250265A2CE6",
+          "port" : "z"
+        },
+        "to" : {
+          "node" : "6D9136FE-846A-4947-9A18-4B6B83FCAC93",
+          "port" : "positionZ"
+        }
+      },
+      {
+        "from" : {
+          "node" : "D1B62DE0-875B-4B59-85C6-763401EC2190",
+          "port" : "frameWidth"
+        },
+        "to" : {
+          "node" : "A6269664-BA09-40E1-835D-9AB36C5839F4",
+          "port" : "viewportWidth"
+        }
+      },
+      {
+        "from" : {
+          "node" : "D1B62DE0-875B-4B59-85C6-763401EC2190",
+          "port" : "frameHeight"
+        },
+        "to" : {
+          "node" : "A6269664-BA09-40E1-835D-9AB36C5839F4",
+          "port" : "viewportHeight"
+        }
+      },
+      {
+        "from" : {
+          "node" : "45D653B4-BCEF-4BBA-8E12-59555955A81F",
+          "port" : "frameWidth"
+        },
+        "to" : {
+          "node" : "A6269664-BA09-40E1-835D-9AB36C5839F4",
+          "port" : "contentWidth"
+        }
+      },
+      {
+        "from" : {
+          "node" : "45D653B4-BCEF-4BBA-8E12-59555955A81F",
+          "port" : "frameHeight"
+        },
+        "to" : {
+          "node" : "A6269664-BA09-40E1-835D-9AB36C5839F4",
+          "port" : "contentHeight"
+        }
+      },
+      {
+        "from" : {
+          "node" : "51D26D0E-66DF-48A2-8D2C-457E579CA736",
+          "port" : "vector"
+        },
+        "to" : {
+          "node" : "4A8C6C04-AFA4-4A73-894E-7DD86C18110E",
+          "port" : "vector"
+        }
+      },
+      {
+        "from" : {
+          "node" : "2A09FE29-E221-478B-9B0C-3AC99A7D68EC",
+          "port" : "value"
+        },
+        "to" : {
+          "node" : "51D26D0E-66DF-48A2-8D2C-457E579CA736",
+          "port" : "y"
+        }
+      },
+      {
+        "from" : {
+          "node" : "214B3A12-2CCB-44B2-A6AB-B6956F64BB3D",
+          "port" : "point"
+        },
+        "to" : {
+          "node" : "516D8130-6045-4167-8FD2-3BD1D5B8C793",
+          "port" : "size"
+        }
+      },
+      {
+        "from" : {
+          "node" : "FC088534-09C6-4CBD-8750-130C9D1F3904",
+          "port" : "value"
+        },
+        "to" : {
+          "node" : "214B3A12-2CCB-44B2-A6AB-B6956F64BB3D",
+          "port" : "y"
+        }
+      },
+      {
+        "from" : {
+          "node" : "E7862C7B-945A-4870-9703-937105BE9ED3",
+          "port" : "progress"
+        },
+        "to" : {
+          "node" : "D86EE6E0-A64B-4975-8888-FAB71A6CB180",
+          "port" : "progress"
+        }
+      },
+      {
+        "from" : {
+          "node" : "E7862C7B-945A-4870-9703-937105BE9ED3",
+          "port" : "progress"
+        },
+        "to" : {
+          "node" : "AE93C875-5825-4054-93C0-DD4FB352D389",
+          "port" : "progress"
+        }
+      },
+      {
+        "from" : {
+          "node" : "A6269664-BA09-40E1-835D-9AB36C5839F4",
+          "port" : "offsetY"
+        },
+        "to" : {
+          "node" : "9D0275DF-3FCE-44FA-A451-E48560BF3943",
+          "port" : "value"
+        }
+      },
+      {
+        "from" : {
+          "node" : "A6269664-BA09-40E1-835D-9AB36C5839F4",
+          "port" : "offsetY"
+        },
+        "to" : {
+          "node" : "2A09FE29-E221-478B-9B0C-3AC99A7D68EC",
+          "port" : "value"
+        }
+      },
+      {
+        "from" : {
+          "node" : "D86EE6E0-A64B-4975-8888-FAB71A6CB180",
+          "port" : "value"
+        },
+        "to" : {
+          "node" : "25F58552-9833-46A2-86E5-19FC35F813CB",
+          "port" : "value"
+        }
+      },
+      {
+        "from" : {
+          "node" : "17C18332-F3E4-4134-B716-FB3966B513E8",
+          "port" : "vector"
+        },
+        "to" : {
+          "node" : "F39002A4-ABF7-4164-8EA7-D250265A2CE6",
+          "port" : "vector"
+        }
+      },
+      {
+        "from" : {
+          "node" : "27A36B66-D24B-4FC1-A7A9-817EE4567C25",
+          "port" : "value"
+        },
+        "to" : {
+          "node" : "17C18332-F3E4-4134-B716-FB3966B513E8",
+          "port" : "y"
+        }
+      },
+      {
+        "from" : {
+          "node" : "96493A11-10B5-45FF-81BA-088781731F5D",
+          "port" : "value"
+        },
+        "to" : {
+          "node" : "27A36B66-D24B-4FC1-A7A9-817EE4567C25",
+          "port" : "value"
+        }
+      },
+      {
+        "from" : {
+          "node" : "4A73DA62-AF7E-447A-B2F4-48A6929ECCA9",
+          "port" : "value"
+        },
+        "to" : {
+          "node" : "39F7862F-861F-4E45-9008-BA5ED3A4E1C4",
+          "port" : "value"
+        }
+      },
+      {
+        "from" : {
+          "node" : "39F7862F-861F-4E45-9008-BA5ED3A4E1C4",
+          "port" : "value"
+        },
+        "to" : {
+          "node" : "6D9136FE-846A-4947-9A18-4B6B83FCAC93",
+          "port" : "scale"
+        }
+      },
+      {
+        "from" : {
+          "node" : "AE93C875-5825-4054-93C0-DD4FB352D389",
+          "port" : "value"
+        },
+        "to" : {
+          "node" : "77DEB535-1B8E-42D6-8508-D3D44B05BC10",
+          "port" : "value"
+        }
+      },
+      {
+        "from" : {
+          "node" : "77DEB535-1B8E-42D6-8508-D3D44B05BC10",
+          "port" : "value"
+        },
+        "to" : {
+          "node" : "4BB29346-847F-4AC8-9FFC-1CB9D1B41550",
+          "port" : "opacity"
+        }
+      },
+      {
+        "from" : {
+          "node" : "25F58552-9833-46A2-86E5-19FC35F813CB",
+          "port" : "value"
+        },
+        "to" : {
+          "node" : "4BB29346-847F-4AC8-9FFC-1CB9D1B41550",
+          "port" : "scale"
+        }
+      },
+      {
+        "from" : {
+          "node" : "C9ECE07F-9BD6-48F4-BD01-1915E7EC26DA",
+          "port" : "value"
+        },
+        "to" : {
+          "node" : "FC088534-09C6-4CBD-8750-130C9D1F3904",
+          "port" : "value"
+        }
+      },
+      {
+        "from" : {
+          "node" : "9D0275DF-3FCE-44FA-A451-E48560BF3943",
+          "port" : "progress"
+        },
+        "to" : {
+          "node" : "E7862C7B-945A-4870-9703-937105BE9ED3",
+          "port" : "value"
+        }
+      },
+      {
+        "from" : {
+          "node" : "76382CBC-3FED-4320-A943-AE92B84E3269",
+          "port" : "result"
+        },
+        "to" : {
+          "node" : "C9ECE07F-9BD6-48F4-BD01-1915E7EC26DA",
+          "port" : "progress"
+        }
+      },
+      {
+        "from" : {
+          "node" : "9D0275DF-3FCE-44FA-A451-E48560BF3943",
+          "port" : "progress"
+        },
+        "to" : {
+          "node" : "76382CBC-3FED-4320-A943-AE92B84E3269",
+          "port" : "value"
+        }
+      },
+      {
+        "from" : {
+          "node" : "76382CBC-3FED-4320-A943-AE92B84E3269",
+          "port" : "result"
+        },
+        "to" : {
+          "node" : "96493A11-10B5-45FF-81BA-088781731F5D",
+          "port" : "progress"
+        }
+      },
+      {
+        "from" : {
+          "node" : "76382CBC-3FED-4320-A943-AE92B84E3269",
+          "port" : "result"
+        },
+        "to" : {
+          "node" : "4A73DA62-AF7E-447A-B2F4-48A6929ECCA9",
+          "port" : "progress"
+        }
+      }
+    ],
+    "nodes" : [
+      {
+        "id" : "516D8130-6045-4167-8FD2-3BD1D5B8C793",
+        "inputs" : {
+          "margin" : {
+            "type" : "array",
+            "value" : [
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              }
+            ]
+          }
+        },
+        "kind" : "view",
+        "layerID" : "4961349F-D0A6-4EF7-8A3C-AEEF959C81F1",
+        "position" : {
+          "x" : -672,
+          "y" : -84
+        }
+      },
+      {
+        "id" : "45D653B4-BCEF-4BBA-8E12-59555955A81F",
+        "inputs" : {
+          "margin" : {
+            "type" : "array",
+            "value" : [
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              }
+            ]
+          }
+        },
+        "kind" : "view",
+        "layerID" : "D62E338A-4CC2-4899-9EC5-5ED9C2D06606",
+        "position" : {
+          "x" : 48,
+          "y" : 48
+        }
+      },
+      {
+        "id" : "51D26D0E-66DF-48A2-8D2C-457E579CA736",
+        "inputs" : {
+          "x" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "y" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "z" : {
+            "type" : "number",
+            "value" : 0
+          }
+        },
+        "kind" : "vector3D",
+        "name" : "Point 3D",
+        "position" : {
+          "x" : 0,
+          "y" : 0
+        }
+      },
+      {
+        "id" : "2A09FE29-E221-478B-9B0C-3AC99A7D68EC",
+        "inputs" : {
+          "value" : {
+            "type" : "number",
+            "value" : -557.4944183694902
+          }
+        },
+        "kind" : "value",
+        "name" : "Position",
+        "position" : {
+          "x" : 516,
+          "y" : -516
+        },
+        "valueType" : "number"
+      },
+      {
+        "id" : "9D0275DF-3FCE-44FA-A451-E48560BF3943",
+        "inputs" : {
+          "end" : {
+            "type" : "number",
+            "value" : -160
+          },
+          "start" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "value" : {
+            "type" : "number",
+            "value" : -557.4944183694902
+          }
+        },
+        "kind" : "progress",
+        "name" : "Progress",
+        "position" : {
+          "x" : -540,
+          "y" : -264
+        }
+      },
+      {
+        "id" : "C9ECE07F-9BD6-48F4-BD01-1915E7EC26DA",
+        "inputs" : {
+          "end" : {
+            "type" : "number",
+            "value" : 86
+          },
+          "progress" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "start" : {
+            "type" : "number",
+            "value" : 232
+          }
+        },
+        "kind" : "transition",
+        "name" : "Transition",
+        "position" : {
+          "x" : 276,
+          "y" : -408
+        },
+        "valueType" : "number"
+      },
+      {
+        "id" : "214B3A12-2CCB-44B2-A6AB-B6956F64BB3D",
+        "inputs" : {
+          "x" : {
+            "type" : "number",
+            "value" : 375
+          },
+          "y" : {
+            "type" : "number",
+            "value" : 0
+          }
+        },
+        "kind" : "makePoint",
+        "name" : "Size",
+        "position" : {
+          "x" : 0,
+          "y" : 0
+        }
+      },
+      {
+        "id" : "FC088534-09C6-4CBD-8750-130C9D1F3904",
+        "inputs" : {
+          "value" : {
+            "type" : "number",
+            "value" : 0
+          }
+        },
+        "kind" : "value",
+        "name" : "Size",
+        "position" : {
+          "x" : 504,
+          "y" : -408
+        },
+        "valueType" : "number"
+      },
+      {
+        "id" : "96493A11-10B5-45FF-81BA-088781731F5D",
+        "inputs" : {
+          "end" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "progress" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "start" : {
+            "type" : "number",
+            "value" : 46
+          }
+        },
+        "kind" : "transition",
+        "name" : "Transition",
+        "position" : {
+          "x" : 276,
+          "y" : -288
+        },
+        "valueType" : "number"
+      },
+      {
+        "id" : "D86EE6E0-A64B-4975-8888-FAB71A6CB180",
+        "inputs" : {
+          "end" : {
+            "type" : "number",
+            "value" : 0.5
+          },
+          "progress" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "start" : {
+            "type" : "number",
+            "value" : 1
+          }
+        },
+        "kind" : "transition",
+        "name" : "Transition",
+        "position" : {
+          "x" : 276,
+          "y" : -132
+        },
+        "valueType" : "number"
+      },
+      {
+        "id" : "E7862C7B-945A-4870-9703-937105BE9ED3",
+        "inputs" : {
+          "end" : {
+            "type" : "number",
+            "value" : 0.5
+          },
+          "start" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "value" : {
+            "type" : "number",
+            "value" : 0
+          }
+        },
+        "kind" : "progress",
+        "name" : "Progress",
+        "position" : {
+          "x" : -12,
+          "y" : -96
+        }
+      },
+      {
+        "id" : "AE93C875-5825-4054-93C0-DD4FB352D389",
+        "inputs" : {
+          "end" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "progress" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "start" : {
+            "type" : "number",
+            "value" : 1
+          }
+        },
+        "kind" : "transition",
+        "name" : "Transition",
+        "position" : {
+          "x" : 276,
+          "y" : -72
+        },
+        "valueType" : "number"
+      },
+      {
+        "id" : "A6269664-BA09-40E1-835D-9AB36C5839F4",
+        "inputs" : {
+          "axis" : {
+            "type" : "text",
+            "value" : "Vertical"
+          },
+          "enabled" : {
+            "type" : "bool",
+            "value" : true
+          },
+          "modeX" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "modeY" : {
+            "type" : "number",
+            "value" : 1
+          },
+          "settings" : {
+            "type" : "number",
+            "value" : 0
+          }
+        },
+        "kind" : "scroll",
+        "layerID" : "16288835-9443-4B63-A3A6-78D16B2E28C8",
+        "name" : "Scroll",
+        "position" : {
+          "x" : -960,
+          "y" : -276
+        }
+      },
+      {
+        "id" : "4BB29346-847F-4AC8-9FFC-1CB9D1B41550",
+        "inputs" : {
+          "margin" : {
+            "type" : "array",
+            "value" : [
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              }
+            ]
+          }
+        },
+        "kind" : "view",
+        "layerID" : "31039909-927C-4507-ADD7-3205EB6E533F",
+        "position" : {
+          "x" : 48,
+          "y" : 312
+        }
+      },
+      {
+        "id" : "25F58552-9833-46A2-86E5-19FC35F813CB",
+        "inputs" : {
+          "value" : {
+            "type" : "number",
+            "value" : 1
+          }
+        },
+        "kind" : "value",
+        "name" : "Scale",
+        "position" : {
+          "x" : 504,
+          "y" : -132
+        },
+        "valueType" : "number"
+      },
+      {
+        "id" : "6D9136FE-846A-4947-9A18-4B6B83FCAC93",
+        "inputs" : {
+          "margin" : {
+            "type" : "array",
+            "value" : [
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              }
+            ]
+          }
+        },
+        "kind" : "view",
+        "layerID" : "033A6E62-5D64-489A-AF55-B6F75941AEEF",
+        "position" : {
+          "x" : 48,
+          "y" : 48
+        }
+      },
+      {
+        "id" : "47988AC1-9B58-4535-B373-D50F925C2A87",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "963FAA36-39DC-40BA-B4A5-319E89E288BE",
+        "position" : {
+          "x" : 48,
+          "y" : 48
+        }
+      },
+      {
+        "id" : "17C18332-F3E4-4134-B716-FB3966B513E8",
+        "inputs" : {
+          "x" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "y" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "z" : {
+            "type" : "number",
+            "value" : 0
+          }
+        },
+        "kind" : "vector3D",
+        "name" : "Point 3D",
+        "position" : {
+          "x" : 0,
+          "y" : 0
+        }
+      },
+      {
+        "id" : "27A36B66-D24B-4FC1-A7A9-817EE4567C25",
+        "inputs" : {
+          "value" : {
+            "type" : "number",
+            "value" : 0
+          }
+        },
+        "kind" : "value",
+        "name" : "Position",
+        "position" : {
+          "x" : 504,
+          "y" : -288
+        },
+        "valueType" : "number"
+      },
+      {
+        "id" : "4A73DA62-AF7E-447A-B2F4-48A6929ECCA9",
+        "inputs" : {
+          "end" : {
+            "type" : "number",
+            "value" : 0.6
+          },
+          "progress" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "start" : {
+            "type" : "number",
+            "value" : 1
+          }
+        },
+        "kind" : "transition",
+        "name" : "Transition",
+        "position" : {
+          "x" : 276,
+          "y" : -348
+        },
+        "valueType" : "number"
+      },
+      {
+        "id" : "39F7862F-861F-4E45-9008-BA5ED3A4E1C4",
+        "inputs" : {
+          "value" : {
+            "type" : "number",
+            "value" : 1
+          }
+        },
+        "kind" : "value",
+        "name" : "Scale",
+        "position" : {
+          "x" : 504,
+          "y" : -348
+        },
+        "valueType" : "number"
+      },
+      {
+        "id" : "77DEB535-1B8E-42D6-8508-D3D44B05BC10",
+        "inputs" : {
+          "value" : {
+            "type" : "number",
+            "value" : 1
+          }
+        },
+        "kind" : "value",
+        "name" : "Opacity",
+        "position" : {
+          "x" : 504,
+          "y" : -72
+        },
+        "valueType" : "number"
+      },
+      {
+        "id" : "1C4D8686-FA84-4190-9E79-DF24BFA35ACA",
+        "inputs" : {
+          "margin" : {
+            "type" : "array",
+            "value" : [
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              }
+            ]
+          }
+        },
+        "kind" : "view",
+        "layerID" : "B409A69F-C436-4481-85A2-753D0683919C",
+        "position" : {
+          "x" : 48,
+          "y" : 552
+        }
+      },
+      {
+        "id" : "FF94CFED-D8D4-4C46-83A9-CC25C9F87334",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "4452B14E-AD4F-40B0-9F52-A0700925D06E",
+        "position" : {
+          "x" : 48,
+          "y" : 48
+        }
+      },
+      {
+        "id" : "2AB29E04-A183-449B-A89B-E33EA3AA1EF8",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "95AB19A9-6679-448C-92BA-4EBBF99CD097",
+        "position" : {
+          "x" : 1092,
+          "y" : -516
+        }
+      },
+      {
+        "id" : "979427AA-344C-480E-AA38-D750DFEDC3D0",
+        "inputs" : {
+          "margin" : {
+            "type" : "array",
+            "value" : [
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              }
+            ]
+          }
+        },
+        "kind" : "view",
+        "layerID" : "2DE28770-4EC5-4398-8ECE-0658D9741BB5",
+        "position" : {
+          "x" : 48,
+          "y" : 48
+        }
+      },
+      {
+        "id" : "5A474CC0-EFE4-45F2-89C9-DFA5DB6A8DF5",
+        "inputs" : {
+          "margin" : {
+            "type" : "array",
+            "value" : [
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              }
+            ]
+          }
+        },
+        "kind" : "view",
+        "layerID" : "E5C5FD40-AC4F-4035-900D-5B4DF04D89CB",
+        "position" : {
+          "x" : 48,
+          "y" : 432
+        }
+      },
+      {
+        "id" : "D1B62DE0-875B-4B59-85C6-763401EC2190",
+        "inputs" : {
+          "margin" : {
+            "type" : "array",
+            "value" : [
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              }
+            ]
+          }
+        },
+        "kind" : "view",
+        "layerID" : "16288835-9443-4B63-A3A6-78D16B2E28C8",
+        "position" : {
+          "x" : -672,
+          "y" : -276
+        }
+      },
+      {
+        "id" : "76382CBC-3FED-4320-A943-AE92B84E3269",
+        "inputs" : {
+          "max" : {
+            "type" : "number",
+            "value" : 1
+          },
+          "min" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "value" : {
+            "type" : "number",
+            "value" : 0
+          }
+        },
+        "kind" : "clamp",
+        "name" : "Clip",
+        "position" : {
+          "x" : 24,
+          "y" : -348
+        }
+      },
+      {
+        "id" : "1760275D-8736-4D06-8B57-4C8DFB8D58FF",
+        "inputs" : {
+          "margin" : {
+            "type" : "array",
+            "value" : [
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              },
+              {
+                "type" : "number",
+                "value" : 0
+              }
+            ]
+          }
+        },
+        "kind" : "view",
+        "layerID" : "7A488E5A-7E77-46D0-A744-ECBCB09B08A8",
+        "position" : {
+          "x" : 48,
+          "y" : 240
+        }
+      },
+      {
+        "id" : "5EC67998-B3FE-41CE-B8C1-54E1617CBA2E",
+        "inputs" : {
+
+        },
+        "kind" : "subtract",
+        "name" : "Scroll limit",
+        "position" : {
+          "x" : -1284,
+          "y" : -276
+        }
+      },
+      {
+        "id" : "4A8C6C04-AFA4-4A73-894E-7DD86C18110E",
+        "inputs" : {
+
+        },
+        "kind" : "split3D",
+        "position" : {
+          "x" : -300,
+          "y" : 0
+        }
+      },
+      {
+        "id" : "B2A09B2E-D297-46D3-9A49-CD433CFDE83A",
+        "inputs" : {
+
+        },
+        "kind" : "makePoint",
+        "position" : {
+          "x" : -150,
+          "y" : 0
+        }
+      },
+      {
+        "id" : "F39002A4-ABF7-4164-8EA7-D250265A2CE6",
+        "inputs" : {
+
+        },
+        "kind" : "split3D",
+        "position" : {
+          "x" : -300,
+          "y" : 0
+        }
+      },
+      {
+        "id" : "1F17ADFE-E2C3-4B8F-9B12-9A2F9A51C4F6",
+        "inputs" : {
+
+        },
+        "kind" : "makePoint",
+        "position" : {
+          "x" : -150,
+          "y" : 0
+        }
+      },
+      {
+        "id" : "7803C5BE-7492-4E11-A334-17FD95075A55",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "F5BD3200-E5A7-4759-832C-0696040C1106",
+        "position" : {
+          "x" : 804,
+          "y" : -516
+        }
+      }
+    ]
+  },
+  "screen" : {
+    "children" : [
+      {
+        "children" : [
+          {
+            "children" : [
+              {
+                "children" : [
+                  {
+                    "children" : [
+
+                    ],
+                    "id" : "2DE28770-4EC5-4398-8ECE-0658D9741BB5",
+                    "kind" : "view",
+                    "name" : "Group",
+                    "origamiTransform" : true,
+                    "properties" : {
+                      "absolute" : {
+                        "type" : "bool",
+                        "value" : false
+                      },
+                      "alignment" : {
+                        "type" : "text",
+                        "value" : "Center"
+                      },
+                      "anchor" : {
+                        "type" : "point",
+                        "value" : {
+                          "x" : 0,
+                          "y" : 0
+                        }
+                      },
+                      "axis" : {
+                        "type" : "text",
+                        "value" : "Vertical"
+                      },
+                      "clips" : {
+                        "type" : "bool",
+                        "value" : true
+                      },
+                      "cornerRadius" : {
+                        "type" : "number",
+                        "value" : 20
+                      },
+                      "distribution" : {
+                        "type" : "text",
+                        "value" : "Center"
+                      },
+                      "fill" : {
+                        "type" : "color",
+                        "value" : {
+                          "alpha" : 0.4980392156862745,
+                          "blue" : 0.8901960784313725,
+                          "green" : 0.9411764705882353,
+                          "red" : 0.9137254901960784
+                        }
+                      },
+                      "heightMode" : {
+                        "type" : "text",
+                        "value" : "Fixed"
+                      },
+                      "layout" : {
+                        "type" : "text",
+                        "value" : "Stack"
+                      },
+                      "margin" : {
+                        "type" : "array",
+                        "value" : [
+                          {
+                            "type" : "number",
+                            "value" : 0
+                          },
+                          {
+                            "type" : "number",
+                            "value" : 0
+                          },
+                          {
+                            "type" : "number",
+                            "value" : 0
+                          },
+                          {
+                            "type" : "number",
+                            "value" : 0
+                          }
+                        ]
+                      },
+                      "opacity" : {
+                        "type" : "number",
+                        "value" : 1
+                      },
+                      "paddingBottom" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "paddingLeft" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "paddingRight" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "paddingTop" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "pivot" : {
+                        "type" : "point",
+                        "value" : {
+                          "x" : 0.5,
+                          "y" : 0.5
+                        }
+                      },
+                      "pivotZ" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "position" : {
+                        "type" : "point",
+                        "value" : {
+                          "x" : 0,
+                          "y" : 0
+                        }
+                      },
+                      "positionZ" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "rotation" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "rotationX" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "rotationY" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "scale" : {
+                        "type" : "number",
+                        "value" : 1
+                      },
+                      "shadowColor" : {
+                        "type" : "color",
+                        "value" : {
+                          "alpha" : 0.1,
+                          "blue" : 0,
+                          "green" : 0,
+                          "red" : 0
+                        }
+                      },
+                      "shadowOffset" : {
+                        "type" : "point",
+                        "value" : {
+                          "x" : 0,
+                          "y" : 0
+                        }
+                      },
+                      "shadowRadius" : {
+                        "type" : "number",
+                        "value" : 1
+                      },
+                      "size" : {
+                        "type" : "size",
+                        "value" : {
+                          "height" : 300,
+                          "width" : 335
+                        }
+                      },
+                      "spacing" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "strokeColor" : {
+                        "type" : "color",
+                        "value" : {
+                          "alpha" : 0.05000000074505806,
+                          "blue" : 0,
+                          "green" : 0,
+                          "red" : 0
+                        }
+                      },
+                      "strokeEnd" : {
+                        "type" : "number",
+                        "value" : 1
+                      },
+                      "strokeStart" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "strokeWidth" : {
+                        "type" : "number",
+                        "value" : 0.5
+                      },
+                      "visible" : {
+                        "type" : "bool",
+                        "value" : true
+                      },
+                      "widthMode" : {
+                        "type" : "text",
+                        "value" : "Fixed"
+                      }
+                    }
+                  },
+                  {
+                    "children" : [
+
+                    ],
+                    "id" : "7A488E5A-7E77-46D0-A744-ECBCB09B08A8",
+                    "kind" : "view",
+                    "name" : "Group",
+                    "origamiTransform" : true,
+                    "properties" : {
+                      "absolute" : {
+                        "type" : "bool",
+                        "value" : false
+                      },
+                      "alignment" : {
+                        "type" : "text",
+                        "value" : "Center"
+                      },
+                      "anchor" : {
+                        "type" : "point",
+                        "value" : {
+                          "x" : 0,
+                          "y" : 0
+                        }
+                      },
+                      "axis" : {
+                        "type" : "text",
+                        "value" : "Vertical"
+                      },
+                      "clips" : {
+                        "type" : "bool",
+                        "value" : true
+                      },
+                      "cornerRadius" : {
+                        "type" : "number",
+                        "value" : 20
+                      },
+                      "distribution" : {
+                        "type" : "text",
+                        "value" : "Center"
+                      },
+                      "fill" : {
+                        "type" : "color",
+                        "value" : {
+                          "alpha" : 0.4980392156862745,
+                          "blue" : 0.8901960784313725,
+                          "green" : 0.9411764705882353,
+                          "red" : 0.9137254901960784
+                        }
+                      },
+                      "heightMode" : {
+                        "type" : "text",
+                        "value" : "Fixed"
+                      },
+                      "layout" : {
+                        "type" : "text",
+                        "value" : "Stack"
+                      },
+                      "margin" : {
+                        "type" : "array",
+                        "value" : [
+                          {
+                            "type" : "number",
+                            "value" : 0
+                          },
+                          {
+                            "type" : "number",
+                            "value" : 0
+                          },
+                          {
+                            "type" : "number",
+                            "value" : 0
+                          },
+                          {
+                            "type" : "number",
+                            "value" : 0
+                          }
+                        ]
+                      },
+                      "opacity" : {
+                        "type" : "number",
+                        "value" : 1
+                      },
+                      "paddingBottom" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "paddingLeft" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "paddingRight" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "paddingTop" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "pivot" : {
+                        "type" : "point",
+                        "value" : {
+                          "x" : 0.5,
+                          "y" : 0.5
+                        }
+                      },
+                      "pivotZ" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "position" : {
+                        "type" : "point",
+                        "value" : {
+                          "x" : 0,
+                          "y" : 0
+                        }
+                      },
+                      "positionZ" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "rotation" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "rotationX" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "rotationY" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "scale" : {
+                        "type" : "number",
+                        "value" : 1
+                      },
+                      "shadowColor" : {
+                        "type" : "color",
+                        "value" : {
+                          "alpha" : 0.1,
+                          "blue" : 0,
+                          "green" : 0,
+                          "red" : 0
+                        }
+                      },
+                      "shadowOffset" : {
+                        "type" : "point",
+                        "value" : {
+                          "x" : 0,
+                          "y" : 0
+                        }
+                      },
+                      "shadowRadius" : {
+                        "type" : "number",
+                        "value" : 1
+                      },
+                      "size" : {
+                        "type" : "size",
+                        "value" : {
+                          "height" : 300,
+                          "width" : 335
+                        }
+                      },
+                      "spacing" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "strokeColor" : {
+                        "type" : "color",
+                        "value" : {
+                          "alpha" : 0.05000000074505806,
+                          "blue" : 0,
+                          "green" : 0,
+                          "red" : 0
+                        }
+                      },
+                      "strokeEnd" : {
+                        "type" : "number",
+                        "value" : 1
+                      },
+                      "strokeStart" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "strokeWidth" : {
+                        "type" : "number",
+                        "value" : 0.5
+                      },
+                      "visible" : {
+                        "type" : "bool",
+                        "value" : true
+                      },
+                      "widthMode" : {
+                        "type" : "text",
+                        "value" : "Fixed"
+                      }
+                    }
+                  },
+                  {
+                    "children" : [
+
+                    ],
+                    "id" : "E5C5FD40-AC4F-4035-900D-5B4DF04D89CB",
+                    "kind" : "view",
+                    "name" : "Group",
+                    "origamiTransform" : true,
+                    "properties" : {
+                      "absolute" : {
+                        "type" : "bool",
+                        "value" : false
+                      },
+                      "alignment" : {
+                        "type" : "text",
+                        "value" : "Center"
+                      },
+                      "anchor" : {
+                        "type" : "point",
+                        "value" : {
+                          "x" : 0,
+                          "y" : 0
+                        }
+                      },
+                      "axis" : {
+                        "type" : "text",
+                        "value" : "Vertical"
+                      },
+                      "clips" : {
+                        "type" : "bool",
+                        "value" : true
+                      },
+                      "cornerRadius" : {
+                        "type" : "number",
+                        "value" : 20
+                      },
+                      "distribution" : {
+                        "type" : "text",
+                        "value" : "Center"
+                      },
+                      "fill" : {
+                        "type" : "color",
+                        "value" : {
+                          "alpha" : 0.4980392156862745,
+                          "blue" : 0.8901960784313725,
+                          "green" : 0.9411764705882353,
+                          "red" : 0.9137254901960784
+                        }
+                      },
+                      "heightMode" : {
+                        "type" : "text",
+                        "value" : "Fixed"
+                      },
+                      "layout" : {
+                        "type" : "text",
+                        "value" : "Stack"
+                      },
+                      "margin" : {
+                        "type" : "array",
+                        "value" : [
+                          {
+                            "type" : "number",
+                            "value" : 0
+                          },
+                          {
+                            "type" : "number",
+                            "value" : 0
+                          },
+                          {
+                            "type" : "number",
+                            "value" : 0
+                          },
+                          {
+                            "type" : "number",
+                            "value" : 0
+                          }
+                        ]
+                      },
+                      "opacity" : {
+                        "type" : "number",
+                        "value" : 1
+                      },
+                      "paddingBottom" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "paddingLeft" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "paddingRight" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "paddingTop" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "pivot" : {
+                        "type" : "point",
+                        "value" : {
+                          "x" : 0.5,
+                          "y" : 0.5
+                        }
+                      },
+                      "pivotZ" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "position" : {
+                        "type" : "point",
+                        "value" : {
+                          "x" : 0,
+                          "y" : 0
+                        }
+                      },
+                      "positionZ" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "rotation" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "rotationX" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "rotationY" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "scale" : {
+                        "type" : "number",
+                        "value" : 1
+                      },
+                      "shadowColor" : {
+                        "type" : "color",
+                        "value" : {
+                          "alpha" : 0.1,
+                          "blue" : 0,
+                          "green" : 0,
+                          "red" : 0
+                        }
+                      },
+                      "shadowOffset" : {
+                        "type" : "point",
+                        "value" : {
+                          "x" : 0,
+                          "y" : 0
+                        }
+                      },
+                      "shadowRadius" : {
+                        "type" : "number",
+                        "value" : 1
+                      },
+                      "size" : {
+                        "type" : "size",
+                        "value" : {
+                          "height" : 300,
+                          "width" : 335
+                        }
+                      },
+                      "spacing" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "strokeColor" : {
+                        "type" : "color",
+                        "value" : {
+                          "alpha" : 0.05000000074505806,
+                          "blue" : 0,
+                          "green" : 0,
+                          "red" : 0
+                        }
+                      },
+                      "strokeEnd" : {
+                        "type" : "number",
+                        "value" : 1
+                      },
+                      "strokeStart" : {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      "strokeWidth" : {
+                        "type" : "number",
+                        "value" : 0.5
+                      },
+                      "visible" : {
+                        "type" : "bool",
+                        "value" : true
+                      },
+                      "widthMode" : {
+                        "type" : "text",
+                        "value" : "Fixed"
+                      }
+                    }
+                  }
+                ],
+                "id" : "D62E338A-4CC2-4899-9EC5-5ED9C2D06606",
+                "kind" : "view",
+                "name" : "Scroll Area",
+                "origamiTransform" : true,
+                "properties" : {
+                  "absolute" : {
+                    "type" : "bool",
+                    "value" : true
+                  },
+                  "alignment" : {
+                    "type" : "text",
+                    "value" : "Center"
+                  },
+                  "anchor" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0,
+                      "y" : 0
+                    }
+                  },
+                  "axis" : {
+                    "type" : "text",
+                    "value" : "Vertical"
+                  },
+                  "clips" : {
+                    "type" : "bool",
+                    "value" : true
+                  },
+                  "cornerRadius" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "distribution" : {
+                    "type" : "text",
+                    "value" : "Start"
+                  },
+                  "fill" : {
+                    "type" : "color",
+                    "value" : {
+                      "alpha" : 0,
+                      "blue" : 0.5,
+                      "green" : 0.5,
+                      "red" : 0.5
+                    }
+                  },
+                  "heightMode" : {
+                    "type" : "text",
+                    "value" : "Auto"
+                  },
+                  "layout" : {
+                    "type" : "text",
+                    "value" : "Stack"
+                  },
+                  "margin" : {
+                    "type" : "array",
+                    "value" : [
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      }
+                    ]
+                  },
+                  "opacity" : {
+                    "type" : "number",
+                    "value" : 1
+                  },
+                  "paddingBottom" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "paddingLeft" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "paddingRight" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "paddingTop" : {
+                    "type" : "number",
+                    "value" : 20
+                  },
+                  "pivot" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0.5,
+                      "y" : 0.5
+                    }
+                  },
+                  "pivotZ" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "position" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0,
+                      "y" : 0
+                    }
+                  },
+                  "positionZ" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "rotation" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "rotationX" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "rotationY" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "scale" : {
+                    "type" : "number",
+                    "value" : 1
+                  },
+                  "size" : {
+                    "type" : "size",
+                    "value" : {
+                      "height" : 1400,
+                      "width" : 375
+                    }
+                  },
+                  "spacing" : {
+                    "type" : "number",
+                    "value" : 24
+                  },
+                  "strokeColor" : {
+                    "type" : "color",
+                    "value" : {
+                      "alpha" : 1,
+                      "blue" : 0,
+                      "green" : 0,
+                      "red" : 0
+                    }
+                  },
+                  "strokeEnd" : {
+                    "type" : "number",
+                    "value" : 1
+                  },
+                  "strokeStart" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "strokeWidth" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "visible" : {
+                    "type" : "bool",
+                    "value" : true
+                  },
+                  "widthMode" : {
+                    "type" : "text",
+                    "value" : "Fixed"
+                  }
+                }
+              }
+            ],
+            "id" : "16288835-9443-4B63-A3A6-78D16B2E28C8",
+            "kind" : "view",
+            "name" : "Bounds",
+            "origamiTransform" : true,
+            "properties" : {
+              "absolute" : {
+                "type" : "bool",
+                "value" : false
+              },
+              "alignment" : {
+                "type" : "text",
+                "value" : "Start"
+              },
+              "anchor" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 0,
+                  "y" : 0
+                }
+              },
+              "axis" : {
+                "type" : "text",
+                "value" : "Vertical"
+              },
+              "clips" : {
+                "type" : "bool",
+                "value" : true
+              },
+              "cornerRadius" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "distribution" : {
+                "type" : "text",
+                "value" : "Start"
+              },
+              "fill" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 0,
+                  "blue" : 0.5,
+                  "green" : 0.5,
+                  "red" : 0.5
+                }
+              },
+              "heightMode" : {
+                "type" : "text",
+                "value" : "Fixed"
+              },
+              "layout" : {
+                "type" : "text",
+                "value" : "Stack"
+              },
+              "margin" : {
+                "type" : "array",
+                "value" : [
+                  {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  {
+                    "type" : "number",
+                    "value" : 0
+                  }
+                ]
+              },
+              "opacity" : {
+                "type" : "number",
+                "value" : 1
+              },
+              "paddingBottom" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "paddingLeft" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "paddingRight" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "paddingTop" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "pivot" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 0.5,
+                  "y" : 0.5
+                }
+              },
+              "pivotZ" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "position" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 0,
+                  "y" : 256
+                }
+              },
+              "positionZ" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "rotation" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "rotationX" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "rotationY" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "scale" : {
+                "type" : "number",
+                "value" : 1
+              },
+              "size" : {
+                "type" : "size",
+                "value" : {
+                  "height" : 604,
+                  "width" : 375
+                }
+              },
+              "spacing" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "strokeColor" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 1,
+                  "blue" : 0,
+                  "green" : 0,
+                  "red" : 0
+                }
+              },
+              "strokeEnd" : {
+                "type" : "number",
+                "value" : 1
+              },
+              "strokeStart" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "strokeWidth" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "visible" : {
+                "type" : "bool",
+                "value" : true
+              },
+              "widthMode" : {
+                "type" : "text",
+                "value" : "Fixed"
+              }
+            }
+          },
+          {
+            "children" : [
+              {
+                "children" : [
+                  {
+                    "children" : [
+
+                    ],
+                    "id" : "963FAA36-39DC-40BA-B4A5-319E89E288BE",
+                    "kind" : "view",
+                    "name" : "Color Fill",
+                    "origamiTransform" : true,
+                    "properties" : {
+                      "fill" : {
+                        "type" : "color",
+                        "value" : {
+                          "alpha" : 1,
+                          "blue" : 0.9372549019607843,
+                          "green" : 0.29411764705882354,
+                          "red" : 0.3764705882352941
+                        }
+                      },
+                      "heightMode" : {
+                        "type" : "text",
+                        "value" : "Grow"
+                      },
+                      "opacity" : {
+                        "type" : "number",
+                        "value" : 1
+                      },
+                      "visible" : {
+                        "type" : "bool",
+                        "value" : true
+                      },
+                      "widthMode" : {
+                        "type" : "text",
+                        "value" : "Grow"
+                      }
+                    }
+                  }
+                ],
+                "id" : "033A6E62-5D64-489A-AF55-B6F75941AEEF",
+                "kind" : "view",
+                "name" : "Title",
+                "origamiTransform" : true,
+                "properties" : {
+                  "absolute" : {
+                    "type" : "bool",
+                    "value" : false
+                  },
+                  "alignment" : {
+                    "type" : "text",
+                    "value" : "Center"
+                  },
+                  "anchor" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0.5,
+                      "y" : 0.5
+                    }
+                  },
+                  "axis" : {
+                    "type" : "text",
+                    "value" : "Vertical"
+                  },
+                  "clips" : {
+                    "type" : "bool",
+                    "value" : true
+                  },
+                  "cornerRadius" : {
+                    "type" : "number",
+                    "value" : 20
+                  },
+                  "distribution" : {
+                    "type" : "text",
+                    "value" : "Start"
+                  },
+                  "fill" : {
+                    "type" : "color",
+                    "value" : {
+                      "alpha" : 0,
+                      "blue" : 0.8235294117647058,
+                      "green" : 0.7921568627450979,
+                      "red" : 0.7254901960784313
+                    }
+                  },
+                  "heightMode" : {
+                    "type" : "text",
+                    "value" : "Fixed"
+                  },
+                  "layout" : {
+                    "type" : "text",
+                    "value" : "Stack"
+                  },
+                  "margin" : {
+                    "type" : "array",
+                    "value" : [
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      }
+                    ]
+                  },
+                  "opacity" : {
+                    "type" : "number",
+                    "value" : 1
+                  },
+                  "paddingBottom" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "paddingLeft" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "paddingRight" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "paddingTop" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "pivot" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0.5,
+                      "y" : 0.5
+                    }
+                  },
+                  "pivotZ" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "position" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0,
+                      "y" : 0
+                    }
+                  },
+                  "positionZ" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "rotation" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "rotationX" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "rotationY" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "scale" : {
+                    "type" : "number",
+                    "value" : 1
+                  },
+                  "size" : {
+                    "type" : "size",
+                    "value" : {
+                      "height" : 24,
+                      "width" : 189
+                    }
+                  },
+                  "spacing" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "strokeColor" : {
+                    "type" : "color",
+                    "value" : {
+                      "alpha" : 1,
+                      "blue" : 0,
+                      "green" : 0,
+                      "red" : 0
+                    }
+                  },
+                  "strokeEnd" : {
+                    "type" : "number",
+                    "value" : 1
+                  },
+                  "strokeStart" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "strokeWidth" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "visible" : {
+                    "type" : "bool",
+                    "value" : true
+                  },
+                  "widthMode" : {
+                    "type" : "text",
+                    "value" : "Fixed"
+                  }
+                }
+              },
+              {
+                "children" : [
+
+                ],
+                "id" : "31039909-927C-4507-ADD7-3205EB6E533F",
+                "kind" : "view",
+                "name" : "Profile",
+                "origamiTransform" : true,
+                "properties" : {
+                  "absolute" : {
+                    "type" : "bool",
+                    "value" : false
+                  },
+                  "alignment" : {
+                    "type" : "text",
+                    "value" : "Start"
+                  },
+                  "anchor" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0.5,
+                      "y" : 0.5
+                    }
+                  },
+                  "axis" : {
+                    "type" : "text",
+                    "value" : "Vertical"
+                  },
+                  "clips" : {
+                    "type" : "bool",
+                    "value" : true
+                  },
+                  "cornerRadius" : {
+                    "type" : "number",
+                    "value" : 60
+                  },
+                  "distribution" : {
+                    "type" : "text",
+                    "value" : "Start"
+                  },
+                  "fill" : {
+                    "type" : "color",
+                    "value" : {
+                      "alpha" : 1,
+                      "blue" : 0.9372549019607843,
+                      "green" : 0.29411764705882354,
+                      "red" : 0.3764705882352941
+                    }
+                  },
+                  "heightMode" : {
+                    "type" : "text",
+                    "value" : "Fixed"
+                  },
+                  "layout" : {
+                    "type" : "text",
+                    "value" : "Stack"
+                  },
+                  "margin" : {
+                    "type" : "array",
+                    "value" : [
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      }
+                    ]
+                  },
+                  "opacity" : {
+                    "type" : "number",
+                    "value" : 1
+                  },
+                  "paddingBottom" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "paddingLeft" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "paddingRight" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "paddingTop" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "pivot" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0.5,
+                      "y" : 0
+                    }
+                  },
+                  "pivotZ" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "position" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0,
+                      "y" : -38.5
+                    }
+                  },
+                  "positionZ" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "rotation" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "rotationX" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "rotationY" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "scale" : {
+                    "type" : "number",
+                    "value" : 1
+                  },
+                  "size" : {
+                    "type" : "size",
+                    "value" : {
+                      "height" : 120,
+                      "width" : 120
+                    }
+                  },
+                  "spacing" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "strokeColor" : {
+                    "type" : "color",
+                    "value" : {
+                      "alpha" : 1,
+                      "blue" : 1,
+                      "green" : 1,
+                      "red" : 1
+                    }
+                  },
+                  "strokeEnd" : {
+                    "type" : "number",
+                    "value" : 1
+                  },
+                  "strokeStart" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "strokeWidth" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "visible" : {
+                    "type" : "bool",
+                    "value" : true
+                  },
+                  "widthMode" : {
+                    "type" : "text",
+                    "value" : "Fixed"
+                  }
+                }
+              },
+              {
+                "children" : [
+                  {
+                    "children" : [
+
+                    ],
+                    "id" : "4452B14E-AD4F-40B0-9F52-A0700925D06E",
+                    "kind" : "view",
+                    "name" : "Color Fill",
+                    "origamiTransform" : true,
+                    "properties" : {
+                      "fill" : {
+                        "type" : "color",
+                        "value" : {
+                          "alpha" : 0.6,
+                          "blue" : 0.9372549019607843,
+                          "green" : 0.29411764705882354,
+                          "red" : 0.3764705882352941
+                        }
+                      },
+                      "heightMode" : {
+                        "type" : "text",
+                        "value" : "Grow"
+                      },
+                      "opacity" : {
+                        "type" : "number",
+                        "value" : 1
+                      },
+                      "visible" : {
+                        "type" : "bool",
+                        "value" : true
+                      },
+                      "widthMode" : {
+                        "type" : "text",
+                        "value" : "Grow"
+                      }
+                    }
+                  }
+                ],
+                "id" : "B409A69F-C436-4481-85A2-753D0683919C",
+                "kind" : "view",
+                "name" : "Subtitle",
+                "origamiTransform" : true,
+                "properties" : {
+                  "absolute" : {
+                    "type" : "bool",
+                    "value" : false
+                  },
+                  "alignment" : {
+                    "type" : "text",
+                    "value" : "Center"
+                  },
+                  "anchor" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0.5,
+                      "y" : 0.5
+                    }
+                  },
+                  "axis" : {
+                    "type" : "text",
+                    "value" : "Vertical"
+                  },
+                  "clips" : {
+                    "type" : "bool",
+                    "value" : true
+                  },
+                  "cornerRadius" : {
+                    "type" : "number",
+                    "value" : 20
+                  },
+                  "distribution" : {
+                    "type" : "text",
+                    "value" : "Start"
+                  },
+                  "fill" : {
+                    "type" : "color",
+                    "value" : {
+                      "alpha" : 0,
+                      "blue" : 0.5,
+                      "green" : 0.5,
+                      "red" : 0.5
+                    }
+                  },
+                  "heightMode" : {
+                    "type" : "text",
+                    "value" : "Fixed"
+                  },
+                  "layout" : {
+                    "type" : "text",
+                    "value" : "Stack"
+                  },
+                  "margin" : {
+                    "type" : "array",
+                    "value" : [
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      },
+                      {
+                        "type" : "number",
+                        "value" : 0
+                      }
+                    ]
+                  },
+                  "opacity" : {
+                    "type" : "number",
+                    "value" : 1
+                  },
+                  "paddingBottom" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "paddingLeft" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "paddingRight" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "paddingTop" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "pivot" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0.5,
+                      "y" : 0.5
+                    }
+                  },
+                  "pivotZ" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "position" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0,
+                      "y" : 80
+                    }
+                  },
+                  "positionZ" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "rotation" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "rotationX" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "rotationY" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "scale" : {
+                    "type" : "number",
+                    "value" : 1
+                  },
+                  "size" : {
+                    "type" : "size",
+                    "value" : {
+                      "height" : 24,
+                      "width" : 142
+                    }
+                  },
+                  "spacing" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "strokeColor" : {
+                    "type" : "color",
+                    "value" : {
+                      "alpha" : 1,
+                      "blue" : 0,
+                      "green" : 0,
+                      "red" : 0
+                    }
+                  },
+                  "strokeEnd" : {
+                    "type" : "number",
+                    "value" : 1
+                  },
+                  "strokeStart" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "strokeWidth" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "visible" : {
+                    "type" : "bool",
+                    "value" : true
+                  },
+                  "widthMode" : {
+                    "type" : "text",
+                    "value" : "Fixed"
+                  }
+                }
+              }
+            ],
+            "id" : "4961349F-D0A6-4EF7-8A3C-AEEF959C81F1",
+            "kind" : "view",
+            "name" : "Navigation Bar",
+            "origamiTransform" : true,
+            "properties" : {
+              "absolute" : {
+                "type" : "bool",
+                "value" : false
+              },
+              "alignment" : {
+                "type" : "text",
+                "value" : "Start"
+              },
+              "anchor" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 0,
+                  "y" : 0
+                }
+              },
+              "axis" : {
+                "type" : "text",
+                "value" : "Vertical"
+              },
+              "clips" : {
+                "type" : "bool",
+                "value" : true
+              },
+              "cornerRadius" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "distribution" : {
+                "type" : "text",
+                "value" : "Start"
+              },
+              "fill" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 1,
+                  "blue" : 1,
+                  "green" : 1,
+                  "red" : 1
+                }
+              },
+              "heightMode" : {
+                "type" : "text",
+                "value" : "Fixed"
+              },
+              "layout" : {
+                "type" : "text",
+                "value" : "None"
+              },
+              "margin" : {
+                "type" : "array",
+                "value" : [
+                  {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  {
+                    "type" : "number",
+                    "value" : 0
+                  }
+                ]
+              },
+              "opacity" : {
+                "type" : "number",
+                "value" : 1
+              },
+              "paddingBottom" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "paddingLeft" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "paddingRight" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "paddingTop" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "pivot" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 0.5,
+                  "y" : 0.5
+                }
+              },
+              "pivotZ" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "position" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 0,
+                  "y" : 0
+                }
+              },
+              "positionZ" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "rotation" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "rotationX" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "rotationY" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "scale" : {
+                "type" : "number",
+                "value" : 1
+              },
+              "shadowColor" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 0.1,
+                  "blue" : 0,
+                  "green" : 0,
+                  "red" : 0
+                }
+              },
+              "shadowOffset" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 0,
+                  "y" : 0
+                }
+              },
+              "shadowRadius" : {
+                "type" : "number",
+                "value" : 2
+              },
+              "size" : {
+                "type" : "size",
+                "value" : {
+                  "height" : 224,
+                  "width" : 375
+                }
+              },
+              "spacing" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "strokeColor" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 1,
+                  "blue" : 0,
+                  "green" : 0,
+                  "red" : 0
+                }
+              },
+              "strokeEnd" : {
+                "type" : "number",
+                "value" : 1
+              },
+              "strokeStart" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "strokeWidth" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "visible" : {
+                "type" : "bool",
+                "value" : true
+              },
+              "widthMode" : {
+                "type" : "text",
+                "value" : "Fixed"
+              }
+            }
+          }
+        ],
+        "id" : "95AB19A9-6679-448C-92BA-4EBBF99CD097",
+        "kind" : "view",
+        "name" : "Artboard",
+        "origamiTransform" : true,
+        "page" : true,
+        "properties" : {
+          "alignment" : {
+            "type" : "text",
+            "value" : "Start"
+          },
+          "axis" : {
+            "type" : "text",
+            "value" : "Vertical"
+          },
+          "clips" : {
+            "type" : "bool",
+            "value" : true
+          },
+          "distribution" : {
+            "type" : "text",
+            "value" : "Start"
+          },
+          "fill" : {
+            "type" : "color",
+            "value" : {
+              "alpha" : 1,
+              "blue" : 0.9372549019607843,
+              "green" : 0.29411764705882354,
+              "red" : 0.3764705882352941
+            }
+          },
+          "layout" : {
+            "type" : "text",
+            "value" : "Stack"
+          },
+          "paddingBottom" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "paddingLeft" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "paddingRight" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "paddingTop" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "spacing" : {
+            "type" : "number",
+            "value" : 0
+          },
+          "visible" : {
+            "type" : "bool",
+            "value" : true
+          }
+        }
+      }
+    ],
+    "id" : "F5BD3200-E5A7-4759-832C-0696040C1106",
+    "kind" : "screen",
+    "name" : "Imported screen",
+    "properties" : {
+      "size" : {
+        "type" : "size",
+        "value" : {
+          "height" : 667,
+          "width" : 375
+        }
+      }
+    }
+  },
+  "version" : 5
+}

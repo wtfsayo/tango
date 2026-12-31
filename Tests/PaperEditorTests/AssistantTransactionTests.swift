@@ -63,6 +63,58 @@ import PaperModel
         #expect(!undo.canUndo)
     }
 
+    /// A staged copy has no window: what its steps asked of the Tools column, the graph and
+    /// the Viewer happens in the document's once the transaction commits, and never when
+    /// it is refused.
+    @Test func transactionCarriesWhatItAskedOfTheWindow() throws {
+        let store = DocumentStore()
+        store.showsTools = false
+        store.showsViewer = false
+        let toolbox = AssistantToolbox(store: store)
+        let restart = store.restartToken, fit = store.fitRequest
+        let operations: [[String: Any]] = [
+            ["op": "add_design_tool", "name": "Tune"],
+            ["op": "add_patch", "kind": "spring", "ref": "spring"],
+            ["op": "restart_prototype"],
+        ]
+        #expect(throws: AssistantToolbox.Problem.self) {
+            try toolbox.editTransaction(["documentRevision": store.documentRevision, "operations": operations + [["op": "nope"]]])
+        }
+        #expect(!store.showsTools && !store.showsViewer && store.tools.isEmpty)
+        #expect(store.restartToken == restart && store.fitRequest == fit)
+
+        _ = try toolbox.editTransaction(["documentRevision": store.documentRevision, "operations": operations])
+        #expect(store.tools.map(\.name) == ["Tune"])
+        #expect(store.showsTools && store.showsViewer)
+        #expect(store.fitRequest > fit)
+        #expect(store.restartToken == restart + 1)
+    }
+
+    /// edit_document keeps its documented partial behavior: a failing step is skipped.
+    @Test func editDocumentStillKeepsTheStepsThatWork() throws {
+        let store = DocumentStore()
+        let result = AssistantToolbox(store: store).call("edit_document", input: ["operations": [
+            ["op": "add_view", "kind": "view", "name": "Kept"],
+            ["op": "add_patch", "kind": "not-a-patch"],
+        ]])
+        #expect(!result.isError && result.text.contains("errors"))
+        #expect(store.document.screen.children.map(\.name) == ["Kept"])
+    }
+
+    /// A transition too large to write names its fields instead, so a reply stays bounded.
+    @Test func largeChangesAreNamedNotWritten() throws {
+        let store = DocumentStore()
+        let revision = store.documentRevision
+        store.apply("Big") { $0.screen.children.append(Layer(name: String(repeating: "a", count: 1_100_000), kind: .view)) }
+        let answer = try AssistantToolbox(store: store).changesSince(["documentRevision": revision])
+        let transition = try #require((answer["changes"] as? [[String: Any]])?.first)
+        let fields = try #require(transition["fields"] as? [String: Any])
+        #expect((fields["screen"] as? [String: Any])?["omitted"] as? Bool == true)
+        #expect((fields["graph"] as? [String: Any])?["after"] != nil)
+        #expect(answer["omitted"] is String)
+        #expect(try JSONSerialization.data(withJSONObject: answer).count < AssistantToolbox.changesByteLimit + 4096)
+    }
+
     @Test func ordinaryEditsAndUndoAppearInHistory() throws {
         let store = DocumentStore()
         let undo = UndoManager()

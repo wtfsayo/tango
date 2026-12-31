@@ -66,6 +66,22 @@ extension StandardPatches {
         var queue: [(time: Double, value: Value)] = []
     }
 
+    private struct FluidState: Sendable {
+        var value: [Double]
+        var velocity: [Double] = []
+        var liftOff: Value?
+
+        func initialVelocity(count: Int) -> [Double] {
+            guard let liftOff else { return fitted(velocity, count) }
+            switch liftOff {
+            case .point, .size, .array, .color:
+                return fitted(components(liftOff, liftOff.type), count)
+            default:
+                return Array(repeating: liftOff.numberValue, count: count)
+            }
+        }
+    }
+
     struct OrigamiSpringState: Sendable {
         var value: [Double]
         var velocity: [Double]
@@ -306,15 +322,17 @@ extension StandardPatches {
             summary: "Springs to its value with SwiftUI's response and damping fraction, solved exactly each frame.",
             inputs: [.generic("value", "Value"), PortSpec("response", "Response", .number, .number(0.5)),
                      PortSpec("damping", "Damping", .number, .number(0.825)),
-                     PortSpec("gestureActive", "Gesture Active", .bool), PortSpec("gestureVelocity", "Gesture Velocity", .number)],
+                     PortSpec("gestureActive", "Gesture Active", .bool),
+                     // Keep a scalar default but carry vector cables intact to the solver.
+                     PortSpec("gestureVelocity", "Gesture Velocity", .json, .number(0))],
             outputs: [.generic("value", "Value"), PortSpec("settled", "Settled", .bool)], genericTypes: animatable
         ) { ctx in
             let type = ctx.valueType, number = ctx.inputs[0]
             let target = components(number, type)
-            guard var state = ctx.state(as: OrigamiSpringState.self) else {
+            guard var state = ctx.state(as: FluidState.self) else {
                 ctx.outputs[0] = number
                 ctx.outputs[1] = .bool(true)
-                ctx.state = OrigamiSpringState(value: target, velocity: target.map { _ in 0 })
+                ctx.state = FluidState(value: target)
                 return
             }
             let response = OrigamiAnimation.atLeastZero(ctx.number(1))
@@ -323,18 +341,11 @@ extension StandardPatches {
             if gesture || OrigamiAnimation.isZero(response) {
                 ctx.outputs[0] = number
                 ctx.outputs[1] = .bool(!gesture)
-                state.value = target
-                state.velocity = target.map { _ in 0 }
-                state.releaseVelocity = ctx.number(4)
-                state.gestureWasActive = gesture
-                ctx.state = state
+                ctx.state = FluidState(value: target, liftOff: gesture ? ctx.inputs[4] : nil)
                 return
             }
-            var velocity = fitted(state.velocity, target.count)
-            if state.gestureWasActive {
-                velocity = target.map { _ in state.releaseVelocity }
-                state.gestureWasActive = false
-            }
+            var velocity = state.initialVelocity(count: target.count)
+            state.liftOff = nil
             // This solver's state is the displacement, value minus target.
             var p = zip(fitted(state.value, target.count), target).map { $0 - $1 }
             let spring = OrigamiAnimation.fluidSpring(response: response, damping: damping)
@@ -344,6 +355,8 @@ extension StandardPatches {
             state.value = zip(target, p).map { t, p in (t + p).isFinite ? t + p : t }
             let stable = OrigamiAnimation.isStable(value: state.value, target: target, velocity: state.velocity)
             if stable { state.value = target }
+            // Origami reports equality separately from stability: a zero-time lift-off
+            // can be exactly on target and still need a frame. Keep the solved velocity.
             let settled = state.value == target
             ctx.outputs[0] = settled ? number : value(state.value, type)
             ctx.outputs[1] = .bool(settled)

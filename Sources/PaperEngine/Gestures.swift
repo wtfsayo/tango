@@ -53,6 +53,11 @@ public enum GestureMetrics {
 /// 7. A scroll view takes one finger: two on a view that listens for two take it away.
 /// 8. A raw touch (`Kind.touch`) is no recognizer. It never stops another, and only a
 ///    scroll view or the host cancels it.
+/// 9. With `handoff`, a scroll view at its end hands the touch to a scroll view or a Pan
+///    around it (`Candidate.enclosing`), and a Pan hands it to a scroll view around it:
+///    outward only, never to one inside or beside it.
+/// 10. A Pan whose motion is still `moving` is caught when the finger lands, as a moving
+///    scroll view is: it begins at once and fails the taps on its touch.
 public struct GestureArena: Sendable {
     public typealias Hit = ResolvedLayer.Hit
 
@@ -79,6 +84,9 @@ public struct GestureArena: Sendable {
         public var requireFailure: UUID?
         public var directionalLock = false
         public var handoff = false
+        /// For a Pan: what it drives is still moving, so a finger that lands catches it at
+        /// once, without leaving the tap slop first.
+        public var moving = false
         public init() {}
     }
 
@@ -98,13 +106,18 @@ public struct GestureArena: Sendable {
         public var kind: Kind
         public var identity: UUID?
         public var coordination: Coordination
+        /// The views under the finger that this one's view is inside, not counting itself:
+        /// those a handoff may pass the touch out to.
+        public var enclosing: Set<LayerID>
 
-        public init(owner: Int, hit: Hit, kind: Kind, identity: UUID? = nil, coordination: Coordination = Coordination()) {
+        public init(owner: Int, hit: Hit, kind: Kind, identity: UUID? = nil, coordination: Coordination = Coordination(),
+                    enclosing: Set<LayerID> = []) {
             self.owner = owner
             self.hit = hit
             self.kind = kind
             self.identity = identity
             self.coordination = coordination
+            self.enclosing = enclosing
         }
     }
 
@@ -125,6 +138,9 @@ public struct GestureArena: Sendable {
         public var isActive = false
         public var began = false
         public var ended = false
+        /// It ended by handing its touch to another gesture at a boundary: what it moved
+        /// stops where it is rather than coasting on with the finger's speed.
+        public var handedOff = false
         /// A tap or a swipe happened.
         public var recognized = false
         public var swipe: SwipeDirection?
@@ -152,7 +168,9 @@ public struct GestureArena: Sendable {
         public let id: Int
         public let start: Point2
         public internal(set) var current: Point2
+        /// Where it was when its speed was last measured, and when.
         var previous: Point2
+        var sampled = 0.0
         public internal(set) var velocity = Point2.zero
         public let downTime: Double
         /// The furthest it has been from where it came down.
@@ -179,6 +197,7 @@ public struct GestureArena: Sendable {
         var kind: Kind
         var identity: UUID?
         var coordination = Coordination()
+        var enclosing: Set<LayerID> = []
         var lockedHorizontal: Bool?
         var ready = false
         var lastTouch: Int?
@@ -203,6 +222,9 @@ public struct GestureArena: Sendable {
         var origin = Point2.zero
         var base = Point2.zero
         var carried = Point2.zero
+        /// Caught moving and not yet dragged out of the slop: which way it goes is still to
+        /// be seen, and what else the touch could mean waits for it.
+        var caught = false
 
         // Pinch and rotation.
         var originSpread = 1.0
@@ -223,7 +245,15 @@ public struct GestureArena: Sendable {
             default: false
             }
         }
+
+        var isScroll: Bool {
+            if case .scroll = kind { true } else { false }
+        }
     }
+
+    /// Seconds over which a finger's speed is smoothed: at 60 frames a second each frame
+    /// counts for half, and a longer gap between measurements counts for more.
+    static let speedSmoothing = (1.0 / 60) / log(2.0)
 
     private var touches: [Int: TouchPoint] = [:]
     private var recognizers: [Key: Recognizer] = [:]
@@ -281,6 +311,7 @@ public struct GestureArena: Sendable {
             guard var recognizer = recognizers[key] else { continue }
             recognizer.reading.began = false
             recognizer.reading.ended = false
+            recognizer.reading.handedOff = false
             recognizer.reading.recognized = false
             recognizer.reading.swipe = nil
             recognizer.reading.tapped = false
@@ -301,13 +332,7 @@ public struct GestureArena: Sendable {
             lastTaps = lastTaps.filter { now - $0.value <= GestureMetrics.doubleTapInterval }
         }
         for (id, var touch) in touches where touch.isDown {
-            if dt > 0, dt.isFinite {
-                // A far move over a tiny step is faster than a Double holds.
-                let raw = (touch.current - touch.previous) * (1 / dt)
-                let blended = touch.velocity * 0.5 + raw * 0.5
-                touch.velocity = finite(blended)
-            }
-            touch.previous = touch.current
+            measureSpeed(of: &touch, at: now)
             let held = touch.isTracked && !touch.wasTaken && touch.travelled <= GestureMetrics.tapSlop
                 && now - touch.downTime >= GestureMetrics.longPressDelay
             if held, !touch.heldLong {
@@ -348,14 +373,7 @@ public struct GestureArena: Sendable {
                     recognizer.state = .failed
                 }
             case .pan where recognizer.state == .active:
-                let speeds = recognizer.touches.compactMap { touches[$0]?.velocity }
-                if !speeds.isEmpty {
-                    var velocity = average(speeds)
-                    if let horizontal = recognizer.lockedHorizontal {
-                        if horizontal { velocity.y = 0 } else { velocity.x = 0 }
-                    }
-                    recognizer.reading.velocity = velocity
-                }
+                if let velocity = speed(of: recognizer) { recognizer.reading.velocity = velocity }
             case .pinch where recognizer.state == .active, .rotation where recognizer.state == .active:
                 if dt > 0 {
                     let scaling = (recognizer.reading.scale - recognizer.lastScale) / dt
@@ -432,7 +450,7 @@ public struct GestureArena: Sendable {
     public mutating func begin(id: Int, at point: Point2, time now: Double, candidates: [Candidate]) {
         settle()
         if touches[id]?.isDown == true { cancel(id: id) }
-        var touch = TouchPoint(id: id, start: point, current: point, previous: point, downTime: now)
+        var touch = TouchPoint(id: id, start: point, current: point, previous: point, sampled: now, downTime: now)
         touch.isTracked = !candidates.isEmpty
         touches[id] = touch
 
@@ -454,6 +472,7 @@ public struct GestureArena: Sendable {
                 recognizer.kind = candidate.kind
                 recognizer.identity = candidate.identity
                 recognizer.coordination = candidate.coordination
+                recognizer.enclosing = candidate.enclosing
             }
             recognizer.lastTouch = id
             let previousState = recognizer.state
@@ -471,6 +490,23 @@ public struct GestureArena: Sendable {
                 begin(key)
                 break
             }
+        }
+        // So is a Pan whose motion is still moving: the finger holds it where it lands.
+        for key in order {
+            guard var pan = recognizers[key], pan.state == .possible, pan.coordination.moving, pan.touches.contains(id),
+                  case let .pan(_, least, most) = pan.kind,
+                  pan.touches.count >= max(least, 1), most <= 0 || pan.touches.count <= most else { continue }
+            pan.origin = middle(of: pan)
+            pan.base = pan.origin
+            pan.carried = .zero
+            pan.lockedHorizontal = nil
+            pan.caught = true
+            pan.reading.translation = .zero
+            pan.reading.position = pan.origin
+            pan.reading.velocity = .zero
+            recognizers[key] = pan
+            // One that waits for another to fail is caught once it may begin.
+            if !begin(key), recognizers[key]?.ready != true { recognizers[key]?.caught = false }
         }
         // Two fingers on something that listens for two are not a scroll.
         for key in order {
@@ -501,10 +537,10 @@ public struct GestureArena: Sendable {
     }
 
     /// Lets the recognizers see where the fingers have moved to. `canScroll` says whether
-    /// the scroll view an owner stands for can still move its content the way a finger
+    /// the scroll view a recognizer stands for can still move its content the way a finger
     /// travelling `along` (points along its axis) would take it. Whatever else happens to
     /// a touch settles the moves before it first.
-    public mutating func settle(canScroll: (_ owner: Int, _ along: Double) -> Bool = { _, _ in true }) {
+    public mutating func settle(canScroll: (_ key: Key, _ along: Double) -> Bool = { _, _ in true }) {
         guard !moved.isEmpty else { return }
         let ids = moved
         moved = []
@@ -537,19 +573,36 @@ public struct GestureArena: Sendable {
             case let .pan(direction, least, most):
                 let center = middle(of: recognizer)
                 if recognizer.state == .active {
-                    if recognizer.coordination.handoff, let id = recognizer.touches.first, let touch = touches[id] {
+                    if recognizer.caught {
+                        let travel = center - recognizer.origin
+                        if travel.length > GestureMetrics.tapSlop {
+                            recognizer.caught = false
+                            let sideways = abs(travel.x) >= abs(travel.y)
+                            if (direction == .horizontal && !sideways) || (direction == .vertical && sideways) {
+                                // Caught, then dragged the way it does not go: it lets go where
+                                // it was held, and the drag is left to what else it could mean.
+                                finish(&recognizer)
+                                recognizer.reading.velocity = .zero
+                                recognizers[key] = recognizer
+                                continue
+                            }
+                            recognizer.lockedHorizontal = recognizer.coordination.directionalLock ? sideways : nil
+                            recognizers[key] = recognizer
+                            failOthers(than: key)
+                        }
+                    }
+                    if recognizer.coordination.handoff, !recognizer.caught, let id = recognizer.touches.first,
+                       let touch = touches[id] {
                         let delta = touch.current - touch.previous
                         if let next = order.first(where: { other in
-                            guard let rival = recognizers[other], rival.state == .possible,
-                                  rival.touches.contains(id), case let .scroll(horizontal, _) = rival.kind else { return false }
+                            // Out to a scroll view it is in; never into one inside it.
+                            guard let rival = recognizers[other], rival.state == .possible, rival.touches.contains(id),
+                                  case let .scroll(horizontal, _) = rival.kind,
+                                  recognizer.enclosing.contains(other.hit.layer) else { return false }
                             let along = horizontal ? delta.x : delta.y
                             let across = horizontal ? delta.y : delta.x
-                            return abs(along) > abs(across) && canScroll(other.owner, along)
-                        }) {
-                            finish(&recognizer)
-                            recognizers[key] = recognizer
-                            recognizers[next]?.base = touch.current
-                            if begin(next) { emit(.handoff, recognizer, destination: recognizers[next]?.identity) }
+                            return abs(along) > abs(across) && canScroll(other, along)
+                        }), hand(&recognizer, from: key, to: next, touch: touch) {
                             continue
                         }
                     }
@@ -620,18 +673,23 @@ public struct GestureArena: Sendable {
                         if case let .scroll(horizontal, _) = recognizer.kind {
                             along = horizontal ? delta.x : delta.y
                         } else { along = 0 }
-                        if along != 0, !canScroll(key.owner, along),
+                        if along != 0, !canScroll(key, along),
                            let next = order.first(where: { other in
                                guard let rival = recognizers[other], rival.state == .possible,
-                                     rival.touches.contains(id), case let .scroll(horizontal, _) = rival.kind else { return false }
-                               let along = horizontal ? delta.x : delta.y
-                               let across = horizontal ? delta.y : delta.x
-                               return along != 0 && abs(along) >= abs(across) && canScroll(other.owner, along)
-                           }) {
-                            finish(&recognizer)
-                            recognizers[key] = recognizer
-                            recognizers[next]?.base = touch.current
-                            if begin(next) { emit(.handoff, recognizer, destination: recognizers[next]?.identity) }
+                                     rival.touches.contains(id) else { return false }
+                               switch rival.kind {
+                               case let .scroll(horizontal, _):
+                                   let along = horizontal ? delta.x : delta.y
+                                   let across = horizontal ? delta.y : delta.x
+                                   return along != 0 && abs(along) >= abs(across) && canScroll(other, along)
+                               case .pan:
+                                   // A Pan around it carries on where it can go no further: a
+                                   // sheet dragged on by the list inside it.
+                                   return recognizer.enclosing.contains(other.hit.layer) && accepts(rival, delta)
+                               default:
+                                   return false
+                               }
+                           }), hand(&recognizer, from: key, to: next, touch: touch) {
                             continue
                         }
                     }
@@ -639,7 +697,7 @@ public struct GestureArena: Sendable {
                     recognizer.reading.position = touch.current
                 } else if recognizer.state == .possible, leftSlop {
                     if recognizers.values.contains(where: {
-                        $0.state == .active && $0.coordination.handoff && shares($0, recognizer)
+                        $0.state == .active && ($0.coordination.handoff || $0.caught) && shares($0, recognizer)
                     }) { break }
                     // Settled here, at the innermost scroll view's turn: what is inside it
                     // has had its chance, and what is around it has not.
@@ -658,6 +716,10 @@ public struct GestureArena: Sendable {
         guard var touch = touches[id], touch.isDown else { return nil }
         touch.current = point
         touch.travelled = max(touch.travelled, (point - touch.start).length.clampedFinite)
+        // The last stretch before it lifted counts toward the speed it was let go at. Lifted
+        // where it last was measured, it tells nothing new: the frames it was held still
+        // have already slowed it.
+        if touch.current != touch.previous { measureSpeed(of: &touch, at: now) }
         touch.isDown = false
         touches[id] = touch
 
@@ -672,6 +734,7 @@ public struct GestureArena: Sendable {
                 recognizer.reading.isActive = false
                 recognizer.reading.translation = finite(point - touch.start)
                 recognizer.reading.position = point
+                recognizer.reading.velocity = touch.velocity
                 if touch.isTap {
                     recognizer.reading.tapped = true
                     if let last = lastTaps[key], now - last <= GestureMetrics.doubleTapInterval {
@@ -726,6 +789,7 @@ public struct GestureArena: Sendable {
                     }
                     recognizer.reading.translation = translation
                     recognizer.reading.position = center
+                    if let velocity = speed(of: recognizer) { recognizer.reading.velocity = velocity }
                     if left.count < max(least, 1) {
                         finish(&recognizer)
                     } else {
@@ -794,6 +858,8 @@ public struct GestureArena: Sendable {
             if recognizer.state == .active {
                 emit(.cancelled, recognizer)
                 finish(&recognizer)
+                // Nothing to throw with: what it drives settles from where it is.
+                if case .pan = recognizer.kind { recognizer.reading.velocity = .zero }
             } else if recognizer.state == .possible {
                 emit(.failed, recognizer)
                 recognizer.state = .failed
@@ -924,6 +990,83 @@ public struct GestureArena: Sendable {
         Point2(x: point.x.clampedFinite, y: point.y.clampedFinite)
     }
 
+    /// Measures how fast a finger moves, from where it was last measured. With no time
+    /// gone by, nothing is measured and the move counts toward the next measurement.
+    private func measureSpeed(of touch: inout TouchPoint, at now: Double) {
+        let elapsed = now - touch.sampled
+        guard elapsed > 0, elapsed.isFinite else { return }
+        // A far move over a tiny step is faster than a Double holds.
+        let raw = (touch.current - touch.previous) * (1 / elapsed)
+        let weight = 1 - exp(-elapsed / GestureArena.speedSmoothing)
+        touch.velocity = finite(touch.velocity * (1 - weight) + raw * weight)
+        touch.previous = touch.current
+        touch.sampled = now
+    }
+
+    /// The speed of the fingers a Pan follows, along the axis it is locked to; nil with no
+    /// finger to measure.
+    private func speed(of recognizer: Recognizer) -> Point2? {
+        let speeds = recognizer.touches.compactMap { touches[$0]?.velocity }
+        guard !speeds.isEmpty else { return nil }
+        var velocity = average(speeds)
+        if let horizontal = recognizer.lockedHorizontal {
+            if horizontal { velocity.y = 0 } else { velocity.x = 0 }
+        }
+        return velocity
+    }
+
+    /// Whether a Pan that has not begun would follow fingers moving `travel`: by its
+    /// direction, and by how many fingers it has.
+    private func accepts(_ pan: Recognizer, _ travel: Point2) -> Bool {
+        guard case let .pan(direction, least, most) = pan.kind, travel.x != 0 || travel.y != 0 else { return false }
+        let count = pan.touches.count
+        guard count >= max(least, 1), most <= 0 || count <= most else { return false }
+        let sideways = abs(travel.x) >= abs(travel.y)
+        switch direction {
+        case .any: return true
+        case .horizontal: return sideways
+        case .vertical: return !sideways
+        }
+    }
+
+    /// Hands a touch from a gesture under way to one waiting on it, at a boundary: the one
+    /// that had it ends, and the other carries on from where the finger was when the first
+    /// last moved anything, so nothing jumps and this frame's move is not lost. When the
+    /// other cannot begin, the first keeps the touch.
+    private mutating func hand(_ recognizer: inout Recognizer, from key: Key, to next: Key, touch: TouchPoint) -> Bool {
+        guard var taker = recognizers[next] else { return false }
+        let held = recognizer
+        finish(&recognizer)
+        recognizers[key] = recognizer
+        if case .pan = taker.kind {
+            let delta = touch.current - touch.previous
+            let center = middle(of: taker)
+            taker.base = finite(center - delta)
+            taker.origin = taker.base
+            taker.carried = .zero
+            taker.lockedHorizontal = taker.coordination.directionalLock ? abs(delta.x) >= abs(delta.y) : nil
+            var translation = finite(center - taker.base)
+            if let horizontal = taker.lockedHorizontal {
+                if horizontal { translation.y = 0 } else { translation.x = 0 }
+            }
+            taker.reading.translation = translation
+            taker.reading.position = center
+            taker.reading.velocity = speed(of: taker) ?? .zero
+        } else {
+            taker.base = touch.current
+        }
+        recognizers[next] = taker
+        if begin(next) {
+            recognizer.reading.handedOff = true
+            recognizers[key] = recognizer
+            emit(.handoff, recognizer, destination: recognizers[next]?.identity)
+            return true
+        }
+        recognizer = held
+        recognizers[key] = held
+        return false
+    }
+
     private func average(_ points: [Point2]) -> Point2 {
         guard !points.isEmpty else { return .zero }
         let weight = 1 / Double(points.count)
@@ -989,12 +1132,18 @@ public struct GestureArena: Sendable {
     }
 
     /// Fails every recognizer that was still deciding on the touches of the one that won.
+    /// One caught moving fails only the discrete ones until it knows which way it goes.
     private mutating func failOthers(than key: Key) {
         guard let winner = recognizers[key] else { return }
         for other in order where other != key {
             guard let rival = recognizers[other], rival.kind != .touch, rival.state == .possible,
                   shares(rival, winner), !goTogether(rival, winner) else { continue }
-            if winner.coordination.handoff, case .scroll = rival.kind { continue }
+            if winner.caught, rival.isContinuous || rival.isScroll { continue }
+            if winner.coordination.handoff {
+                if rival.isScroll { continue }
+                // A Pan around a scroll view waits for the scroll view to reach its end.
+                if winner.isScroll, case .pan = rival.kind, winner.enclosing.contains(other.hit.layer) { continue }
+            }
             emit(.failed, rival)
             recognizers[other]?.state = .failed
         }
@@ -1038,6 +1187,15 @@ public struct GestureArena: Sendable {
             return false
         case .failed: break
         }
+        // A gesture under way that may yet let the touch go, or hand it on to this one,
+        // keeps it waiting rather than failing it.
+        if recognizers.values.contains(where: { other in
+            guard other.key != key, other.state == .active, shares(other, recognizer), !goTogether(other, recognizer)
+            else { return false }
+            if other.caught { return true }
+            guard case .pan = recognizer.kind else { return false }
+            return other.isScroll && other.coordination.handoff && other.enclosing.contains(key.hit.layer)
+        }) { return false }
         if isBlocked(recognizer) {
             emit(.failed, recognizer)
             recognizers[key]?.state = .failed
@@ -1099,7 +1257,7 @@ public struct GestureArena: Sendable {
     /// Once a finger has left the slop, the scroll views waiting on it are settled: the
     /// innermost along the way it went that can still move takes it. A drag across them
     /// all is left to the content when the content has a use for it.
-    private mutating func decideScroll(for touch: TouchPoint, canScroll: (Int, Double) -> Bool) {
+    private mutating func decideScroll(for touch: TouchPoint, canScroll: (Key, Double) -> Bool) {
         let waiting = order.filter { key in
             guard let recognizer = recognizers[key], recognizer.state == .possible, recognizer.touches.first == touch.id,
                   case .scroll = recognizer.kind else { return false }
@@ -1113,8 +1271,20 @@ public struct GestureArena: Sendable {
         let sideways = abs(travel.x) > abs(travel.y)
         let along = waiting.filter { isHorizontal($0) == sideways }
         let distance = (sideways ? travel.x : travel.y).clampedFinite
+        let able = along.first { canScroll($0, distance) }
+        // A drag the innermost cannot follow, and hands on, goes to a Pan around it that takes
+        // it, unless a scroll view inside that Pan still can: the Pan begins in its own turn.
+        if let inner = along.first, let innermost = recognizers[inner], innermost.coordination.handoff,
+           let pan = order.first(where: { other in
+               guard let rival = recognizers[other], rival.state == .possible, rival.touches.contains(touch.id)
+               else { return false }
+               return innermost.enclosing.contains(other.hit.layer) && accepts(rival, travel)
+           }),
+           able.map({ recognizers[$0]?.enclosing.contains(pan.hit.layer) != true }) ?? true {
+            return
+        }
         let chosen: Key
-        if let able = along.first(where: { canScroll($0.owner, distance) }) ?? along.first {
+        if let able = able ?? along.first {
             chosen = able
         } else {
             // Only what follows a drag: a tap or a long press still waiting is about to

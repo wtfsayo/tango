@@ -39,7 +39,9 @@ enum InteractionReplay {
         }
         let raw = input["ports"] as? [[String: Any]] ?? []
         guard raw.count <= 64 else { throw AssistantToolbox.Problem("At most 64 ports can be watched.") }
-        let document = store.runtimeDocument
+        // The patches get_document names: inside a component being edited, its own, which
+        // the runtime's inspection map finds in the instance that runs.
+        let document = store.document
         return try raw.map { item in
             guard let text = item["node"] as? String, text.count >= 8,
                   let port = item["port"] as? String, !port.isEmpty else {
@@ -81,6 +83,18 @@ enum InteractionReplay {
             return ["node": watch.ref.node.uuidString, "port": watch.ref.port,
                     "direction": watch.input ? "input" : "output", "values": encoded]
         }
+    }
+
+    /// Whether `record_interaction` is capturing this store's Viewer input now.
+    static func isRecording(_ store: DocumentStore) -> Bool {
+        active[ObjectIdentifier(store)]?.runtime != nil
+    }
+
+    /// A fresh run of the prototype the Viewer runs, reading the ids get_document gives.
+    private static func freshRuntime(_ store: DocumentStore) -> Runtime {
+        let runtime = Runtime(document: store.runtimeDocument, registry: store.runtimeRegistry)
+        runtime.inspectionMap = store.runtimeInspectionMap
+        return runtime
     }
 
     static func runtimeValues(input: [String: Any], store: DocumentStore) throws -> [String: Any] {
@@ -141,8 +155,9 @@ enum InteractionReplay {
                   let data = try? JSONSerialization.data(withJSONObject: steps), data.count <= 65_536 else {
                 throw fail("Steps must contain finite JSON and fit within 256 steps and 64 KiB.")
             }
+            // Already aimed at the ids the views run under.
             let parsed = try AssistantToolbox(store: store).interactionSteps(steps).steps
-            let resolver = Runtime(document: store.runtimeDocument, registry: store.runtimeRegistry)
+            let resolver = freshRuntime(store)
             resolver.tick(dt: ViewerSnapshot.frameLength)
             var playback = ViewerSnapshot.Playback(steps: parsed, limit: 30)
             var sequence: [Entry] = []
@@ -176,7 +191,7 @@ enum InteractionReplay {
     }
 
     private static func sample(_ entries: [Entry], extra: Int, watches: [Watch], store: DocumentStore) throws -> [String: Any] {
-        let runtime = Runtime(document: store.runtimeDocument, registry: store.runtimeRegistry)
+        let runtime = freshRuntime(store)
         runtime.tick(dt: ViewerSnapshot.frameLength)
         let trace = Trace()
         runtime.gestureTrace = { event in if trace.events.count < 20_000 { trace.events.append(event) } }
@@ -241,12 +256,16 @@ enum InteractionReplay {
             }
             metrics.append(["node": watch.ref.node.uuidString, "port": watch.ref.port, "velocity": velocity, "acceleration": acceleration, "overshoot": overshoot, "settlingTime": settling])
         }
+        // Named as get_document names them, or listed in `runningOnly` (`EditorIDs`).
+        let ids = EditorIDs(store)
         let gestures: [[String: Any]] = trace.events.enumerated().map { index, event in
-            var row: [String: Any] = ["action": String(describing: event.action), "touch": event.touchID, "owner": event.owner.uuidString, "layer": event.hit.layer.uuidString, "instance": event.hit.instance, "frame": traceTimes[index].0, "time": traceTimes[index].1]
-            if let destination = event.destination { row["destination"] = destination.uuidString }
+            var row: [String: Any] = ["action": String(describing: event.action), "touch": event.touchID, "instance": event.hit.instance, "frame": traceTimes[index].0, "time": traceTimes[index].1]
+            ids.write(event.owner, as: "owner", in: &row)
+            ids.write(event.hit.layer, as: "layer", in: &row)
+            if let destination = event.destination { ids.write(destination, as: "destination", in: &row) }
             return row
         }
         return ["samples": samples, "motion": metrics, "gestures": gestures,
-                "tree": ViewerSnapshot.frames(in: runtime.resolved)]
+                "tree": ViewerSnapshot.frames(in: runtime.resolved, naming: ids.naming)]
     }
 }

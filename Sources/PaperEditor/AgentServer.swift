@@ -80,7 +80,9 @@ public final class AgentServer {
               let id = message["id"], !(id is NSNull), let params = message["params"] as? [String: Any],
               let name = params["name"] as? String else { return answer(any) }
         let args = params["arguments"] as? [String: Any] ?? [:]
-        guard let plan = ScenePreparation.Plan.work(name, args), invalidCall(name, args) == nil,
+        // A transaction's operations are edit_document's, and prepare the same scene files.
+        let planned = name == "edit_transaction" ? "edit_document" : name
+        guard let plan = ScenePreparation.Plan.work(planned, args), invalidCall(name, args) == nil,
               let store = try? target(args) else { return answer(any) }
         let scope = store.scope
         let revision = store.documentRevision
@@ -96,6 +98,18 @@ public final class AgentServer {
         }
         guard name != "edit_document" || revision == store.documentRevision else {
             return Self.success(id: id, reply("Document changed during preparation. Read its current state and retry.", isError: true))
+        }
+        if name == "edit_transaction" {
+            // The transaction checks its own revision against the document as it is now.
+            do {
+                let answer = try tools.editTransaction(args)
+                store.noteExternalAgentActivity()
+                return Self.success(id: id, reply(AssistantToolbox.json(answer)))
+            } catch let problem as AssistantToolbox.Problem {
+                return Self.success(id: id, reply(problem.message, isError: true))
+            } catch {
+                return Self.success(id: id, reply(error.localizedDescription, isError: true))
+            }
         }
         var result = tools.call(name, input: args)
         if !result.isError, name == "edit_document" { store.noteExternalAgentActivity() }
@@ -290,9 +304,10 @@ public final class AgentServer {
             store.noteExternalAgentActivity()
             return reply(AssistantToolbox.json(result))
 
-        case "runtime_values", "render_tree", "watch_values", "motion_trace", "gesture_trace",
+        case "runtime_values", "render_tree", "runtime_diagnostics", "watch_values", "motion_trace", "gesture_trace",
              "record_interaction", "replay_interaction", "compare_motion":
             let store = try target(arguments)
+            if name == "runtime_diagnostics" { return reply(AssistantToolbox.json(Self.runtimeDiagnostics(store: store))) }
             if name == "render_tree" { return reply(AssistantToolbox.json(try Self.renderTree(store: store, input: arguments))) }
             if name == "runtime_values" {
                 return reply(AssistantToolbox.json(try InteractionReplay.runtimeValues(input: arguments, store: store)))
@@ -574,13 +589,17 @@ public final class AgentServer {
     screen, each one a patch in a graph, and more patches that give them behavior. These tools read and change the \
     document open in the app (or create one with `new_document`); the person sees every edit live and can undo it. Call \
     `get_reference` once before your first edit (it returns the concise core guide + a topic index; pass `topics` such as \
-    `["patches","components"]` or `["shaders"]` or `["sketch"]` when needed). Then `get_document`, then \
-    `edit_document` (pass `preview: true` to build and inspect in one round-trip; build big designs a screen or section \
-    at a time so the person sees it grow), and check interactions with `view_prototype` or `interact_prototype` using \
+    `["patches","components"]` or `["shaders"]` or `["sketch"]` when needed). Then `get_document`, which returns the \
+    document's `documentRevision`. The person can edit while you work, so change an existing document with \
+    `edit_transaction`: pass that `documentRevision` and the operations, and it applies all of them as one undo step or, \
+    when the person changed the document since or any step fails, none. On a mismatch read `changes_since` with your \
+    old revision, reconcile and retry with the new one. Use `edit_document` when steps that succeed should stay even \
+    if others fail, or to build and look in one round-trip (`preview: true`); build big designs a screen or section at \
+    a time so the person sees it grow. Check interactions with `view_prototype` or `interact_prototype` using \
     semantic `view` names instead of guessing coordinates. For open-ended ideation, call `create_variation` to show 2–4 \
     directions side-by-side live in tango's mirrored-touch Viewer Deck. \
-    Use `edit_transaction` with the revision from `get_document` for all-or-nothing edits, then `changes_since` to \
-    reconcile concurrent changes. Read the running Viewer with `runtime_values` and `render_tree`. Replay the same \
+    Read the running Viewer with `runtime_values` and `render_tree`; `runtime_diagnostics` says whether it runs and \
+    which of the document's extensions report errors. Replay the same \
     input with `motion_trace`, `gesture_trace` or `compare_motion` before choosing a variation. \
     The person sees the graph one view at a time, so build with containers that hold their own \
     views and patches, and pipe values in and out of a container through ports it publishes \
@@ -597,7 +616,7 @@ public final class AgentServer {
     static let pacingGuide = """
     # Building in steps
 
-    The person watches the prototype in the app while you work, but an `edit_document` call \
+    The person watches the prototype in the app while you work, but an `edit_document` or `edit_transaction` call \
     reaches the app only once you have written all of it, so a big batch means a minute in which \
     nothing happens for them. For anything bigger than a few views, build in steps the person \
     can see: one `edit_document` call per screen or per section (a header, a list, a tab bar), \
@@ -951,7 +970,7 @@ public final class AgentServer {
         ),
         tool(
             "edit_document",
-            "Change the prototype with a batch of operations, applied in order as one undo step. Pass `preview: true` (or `{tap?, view?, seconds?, screen?, frames?}`) to build and see the rendered prototype in one round-trip. Returns created ids, any errors, static warnings (unknown icons/fonts, off-screen views, unconnected patches), and an optional preview image.",
+            "Change the prototype with a batch of operations, applied in order as one undo step; a step that fails is skipped and the others stay. Pass `preview: true` (or `{tap?, view?, seconds?, screen?, frames?}`) to build and see the rendered prototype in one round-trip. Returns created ids, any errors, static warnings (unknown icons/fonts, off-screen views, unconnected patches), and an optional preview image.",
             [
                 "operations": [
                     "type": "array", "items": ["type": "object"],
@@ -1083,15 +1102,19 @@ public final class AgentServer {
             ],
             required: ["path"], readOnly: true
         ),
-        tool("edit_transaction", "Apply edit_document operations as one undo step. Reject stale revisions and roll back the whole batch on any error.",
-             ["documentRevision": revisionInput, "operations": ["type": "array", "items": ["type": "object"]] as [String: Any]],
+        tool("edit_transaction", "The safe way to change a document the person may also be editing: apply edit_document operations (1–1024) as one undo step, only if documentRevision is still the current one. A stale revision, or any failing step, changes nothing. Returns created ids and the new documentRevision. No preview: look with view_prototype afterwards.",
+             ["documentRevision": revisionInput,
+              "operations": ["type": "array", "minItems": 1, "maxItems": 1024, "items": ["type": "object"],
+                             "description": "Operations, each an object with an `op`, as for edit_document."] as [String: Any]],
              required: ["documentRevision", "operations"]),
-        tool("changes_since", "Read incremental changes since a previously observed revision.",
+        tool("changes_since", "Read what changed since a revision you saw, transition by transition (edits, undo and redo; the last 64 are kept). Fields beyond 1 MB are marked omitted: read them with get_document.",
              ["documentRevision": revisionInput], required: ["documentRevision"], readOnly: true),
         tool("runtime_values", "Read selected live Viewer ports, including repeated values, without advancing time.",
              ["ports": portSelection], required: ["ports"], readOnly: true),
         tool("render_tree", "Read the live Viewer layout in screen points. Parent indices refer to preorder rows. Visibility accounts for clipping and opacity, not occlusion. Use next as offset.",
              ["offset": ["type": "integer", "minimum": 0] as [String: Any]], readOnly: true),
+        tool("runtime_diagnostics", "Read what the app knows about the running prototype without changing it: whether a Viewer runs it, plays or is frozen for inspection, its frame, time, current screen and device capabilities, whether input or a movie is being recorded, and for each extension the document uses how many errors and log lines it reported (app-wide counts) and which of its patches or views failed. Holds no message text: the person reads an extension's log in the app's Extensions window.",
+             readOnly: true),
         tool("record_interaction", "Start capturing Viewer input including typed text, or stop and return a recording ID. Ask before recording personal input.",
              ["action": ["type": "string", "enum": ["start", "stop"]] as [String: Any]], required: ["action"]),
         tool("replay_interaction", "Replay recorded input or scripted steps on a fresh runtime without changing the Viewer.", traceInputs, readOnly: true),

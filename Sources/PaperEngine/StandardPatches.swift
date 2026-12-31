@@ -176,7 +176,9 @@ enum StandardPatches {
                 PortSpec("direction", "Direction", .text, .text("Any"), options: ["Any", "Horizontal", "Vertical"]),
                 PortSpec("minFingers", "Min Fingers", .number, .number(1)),
                 PortSpec("maxFingers", "Max Fingers", .number, .number(0)),
-            ] + gestureCoordination,
+            ] + gestureCoordination + [
+                PortSpec("moving", "Moving", .bool, .bool(false)),
+            ],
             outputs: [
                 PortSpec("translation", "Translation", .point),
                 PortSpec("velocity", "Velocity", .point),

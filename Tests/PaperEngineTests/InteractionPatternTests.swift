@@ -54,9 +54,11 @@ import PaperGallery
         let y = try #require(runtime.resolved.find(sheet)).position.y
         let grab = Point2(x: 200, y: y + 30)
         runtime.send(.touchDown(grab)); runtime.tick(dt: frame)
+        runtime.advance(seconds: 0.1)
+        #expect(abs(try #require(runtime.resolved.find(sheet)).position.y - y) < 0.01)
         runtime.send(.touchMoved(Point2(x: grab.x, y: grab.y + 20))); runtime.tick(dt: frame)
         let caught = try #require(runtime.resolved.find(sheet)).position.y
-        #expect(abs(caught - y) < 30)
+        #expect(abs(caught - y - 20) < 0.01)
         runtime.send(.touchCancelled(id: 0)); runtime.tick(dt: frame)
         runtime.settle(within: 4)
         #expect(!runtime.needsAnotherFrame)

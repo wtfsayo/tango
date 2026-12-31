@@ -3,14 +3,16 @@ import PaperModel
 import UniformTypeIdentifiers
 
 package enum PrototypeImport {
-    package nonisolated static func load(_ url: URL) throws -> (package: DocumentPackage, warnings: [String]) {
+    package nonisolated static func load(
+        _ url: URL, sourceProfile: OrigamiImport.SourceProfile = .displayP3
+    ) throws -> (package: DocumentPackage, warnings: [String]) {
         let info = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard info.isRegularFile == true, let size = info.fileSize, size <= 256 * 1024 * 1024 else {
             throw CocoaError(.fileReadTooLarge, userInfo: [NSURLErrorKey: url])
         }
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         switch url.pathExtension.lowercased() {
-        case "origami": return try OrigamiImport.load(data)
+        case "origami": return try OrigamiImport.load(data, sourceProfile: sourceProfile)
         case "json": return try FigmaImport.load(data)
         default: throw CocoaError(.fileReadUnsupportedScheme, userInfo: [NSURLErrorKey: url])
         }
