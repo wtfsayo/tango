@@ -33,6 +33,7 @@ The runtime owns it (`Navigation`, `Navigation.swift`: plain values, tested alon
 - Each tick, after the patches and before what cables bring (`apply`), `Runtime.tick` writes `visible` off for every screen that is not there, and `position` or `opacity` for the two in a move, into `overrides`. So a cable on a screen still wins, as with `contentOffset`.
 - The screen that travels is drawn over the others (`ResolvedLayer.bringPageToFront`), under whatever is in the root after the screens, which floats over all of them.
 - A hidden screen takes no touches; its patches still run.
+- A screen imported from material.Screen has its own timing and placement (`Navigation.Material`); one still has its own spring while another arrives over it.
 - `restart()` goes back to the first screen; a screen that is deleted leaves the stack (`settle(pages:)` in `compile`).
 
 ### Navigate and Navigate Back
@@ -42,6 +43,14 @@ The runtime owns it (`Navigation`, `Navigation.swift`: plain values, tested alon
 - **Navigate Back** (`navigateBack`) pops: the screen on top leaves the way it came, and one still arriving turns round where it is. In: Go, Response. Out: Can Go Back, Arrived.
 - **Instant** changes at once and starts over on that screen, leaving nothing to go back to (tabs: choosing a tab from a pushed screen does not leave that screen to swipe back to).
 - Roles `.navigate` and `.navigateBack`. An event (`Navigation.Event`) lasts through the frame after the one it happened in, which is when the patches pulse.
+
+### Imported screens
+
+- **Origami Timing** uses Origami's ios.Screen springs instead of Response: Push and Modal are Pop Animations (Speed 10, Bounciness 0), and a Modal leaving uses Speed 11.5. The screen underneath moves through the screen's own X Offset output (−0.3 × width × Progress), not native parallax, and an arriving Push draws Origami's edge shadow (`ResolvedLayer.importedPush`).
+- **Material Screen** (which the importer sets on a material.Screen's Navigate) runs that component's own transition (`Navigation.Material`), ignoring Response and Edge Swipe:
+  - Push is a Pop Animation (Speed 20, Bounciness 1) behind a 0.1 s Delay, so Progress holds where it was for a tenth of a second and then follows the spring, which may pass its ends. The page slides a screen width in from the right at full opacity. Previous Screen Scale (1 → 0.85) and the Push Background (0 → 0.8) come from Transition patches the importer drives with Progress, not from the runtime.
+  - Modal is a Classic Animation: 0.4 s Exponential Out in, 0.25 s Exponential In out, from wherever Progress is when the pulse arrives. The page rises 100 points and fades from 0 to 1 opacity.
+  - None switches in place with no motion; the screen beneath stays on the stack, so Navigate Back (Dismiss) switches straight back to it. A material screen never swipes back from the edge and draws no iOS push shadow.
 
 ### What floats over every screen, and what covers it
 

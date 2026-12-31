@@ -406,7 +406,8 @@ nonisolated extension OrigamiGraph {
                 PatchNode(kind: kind, position: .init(x: view.position.x - 300, y: view.position.y))
             }
             func link(_ node: PatchNode, _ port: String, _ input: LayerProperty) {
-                cables.append(.init(from: .init(node: node.id, port: port), to: .init(node: view.id, port: input.rawValue)))
+                let target = materialScreenViews[id]?.sublayer ?? view.id
+                cables.append(.init(from: .init(node: node.id, port: port), to: .init(node: target, port: input.rawValue)))
             }
             if let padding = patch.inputs.first(where: { $0.name == "Padding" && $0.subtype == 12 && connected.contains($0.id) }) {
                 let split = helper("splitInsets")

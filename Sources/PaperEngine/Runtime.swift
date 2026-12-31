@@ -377,6 +377,8 @@ public final class Runtime {
     private var videos: [ResolvedLayer.Hit: VideoState] = [:]
     /// How long each video is, by its `video` value, as its player found out.
     private var videoDurations: [String: Double] = [:]
+    /// How big each video is, in pixels, by its `video` value, as its player found out.
+    private var videoSizes: [String: Size2] = [:]
     /// Whether any view is a video.
     private var hasVideos = false
 
@@ -394,6 +396,18 @@ public final class Runtime {
 
     /// How long a video is, if its player has said.
     public func videoDuration(of source: String) -> Double? { videoDurations[source] }
+
+    /// Tells the runtime how big the video a `video` value names is, once its player has
+    /// loaded it. Until then a video is 0 by 0.
+    public func setVideoSize(_ size: Size2, for source: String) {
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return }
+        if videoSizes[source] == size { return }
+        videoSizes[source] = size
+        needsFrame = true
+    }
+
+    /// How big a video is, if its player has said.
+    public func videoSize(of source: String) -> Size2? { videoSizes[source] }
 
     /// Videos the host could not load (a missing asset, an address that is not a video).
     /// They stand still, so a typo does not keep the prototype asking for frames. Restart
@@ -1825,11 +1839,12 @@ public final class Runtime {
             case let .videoTime(layer):
                 outputs[index] = videoRows(of: layer, asking: frameCount)
             case let .navigate(layer):
-                // Inputs: go, style, response, origamiTiming, edgeSwipe.
+                // Inputs: go, style, response, origamiTiming, edgeSwipe, material.
                 let edgeSwipe = inputs.count > 4 ? (inputs[4].first?.boolValue ?? true) : true
                 let style = Navigation.Style.named(inputs[1].first?.textValue ?? "") ?? .push
                 let origamiTiming = inputs[3].first?.boolValue == true
-                let imported = origamiTiming && (style == .push || style == .modal || style == .replace)
+                let material = inputs.count > 5 ? (inputs[5].first?.boolValue ?? false) : false
+                let imported = material || (origamiTiming && (style == .push || style == .modal || style == .replace))
                 if let layer {
                     if inputs[0].contains(where: \.pulseValue) {
                         var previousPages: [LayerID] = []
@@ -1837,9 +1852,9 @@ public final class Runtime {
                             previousPages = Array(Set(navigation.stack.map(\.page) + navigation.transitioningPages))
                         }
                         navigation.go(to: layer, style: style, response: inputs[2].first?.numberValue ?? Navigation.defaultResponse,
-                                      origamiTiming: origamiTiming, edgeSwipe: edgeSwipe,
+                                      origamiTiming: origamiTiming, edgeSwipe: edgeSwipe, material: material,
                                       source: node.id)
-                        if origamiTiming, navigation.stepTriggered(dt: dt) { stillActive = true }
+                        if imported, navigation.stepTriggered(dt: dt) { stillActive = true }
                         if imported {
                             refreshNavigateOutputs(for: layer, before: index)
                             for page in previousPages where page != layer {
@@ -2423,7 +2438,8 @@ public final class Runtime {
             // As fast as a player goes (`VideoPlayer.maxRate`), so the playhead here keeps
             // with the picture, and a far rate does not overflow the time.
             let rate = Runtime.videoRate(node.value(.playbackRate).numberValue)
-            let playing = node.value(.playing).boolValue && !source.isEmpty && !unplayableVideos.contains(source)
+            let playing = node.value(.playing).boolValue && !source.isEmpty
+                && !ResolvedLayer.isCameraFrame(source) && !unplayableVideos.contains(source)
             let duration = videoDurations[source]
             var state = videos[hit] ?? VideoState(time: asked, asked: asked)
             if asked != state.asked {
@@ -2489,18 +2505,20 @@ public final class Runtime {
         var rows: [[Value]] = []
         func walk(_ node: ResolvedLayer) {
             if node.id == layer {
-                let duration = node.kind.hasPlayhead ? videoDurations[node.value(.video).textValue] ?? 0 : 0
+                let source = node.value(.video).textValue
+                let duration = node.kind.hasPlayhead ? videoDurations[source] ?? 0 : 0
+                let size = node.kind.hasPlayhead ? videoSizes[source] ?? .zero : .zero
                 let time = node.playhead?.time ?? 0
                 let ended = videos[ResolvedLayer.Hit(layer: layer, instance: node.instance)]?.endedFrame == frame - 1
                 rows.append([
                     .number(time), .number(duration), .number(duration > 0 ? min(max(time / duration, 0), 1) : 0),
-                    .bool(node.playhead?.isPlaying ?? false), .pulse(ended),
+                    .bool(node.playhead?.isPlaying ?? false), .pulse(ended), .size(size),
                 ])
             }
             node.children.forEach(walk)
         }
         walk(resolved)
-        if rows.isEmpty { rows = [[.number(0), .number(0), .number(0), .bool(false), .pulse(false)]] }
+        if rows.isEmpty { rows = [[.number(0), .number(0), .number(0), .bool(false), .pulse(false), .size(.zero)]] }
         return rows
     }
 
@@ -3001,7 +3019,9 @@ public final class Runtime {
         for nodeIndex in indices where nodeIndex < index {
             guard let inputs = lastInputs[nodeIndex] else { continue }
             let style = Navigation.Style.named(inputs[1].first?.textValue ?? "") ?? .push
-            let imported = inputs[3].first?.boolValue == true && (style == .push || style == .modal || style == .replace)
+            let material = inputs.count > 5 ? (inputs[5].first?.boolValue ?? false) : false
+            let imported = material || (inputs[3].first?.boolValue == true
+                && (style == .push || style == .modal || style == .replace))
             outputs[nodeIndex] = navigateOutput(layer: layer, imported: imported)
         }
     }

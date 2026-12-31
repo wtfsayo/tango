@@ -102,6 +102,7 @@ import PaperRender
         let view = ViewerView(store: store, sendsRequests: false)
         view.advance(by: 1.0 / 60)
         #expect(view.runtime.videoDuration(of: SampleDocuments.VideoScrubbing.clipName).map { abs($0 - 4) < 0.05 } == true)
+        #expect(view.runtime.videoSize(of: SampleDocuments.VideoScrubbing.clipName) == Size2(width: 480, height: 270))
     }
 
     @Test func aVideoWithNothingToPlayOrFromTheWebShowsAPlaceholderInPictures() {
@@ -125,8 +126,10 @@ import PaperRender
         let renderer = LayerRenderer()
         #expect(!renderer.playsVideo)
         var durations: [String: Double] = [:]
+        var sizes: [String: Size2] = [:]
         renderer.videoURL = { VideoFiles.url(for: $0, assets: package.assets) }
         renderer.onVideoDuration = { durations[$0] = $1 }
+        renderer.onVideoSize = { sizes[$0] = $1 }
         let runtime = Runtime(document: package.document)
         runtime.tick(dt: 1.0 / 60)
         renderer.render(runtime.resolved)
@@ -134,5 +137,8 @@ import PaperRender
         let layer = try #require(renderer.layer(for: package.document.screen.children.first { $0.kind == .video }?.id ?? clip))
         #expect(layer.sublayers?.first?.contents != nil)
         #expect(durations[SampleDocuments.VideoScrubbing.clipName] != nil)
+        #expect(sizes[SampleDocuments.VideoScrubbing.clipName] == Size2(width: 480, height: 270))
+        let url = try #require(VideoFiles.url(for: SampleDocuments.VideoScrubbing.clipName, assets: package.assets))
+        #expect(VideoStills.shared.naturalSize(of: url) == Size2(width: 480, height: 270))
     }
 }

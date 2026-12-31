@@ -91,6 +91,9 @@ nonisolated struct OrigamiGraph {
     var routedOutputs: [UInt64: [UInt64: PortRef]] = [:]
     var routedInputs: [UInt64: [UInt64: PortRef]] = [:]
     var componentChildren: [UInt64: (table: Int, ids: [UInt64: UInt64])] = [:]
+    var componentOutputs: [UInt64: [UInt64: (patch: UInt64, port: UInt64)]] = [:]
+    var materialScreenLayers: [UInt64: (pushBackground: Layer, sublayer: Layer)] = [:]
+    var materialScreenViews: [UInt64: (pushBackground: NodeID, sublayer: NodeID)] = [:]
     var dimensionModes = OrigamiDimensionModes()
 
     init(data: Data, assets: [String: Data], sourceProfile: OrigamiImport.SourceProfile = .displayP3) {
@@ -127,9 +130,6 @@ nonisolated struct OrigamiGraph {
         let documentComponents = try buffer.table(root, 11)
         let cachedComponents = try buffer.table(root, 12)
         let externalComponents = try buffer.vector(root, 14)
-        if !externalComponents.isEmpty && cachedComponents == nil {
-            warnings.append("External components without a cached definition need their original library.")
-        }
         var assetByID: [UInt64: String] = [:]
         for name in assets.keys.sorted() where !name.contains(".preview.") {
             if let prefix = name.split(separator: ".").first, let id = UInt64(prefix), assetByID[id] == nil {
@@ -156,7 +156,7 @@ nonisolated struct OrigamiGraph {
         try collect(patch, depth: 0, isRoot: true)
         // Component expansion replaces instance ports. Only source-level diagnostics need the originals.
         if retainSource { rootPatches = patches }
-        try expandComponents(documentComponents, cached: cachedComponents)
+        try expandComponents(documentComponents, cached: cachedComponents, external: externalComponents)
         try createNodes()
         try prepareSpatial()
         try prepareScroll()
@@ -227,7 +227,7 @@ nonisolated struct OrigamiGraph {
         recoverMissingTapTargets(in: &screen)
         var cables: [Connection] = []
         attachInputs(to: screen, cables: &cables)
-        attachNavigation(to: screen)
+        attachNavigation(to: screen, cables: &cables)
         try expandOperators(cables: &cables)
         try connectSpatial(screen: screen, cables: &cables)
         try connectScroll(screen: screen, cables: &cables)
@@ -236,6 +236,7 @@ nonisolated struct OrigamiGraph {
         try connectSignals(screen: screen, cables: &cables)
         connectPresentation(cables: &cables)
         connectDimensionModes(cables: &cables)
+        routeComponentOutputs()
         let registry = PatchRegistry.standard
         var portTypes: [NodeID: NodePorts] = [:]
         for node in nodes.values { portTypes[node.id] = registry.ports(for: node) }
@@ -443,7 +444,7 @@ nonisolated struct OrigamiGraph {
         return values[port.id] ?? port.defaultValue
     }
 
-    mutating func attachNavigation(to screen: Layer) {
+    mutating func attachNavigation(to screen: Layer, cables: inout [Connection]) {
         let pages = Set(screen.pages.map(\.id))
         var connected: [UInt64: Set<UInt64>] = [:]
         for (from, output, to, input) in connections {
@@ -452,14 +453,16 @@ nonisolated struct OrigamiGraph {
         }
         // Origami's screens report Progress (the transition's progress), Presented (on while
         // the screen is out) and, on ios.Screen, X Offset (−0.3 × screen width × Progress).
-        func screenOutput(_ port: SourcePort) -> String? {
+        // material.Screen reports Previous Screen Scale (1 → 0.85 under Push, 1 otherwise).
+        func screenOutput(_ port: SourcePort, from source: SourcePatch) -> String? {
             switch port.tag {
             case 1001: return "progress"
             case 1002: return "showing"
-            case 1003: return "xOffset"
+            case 1003: return source.prototype == "material.Screen" ? "previousScreenScale" : "xOffset"
             default: break
             }
             switch port.name.lowercased().filter({ $0.isLetter || $0.isNumber }) {
+            case "previousscreenscale" where source.prototype == "material.Screen": return "previousScreenScale"
             case "progress": return "progress"
             case "presented": return "showing"
             case "xoffset": return "xOffset"
@@ -475,12 +478,20 @@ nonisolated struct OrigamiGraph {
             if source.prototype == "desktop.Screen" {
                 // desktop.Screen has no transition: Present and Dismiss show or hide it at once.
                 style = .replace
+            } else if source.prototype == "material.Screen" {
+                // material.Screen's Transition enum is 0 Modal, 1 Push, 2 None.
+                let transition = setting("Transition", on: id)?.numberValue ?? 1
+                style = transition == 0 ? .modal : transition == 1 ? .push : .replace
             } else {
                 let transition = setting("Transition", on: id)?.numberValue
                 style = transition == 1 ? .modal : transition == 2 ? .replace : .push
             }
             var show = PatchNode(kind: PatchKind.navigate, position: .init(x: origin.x - 336, y: origin.y),
                                  inputs: ["style": .text(style.rawValue), "origamiTiming": .bool(true)], layerID: layer.id)
+            if source.prototype == "material.Screen" {
+                show.inputs["material"] = .bool(true)
+                show.inputs["edgeSwipe"] = .bool(false)
+            }
             let back = PatchNode(kind: PatchKind.navigateBack, position: .init(x: origin.x - 336, y: origin.y + 252))
             var usesShow = false, usesBack = false
             for port in source.inputs where port.name == "Present" || port.name == "Dismiss" {
@@ -490,9 +501,21 @@ nonisolated struct OrigamiGraph {
                 routedInputs[id, default: [:]][port.id] = .init(node: present ? show.id : back.id, port: "go")
             }
             for port in source.outputs {
-                guard let name = screenOutput(port) else { continue }
+                guard let name = screenOutput(port, from: source) else { continue }
                 if used.contains(port.id) { usesShow = true }
-                routedOutputs[id, default: [:]][port.id] = .init(node: show.id, port: name)
+                if name == "previousScreenScale" {
+                    let scale = PatchNode(kind: "transition",
+                                          position: .init(x: origin.x - 672, y: origin.y + 72),
+                                          name: "Previous Screen Scale",
+                                          inputs: ["start": .number(1), "end": .number(style == .push ? 0.85 : 1)],
+                                          valueType: .number)
+                    generated.append(scale)
+                    cables.append(Connection(from: .init(node: show.id, port: "progress"),
+                                             to: .init(node: scale.id, port: "progress")))
+                    routedOutputs[id, default: [:]][port.id] = .init(node: scale.id, port: "value")
+                } else {
+                    routedOutputs[id, default: [:]][port.id] = .init(node: show.id, port: name)
+                }
             }
             if let edge = source.inputs.first(where: { $0.name == "Edge Swipe" }) {
                 if used.contains(edge.id) {
@@ -504,6 +527,18 @@ nonisolated struct OrigamiGraph {
             }
             generated.append(show)
             if usesBack { generated.append(back) }
+            if let views = materialScreenViews[id] {
+                let backdrop = PatchNode(kind: "transition",
+                                         position: .init(x: origin.x - 672, y: origin.y - 72),
+                                         name: "Push Background",
+                                         inputs: ["start": .number(0), "end": .number(style == .push ? 0.8 : 0)],
+                                         valueType: .number)
+                generated.append(backdrop)
+                cables.append(Connection(from: .init(node: show.id, port: "progress"),
+                                         to: .init(node: backdrop.id, port: "progress")))
+                cables.append(Connection(from: .init(node: backdrop.id, port: "value"),
+                                         to: .init(node: views.pushBackground, port: LayerProperty.opacity.rawValue)))
+            }
             if usesShow || usesBack {
                 warnings.append("“\(layer.name)” uses the \(style.rawValue) transition. Dismiss goes back one screen.")
             }
@@ -552,6 +587,11 @@ nonisolated struct OrigamiGraph {
         var twoFinger: NodeID?
         for id in patchOrder {
             guard let source = patches[id], var node = nodes[id] else { continue }
+            if source.builtin == 5002, let size = source.outputs.first(where: { $0.name == "Screen Size" }) {
+                let viewport = PatchNode(kind: "layerSize", position: .init(x: node.position.x, y: node.position.y + 252), layerID: screen.id)
+                generated.append(viewport)
+                routedOutputs[id, default: [:]][size.id] = .init(node: viewport.id, port: "size")
+            }
             // A loop entering an instance repeats the whole subtree, even when
             // the published value only reaches a descendant (e.g. a card icon).
             if let root = source.componentRoot, let layer = layers[root] {
@@ -699,7 +739,7 @@ nonisolated struct OrigamiGraph {
         var screen: Int?
         for patch in try buffer.vector(root, 9) where top.contains(try buffer.scalar(patch, 0, 8)) {
             let prototype = try buffer.string(patch, 2)
-            guard prototype == "ios.Screen" || prototype == "desktop.Screen" else { continue }
+            guard prototype == "ios.Screen" || prototype == "desktop.Screen" || prototype == "material.Screen" else { continue }
             guard screen == nil else { return nil }
             screen = patch
         }
@@ -769,7 +809,7 @@ nonisolated struct OrigamiGraph {
             4021: "startPulse", 4027: "origamiSpringAnimation", 4028: "origamiSpringConverter", 4063: "origamiFluidSpring",
             4064: "origamiFluidSpringConverter",
             5009: "elapsedTime", 5014: "stopwatch", 7502: "scroll", 7120: "keyboardInfo", 7206: "textStyle", 7207: "textStyles", 8002: "edgeInsets",
-            5000: "time", 5004: "keyboard", 7100: "origamiLayerInfo", 7101: "videoTime", 7201: "textLength", 7500: "interaction", 7501: "hover",
+            5000: "time", 5002: "deviceInfo", 5004: "keyboard", 7100: "origamiLayerInfo", 7101: "videoTime", 7201: "textLength", 7500: "interaction", 7501: "hover",
             8000: "makePoint", 8003: "splitPoint",
             10000: "loop", 10001: "loopRunningTotal", 10004: "loopOverArray",
             10005: "loopFilter", 10006: "loopAny", 10007: "loopToArray", 10008: "loopBuilder", 10009: "loopCount",
@@ -816,7 +856,8 @@ nonisolated struct OrigamiGraph {
                 default: kind = .view
                 }
                 let name = source.name.isEmpty ? kind.displayName : source.name
-                let page = source.prototype == "ios.Screen" || source.prototype == "desktop.Screen"
+                let materialScreen = source.prototype == "material.Screen"
+                let page = source.prototype == "ios.Screen" || source.prototype == "desktop.Screen" || materialScreen
                 var layer = page ? Layer.newPage(name: name) : Layer(name: name, kind: kind)
                 // Origami gives every layer perspective from the screen width; Tango's own
                 // views keep their affine transform, so only imported ones ask for it.
@@ -1013,8 +1054,47 @@ nonisolated struct OrigamiGraph {
                         warnings.append("Property “\(port.name)” on “\(layer.name)” was not imported.")
                     }
                 }
+                if materialScreen {
+                    // Content scales independently of the screen-sized push backdrop.
+                    func container(_ name: String) -> Layer {
+                        var child = Layer(name: name, kind: .view)
+                        child.origamiTransform = true
+                        child.set(.absolute, .bool(true))
+                        child.set(.widthMode, .text("Grow"))
+                        child.set(.heightMode, .text("Grow"))
+                        return child
+                    }
+                    var push = container("Push Background")
+                    let transition = setting("Transition", on: id)?.numberValue ?? 1
+                    let presented = setting("Start State", on: id)?.boolValue ?? false
+                    push.set(.fill, .color(.black))
+                    push.set(.opacity, .number(presented && transition == 1 ? 0.8 : 0))
+                    var sublayer = container("Sublayer Placeholder")
+                    for key in [LayerProperty.fill, .scale, .layout, .axis, .alignment, .distribution,
+                                .spacing, .paddingLeft, .paddingRight, .paddingTop, .paddingBottom] {
+                        sublayer.properties[key] = layer.properties.removeValue(forKey: key)
+                    }
+                    materialScreenLayers[id] = (push, sublayer)
+                    let position = source.position ?? .zero
+                    let pushView = PatchNode(kind: PatchKind.view,
+                                             position: .init(x: position.x - 360, y: position.y - 96),
+                                             layerID: push.id)
+                    let sublayerView = PatchNode(kind: PatchKind.view,
+                                                 position: .init(x: position.x - 360, y: position.y + 96),
+                                                 layerID: sublayer.id)
+                    generated += [pushView, sublayerView]
+                    materialScreenViews[id] = (pushView.id, sublayerView.id)
+                    if let port = source.inputs.first(where: { $0.name == "Background" }) {
+                        routedInputs[id, default: [:]][port.id] = .init(node: sublayerView.id, port: LayerProperty.fill.rawValue)
+                    }
+                    if let port = source.inputs.first(where: { $0.name == "Scale" }) {
+                        routedInputs[id, default: [:]][port.id] = .init(node: sublayerView.id, port: LayerProperty.scale.rawValue)
+                    }
+                }
                 layer.smoothCorners = smoothCorners
                 if source.builtin == 7004 {
+                    // A Color Fill covers its parent, including padding, without taking a stack slot.
+                    layer.set(.absolute, .bool(true))
                     layer.set(.widthMode, .text("Grow"))
                     layer.set(.heightMode, .text("Grow"))
                 }
@@ -1104,6 +1184,8 @@ nonisolated struct OrigamiGraph {
                     let normal = port.name.lowercased().filter { $0.isLetter || $0.isNumber }
                     let alias: String?
                     switch (node.kind, normal) {
+                    case ("deviceInfo", "device"): alias = "name"
+                    case ("deviceInfo", "appearance"): alias = "dark"
                     case (PatchKind.view, "background"), (PatchKind.view, "fill"): alias = "fill"
                     case (PatchKind.view, "color") where layers[id]?.kind == .textField:
                         alias = port.tag == 15037 ? "placeholderColor" : "textColor"
@@ -1219,6 +1301,13 @@ nonisolated struct OrigamiGraph {
                 content += try hierarchyChildren(instance.table, depth: depth + 1, ids: instance.ids, masked: true)
             }
             if var layer = layers[id] {
+                if let chrome = materialScreenLayers[id], content.isEmpty {
+                    var sublayer = chrome.sublayer
+                    sublayer.children += nested
+                    layer.children = [chrome.pushBackground, sublayer]
+                    result.append(layer)
+                    continue
+                }
                 if !content.isEmpty {
                     var group = Layer(name: "\(layer.name) mask", kind: .view)
                     group.maskGroup = true

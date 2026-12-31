@@ -162,7 +162,7 @@ public enum AssistantPrompt {
         turn on the card Pan’s `handoff` to take over at the list’s edge. Connect `momentum.moving` \
         back to `pan.moving` to catch a moving card at touch-down. Also `hover` and `layerSize`. \
         A `lottie` view takes a bundled Lottie JSON asset in `video`. Both `video` and `lottie` report playback \
-        through an attached `videoTime` patch (time, duration, progress, playing, ended).
+        through an attached `videoTime` patch (time, duration, progress, playing, ended, size).
         - Every view's patch also has outputs for where layout put it: `frameX`, `frameY`, \
         `frameWidth` and `frameHeight` (named X, Y, Width and Height). x and y are its position in \
         the view it is in, counted from its anchor as the x and y inputs are, so a child of a stack \

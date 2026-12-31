@@ -49,6 +49,7 @@ import PaperEngine
 
     @Test func partialCornerMaskClipsImagesToo() throws {
         let image = Layer(name: "Picture", kind: .image, properties: [
+            .image: .text("white.png"),
             .size: .size(Size2(width: 80, height: 60)),
             .cornerRadius: .number(20),
             .cornerMask: .number(3),
@@ -57,6 +58,14 @@ import PaperEngine
         imported.origamiTransform = true
         imported.smoothCorners = false
         let renderer = LayerRenderer()
+        let context = try #require(CGContext(
+            data: nil, width: 80, height: 60, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 80, height: 60))
+        let white = try #require(context.makeImage())
+        renderer.imageProvider = { $0 == "white.png" ? white : nil }
         renderer.contentsScale = 1
         let root = screen(imported)
         renderer.render(ResolvedLayer(root))

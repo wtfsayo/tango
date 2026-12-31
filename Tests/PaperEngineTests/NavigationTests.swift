@@ -310,7 +310,7 @@ import PaperFixtures
     /// Two screens: a button on the first pushes the second, a button there goes back.
     func flow(
         style: Navigation.Style = .push, edgeSwipe: Bool? = nil, origamiTiming: Bool = false,
-        inactiveNavigate: Bool = false, extra: [PatchNode] = [], cables: [Connection] = []
+        material: Bool = false, inactiveNavigate: Bool = false, extra: [PatchNode] = [], cables: [Connection] = []
     ) -> Flow {
         let open = Layer(name: "Open", kind: .view, properties: [
             .position: .point(Point2(x: 100, y: 100)), .size: .size(Size2(width: 200, height: 60)),
@@ -327,6 +327,7 @@ import PaperFixtures
         var navigateInputs: [String: Value] = ["style": .text(style.rawValue)]
         if let edgeSwipe { navigateInputs["edgeSwipe"] = .bool(edgeSwipe) }
         if origamiTiming { navigateInputs["origamiTiming"] = .bool(true) }
+        if material { navigateInputs["material"] = .bool(true) }
         let go = PatchNode(kind: PatchKind.navigate, inputs: navigateInputs, layerID: detail.id)
         let back = PatchNode(kind: PatchKind.navigateBack)
         var nodes = [tapOpen, tapClose, go, back] + extra
@@ -589,6 +590,210 @@ import PaperFixtures
         #expect(!out(runtime, goPush.id, "showing").boolValue)
         #expect(!out(runtime, goModal.id, "showing").boolValue)
         #expect(runtime.navigation.current == home.id)
+    }
+
+    // MARK: material.Screen
+
+    /// material.Screen's Modal is a Classic Animation: 0.4 s Exponential Out in, 0.25 s
+    /// Exponential In out, rising 100 points and fading, with nothing moved underneath.
+    @Test func materialModalEasesOverFourTenthsAndRisesOneHundredPoints() {
+        var (navigation, pages) = three()
+        navigation.go(to: pages[1], style: .modal, material: true)
+        // No edge swipe, and no ios.Screen push shadow.
+        #expect(!navigation.canSwipeBack)
+        navigation.setEdgeSwipe(true, for: pages[1])
+        #expect(!navigation.canSwipeBack)
+        #expect(navigation.importedPush(of: pages[1]) == nil)
+
+        // The frame the pulse arrives: Classic Animation starts where it is and has not moved.
+        _ = navigation.step(dt: frame)
+        #expect(navigation.importedPresence(of: pages[1]) == 0)
+        #expect(!navigation.placement(of: pages[1], in: size).visible)
+        #expect(navigation.presented(of: pages[1]))
+
+        for step in 1...24 {
+            _ = navigation.step(dt: frame)
+            let percent = min(Double(step) * frame / 0.4, 1)
+            let expected = percent >= 1 ? 1 : OrigamiAnimation.ease(8, 0, 1, percent)
+            let progress = navigation.importedPresence(of: pages[1])
+            #expect(abs(progress - expected) < 1e-12)
+            let placed = navigation.placement(of: pages[1], in: size)
+            #expect(placed.visible == (progress != 0))
+            #expect(abs(placed.offset.y - (1 - progress) * 100) < 1e-9)
+            #expect(abs(placed.opacity - progress) < 1e-9)
+            #expect(placed.offset.x == 0)
+            // The stationary page is culled once the modal covers it.
+            #expect(navigation.placement(of: pages[0], in: size) == Navigation.Placement(visible: step < 24))
+        }
+        #expect(navigation.move == nil)
+        #expect(navigation.importedPresence(of: pages[1]) == 1)
+        #expect(navigation.event == .arrived(pages[1]))
+        #expect(navigation.placement(of: pages[1], in: size) == Navigation.Placement(visible: true))
+
+        // Dismissing takes a quarter of a second on Exponential In.
+        navigation.back()
+        _ = navigation.step(dt: frame)
+        #expect(navigation.importedPresence(of: pages[1]) == 1)
+        #expect(!navigation.presented(of: pages[1]))
+        for step in 1...15 {
+            _ = navigation.step(dt: frame)
+            let percent = min(Double(step) * frame / 0.25, 1)
+            let expected = percent >= 1 ? 0 : OrigamiAnimation.ease(7, 1, 0, percent)
+            let progress = navigation.importedPresence(of: pages[1])
+            #expect(abs(progress - expected) < 1e-12)
+            let placed = navigation.placement(of: pages[1], in: size)
+            if step == 15 {
+                #expect(placed == Navigation.Placement(visible: false))
+            } else {
+                #expect(placed.visible)
+                #expect(abs(placed.offset.y - (1 - progress) * 100) < 1e-9)
+                #expect(abs(placed.opacity - progress) < 1e-9)
+            }
+        }
+        #expect(navigation.move == nil)
+        #expect(navigation.event == .wentBack(to: pages[0]))
+        #expect(navigation.current == pages[0])
+        #expect(!navigation.placement(of: pages[1], in: size).visible)
+    }
+
+    /// material.Screen's Push is a Pop Animation (Speed 20, Bounciness 1) behind a 0.1 s
+    /// Delay: Progress stays where it was for a tenth of a second, then follows the spring.
+    @Test func materialPushIsAStiffSpringBehindATenthOfASecondDelay() throws {
+        var (navigation, pages) = three()
+        navigation.go(to: pages[1], style: .push, material: true)
+        #expect(!navigation.canSwipeBack)
+        #expect(navigation.importedPush(of: pages[1]) == nil)
+
+        var pop = try OrigamiAnimationTests.Driver("origamiPopAnimation")
+        pop.frame([.number(0), .number(1), .number(20)], dt: frame)
+        var stepped = [pop.frame([.number(1), .number(1), .number(20)], dt: frame).numberValue]
+        // The pulse frame: the spring steps behind the Delay, which still holds 0.
+        _ = navigation.step(dt: frame)
+        #expect(navigation.importedPresence(of: pages[1]) == 0)
+        #expect(!navigation.placement(of: pages[1], in: size).visible)
+        #expect(navigation.presented(of: pages[1]))
+        // Five more frames: still held, while the spring runs on out of sight.
+        for _ in 0..<5 {
+            stepped.append(pop.frame([.number(1), .number(1), .number(20)], dt: frame).numberValue)
+            _ = navigation.step(dt: frame)
+            #expect(navigation.importedPresence(of: pages[1]) == 0)
+            #expect(!navigation.placement(of: pages[1], in: size).visible)
+        }
+        // The sixth frame releases the pulse frame's value, and one more value each frame.
+        for index in 0..<16 {
+            stepped.append(pop.frame([.number(1), .number(1), .number(20)], dt: frame).numberValue)
+            _ = navigation.step(dt: frame)
+            let progress = navigation.importedPresence(of: pages[1])
+            #expect(abs(progress - stepped[index]) < 1e-12)
+            let placed = navigation.placement(of: pages[1], in: size)
+            #expect(placed.visible)
+            #expect(abs(placed.offset.x - (1 - progress) * size.width) < 1e-9)
+            #expect(placed.offset.y == 0 && placed.opacity == 1)
+            // No parallax: material.Screen reports Previous Screen Scale instead.
+            #expect(navigation.placement(of: pages[0], in: size) == Navigation.Placement(visible: true))
+        }
+        settled(&navigation)
+        #expect(navigation.move == nil)
+        #expect(navigation.importedPresence(of: pages[1]) == 1)
+        #expect(navigation.event == .arrived(pages[1]))
+        #expect(navigation.placement(of: pages[1], in: size) == Navigation.Placement(visible: true))
+
+        // Dismissing holds at 1 for the same tenth of a second, then springs away.
+        navigation.back()
+        _ = navigation.step(dt: frame)
+        #expect(navigation.importedPresence(of: pages[1]) == 1)
+        #expect(!navigation.presented(of: pages[1]))
+        for _ in 0..<5 {
+            _ = navigation.step(dt: frame)
+            #expect(navigation.importedPresence(of: pages[1]) == 1)
+            #expect(navigation.placement(of: pages[1], in: size) == Navigation.Placement(visible: true))
+        }
+        _ = navigation.step(dt: frame)
+        let leaving = navigation.importedPresence(of: pages[1])
+        #expect(leaving < 1 && leaving > 0.9)
+        #expect(abs(navigation.placement(of: pages[1], in: size).offset.x - (1 - leaving) * size.width) < 1e-9)
+        settled(&navigation)
+        #expect(navigation.event == .wentBack(to: pages[0]))
+        #expect(navigation.current == pages[0])
+        #expect(navigation.importedPresence(of: pages[1]) == 0)
+        #expect(!navigation.placement(of: pages[1], in: size).visible)
+    }
+
+    /// material.Screen's None switches in place with no motion, and Dismiss switches
+    /// straight back to the screen beneath.
+    @Test func materialNoneSwitchesInPlaceAndGoesBackAtOnce() {
+        var (navigation, pages) = three()
+        navigation.go(to: pages[1], style: .replace, material: true)
+        #expect(navigation.current == pages[1])
+        #expect(navigation.canGoBack)
+        #expect(!navigation.canSwipeBack)
+        #expect(navigation.move == nil)
+        #expect(navigation.event == .arrived(pages[1]))
+        #expect(navigation.presented(of: pages[1]))
+        #expect(navigation.importedPresence(of: pages[1]) == 1)
+        #expect(navigation.placement(of: pages[1], in: size) == Navigation.Placement(visible: true))
+        #expect(!navigation.placement(of: pages[0], in: size).visible)
+        let reportsArrival = navigation.step(dt: frame)
+        #expect(reportsArrival)
+        navigation.back()
+        #expect(navigation.move == nil)
+        #expect(navigation.current == pages[0])
+        #expect(navigation.event == .wentBack(to: pages[0]))
+        #expect(!navigation.presented(of: pages[1]))
+        #expect(navigation.importedPresence(of: pages[1]) == 0)
+        #expect(navigation.placement(of: pages[0], in: size) == Navigation.Placement(visible: true))
+        #expect(!navigation.placement(of: pages[1], in: size).visible)
+    }
+
+    /// A Navigate marked Material Screen runs that timing in a prototype, hides the page
+    /// while Progress is 0, draws no iOS push shadow, and refreshes its Showing output in
+    /// the frame a later Navigate Back dismisses it.
+    @Test func materialNavigateDrivesThePrototypeAndRefreshesOnDismiss() throws {
+        let made = flow(style: .push, material: true)
+        let runtime = made.runtime
+        var pop = try OrigamiAnimationTests.Driver("origamiPopAnimation")
+        pop.frame([.number(0), .number(1), .number(20)], dt: frame)
+        let first = pop.frame([.number(1), .number(1), .number(20)], dt: frame).numberValue
+
+        tap(runtime, 150, 120)
+        // The release frame is the pulse frame: the Delay holds the page out of sight.
+        #expect(out(runtime, made.go, "progress").numberValue == 0)
+        #expect(out(runtime, made.go, "showing").boolValue)
+        #expect(runtime.resolved.children.map(\.id) == [made.home.id])
+        for _ in 0..<5 {
+            runtime.tick(dt: frame)
+            #expect(out(runtime, made.go, "progress").numberValue == 0)
+            #expect(runtime.resolved.children.map(\.id) == [made.home.id])
+        }
+        runtime.tick(dt: frame)
+        let progress = out(runtime, made.go, "progress").numberValue
+        #expect(abs(progress - first) < 1e-12)
+        #expect(runtime.resolved.children.map(\.id) == [made.home.id, made.detail.id])
+        let detail = try #require(runtime.resolved.children.first { $0.id == made.detail.id })
+        #expect(abs(detail.frame.minX - (1 - progress) * size.width) < 1e-9)
+        #expect(detail.importedPush == nil)
+        let home = try #require(runtime.resolved.children.first { $0.id == made.home.id })
+        #expect(home.frame.minX == 0 && home.importedPush == nil)
+        rest(runtime)
+        #expect(out(runtime, made.go, "progress").numberValue == 1)
+        #expect(runtime.resolved.children.map(\.id) == [made.detail.id])
+
+        tap(runtime, 60, 720)
+        // Dismissing flips Showing on the pulse frame while the Delay holds Progress at 1.
+        #expect(!out(runtime, made.go, "showing").boolValue)
+        #expect(out(runtime, made.go, "progress").numberValue == 1)
+        for _ in 0..<5 {
+            runtime.tick(dt: frame)
+            #expect(out(runtime, made.go, "progress").numberValue == 1)
+            #expect(runtime.resolved.children.map(\.id) == [made.home.id, made.detail.id])
+        }
+        runtime.tick(dt: frame)
+        let leaving = out(runtime, made.go, "progress").numberValue
+        #expect(leaving < 1 && leaving > 0.9)
+        rest(runtime)
+        #expect(out(runtime, made.go, "progress").numberValue == 0)
+        #expect(runtime.resolved.children.map(\.id) == [made.home.id])
+        #expect(runtime.navigation.current == made.home.id)
     }
 
     @Test func importedPushUsesThirtyPointEdgeWhileNativeKeepsTwenty() {

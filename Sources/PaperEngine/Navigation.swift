@@ -52,6 +52,9 @@ public struct Navigation: Sendable, Equatable {
         /// Where this screen sits in the stack, so an imported screen leaving above
         /// another stays in front of it until its own spring ends.
         var rank = 0
+        /// Whether this screen came from Origami's material.Screen: Android's timing and
+        /// placement, no edge swipe and no iOS push shadow.
+        var material = false
     }
 
     /// One screen giving way to another. `over` is the one that travels (arriving, or
@@ -69,6 +72,7 @@ public struct Navigation: Sendable, Equatable {
         /// Ends without saying so: a swipe back let go too early, sliding home again.
         public var quiet = false
         var origamiTiming = false
+        var material = false
     }
 
     /// What ended in the last step, for the patches to report on the next frame.
@@ -96,6 +100,43 @@ public struct Navigation: Sendable, Equatable {
         var rank: Int
         /// Whether this screen has already taken its step in the current frame.
         var stepped = false
+        /// Set for a screen imported from material.Screen, whose transition is its own.
+        var material: Material?
+    }
+
+    /// A material.Screen's transition, as Origami builds it: Push is a Pop Animation
+    /// (Speed 20, Bounciness 1) behind a 0.1 s Delay, and Modal is a Classic Animation
+    /// (0.4 s Exponential Out in, 0.25 s Exponential In out). Neither moves the screen
+    /// underneath, and None switches at once through `Style.replace`.
+    struct Material: Sendable, Equatable {
+        struct Sample: Sendable, Equatable {
+            var time: Double
+            var value: Double
+        }
+
+        static let pushDelay = 0.1
+        /// Keeps a frame clock's rounding from holding a waiting value back one frame.
+        static let delayTolerance = 1e-9
+        static let modalInDuration = 0.4
+        static let modalInCurve = 8
+        static let modalOutDuration = 0.25
+        static let modalOutCurve = 7
+
+        /// Modal: Classic Animation's start value and time since the target changed.
+        var from = 0.0
+        var elapsed = 0.0
+        /// Push: the Pop Animation behind the Delay, its clock, and the values waiting
+        /// out the Delay in order.
+        var pop = 0.0
+        var popVelocity = 0.0
+        var clock = 0.0
+        var waiting: [Sample] = []
+        /// Whether the transition has taken its first step, the frame the pulse arrives.
+        var ticked = false
+
+        var isFinite: Bool {
+            from.isFinite && elapsed.isFinite && pop.isFinite && popVelocity.isFinite && clock.isFinite
+        }
     }
 
     public private(set) var pages: [LayerID] = []
@@ -160,7 +201,7 @@ public struct Navigation: Sendable, Equatable {
     /// pushed with edge swipe allowed, as on iPhone, with nothing else moving.
     public var canSwipeBack: Bool {
         stack.count > 1 && stack.last?.style == .push && stack.last?.edgeSwipe == true
-            && (move == nil || move?.dragging == true)
+            && stack.last?.material != true && (move == nil || move?.dragging == true)
     }
 
     /// The left-edge zone for the screen on top: imported Origami screens use the
@@ -173,7 +214,7 @@ public struct Navigation: Sendable, Equatable {
     /// input can change while the screen is showing. When `source` is given, only the
     /// entry put there by that Navigate patch is changed.
     public mutating func setEdgeSwipe(_ enabled: Bool, for page: LayerID, from source: NodeID? = nil) {
-        for index in stack.indices where stack[index].page == page && stack[index].source == source {
+        for index in stack.indices where stack[index].page == page && stack[index].source == source && !stack[index].material {
             stack[index].edgeSwipe = enabled
         }
     }
@@ -215,24 +256,46 @@ public struct Navigation: Sendable, Equatable {
     /// by default; only a pushed screen can use it.
     public mutating func go(
         to page: LayerID, style: Style, response: Double = Navigation.defaultResponse,
-        origamiTiming: Bool = false, edgeSwipe: Bool = true, source: NodeID? = nil
+        origamiTiming: Bool = false, edgeSwipe: Bool = true, material: Bool = false, source: NodeID? = nil
     ) {
         guard pages.contains(page), let from = current, from != page else { return }
         let safeResponse = response.isFinite ? max(response, 0.01) : Navigation.defaultResponse
-        if origamiTiming, style == .push || style == .modal {
+        if origamiTiming || material, style == .push || style == .modal {
             // Imported screens keep their own spring: a screen already arriving or
             // leaving above this one is not cut short by this screen's arrival.
             if let existing = move, !existing.origamiTiming { finish() }
             let rank = nextRank
             nextRank += 1
-            stack.append(Entry(page: page, style: style, origamiTiming: true, edgeSwipe: edgeSwipe, source: source, rank: rank))
+            // material.Screen has no edge swipe: Android goes back through its nav bar.
+            stack.append(Entry(page: page, style: style, origamiTiming: true, edgeSwipe: edgeSwipe && !material,
+                               source: source, rank: rank, material: material))
             let previous = springs[page]
-            let spring = ScreenSpring(progress: previous?.progress ?? 0, velocity: previous?.velocity ?? 0,
+            var spring = ScreenSpring(progress: previous?.progress ?? 0, velocity: previous?.velocity ?? 0,
                                       target: 1, style: style, under: from, rank: rank, stepped: previous?.stepped ?? false)
+            if material {
+                // A screen already moving turns round from where it is; a Classic
+                // Animation takes its new duration from the frame of the change.
+                var state = previous?.material ?? Material(from: spring.progress, pop: spring.progress,
+                                                           popVelocity: spring.velocity)
+                state.from = spring.progress
+                state.elapsed = 0
+                spring.material = state
+            }
             springs[page] = spring
             springMove = page
             move = Move(over: page, under: from, style: style, back: false, shown: spring.progress,
-                        velocity: spring.velocity, response: safeResponse, origamiTiming: true)
+                        velocity: spring.velocity, response: safeResponse, origamiTiming: true, material: material)
+            return
+        }
+        if material, style == .replace {
+            // material.Screen None switches in place with no motion. The screen beneath
+            // stays on the stack so Dismiss can switch straight back to it.
+            if let existing = move, !existing.origamiTiming { finish() }
+            let rank = nextRank
+            nextRank += 1
+            stack.append(Entry(page: page, style: .replace, edgeSwipe: false, source: source, rank: rank, material: true))
+            event = .arrived(page)
+            fresh = true
             return
         }
         finish()
@@ -257,6 +320,15 @@ public struct Navigation: Sendable, Equatable {
         guard stack.count > 1 else { return }
         let safeResponse = response.isFinite ? max(response, 0.01) : Navigation.defaultResponse
         let top = stack[stack.count - 1]
+        if top.material, top.style == .replace {
+            // material.Screen None leaves at once, uncovering the screen beneath.
+            finish()
+            stack.removeLast()
+            guard let to = current else { return }
+            event = .wentBack(to: to)
+            fresh = true
+            return
+        }
         if top.origamiTiming {
             stack.removeLast()
             let to = current ?? top.page
@@ -265,10 +337,18 @@ public struct Navigation: Sendable, Equatable {
             spring.target = 0
             spring.under = to
             spring.rank = top.rank
+            if top.material {
+                // Leaving from rest starts its own timing; one already moving turns round.
+                var state = spring.material ?? Material(from: spring.progress, pop: spring.progress,
+                                                       popVelocity: spring.velocity)
+                state.from = spring.progress
+                state.elapsed = 0
+                spring.material = state
+            }
             springs[top.page] = spring
             springMove = top.page
             move = Move(over: top.page, under: to, style: top.style, back: true, shown: spring.progress,
-                        velocity: spring.velocity, response: safeResponse, origamiTiming: true)
+                        velocity: spring.velocity, response: safeResponse, origamiTiming: true, material: top.material)
             return
         }
         if var turning = move, !turning.back {
@@ -339,18 +419,24 @@ public struct Navigation: Sendable, Equatable {
             guard var spring = springs[page], !onlyNew || !spring.stepped else { continue }
             spring.stepped = true
             let target = spring.target
-            if !dt.isFinite || !spring.progress.isFinite || !spring.velocity.isFinite {
+            if !dt.isFinite || !spring.progress.isFinite || !spring.velocity.isFinite
+                || spring.material?.isFinite == false {
                 springs.removeValue(forKey: page)
                 event = target == 0 ? .wentBack(to: spring.under ?? page) : .arrived(page)
                 wants = true
                 continue
             }
-            let springConstants = spring.style == .modal && target == 0 ? Self.dismissSpring : Self.screenSpring
-            OrigamiAnimation.popStep(value: &spring.progress, velocity: &spring.velocity, target: target,
-                                     tension: springConstants.tension, friction: springConstants.friction, dt: dt)
-            if abs(spring.progress - target) < OrigamiAnimation.valueTolerance { spring.progress = target }
-            let settled = !spring.progress.isFinite || !spring.velocity.isFinite
-                || (spring.progress == target && abs(spring.velocity) < OrigamiAnimation.velocityTolerance)
+            let settled: Bool
+            if spring.material != nil {
+                settled = stepMaterial(&spring, dt: dt)
+            } else {
+                let springConstants = spring.style == .modal && target == 0 ? Self.dismissSpring : Self.screenSpring
+                OrigamiAnimation.popStep(value: &spring.progress, velocity: &spring.velocity, target: target,
+                                         tension: springConstants.tension, friction: springConstants.friction, dt: dt)
+                if abs(spring.progress - target) < OrigamiAnimation.valueTolerance { spring.progress = target }
+                settled = !spring.progress.isFinite || !spring.velocity.isFinite
+                    || (spring.progress == target && abs(spring.velocity) < OrigamiAnimation.velocityTolerance)
+            }
             if settled {
                 springs.removeValue(forKey: page)
                 event = target == 0 ? .wentBack(to: spring.under ?? page) : .arrived(page)
@@ -376,7 +462,8 @@ public struct Navigation: Sendable, Equatable {
             self.move = Move(over: next.key, under: next.value.under ?? stack.last?.page ?? next.key,
                              style: next.value.style, back: next.value.target == 0,
                              shown: next.value.progress, velocity: next.value.velocity,
-                             response: Navigation.defaultResponse, origamiTiming: true)
+                             response: Navigation.defaultResponse, origamiTiming: true,
+                             material: next.value.material != nil)
         } else {
             self.move = nil
             springMove = nil
@@ -431,10 +518,102 @@ public struct Navigation: Sendable, Equatable {
     // ios.Screen uses the faster Pop speed only when its modal is going away.
     private static let screenSpring = OrigamiAnimation.popSpring(speed: 10, bounciness: 0)
     private static let dismissSpring = OrigamiAnimation.popSpring(speed: 11.5, bounciness: 0)
+    // material.Screen's Push: a stiff spring behind a tenth of a second's Delay.
+    private static let materialPush = OrigamiAnimation.popSpring(speed: 20, bounciness: 1)
+    /// material.Screen's Modal rises this many points as it fades in.
+    private static let materialModalRise = 100.0
+
+    /// One frame of a material.Screen's transition. Returns whether it has settled.
+    private func stepMaterial(_ spring: inout ScreenSpring, dt: Double) -> Bool {
+        guard var state = spring.material else { return true }
+        let target = spring.target
+        if !state.ticked {
+            // The frame the pulse arrives: Pop steps at once, behind the Delay, while a
+            // Classic Animation starts from where it is and leaves its output unmoved.
+            state.ticked = true
+            if spring.style == .push {
+                let before = state.pop
+                stepMaterialPop(&state, target: target, dt: dt)
+                state.clock = 0
+                if state.pop != before { state.waiting = [.init(time: 0, value: state.pop)] }
+                spring.velocity = state.popVelocity
+            }
+            spring.material = state
+            return spring.style == .push && state.waiting.isEmpty && state.pop == target && spring.progress == target
+        }
+        if spring.style == .push {
+            state.clock += dt
+            if state.pop != target || state.popVelocity != 0 {
+                let before = state.pop
+                stepMaterialPop(&state, target: target, dt: dt)
+                if state.pop != before {
+                    if state.waiting.count == StandardPatches.OrigamiDelayState.limit { state.waiting.removeFirst() }
+                    state.waiting.append(.init(time: state.clock, value: state.pop))
+                }
+            }
+            // Delay releases at most one waiting value a frame, once it has waited 0.1 s.
+            if let oldest = state.waiting.first, oldest.time + Material.pushDelay <= state.clock + Material.delayTolerance {
+                spring.progress = oldest.value
+                state.waiting.removeFirst()
+            }
+            spring.velocity = state.popVelocity
+            spring.material = state
+            return state.waiting.isEmpty && state.pop == target && spring.progress == target
+        }
+        state.elapsed += dt
+        let presenting = target == 1
+        let duration = presenting ? Material.modalInDuration : Material.modalOutDuration
+        let percent = min(state.elapsed / duration, 1.0)
+        let settled = OrigamiAnimation.floatsEqual(percent, 1)
+        if settled {
+            spring.progress = target
+        } else {
+            let curve = presenting ? Material.modalInCurve : Material.modalOutCurve
+            let eased = OrigamiAnimation.ease(curve, state.from, target, percent)
+            spring.progress = eased.isFinite ? eased : target
+        }
+        spring.velocity = 0
+        spring.material = state
+        return settled
+    }
+
+    /// One frame of material.Screen Push's Pop Animation.
+    private func stepMaterialPop(_ state: inout Material, target: Double, dt: Double) {
+        var value = state.pop, velocity = state.popVelocity
+        OrigamiAnimation.popStep(value: &value, velocity: &velocity, target: target,
+                                 tension: Self.materialPush.tension, friction: Self.materialPush.friction, dt: dt)
+        if !value.isFinite || !velocity.isFinite {
+            state.pop = target
+            state.popVelocity = 0
+            return
+        }
+        if abs(value - target) < OrigamiAnimation.valueTolerance { value = target }
+        if value == target && abs(velocity) < OrigamiAnimation.velocityTolerance { velocity = 0 }
+        state.pop = value
+        state.popVelocity = velocity
+    }
+
+    /// Where a material.Screen sits: Push slides a screen width in from the right at full
+    /// opacity, Modal rises 100 points and fades in, and neither moves what is underneath.
+    private func materialPlacement(style: Style, progress: Double, in size: Size2) -> Placement {
+        let shown = progress.clampedFinite(-0.25...1.25)
+        var placement = Placement(visible: shown != 0)
+        switch style {
+        case .push: placement.offset.x = (1 - shown) * size.width
+        case .modal:
+            placement.offset.y = (1 - shown) * Self.materialModalRise
+            placement.opacity = shown.clampedFinite(0...1)
+        default: break
+        }
+        return placement
+    }
 
     /// Where a screen is, on a device of a size.
     public func placement(of page: LayerID, in size: Size2) -> Placement {
         if let spring = springs[page] {
+            if spring.material != nil {
+                return materialPlacement(style: spring.style, progress: spring.progress, in: size)
+            }
             let shown = spring.progress.clampedFinite(0...1)
             // ios.Screen starts 40% farther away on entry only. The screen
             // underneath moves through its X Offset input, not native parallax.
@@ -449,6 +628,9 @@ public struct Navigation: Sendable, Equatable {
         }
         guard let move, move.over == page || move.under == page else {
             return Placement(visible: page == current)
+        }
+        if move.material, move.over == page {
+            return materialPlacement(style: move.style, progress: move.shown, in: size)
         }
         var placement = Placement(visible: true)
         let shown = move.shown.clampedFinite(-0.25...1.25)
@@ -478,9 +660,14 @@ public struct Navigation: Sendable, Equatable {
     /// How much of an imported screen is in place: its own spring's Progress, 1 while it
     /// is presented, 0 while it is not. A screen keeps its own Progress under another.
     public func importedPresence(of page: LayerID) -> Double {
-        if let spring = springs[page] { return spring.progress.clampedFinite(0...1) }
+        if let spring = springs[page] {
+            // material.Screen's Progress, and what it drives, may pass its ends as the
+            // spring settles; ios.Screen's stays between them.
+            if spring.material != nil { return spring.progress.clampedFinite }
+            return spring.progress.clampedFinite(0...1)
+        }
         if springMove == nil, let move, move.origamiTiming, move.over == page {
-            return move.shown.clampedFinite(0...1)
+            return move.material ? move.shown.clampedFinite : move.shown.clampedFinite(0...1)
         }
         return stack.contains { $0.page == page } ? 1 : 0
     }
@@ -492,10 +679,11 @@ public struct Navigation: Sendable, Equatable {
     }
 
     func importedPush(of page: LayerID) -> (progress: Double, presenting: Bool)? {
-        if let spring = springs[page], spring.style == .push {
+        if let spring = springs[page], spring.style == .push, spring.material == nil {
             return (spring.progress.clampedFinite(0...1), spring.target == 1)
         }
-        if let move, move.origamiTiming, move.over == page, move.style == .push {
+        // Only ios.Screen draws the Push edge shadow; material.Screen has none.
+        if let move, move.origamiTiming, !move.material, move.over == page, move.style == .push {
             return (move.shown.clampedFinite(0...1), false)
         }
         return nil
@@ -503,7 +691,7 @@ public struct Navigation: Sendable, Equatable {
 
     func isOrigamiTimed(_ page: LayerID) -> Bool {
         if springs[page] != nil { return true }
-        return stack.last?.page == page && stack.last?.origamiTiming == true
+        return stack.last?.page == page && (stack.last?.origamiTiming == true || stack.last?.material == true)
     }
 
     /// Screens whose own imported spring is still moving.

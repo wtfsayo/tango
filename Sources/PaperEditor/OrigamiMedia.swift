@@ -276,6 +276,7 @@ nonisolated extension OrigamiGraph {
                 switch output.name {
                 case "Current Time": name = "time"
                 case "Duration": name = "duration"
+                case "Natural Size": name = "size"
                 case "Progress": name = "progress"
                 case "Playing": name = "playing"
                 case "Ended": name = "ended"

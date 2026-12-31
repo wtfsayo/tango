@@ -98,10 +98,12 @@ public final class VideoStills {
     private final class Entry {
         let generator: StillGenerator
         let duration: Double?
+        let size: Size2?
 
-        init(generator: StillGenerator, duration: Double?) {
+        init(generator: StillGenerator, duration: Double?, size: Size2?) {
             self.generator = generator
             self.duration = duration
+            self.size = size
         }
     }
 
@@ -117,9 +119,30 @@ public final class VideoStills {
         guard url.isFileURL else { return nil }
         if let known = entries[url] { return known }
         let asset = AVURLAsset(url: url)
-        let seconds = waitFor { try await asset.load(.duration).seconds }
+        // Length and picture size are both metadata, read once on AVFoundation's queues:
+        // no frame is decoded and later frames ask for nothing.
+        let loaded = waitFor { () -> (seconds: Double?, size: Size2?) in
+            let seconds = try? await asset.load(.duration).seconds
+            var size: Size2?
+            let tracks = (try? await asset.loadTracks(withMediaType: .video)) ?? []
+            if let track = tracks.first {
+                let natural = (try? await track.load(.naturalSize)) ?? .zero
+                let transform = (try? await track.load(.preferredTransform)) ?? .identity
+                let shown = natural.applying(transform)
+                let width = abs(shown.width), height = abs(shown.height)
+                if width.isFinite, height.isFinite, width > 0, height > 0 {
+                    size = Size2(width: Double(width), height: Double(height))
+                }
+            }
+            return (seconds, size)
+        }
         let generator = StillGenerator(asset: asset)
-        let entry = Entry(generator: generator, duration: seconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil })
+        let seconds = loaded?.seconds
+        let entry = Entry(
+            generator: generator,
+            duration: seconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil },
+            size: loaded?.size
+        )
         if entries.count > 40 { entries.removeAll() }
         entries[url] = entry
         return entry
@@ -127,6 +150,10 @@ public final class VideoStills {
 
     /// How long the video in a file is, or nil when it cannot be read.
     public func duration(of url: URL) -> Double? { entry(for: url)?.duration }
+
+    /// The video's natural width and height, after its preferred transform, or nil when it
+    /// cannot be read.
+    public func naturalSize(of url: URL) -> Size2? { entry(for: url)?.size }
 
     /// A previously decoded frame for `url` at `time` if already in memory, without blocking.
     func cachedPicture(of url: URL, at time: Double) -> CGImage? {
@@ -176,6 +203,8 @@ final class VideoPlayer {
     weak var glyph: CALayer?
     /// Called once the video's length is known.
     var onDuration: ((Double) -> Void)?
+    /// Called once the video's natural size is known.
+    var onSize: ((Size2) -> Void)?
     /// Called if the video cannot be played.
     var onFailure: (() -> Void)?
 
@@ -227,6 +256,10 @@ final class VideoPlayer {
         guard item.status == .readyToPlay else { return }
         let seconds = item.duration.seconds
         if seconds.isFinite, seconds > 0 { onDuration?(seconds) }
+        let natural = item.presentationSize
+        if natural.width.isFinite, natural.height.isFinite, natural.width > 0, natural.height > 0 {
+            onSize?(Size2(width: Double(natural.width), height: Double(natural.height)))
+        }
         apply()
         showSoon()
     }
@@ -343,6 +376,7 @@ final class VideoPlayer {
         seeking = false
         held.removeAll()
         onDuration = nil
+        onSize = nil
         onFailure = nil
         player.pause()
         player.replaceCurrentItem(with: nil)

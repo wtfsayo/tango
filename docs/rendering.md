@@ -590,7 +590,7 @@ Spec 7.7 (media layers: video). A view that plays a movie.
 - **The host says how long a video is**: `runtime.setVideoDuration(_:for:)`, by the `video` value; until then a video plays on with no end. `LayerRenderer.onVideoDuration` reports it, and `PrototypeHost` passes it on (the Viewer's and the player's alike). Durations survive `restart()`.
 - **A video the host cannot load** (a missing asset, an address that is not a movie, a player that failed) is reported with `setVideoUnplayable` and stands still, so a typo costs no frames. A duration arriving later or `restart()` clears it.
 - Times go to AVFoundation through `videoTime`, which clamps, since `CMTimeValue(Double)` traps.
-- **Video Time** (`PatchKind.videoTime`) is how the playhead gets out, since view patches have no outputs. Attached to a video like View Size, it reports time, duration, progress, playing and an ended pulse as of the end of the frame before (`videoRows`). `DocumentStore.viewKind(for:)` says it fits only a video (Text Input only a text field); the outline's Touch menu, the Patch Library and `add_patch` go by it.
+- **Video Time** (`PatchKind.videoTime`) is how the playhead gets out, since view patches have no outputs. Attached to a video like View Size, it reports time, duration, progress, playing, an ended pulse and the video's natural size as of the end of the frame before (`videoRows`). Size is zero until the video metadata loads. `DocumentStore.viewKind(for:)` says it fits only a video (Text Input only a text field); the outline's Touch menu, the Patch Library and `add_patch` go by it.
 
 ### Drawing
 

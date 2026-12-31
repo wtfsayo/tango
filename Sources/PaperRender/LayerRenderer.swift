@@ -187,6 +187,8 @@ public final class LayerRenderer {
     /// Told how long a video is once that is known, by its `video` value: the runtime
     /// needs it to loop or stop at the end.
     public var onVideoDuration: ((String, Double) -> Void)?
+    /// Told a video's natural width and height once that is known, by its `video` value.
+    public var onVideoSize: ((String, Size2) -> Void)?
     /// Called when the video a `video` value names cannot be played.
     public var onVideoFailure: ((String) -> Void)?
 
@@ -1505,9 +1507,10 @@ public final class LayerRenderer {
             layer.contents = name.isEmpty ? nil : imageProvider?(name)
             // Gray says there is no picture. One that is on its way (a fetched photo, a
             // picture an AI patch makes) leaves what is behind it showing, such as the
-            // photo's color; a missing asset is still gray.
+            // photo's color. Empty imported image slots also leave the background visible.
             let pending = name.hasPrefix("fetched:") || name.hasPrefix("ai:") || name.hasPrefix("capture:")
-            layer.backgroundColor = layer.contents == nil && !pending ? ColorValue(white: 0.9).cgColor : nil
+            let blank = name.isEmpty && node.origamiTransform
+            layer.backgroundColor = layer.contents == nil && !pending && !blank ? ColorValue(white: 0.9).cgColor : nil
             layer.contentsGravity = node.value(.contentMode).textValue == "Fit" ? .resizeAspect : .resizeAspectFill
             layer.cornerRadius = nativeRadius
             layer.cornerCurve = cornerCurve
@@ -1560,6 +1563,12 @@ public final class LayerRenderer {
             }
             return
         }
+        if ResolvedLayer.isCameraFrame(source) || (node.origamiTransform && source.isEmpty) {
+            layer.backgroundColor = nil
+            entry.picture.contents = source.isEmpty ? nil : imageProvider?(source)
+            entry.glyph.isHidden = true
+            return
+        }
         guard !source.isEmpty, let url = videoURL?(source) else {
             if !source.isEmpty { onVideoFailure?(source) }
             entry.picture.contents = nil
@@ -1578,6 +1587,7 @@ public final class LayerRenderer {
                 made.picture = entry.picture
                 made.glyph = entry.glyph
                 made.onDuration = { [weak self] in self?.onVideoDuration?(source, $0) }
+                made.onSize = { [weak self] in self?.onVideoSize?(source, $0) }
                 made.onFailure = { [weak self] in self?.onVideoFailure?(source) }
                 entry.player = made
                 return made
@@ -1601,6 +1611,7 @@ public final class LayerRenderer {
         }
         if url.isFileURL, let still = VideoStills.shared.picture(of: url, at: time) {
             if let seconds = VideoStills.shared.duration(of: url) { onVideoDuration?(source, seconds) }
+            if let size = VideoStills.shared.naturalSize(of: url) { onVideoSize?(source, size) }
             entry.picture.contents = still
             entry.glyph.isHidden = true
         } else {

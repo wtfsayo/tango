@@ -62,8 +62,8 @@ nonisolated extension OrigamiGraph {
 
     // Local patch and port identifiers repeat in every instance. Give each copy its
     // own namespace, keeping the outer layer ID for hit targets and the hierarchy.
-    mutating func expandComponents(_ local: Int?, cached: Int?) throws {
-        var definitions: [String: Int] = [:]
+    mutating func expandComponents(_ local: Int?, cached: Int?, external: [Int]) throws {
+        var definitions = try externalComponentDefinitions(external)
         for map in [cached, local].compactMap({ $0 }) {
             for entry in try buffer.vector(map, 0) {
                 guard let key = try buffer.string(entry, 0), let value = try buffer.table(entry, 1) else { continue }
@@ -92,7 +92,9 @@ nonisolated extension OrigamiGraph {
                   let root = try buffer.table(definition, 0), let hierarchy = try buffer.table(root, 3) else { continue }
             let children = try buffer.vector(hierarchy, 1)
             guard children.count == 1 else {
-                warnings.append("“\(instance.name)” needs a component with a single root layer.")
+                // Long Press, Edge Swipe and the other logic components publish ports
+                // only; their patches already run as builtins.
+                if !children.isEmpty { warnings.append("“\(instance.name)” needs a component with a single root layer.") }
                 continue
             }
             let depth = depths[id, default: 0]
@@ -160,6 +162,7 @@ nonisolated extension OrigamiGraph {
                     }
                 } else if b == owner, let outer = interface[y], let from = ids[a], let output = portIDs[x] {
                     published[outer.id] = (from, output)
+                    componentOutputs[id, default: [:]][outer.id] = (patch: from, port: output)
                 } else if let from = ids[a], let output = portIDs[x], let to = ids[b], let input = portIDs[y] {
                     connections.append((from, output, to, input))
                 } else {

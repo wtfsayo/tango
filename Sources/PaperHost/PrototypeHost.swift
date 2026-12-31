@@ -199,6 +199,11 @@ public final class PrototypeHost {
             self.runtime.setVideoDuration(seconds, for: source)
             self.onWake?()
         }
+        renderer.onVideoSize = { [weak self] source, size in
+            guard let self, self.runtime.videoSize(of: source) != size else { return }
+            self.runtime.setVideoSize(size, for: source)
+            self.onWake?()
+        }
         renderer.onVideoFailure = { [weak self] source in
             guard let self, self.runtime.videoDuration(of: source) == nil else { return }
             self.runtime.setVideoUnplayable(source)

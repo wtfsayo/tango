@@ -76,13 +76,14 @@ enum StandardPatches {
             kind: PatchKind.videoTime,
             name: "Video Time",
             category: .input,
-            summary: "Reports where a Video view is: its time and length in seconds, how far through it is from 0 to 1, whether it is playing, and a pulse when it reaches its end.",
+            summary: "Reports where a Video view is: its time and length in seconds, how far through it is from 0 to 1, its natural size, whether it is playing, and a pulse when it reaches its end.",
             outputs: [
                 PortSpec("time", "Time", .number),
                 PortSpec("duration", "Duration", .number),
                 PortSpec("progress", "Progress", .number),
                 PortSpec("playing", "Playing", .bool),
                 PortSpec("ended", "Ended", .pulse),
+                PortSpec("size", "Size", .size),
             ]
         ),
         // Scroll is also fed by the runtime.
@@ -276,13 +277,14 @@ enum StandardPatches {
             kind: PatchKind.navigate,
             name: "Navigate",
             category: .state,
-            summary: "Shows a screen. A pulse brings its screen in over the one showing: pushed in from the side, up from the bottom, faded in, or switched at once. A pushed screen can be swiped back from the left edge unless Edge Swipe is off.",
+            summary: "Shows a screen. A pulse brings its screen in over the one showing: pushed in from the side, up from the bottom, faded in, or switched at once. A pushed screen can be swiped back from the left edge unless Edge Swipe is off. Material Screen switches to an imported material.Screen's own timing: a delayed stiff spring for Push and a 100-point rise and fade for Modal, with no edge swipe.",
             inputs: [
                 PortSpec("go", "Go", .pulse),
                 PortSpec("style", "Style", .text, .text(Navigation.Style.push.rawValue), options: Navigation.Style.allCases.map(\.rawValue)),
                 PortSpec("response", "Response", .number, .number(Navigation.defaultResponse)),
                 PortSpec("origamiTiming", "Origami Timing", .bool),
                 PortSpec("edgeSwipe", "Edge Swipe", .bool, .bool(true)),
+                PortSpec("material", "Material Screen", .bool),
             ],
             outputs: [
                 PortSpec("progress", "Progress", .number),
@@ -460,14 +462,21 @@ enum StandardPatches {
             inputs: [PortSpec("start", "Start", .pulse), PortSpec("stop", "Stop", .pulse), PortSpec("reset", "Reset", .pulse)],
             outputs: [PortSpec("time", "Time", .number)]
         ) { ctx in
-            var running = ctx.state(as: Bool.self) ?? false
-            var elapsed = ctx.outputs[0].numberValue
-            if running { elapsed += ctx.dt }
-            if ctx.pulse(0) { running = true }
-            if ctx.pulse(1) { running = false }
-            ctx.outputs[0] = .number(ctx.pulse(2) ? 0 : elapsed.clampedFinite)
-            ctx.wantsNextFrame = running
-            ctx.state = running
+            // Use the same clock as Time. Summing deltas separately drifts at frame boundaries.
+            var timer = ctx.state(as: StopwatchState.self) ?? StopwatchState()
+            if ctx.pulse(0), timer.start == nil { timer.start = ctx.time }
+            if ctx.pulse(1), let start = timer.start {
+                timer.elapsed += ctx.time - start
+                timer.start = nil
+            }
+            if ctx.pulse(2) {
+                timer.elapsed = 0
+                if timer.start != nil { timer.start = ctx.time }
+            }
+            let current = timer.start.map { ctx.time - $0 } ?? 0
+            ctx.outputs[0] = .number((timer.elapsed + current).clampedFinite)
+            ctx.wantsNextFrame = timer.start != nil
+            ctx.state = timer
         },
         PatchDefinition(
             kind: "mergePulses", name: "Merge Pulses", category: .state,
@@ -562,6 +571,11 @@ enum StandardPatches {
             ctx.state = state
         },
     ]
+
+    struct StopwatchState: Sendable {
+        var start: Double?
+        var elapsed = 0.0
+    }
 
     struct DelayState: Sendable {
         static let maxQueue = 1024

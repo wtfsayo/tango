@@ -89,7 +89,7 @@ extension StandardPatches {
                 let name = "ai:camera-sample:\(ctx.text(3)):\(count)"
                 ctx.effects.append(.freezeImage(source: ctx.text(0), name: name))
                 ctx.outputs[0] = .text(name)
-            } else if ctx.pulse(2) {
+            } else if ctx.bool(1) || ctx.pulse(2) {
                 ctx.outputs[0] = .text("")
             }
         },

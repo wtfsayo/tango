@@ -60,6 +60,36 @@ import PaperFixtures
         #expect(output(runtime, setup, "playing") == .bool(true))
     }
 
+    @Test func cameraFramesDoNotAdvanceAMoviePlayhead() {
+        for name in ["capture:stream:1", "ai:camera-sample:sample:1"] {
+            let setup = make([.video: .text(name)])
+            let runtime = Runtime(document: setup.document)
+            runtime.tick(dt: frame)
+            runtime.tick(dt: frame)
+            #expect(output(runtime, setup, "time") == .number(0))
+            #expect(output(runtime, setup, "playing") == .bool(false))
+        }
+    }
+
+    @Test func videoTimeReportsTheVideosNaturalSize() {
+        let setup = make([.playing: .bool(false)])
+        let runtime = Runtime(document: setup.document)
+        runtime.tick(dt: frame)
+        #expect(output(runtime, setup, "size") == .size(.zero))
+        #expect(runtime.videoSize(of: "clip.mov") == nil)
+        runtime.setVideoSize(Size2(width: 1280, height: 720), for: "clip.mov")
+        runtime.tick(dt: frame)
+        #expect(runtime.videoSize(of: "clip.mov") == Size2(width: 1280, height: 720))
+        #expect(output(runtime, setup, "size") == .size(Size2(width: 1280, height: 720)))
+        runtime.tick(dt: frame)
+        #expect(!runtime.needsAnotherFrame)
+        // A size that is not a picture is ignored, and a repeated one asks for no frame.
+        runtime.setVideoSize(Size2(width: 0, height: 720), for: "clip.mov")
+        runtime.setVideoSize(Size2(width: 1280, height: 720), for: "clip.mov")
+        #expect(runtime.videoSize(of: "clip.mov") == Size2(width: 1280, height: 720))
+        #expect(!runtime.needsAnotherFrame)
+    }
+
     @Test func aPausedVideoCostsNoFrames() {
         let setup = make([.playing: .bool(false), .time: .number(1.5)])
         let runtime = Runtime(document: setup.document)

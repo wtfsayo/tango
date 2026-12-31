@@ -204,6 +204,10 @@ import PaperModel
         let next = runtime.outputValue(.init(node: sample, port: "value"))!.textValue
         #expect(next != image)
         #expect(runtime.takeEffects().contains(.freezeImage(source: "capture:stream:2", name: next)))
+        runtime.setDevice("camera.stream", .text(""))
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(.init(node: sample, port: "value")) == .text(""))
+        #expect(runtime.takeEffects().isEmpty)
     }
 
     @Test func snapshotRequestsSelectedViewOnlyOnPulse() {

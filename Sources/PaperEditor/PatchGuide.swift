@@ -237,7 +237,7 @@ public struct PatchGuide: Sendable {
             tags: ["bounds", "frame", "dimensions", "measure", "geometry reader", "layout", "resize", "intrinsic size"]
         ),
         "videoTime": PatchGuide(
-            "Attach it to a Video view to follow its playhead: where it is, how long it is, and how far through. Its values are those at the end of the frame before, as with View Size. Duration is 0 until the video has been loaded.",
+            "Attach it to a Video view to follow its playhead: where it is, how long it is, how big it is, and how far through. Its values are those at the end of the frame before, as with View Size. Duration is 0 and Size is 0 × 0 until the video has been loaded.",
             tip: "Progress through a Transition into the X of a knob makes a scrubber that follows the video; Ended into a Switch's Turn Off shows a Replay button.",
             outputs: [
                 "time": "Where the video is, in seconds from its start.",
@@ -245,8 +245,9 @@ public struct PatchGuide: Sendable {
                 "progress": "Time divided by Duration: 0 at the start, 1 at the end.",
                 "playing": "On while the video is moving: playing, at a rate other than 0, and not stopped at its end.",
                 "ended": "Pulses when the video reaches its end, whether it then loops or stops.",
+                "size": "The video's natural width and height, in pixels; 0 × 0 until it is known.",
             ],
-            tags: ["video", "playhead", "current time", "duration", "progress", "position", "movie", "ended", "finished", "avplayer", "seek"]
+            tags: ["video", "playhead", "current time", "duration", "progress", "position", "movie", "ended", "finished", "avplayer", "seek", "size", "dimensions", "resolution", "natural size"]
         ),
         "scroll": PatchGuide(
             "The imported Scroll patch: moves the content layer inside its parent viewport with Origami’s physics. Each axis can be Off, Free or Paging, and a Settings object adds paging, content size, deceleration and jumps. Offset reports the legacy axis (vertical when both are on); Offset X and Offset Y report both axes.",
@@ -437,6 +438,7 @@ public struct PatchGuide: Sendable {
                 "response": "How long the move takes to settle, in seconds, as a Spring Animation's Response.",
                 "origamiTiming": "Use Origami’s screen springs instead of Response for Push and Modal, including the return trip.",
                 "edgeSwipe": "On by default. While on, a pushed screen can be dragged back from the left edge; off locks that swipe, as on a checkout step. A modal never swipes back.",
+                "material": "Set on Navigates imported from a material.Screen. Its Push is a stiff spring that starts a tenth of a second after the pulse and slides in from the right, its Modal rises 100 points and fades over 0.4 seconds in and 0.25 seconds out, and None switches in place with Navigate Back switching straight back. It never swipes back from the edge.",
             ],
             outputs: [
                 "progress": "How much of the screen is in place: 0 while it is away, 1 while it shows, and in between as it arrives or leaves.",

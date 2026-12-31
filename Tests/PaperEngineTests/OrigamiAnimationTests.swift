@@ -175,6 +175,28 @@ import PaperModel
         #expect(pulses.outputs[2] == .bool(true))
     }
 
+    @Test func tapReversesPopSwitchDuringOvershoot() throws {
+        let dt = 1.0 / 60
+        for initiallyOn in [false, true] {
+            var pop = try Driver("origamiPopSwitch")
+            pop.frame(popInputs(turnOn: initiallyOn), dt: 0)
+            pop.frame(popInputs(flip: true), dt: dt)
+            func beyondTarget(_ value: Value) -> Bool {
+                initiallyOn ? value.numberValue < 0 : value.numberValue > 1
+            }
+            for _ in 0..<60 {
+                pop.frame(popInputs(), dt: dt)
+                if beyondTarget(pop.outputs[1]) { break }
+            }
+            pop.frame(popInputs(), dt: dt)
+            try #require(beyondTarget(pop.outputs[1]))
+            pop.frame(popInputs(turnOn: initiallyOn, turnOff: !initiallyOn), dt: dt)
+            #expect(pop.outputs[2] == .bool(initiallyOn))
+            for _ in 0..<120 { pop.frame(popInputs(), dt: dt) }
+            #expect(pop.outputs[1] == .number(initiallyOn ? 1 : 0))
+        }
+    }
+
     @Test func popSwitchEqualStopsMoveFreelyAndReturnWithZeroProgress() throws {
         var pop = try Driver("origamiPopSwitch")
         let dt = 1.0 / 60

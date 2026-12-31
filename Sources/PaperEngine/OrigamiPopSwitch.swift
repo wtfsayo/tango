@@ -16,6 +16,8 @@ extension StandardPatches {
         var tension = 0.0
         var friction = 0.0
         var on = false
+        var pastStart = false
+        var pastEnd = false
         var prevActive = false
         var prevDrag: Double
         var prevSample = false
@@ -133,8 +135,14 @@ extension StandardPatches {
             && (progress > 0.3 || (normalizedVelocity > 0 && moving))
         let onRelease = release && state.on && progress <= 1
             && (progress < 0.7 || moving)
-        let turnOn = enablePaging && (progress > 1 || turnOnPulse || offRelease)
-        let turnOff = enablePaging && (progress < 0 || turnOffPulse || onRelease)
+        // Switch responds to a rising comparison, not every frame of spring overshoot.
+        // The external inputs are already pulses, including back-to-back events.
+        let pastStart = enablePaging && progress < 0
+        let pastEnd = enablePaging && progress > 1
+        let turnOn = enablePaging && (turnOnPulse || offRelease || (pastEnd && !state.pastEnd))
+        let turnOff = enablePaging && (turnOffPulse || onRelease || (pastStart && !state.pastStart))
+        state.pastStart = pastStart
+        state.pastEnd = pastEnd
         // Origami's Switch gives Flip priority, then Turn On, then Turn Off.
         if flip { state.on.toggle() }
         else if turnOn { state.on = true }

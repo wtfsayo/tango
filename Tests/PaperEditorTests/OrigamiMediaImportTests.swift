@@ -7,6 +7,32 @@ import PaperEngine
 @Suite struct OrigamiMediaImportTests {
     private typealias Port = OrigamiGraph.SourcePort
 
+    @Test func videoLayerRoutesNaturalSizeThroughVideoTime() throws {
+        let videoID: UInt64 = 7007
+        let layer = Layer(name: "Video", kind: .video)
+        var graph = OrigamiGraph(data: Data(), assets: [:])
+        graph.patches = [
+            videoID: .init(
+                builtin: 7007, prototype: "builtin.layer.video", name: "Video",
+                inputs: [Port(id: 71, name: "Video", defaultValue: .text("clip.mov"), type: 13),
+                         Port(id: 72, name: "Play", defaultValue: .bool(true), type: 5)],
+                outputs: [Port(id: 81, name: "Current Time", type: 3),
+                          Port(id: 82, name: "Duration", type: 3),
+                          Port(id: 83, name: "Natural Size", type: 2, subtype: 2)]
+            ),
+        ]
+        graph.patchOrder = [videoID]
+        graph.layers[videoID] = layer
+        graph.nodes[videoID] = PatchNode(kind: PatchKind.view, position: .zero, layerID: layer.id)
+        var cables: [Connection] = []
+        try graph.connectMedia(screen: Layer(kind: .screen), cables: &cables)
+        let size = try #require(graph.routedOutputs[videoID]?[83])
+        #expect(size.port == "size")
+        let time = try #require(graph.generated.first { $0.kind == PatchKind.videoTime })
+        #expect(PatchRegistry.standard.ports(for: time).output("size")?.type == .size)
+        #expect(graph.routedOutputs[videoID]?[82]?.port == "duration")
+    }
+
     @Test func audioMeterRoutesBandIndexThroughItsOwnLoop() throws {
         let micID: UInt64 = 1
         let meterID: UInt64 = 2

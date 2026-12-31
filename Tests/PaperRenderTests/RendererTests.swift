@@ -30,6 +30,38 @@ import PaperModel
         #expect(renderer.layer(for: a.id) == nil)
     }
 
+    @Test func importedViewfinderShowsCameraFramesWithoutMoviePlaceholders() throws {
+        let renderer = LayerRenderer()
+        let context = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8,
+                                            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let frame = try #require(context.makeImage())
+        renderer.imageProvider = { _ in frame }
+        var video = Layer(kind: .video)
+        var image = Layer(kind: .image)
+        video.origamiTransform = true
+        image.origamiTransform = true
+        for source in ["", "capture:stream:1", "ai:camera-sample:sample:1", ""] {
+            video.set(.video, .text(source))
+            renderer.render(ResolvedLayer(Layer(kind: .screen, children: [video, image])))
+            let host = try #require(renderer.layer(for: video.id))
+            let picture = try #require(host.sublayers?.first)
+            #expect(host.backgroundColor == nil)
+            #expect(picture.sublayers?.first?.isHidden == true)
+            if source.isEmpty {
+                #expect(picture.contents == nil)
+            } else {
+                #expect(picture.contents as AnyObject? === frame)
+            }
+            #expect(renderer.layer(for: image.id)?.backgroundColor == nil)
+        }
+        video.origamiTransform = false
+        image.origamiTransform = false
+        renderer.render(ResolvedLayer(Layer(kind: .screen, children: [video, image])))
+        #expect(renderer.layer(for: video.id)?.sublayers?.first?.sublayers?.first?.isHidden == false)
+        #expect(renderer.layer(for: image.id)?.backgroundColor != nil)
+    }
+
     @Test func nonFinitePropertiesDoNotTrapOrPoisonCALayers() {
         let badValues: [Double] = [.nan, .infinity, -.infinity]
         for bad in badValues {

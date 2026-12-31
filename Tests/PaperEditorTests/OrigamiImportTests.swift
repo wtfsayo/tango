@@ -476,7 +476,8 @@ import PaperEngine
         let cases: [(Bool?, Bool)] = [(nil, true), (true, true), (false, false)]
         for (enabled, expected) in cases {
             var (graph, screen, detail) = makeGraph(edgeSwipe: enabled, live: false)
-            graph.attachNavigation(to: screen)
+            var cables: [Connection] = []
+            graph.attachNavigation(to: screen, cables: &cables)
             let show = try #require(graph.generated.first { $0.kind == PatchKind.navigate })
             #expect(show.layerID == detail.id)
             #expect(show.inputs["style"] == .text("Push"))
@@ -486,7 +487,8 @@ import PaperEngine
 
         // A wired Edge Swipe port stays live on the Navigate patch.
         var (live, screen, _) = makeGraph(edgeSwipe: true, live: true)
-        live.attachNavigation(to: screen)
+        var liveCables: [Connection] = []
+        live.attachNavigation(to: screen, cables: &liveCables)
         let show = try #require(live.generated.first { $0.kind == PatchKind.navigate })
         #expect(show.inputs["edgeSwipe"] == nil)
         #expect(live.routedInputs[1]?[12] == PortRef(node: show.id, port: "edgeSwipe"))
@@ -507,7 +509,8 @@ import PaperEngine
                 Port(id: 13, name: "X Offset", tag: 1003),
             ])]
             graph.patchOrder = [1]
-            graph.attachNavigation(to: screen)
+            var cables: [Connection] = []
+            graph.attachNavigation(to: screen, cables: &cables)
             let progress = try #require(graph.routedOutputs[1]?[11])
             let presented = try #require(graph.routedOutputs[1]?[12])
             let xOffset = try #require(graph.routedOutputs[1]?[13])
@@ -565,7 +568,8 @@ import PaperEngine
 
         // With nothing wired, the first page is presented and the second is not.
         var (quiet, quietScreen, _, _) = makeGraph()
-        quiet.attachNavigation(to: quietScreen)
+        var quietCables: [Connection] = []
+        quiet.attachNavigation(to: quietScreen, cables: &quietCables)
         let quietRuntime = Runtime(document: Document(screen: quietScreen, graph: Graph(nodes: Array(quiet.nodes.values) + quiet.generated)))
         quietRuntime.tick(dt: 1.0 / 60)
         let quietHome = try values(quietRuntime, quiet, 1), quietDetail = try values(quietRuntime, quiet, 2)
@@ -575,7 +579,7 @@ import PaperEngine
         // A Present pulse moves the same bindings to the second page.
         var (wired, wiredScreen, _, _) = makeGraph()
         var wiredCables: [Connection] = []
-        wired.attachNavigation(to: wiredScreen)
+        wired.attachNavigation(to: wiredScreen, cables: &wiredCables)
         let go = try #require(wired.routedInputs[2]?[21])
         let pulse = try #require(wired.nodes[3]).id
         wiredCables.append(Connection(from: PortRef(node: pulse, port: "pulse"), to: go))
@@ -599,7 +603,8 @@ import PaperEngine
             Port(id: 12, name: "Presented", tag: 1002),
         ])]
         graph.patchOrder = [1]
-        graph.attachNavigation(to: screen)
+        var cables: [Connection] = []
+        graph.attachNavigation(to: screen, cables: &cables)
         let show = try #require(graph.generated.first { $0.kind == PatchKind.navigate })
         #expect(show.inputs["style"] == .text(Navigation.Style.replace.rawValue))
         #expect(graph.generated.allSatisfy { $0.kind != "multiply" })

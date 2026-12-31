@@ -268,6 +268,41 @@ extension Runtime {
         #expect(runtime.outputValue(.init(node: route, port: "value")) == .text("Active"))
     }
 
+    @Test func stopwatchTracksTheClockAcrossPausesAndResets() {
+        var rig = Rig()
+        let timer = rig.add("stopwatch")
+        let clock = rig.add("time")
+        for key in ["start", "stop", "reset"] {
+            let trigger = rig.add("keyboard", ["key": .text(key)])
+            rig.connect(trigger, "pressed", timer, key)
+        }
+        let runtime = Runtime(document: rig.document)
+        let step = 0.016666667
+        func pulse(_ key: String) {
+            runtime.send(.keyDown(key))
+            runtime.tick(dt: step)
+            runtime.send(.keyUp(key))
+        }
+        runtime.tick(dt: frame)
+        for _ in 0..<9 { runtime.tick(dt: step) }
+        pulse("start")
+        let start = runtime.number(clock, "time")
+        for _ in 0..<20 { runtime.tick(dt: step) }
+        #expect(runtime.number(timer, "time") == runtime.number(clock, "time") - start)
+        pulse("stop")
+        let held = runtime.number(clock, "time") - start
+        runtime.tick(dt: 1)
+        #expect(runtime.number(timer, "time") == held)
+        pulse("start")
+        let resumed = runtime.number(clock, "time")
+        runtime.tick(dt: step)
+        #expect(runtime.number(timer, "time") == held + (runtime.number(clock, "time") - resumed))
+        pulse("reset")
+        #expect(runtime.number(timer, "time") == 0)
+        runtime.tick(dt: 0.25)
+        #expect(runtime.number(timer, "time") == 0.25)
+    }
+
     @Test func timerStartsOnceAndMergedPulsesResetItOnTheFrameBoundary() {
         var rig = Rig()
         let start = rig.add("startPulse")

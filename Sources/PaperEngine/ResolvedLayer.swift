@@ -47,6 +47,11 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
     /// Background and edge shadow that ride with it (`LayerRenderer`).
     public var importedPush: ImportedPush?
 
+    // Camera streams and held frames are pictures, not seekable movie files.
+    package static func isCameraFrame(_ source: String) -> Bool {
+        source.hasPrefix("capture:stream:") || source.hasPrefix("ai:camera-sample:")
+    }
+
     /// Calls `body` on every video in the tree, so the runtime can give each its playhead.
     mutating func eachVideo(_ body: (inout ResolvedLayer) -> Void) {
         if kind.hasPlayhead { body(&self) }
