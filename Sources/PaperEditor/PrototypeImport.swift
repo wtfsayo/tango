@@ -1,10 +1,11 @@
 import AppKit
+import ImageIO
 import PaperModel
 import UniformTypeIdentifiers
 
 package enum PrototypeImport {
     package nonisolated static func load(
-        _ url: URL, sourceProfile: OrigamiImport.SourceProfile = .displayP3
+        _ url: URL, sourceProfile: OrigamiImport.SourceProfile? = nil
     ) throws -> (package: DocumentPackage, warnings: [String]) {
         let info = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard info.isRegularFile == true, let size = info.fileSize, size <= 256 * 1024 * 1024 else {
@@ -12,10 +13,51 @@ package enum PrototypeImport {
         }
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         switch url.pathExtension.lowercased() {
-        case "origami": return try OrigamiImport.load(data, sourceProfile: sourceProfile)
+        case "origami":
+            if let sourceProfile { return try OrigamiImport.load(data, sourceProfile: sourceProfile) }
+            let base = url.deletingPathExtension()
+            let preview = base.deletingLastPathComponent().appendingPathComponent(".\(base.lastPathComponent).png")
+            return try OrigamiImport.load(data, sourceProfile: .displayP3, preview: preview)
         case "json": return try FigmaImport.load(data)
         default: throw CocoaError(.fileReadUnsupportedScheme, userInfo: [NSURLErrorKey: url])
         }
+    }
+
+    /// Origami's welcome projects can include a color-tagged preview. Only use it
+    /// to disambiguate the two source profiles, never as a replacement for artwork.
+    nonisolated static func matchesSRGB(_ url: URL, background: ColorValue, size: Size2) -> Bool {
+        guard background.alpha == 1, size.width > 0, size.height > 0,
+              let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              info.isRegularFile == true, info.isSymbolicLink == false, let bytes = info.fileSize, bytes <= 16 * 1024 * 1024,
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetType(source) == UTType.png.identifier as CFString,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              properties[kCGImagePropertyProfileName] != nil,
+              let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              (1...8192).contains(width), (1...8192).contains(height),
+              abs(Double(width) - Double(height) * size.width / size.height) <= 1,
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 128
+              ] as CFDictionary),
+              let bitmap = CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 256,
+                                     space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let pixels = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+        bitmap.draw(image, in: CGRect(x: 0, y: 0, width: 64, height: 64))
+        let wide = OrigamiImport.SourceProfile.displayP3.sRGBColor(background)
+        var matches = 0
+        for y in 0..<64 {
+            for x in [0, 63] {
+                let p = pixels.advanced(by: y * 256 + x * 4)
+                guard p[3] == 255 else { continue }
+                func distance(_ color: ColorValue) -> Double {
+                    max(abs(Double(p[0]) - color.red * 255), abs(Double(p[1]) - color.green * 255),
+                        abs(Double(p[2]) - color.blue * 255))
+                }
+                let error = distance(background)
+                if error <= 3, error + 3 < distance(wide) { matches += 1 }
+            }
+        }
+        return matches > 64
     }
 
     static func chooseFile() {

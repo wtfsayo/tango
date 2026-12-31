@@ -59,5 +59,70 @@ import PaperGallery
                 }
             }
         }
+        for copies in 1...4 {
+            for observes in [false, true] {
+                let child = Layer(kind: .view, properties: [.size: .size(Size2(width: 70, height: 70))])
+                let card = Layer(kind: .view, properties: [.size: .size(Size2(width: 90, height: 90))], children: [child])
+                let group = Layer(kind: .view, properties: [.size: .size(Size2(width: 360, height: 100))], children: [card])
+                let behind = Layer(kind: .view, properties: [.size: .size(Size2(width: 360, height: 100))])
+                var builder = SampleDocuments.Builder(screen: Layer(kind: .screen, children: [behind, group]))
+                let loop = builder.add("loop", at: .zero, inputs: ["count": .number(Double(copies))])
+                let spacing = builder.add("multiply", at: .zero, inputs: ["b": .number(80)])
+                let view = builder.view(card.id)
+                builder.connect(loop, "index", to: spacing, "a")
+                builder.connect(spacing, "result", to: view, "x")
+                var document = builder.document
+                let listeners = [child, behind, group, card].map { layer in
+                    var patch = PatchNode.interaction(on: layer.id)
+                    if observes && layer.id != child.id { patch.observesDescendantTouches = true }
+                    return patch
+                }
+                document.graph.nodes += listeners
+                for hit in 0..<copies {
+                    let runtime = Runtime(document: document)
+                    runtime.advance(seconds: 0.1)
+                    runtime.send(.touchDown(Point2(x: Double(hit * 80 + 5), y: 35)))
+                    runtime.tick(dt: 1 / 60)
+                    for patch in listeners {
+                        let values = runtime.outputValues(PortRef(node: patch.id, port: "down"))
+                        if patch.layerID == child.id { print(values[hit].boolValue) }
+                        else { for value in values { print(value.boolValue) } }
+                    }
+                }
+            }
+        }
+        // An imported Scroll (Scroll X/Y ≥ 0), free vertically, dragged up from y = 150 by
+        // whole points a frame; the content stays inside its bounds.
+        for lock in [true, false] {
+            let body = Layer(kind: .view, properties: [.size: .size(Size2(width: 200, height: 2000))])
+            var port = Layer(kind: .view, properties: [.size: .size(Size2(width: 200, height: 300))])
+            port.children = [body]
+            let scroll = PatchNode(kind: "scroll", inputs: [
+                "axis": .text("Vertical"), "modeX": .number(0), "modeY": .number(1),
+                "settings": .object(["DirectionalLockEnabled": .bool(lock)]),
+                "viewportWidth": .number(200), "viewportHeight": .number(300),
+                "contentWidth": .number(200), "contentHeight": .number(2000),
+            ], layerID: port.id)
+            let document = Document(screen: Layer(kind: .screen, children: [port]), graph: Graph(nodes: [scroll]))
+            func drag(_ moves: [Int]) {
+                let runtime = Runtime(document: document)
+                runtime.tick(dt: 1 / 60)
+                runtime.tick(dt: 1 / 60)
+                var y = 150.0
+                runtime.send(.touchDown(Point2(x: 100, y: y)))
+                runtime.tick(dt: 1 / 60)
+                for move in moves {
+                    y -= Double(move)
+                    runtime.send(.touchMoved(Point2(x: 100, y: y)))
+                    runtime.tick(dt: 1 / 60)
+                    let distance = -runtime.outputValue(PortRef(node: scroll.id, port: "offset"))!.numberValue
+                    precondition(abs(distance - distance.rounded()) < 1e-9)
+                    print(Int(distance.rounded()))
+                }
+            }
+            for d in Array(0...40) + [100] { drag([d]) }
+            for p in 0..<9 { for q in 1..<13 { drag([p, q]) } }
+            for a in 0..<7 { for b in 0..<7 { for c in 0..<7 { drag([a, b, c]) } } }
+        }
     }
 }

@@ -43,6 +43,8 @@ import PaperEngine
         defer { try? FileManager.default.removeItem(at: url) }
         let standard = try PrototypeImport.load(url, sourceProfile: .sRGB).package.document
         let wide = try OrigamiImport.load(data).package.document
+        let automatic = try PrototypeImport.load(url).package.document
+        #expect(automatic.screen.children.map { $0.value(.fill) } == wide.screen.children.map { $0.value(.fill) })
         let original = ColorValue(red: 0.25, green: 0.75, blue: 0.5, alpha: 0.625)
         for document in [standard, wide] {
             let card = try #require(document.screen.children.first { $0.kind == .view })

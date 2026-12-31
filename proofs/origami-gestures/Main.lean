@@ -63,6 +63,126 @@ theorem oldZeroIndexLeaks : sharedOffset 1 0 11 ≠ scrollDistance 1 0 11 := by 
 #print axioms movesAfterSlop
 #print axioms oldZeroIndexLeaks
 
+-- A raw touch has already hit the front listener. Other candidates see it only
+-- through an observing ancestor, in the same copy of a repeated container.
+def receives (direct observes ancestor : Bool) (copies row hit : Nat) : Bool :=
+  direct || (observes && ancestor && (decide (copies = 1) || decide (row = hit)))
+
+theorem nativeExclusive (direct ancestor : Bool) (n row hit : Nat) :
+    receives direct false ancestor n row hit = direct := by simp [receives]
+
+theorem siblingExcluded (observes : Bool) (n row hit : Nat) :
+    receives false observes false n row hit = false := by simp [receives]
+
+theorem childReachesParent (n hit : Nat) :
+    receives false true true n hit hit = true := by simp [receives]
+
+theorem childReachesSingleParent (hit : Nat) :
+    receives false true true 1 0 hit = true := by simp [receives]
+
+theorem otherParentExcluded (n row hit : Nat) (many : n > 1) (other : row ≠ hit) :
+    receives false true true n row hit = false := by
+  simp [receives, Nat.ne_of_gt many, other]
+
+theorem oldDirectOnlyMissedParent : false ≠ receives false true true 1 0 0 := by decide
+
+#print axioms nativeExclusive
+#print axioms siblingExcluded
+#print axioms childReachesParent
+#print axioms childReachesSingleParent
+#print axioms otherParentExcluded
+#print axioms oldDirectOnlyMissedParent
+
+-- An imported Scroll (Scroll X/Y ≥ 0) dragged up from rest, free vertically and in bounds,
+-- by whole points a frame (ScrollPatch.cpp:597-682). With direction locking on, frames
+-- whose travel from the first touch stays within 8 points are dropped; the frame that
+-- crosses locks and keeps only its own delta, and every later frame keeps all of its own.
+structure Drag where
+  travel : Nat
+  engaged : Bool
+  moved : Nat
+  deriving DecidableEq
+
+def Drag.rest : Drag := ⟨0, false, 0⟩
+
+def Drag.step (lock : Bool) (s : Drag) (d : Nat) : Drag :=
+  if !lock || s.engaged || decide (8 < s.travel + d) then ⟨s.travel + d, true, s.moved + d⟩
+  else ⟨s.travel + d, false, s.moved⟩
+
+def Drag.run (lock : Bool) (ds : List Nat) : Drag := ds.foldl (Drag.step lock) Drag.rest
+
+/-- Content never outruns the finger, lags it by at most the 8 dropped points, and stays
+put until it engages. -/
+def Drag.ok (s : Drag) : Prop :=
+  s.moved ≤ s.travel ∧ s.travel ≤ s.moved + 8 ∧ (s.engaged = false → s.moved = 0)
+
+theorem singleLocked (d : Nat) : (Drag.run true [d]).moved = if 8 < d then d else 0 := by
+  by_cases h : 8 < d <;> simp [Drag.run, Drag.step, Drag.rest, h]
+
+theorem singleUnlocked (d : Nat) : (Drag.run false [d]).moved = d := by
+  simp [Drag.run, Drag.step, Drag.rest]
+
+theorem quiet (ds : List Nat) (s : Drag) (idle : s.engaged = false) (under : s.travel + ds.sum ≤ 8) :
+    ds.foldl (Drag.step true) s = ⟨s.travel + ds.sum, false, s.moved⟩ := by
+  induction ds generalizing s with
+  | nil => cases s; simp_all
+  | cons d ds ih =>
+    simp only [List.foldl_cons, List.sum_cons] at *
+    have h : ¬ 8 < s.travel + d := by omega
+    rw [ih _ (by simp [Drag.step, idle, h]) (by simp [Drag.step, idle, h]; omega)]
+    simp [Drag.step, idle, h]
+    omega
+
+theorem crossingTakesLastDelta (ds : List Nat) (q : Nat) (under : ds.sum ≤ 8) (over : 8 < ds.sum + q) :
+    (Drag.run true (ds ++ [q])).moved = q := by
+  simp only [Drag.run, List.foldl_append, List.foldl_cons, List.foldl_nil]
+  rw [quiet ds Drag.rest rfl (by simp [Drag.rest]; omega)]
+  simp [Drag.step, Drag.rest, over]
+
+theorem engagedFollows (lock : Bool) (s : Drag) (d : Nat) (h : s.engaged = true) :
+    (s.step lock d).moved = s.moved + d := by simp [Drag.step, h]
+
+theorem unlockedFollows (ds : List Nat) (s : Drag) :
+    (ds.foldl (Drag.step false) s).moved = s.moved + ds.sum := by
+  induction ds generalizing s with
+  | nil => simp
+  | cons d ds ih => simp only [List.foldl_cons, List.sum_cons, ih]; simp [Drag.step]; omega
+
+theorem stepOk (lock : Bool) (s : Drag) (d : Nat) (h : s.ok) : (s.step lock d).ok := by
+  obtain ⟨travel, engaged, moved⟩ := s
+  unfold Drag.ok at *
+  unfold Drag.step
+  split <;> simp_all <;> omega
+
+theorem runOk (lock : Bool) (ds : List Nat) : (Drag.run lock ds).ok := by
+  suffices ∀ s : Drag, s.ok → (ds.foldl (Drag.step lock) s).ok from this _ (by simp [Drag.ok, Drag.rest])
+  induction ds with
+  | nil => exact fun _ h => h
+  | cons d ds ih => exact fun s h => ih _ (stepOk lock s d h)
+
+-- Previously an imported Scroll waited out the native 10 point radial slop, or took all
+-- travel once handed its finger.
+theorem priorRadialSlopMisses :
+    scrollDistance 0 0 9 ≠ (Drag.run true [9]).moved ∧ scrollDistance 0 0 20 ≠ (Drag.run true [20]).moved := by
+  decide
+
+theorem cumulativeTravelMisses : (Drag.run true [5, 5]).moved ≠ 5 + 5 := by decide
+
+#print axioms singleLocked
+#print axioms singleUnlocked
+#print axioms crossingTakesLastDelta
+#print axioms engagedFollows
+#print axioms unlockedFollows
+#print axioms runOk
+#print axioms priorRadialSlopMisses
+#print axioms cumulativeTravelMisses
+
+def printDrag (lock : Bool) (ds : List Nat) : IO Unit := do
+  let mut s := Drag.rest
+  for d in ds do
+    s := s.step lock d
+    IO.println s.moved
+
 def main : IO Unit := do
   for d in [:5] do
     for mask in [:256] do
@@ -81,3 +201,21 @@ def main : IO Unit := do
         for row in [:count] do
           let moved := scrollDistance hit row travel
           IO.println s!"{moved} {decide (moved > 0)}"
+  for copies in [1:5] do
+    for observes in [false, true] do
+      for hit in [:copies] do
+        IO.println (receives true false false copies hit hit)
+        IO.println (receives false observes false 1 0 hit)
+        IO.println (receives false observes true 1 0 hit)
+        for row in [:copies] do
+          IO.println (receives false observes true copies row hit)
+  for lock in [true, false] do
+    for d in List.range 41 ++ [100] do
+      printDrag lock [d]
+    for p in [:9] do
+      for q in [1:13] do
+        printDrag lock [p, q]
+    for a in [:7] do
+      for b in [:7] do
+        for c in [:7] do
+          printDrag lock [a, b, c]

@@ -50,9 +50,7 @@ public final class LayerRenderer {
         PerspectiveSnapshot.render(layer, in: context, scale: safeContentsScale, colorSpace: CGColorSpaceCreateDeviceRGB())
         return context.makeImage()
     }
-    /// Draws a layer tree into `context` as snapshots do, projecting imported perspective
-    /// transforms that `CALayer.render(in:)` would flatten. Affine-only trees take the
-    /// ordinary Core Animation path. The live layer tree is left as it was.
+    /// Preserves perspective and fixed-path shadows without changing the live layer tree.
     public func renderSnapshot(of layer: CALayer, in context: CGContext, scale: CGFloat, colorSpace: CGColorSpace) {
         PerspectiveSnapshot.render(layer, in: context, scale: scale, colorSpace: colorSpace)
     }
@@ -606,7 +604,7 @@ public final class LayerRenderer {
         // The root is drawn top down into the bitmap, so its own coordinates place the picture.
         context.scaleBy(x: scale, y: scale)
         context.translateBy(x: -place.minX, y: -place.minY)
-        rootLayer.render(in: context)
+        PerspectiveSnapshot.render(rootLayer, in: context, scale: scale, colorSpace: ShaderSurface.colorSpace)
         for layer in hidden { layer.isHidden = false }
         return (context, place)
     }
@@ -1099,6 +1097,11 @@ public final class LayerRenderer {
             layer.borderWidth = customPath || trimmed ? 0 : shape.lineWidth
             layer.borderColor = node.value(.strokeColor).colorValue.cgColor
             applyShadow(node, to: layer, path: path)
+            // Origami uses a border's path if present, otherwise the composite
+            // alpha of a group, including the portions its children draw.
+            if node.origamiTransform, !customPath, shape.lineWidth == 0, !node.children.isEmpty {
+                layer.shadowPath = nil
+            }
             layer.masksToBounds = node.clips && layer.shadowOpacity == 0
 
         case .ellipse:

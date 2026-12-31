@@ -85,15 +85,20 @@ struct OrigamiScroll: Sendable {
     static let rubberBandTension = 193.41441
     static let rubberBandMass = 1.0
 
-    /// A finger lands: the frame Origami calls "began". The host calls it when it learns of
-    /// the finger late (a gesture arena waits for it to leave the tap slop), so `location`
-    /// is where the finger was then and `origin` where it first came down: direction
-    /// locking measures from the origin, as it does from the first touch in Origami.
-    mutating func touchDown(at location: SIMD2<Double>, origin: SIMD2<Double>) {
+    var isMoving: Bool {
+        Self.isNonZero(velocity) || Self.isNonZero(jumpOffsetRemaining) || isRubberBanding
+    }
+
+    /// The arena can award the touch late. Measure the first delta from the prior
+    /// sample, but lock direction from the original touch-down.
+    mutating func touchDown(at location: SIMD2<Double>, origin: SIMD2<Double>, current: SIMD2<Double>) {
         touchesState = .began
         touchInitialPosition = origin
-        clearTouchLocation()
-        setTouchLocation(location)
+        // A down and move may arrive in one tick. A catch or transfer, however, has
+        // no preceding delta: step records the current position exactly once.
+        if previousTouchLocations.isEmpty {
+            if location != current { setTouchLocation(location) } else { touchLocation = current }
+        }
         velocity = .zero
         jumpOffsetRemaining = .zero
         // Direction locking starts over only when nothing is still rubber banding.
@@ -323,9 +328,9 @@ struct OrigamiScroll: Sendable {
         if frameNumber <= 2 {
             // The first frame puts the content at the start; the second looks again at
             // what the layout made of it.
-        } else if settings.jumpX || settings.jumpY || Self.isNonZero(jumpOffsetRemaining) {
+        } else if settings.jumpX || settings.jumpY {
         } else if f.touch != nil {
-        } else if touchesState == .moved || touchesState == .ended || Self.isNonZero(velocity) || isRubberBanding {
+        } else if touchesState == .moved || touchesState == .ended || isMoving {
         } else {
             return unchanged()
         }
@@ -594,20 +599,21 @@ struct OrigamiScroll: Sendable {
         self.jumpOffsetRemaining = jumpOffsetRemaining
         page = currentPage
 
-        let needsFrame = Self.isNonZero(self.velocity) || Self.isNonZero(self.jumpOffsetRemaining) || isRubberBanding
-            || touchesState != .none || frameNumber == 1
+        let needsFrame = isMoving || touchesState != .none || frameNumber == 1
         return Output(position: position, page: page, velocity: self.velocity, needsFrame: needsFrame)
     }
 
     // MARK: Touch samples
 
-    private mutating func setTouchLocation(_ location: SIMD2<Double>) {
+    /// Also sampled by the arena's pending candidate, before it can move the content.
+    mutating func setTouchLocation(_ location: SIMD2<Double>) {
         previousTouchLocations.append(location)
         if previousTouchLocations.count > Self.previousTouchLocationCount { previousTouchLocations.removeFirst() }
         touchLocation = location
     }
 
-    private mutating func clearTouchLocation() {
+    mutating func clearTouchLocation() {
+        guard !previousTouchLocations.isEmpty else { return }
         touchLocation = .zero
         previousTouchLocations.removeAll(keepingCapacity: true)
     }

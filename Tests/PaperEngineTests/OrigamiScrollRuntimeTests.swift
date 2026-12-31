@@ -51,9 +51,148 @@ import PaperModel
         }
     }
 
-    @Test func theContentFollowsTheFingerFromWhereItLeftTheSlopThenCoastsOnUIKitsDecay() {
+    /// A repeated position is a held frame, without a new input event.
+    func press(_ runtime: Runtime, _ ys: [Double], after: Double? = nil) {
+        let x = 100.0
+        var last = after
+        for y in ys {
+            if let previous = last {
+                if y != previous { runtime.send(.touchMoved(Point2(x: x, y: y))) }
+            } else {
+                runtime.send(.touchDown(Point2(x: x, y: y)))
+            }
+            runtime.tick(dt: frame)
+            last = y
+        }
+    }
+
+    @Test func directionLockUsesEitherAxisAndOnlyTheCrossingFramesDelta() {
+        for prior in 0...8 {
+            let (runtime, node) = make(content: (200, 2000))
+            flick(runtime, from: Point2(x: 100, y: 500), step: Point2(x: 0, y: -1), frames: prior, lift: false)
+            #expect(offset(runtime, node) == 0)
+            #expect(output(runtime, node, "dragging") == .bool(false))
+            runtime.send(.touchMoved(Point2(x: 100, y: 491)))
+            runtime.tick(dt: frame)
+            #expect(offset(runtime, node) == Double(prior - 9), "prior travel: \(prior)")
+        }
+
+        let (runtime, node) = make(content: (200, 2000))
+        flick(runtime, from: Point2(x: 100, y: 500), step: Point2(x: 8, y: -8), frames: 1, lift: false)
+        #expect(output(runtime, node, "dragging") == .bool(false))
+        // The last delta is mostly sideways, but total travel is vertical.
+        runtime.send(.touchMoved(Point2(x: 100, y: 491)))
+        runtime.tick(dt: frame)
+        #expect(offset(runtime, node) == -1)
+    }
+
+    @Test func anUnlockedScrollFollowsEvenTheFirstPoint() {
+        let (runtime, node) = make(content: (200, 2000), settings: .object(["DirectionalLockEnabled": .bool(false)]))
+        flick(runtime, from: Point2(x: 100, y: 500), step: Point2(x: 0, y: -1), frames: 1, lift: false)
+        #expect(offset(runtime, node) == -1)
+    }
+
+    @Test func catchingACoastHoldsItsOffsetThenFollowsTheNewDrag() {
+        let (runtime, node) = make(content: (200, 5000))
+        flick(runtime, from: Point2(x: 100, y: 650), step: Point2(x: 0, y: -20), frames: 12)
+        runtime.tick(dt: frame)
+        let caught = offset(runtime, node)
+        #expect(offset(runtime, node, "velocity") < 0)
+        runtime.send(.touchDown(Point2(x: 150, y: 550)))
+        runtime.tick(dt: frame)
+        #expect(output(runtime, node, "dragging") == .bool(true))
+        #expect(offset(runtime, node) == caught)
+        runtime.tick(dt: frame)
+        #expect(offset(runtime, node) == caught)
+        #expect(offset(runtime, node, "velocity") == 0)
+        runtime.send(.touchMoved(Point2(x: 150, y: 570)))
+        runtime.tick(dt: frame)
+        #expect(offset(runtime, node) == caught + 20)
+    }
+
+    @Test func releaseVelocityIncludesSamplesBeforeDirectionLock() {
+        let (runtime, node) = make(content: (200, 2000))
+        // Down, then 2 and 7.8 points: under the lock, so nothing moves and nothing drags yet.
+        press(runtime, [430.6, 428.6, 422.8])
+        #expect(offset(runtime, node) == 0)
+        #expect(output(runtime, node, "dragging") == .bool(false))
+        press(runtime, [395.3, 334.5], after: 422.8)
+        runtime.send(.touchUp(Point2(x: 100, y: 334.5)))
+        runtime.tick(dt: frame)
+        // Steps -2, -5.8, -27.5, -60.8 weighted 1/4, 2/4, 3/4, 1: -84.825 / 2.5 a frame,
+        // -2035.8 a second. From the locking move on it would be -2982.
+        #expect(abs(offset(runtime, node, "velocity") + 2035.8) < 1e-6)
+    }
+
+    @Test func releaseUsesTheLastSixFramesOfOnlyThisTouch() {
+        let (runtime, node) = make(content: (200, 2000))
+        // Held a frame after coming down and after its first move: seven places, of which the
+        // last six count, so the touch-down drops out.
+        let first = [430.6, 430.6, 428.6, 428.6, 422.8, 395.3, 334.5]
+        press(runtime, first)
+        runtime.send(.touchUp(Point2(x: 100, y: 334.5)))
+        runtime.tick(dt: frame)
+        // Steps -2, 0, -5.8, -27.5, -60.8 weighted 1/5 … 5/5: -86.68 / 3 a frame, -1733.6 a second.
+        #expect(abs(offset(runtime, node, "velocity") + 1733.6) < 1e-6)
+        runtime.advance(seconds: 10)
+        #expect(!runtime.needsAnotherFrame)
+
+        // A fresh touch far from where the last one lifted: only its own four places count.
+        let second = [600, 600, 597, 590.0]
+        press(runtime, second)
+        runtime.send(.touchUp(Point2(x: 100, y: 590)))
+        runtime.tick(dt: frame)
+        // Including the previous touch would reverse the velocity.
+        #expect(abs(offset(runtime, node, "velocity") + 270) < 1e-6)
+    }
+
+    @Test func aFingerCatchesTheSlowTailOfABounceWhereItIsAndKeepsTheLock() throws {
+        let (runtime, node) = make(content: (200, 2000))
+        // Pulled down past the top, held still, and let go: it springs back with no flick.
+        flick(runtime, from: Point2(x: 100, y: 100), step: Point2(x: 0, y: 8), frames: 10, lift: false)
+        for _ in 0..<6 { runtime.tick(dt: frame) }
+        runtime.send(.touchUp(Point2(x: 100, y: 180)))
+        runtime.tick(dt: frame)
+        #expect(offset(runtime, node) > 10)
+        #expect(offset(runtime, node, "velocity") == 0)
+        // The tail: a point or two past the edge, still springing, but slower than a coast a
+        // finger would catch by its speed alone.
+        var tail = false
+        for _ in 0..<240 {
+            runtime.tick(dt: frame)
+            let past = offset(runtime, node), speed = abs(offset(runtime, node, "velocity"))
+            if past > 0.5, past < 3, speed > 0, speed < Runtime.caughtScrollSpeed {
+                tail = true
+                break
+            }
+        }
+        try #require(tail)
+        let held = offset(runtime, node)
+
+        // Caught at touch-down: it stops where it is, rubber banding or not.
+        runtime.send(.touchDown(Point2(x: 100, y: 300)))
+        runtime.tick(dt: frame)
+        #expect(output(runtime, node, "dragging") == .bool(true))
+        #expect(offset(runtime, node) == held)
+        runtime.tick(dt: frame)
+        #expect(offset(runtime, node) == held)
+        #expect(offset(runtime, node, "velocity") == 0)
+
+        // Mostly sideways: a lock made afresh would be horizontal and drop the move, but the
+        // vertical one outlives the lift while it rubber bands, so the 3 points pull, damped.
+        runtime.send(.touchMoved(Point2(x: 112, y: 303)))
+        runtime.tick(dt: frame)
+        let pulled = offset(runtime, node)
+        #expect(pulled > held && pulled < held + 3)
+        runtime.send(.touchUp(Point2(x: 112, y: 303)))
+        runtime.tick(dt: frame)
+        runtime.advance(seconds: 4)
+        #expect(offset(runtime, node) == 0)
+    }
+
+    @Test func theContentFollowsTheWholeFirstMoveThenCoastsOnUIKitsDecay() {
         let (runtime, node) = make(content: (200, 20_000))
-        // Twelve points a frame, up. The first move leaves the ten point slop by two.
+        // Twelve points a frame, up. The first move establishes direction.
         runtime.send(.touchDown(Point2(x: 100, y: 650)))
         runtime.tick(dt: frame)
         var y = 650.0
@@ -61,7 +200,7 @@ import PaperModel
             y -= 12
             runtime.send(.touchMoved(Point2(x: 100, y: y)))
             runtime.tick(dt: frame)
-            #expect(offset(runtime, node) == -2 - 12 * Double(move - 1), "move \(move)")
+            #expect(offset(runtime, node) == -12 * Double(move), "move \(move)")
         }
         #expect(output(runtime, node, "dragging") == .bool(true))
         for _ in 6...20 {
@@ -70,7 +209,7 @@ import PaperModel
             runtime.tick(dt: frame)
         }
         let released = offset(runtime, node)
-        #expect(released == -2 - 12 * 19)
+        #expect(released == -240)
         runtime.send(.touchUp(Point2(x: 100, y: y)))
         runtime.tick(dt: frame)
         #expect(output(runtime, node, "dragging") == .bool(false))
@@ -89,19 +228,25 @@ import PaperModel
         ], layerID: viewport.id)
         let loop = PatchNode(kind: "loop", inputs: ["count": .number(2)])
         let spacing = PatchNode(kind: "multiply", inputs: ["b": .number(130)])
-        var document = Document(screen: Layer(kind: .screen, children: [viewport]), graph: Graph(nodes: [scroll, loop, spacing]))
+        let lock = PatchNode(kind: "less", inputs: ["b": .number(1)])
+        let settings = PatchNode(kind: "origamiScrollSettings")
+        var document = Document(screen: Layer(kind: .screen, children: [viewport]),
+                                graph: Graph(nodes: [scroll, loop, spacing, lock, settings]))
         let view = try #require(document.graph.viewNode(layer: viewport.id))
         let index = PortRef(node: loop.id, port: "index")
         document.graph.connect(from: index, to: PortRef(node: spacing.id, port: "a"))
         document.graph.connect(from: PortRef(node: spacing.id, port: "result"), to: PortRef(node: view.id, port: "x"))
-        // The first copy is off, the second scrolls freely.
+        // The first copy is off and locked, the second scrolls freely without a lock.
+        document.graph.connect(from: index, to: PortRef(node: lock.id, port: "a"))
+        document.graph.connect(from: PortRef(node: lock.id, port: "result"), to: PortRef(node: settings.id, port: "directionLocking"))
+        document.graph.connect(from: PortRef(node: settings.id, port: "settings"), to: PortRef(node: scroll.id, port: "settings"))
         document.graph.connect(from: index, to: PortRef(node: scroll.id, port: "modeY"))
         let runtime = Runtime(document: document)
         runtime.tick(dt: frame)
         runtime.tick(dt: frame)
-        flick(runtime, from: Point2(x: 170, y: 150), step: Point2(x: 0, y: -12), frames: 5, lift: false)
+        flick(runtime, from: Point2(x: 170, y: 150), step: Point2(x: 0, y: -3), frames: 2, lift: false)
         #expect(runtime.outputValues(PortRef(node: scroll.id, port: "dragging")) == [.bool(false), .bool(true)])
-        #expect(runtime.outputValues(PortRef(node: scroll.id, port: "offsetY")) == [.number(0), .number(-50)])
+        #expect(runtime.outputValues(PortRef(node: scroll.id, port: "offsetY")) == [.number(0), .number(-6)])
     }
 
     @Test func handoffToTheCardStopsTheImportedListAtItsEdge() {
@@ -116,7 +261,7 @@ import PaperModel
         let runtime = Runtime(document: Document(screen: Layer(kind: .screen, children: [card]), graph: Graph(nodes: [pan, scroll])))
         runtime.tick(dt: frame)
         flick(runtime, from: Point2(x: 100, y: 200), step: Point2(x: 0, y: -12), frames: 5, lift: false)
-        #expect(offset(runtime, scroll.id) == -50)
+        #expect(offset(runtime, scroll.id) == -60)
         for y in stride(from: 152, through: 212, by: 12) {
             runtime.send(.touchMoved(Point2(x: 100, y: Double(y))))
             runtime.tick(dt: frame)

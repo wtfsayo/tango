@@ -197,6 +197,35 @@ private func close(_ a: CATransform3D, _ b: CATransform3D, tolerance: Double = 1
         #expect(!PerspectiveSnapshot.isProjected(restingLayer))
     }
 
+    @Test func borderedTranslucentCardsCastAnOpaquePathShadowInSnapshots() throws {
+        var card = view([
+            .position: .point(Point2(x: 10, y: 10)), .size: .size(Size2(width: 60, height: 60)),
+            .fill: .color(ColorValue(white: 1, alpha: 0.5)), .strokeWidth: .number(1),
+            .shadowColor: .color(ColorValue(white: 0, alpha: 0.4)), .shadowRadius: .number(1),
+            .shadowOffset: .point(.zero), .clips: .bool(true),
+        ], imported: true)
+        card.children = [view([.size: .size(Size2(width: 4, height: 4))], imported: true)]
+        var root = screen([card], width: 80, height: 80)
+        root.set(.fill, .color(.white))
+        let renderer = LayerRenderer()
+        renderer.contentsScale = 1
+        renderer.render(ResolvedLayer(root))
+        let live = try #require(renderer.layer(for: card.id))
+        let parent = try #require(live.superlayer)
+        let image = try #require(renderer.snapshot(layer: root.id))
+        // 50% white over 40% black over white, not a 20% alpha-derived shadow.
+        #expect(abs(Int(pixel(image, x: 40, y: 40).red) - 204) <= 2)
+        #expect(pixel(image, x: 2, y: 40).red == 255)
+        #expect(live.shadowOpacity == 0.4)
+        #expect(parent.sublayers == [live])
+        card.set(.strokeWidth, .number(0))
+        root.children = [card]
+        renderer.render(ResolvedLayer(root))
+        #expect(live.shadowPath == nil)
+        let composite = try #require(renderer.snapshot(layer: root.id))
+        #expect(abs(Int(pixel(composite, x: 40, y: 40).red) - 230) <= 2)
+    }
+
     @Test func importedPerspectiveProjectsPixelsOffscreenAndRestoresLiveLayers() throws {
         let marker = Layer(name: "Marker", kind: .view, properties: [
             .position: .point(.zero), .anchor: .point(.zero),

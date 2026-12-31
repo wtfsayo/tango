@@ -155,6 +155,8 @@ public struct PatchNode: Codable, Identifiable, Hashable, Sendable {
     public var valueType: PortType?
     /// The layer this patch is bound to: the view it is, or the view it attaches to.
     public var layerID: LayerID?
+    /// Origami also delivers a child's touch to interactions on its ancestor path.
+    package var observesDescendantTouches: Bool?
     /// In a version 2 document, the property a layer property patch drove.
     public var property: LayerProperty?
     /// How many inputs a patch with a variable number of them has (Loop Builder); nil uses

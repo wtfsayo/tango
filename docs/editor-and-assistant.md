@@ -666,7 +666,15 @@ Choose **File > Import from Origami or Figma…**, or run `swift run papertool i
 
 For Figma, load `Integrations/figma/manifest.json` as a development plugin and export a selection, or use a REST file or nodes response. Text and common layouts stay editable. Complex vectors use the plugin’s PNG previews.
 
-Origami can interpret the same RGB values in different display profiles. Tango assumes Display P3. If the project was authored with Origami’s sRGB setting, run `swift run papertool import input.origami copy.tango --source-profile srgb`. This changes color interpretation, not layout or opacity. For the iPhone 6 preset, Tango starts in portrait unless the saved Interface Orientation settings select landscape. The import uses the saved inputs once; it doesn’t simulate device rotation.
+Origami can interpret the same RGB values in different display profiles. When you import `Example.origami`, Tango checks for Origami’s color-tagged `.Example.png` beside it. If the preview matches the screen size ratio and the background clearly matches sRGB, Tango uses sRGB. Otherwise it uses Display P3. To ignore the preview, pass `--source-profile srgb` or `--source-profile display-p3` to `papertool import`. The preview never replaces layers or changes their layout. For example, Layer Padding keeps the saved 28 pt rows even though its earlier recording shows 16 pt rows.
+
+To import the layout shown in the recording, use [Layer Padding (recording layout).origami](../Examples/Origami/Layer_Padding.origami). This adaptation changes only the six header paddings and the cell’s bottom padding. The switches, transitions, and connections are unchanged.
+
+For the iPhone 6 preset, Tango starts in portrait unless the saved Interface Orientation settings select landscape. The import uses the saved inputs once; it doesn’t simulate device rotation.
+
+An imported Interaction, Drag, or draggable Pop Switch can follow a touch that starts on a child with its own Interaction. For example, in Interaction Drag, pressing the square changes its opacity and dragging it moves it. Native Tango interactions still receive touches only on the frontmost listening view.
+
+With Direction Locking on, an imported Scroll starts moving when the finger travels more than 8 pt along either axis. Earlier movements count toward release speed, not distance. Touching a moving list stops it, even near the end of a bounce. A cable can switch scrolling from free to paged without losing the content’s edge padding.
 
 The seven [recording editions](../Examples/Origami/) are editable adaptations of the [Origami welcome examples](https://github.com/facebookincubator/origami-oss/tree/main/Apps/Diamond/WelcomeWindowAssets/WelcomeWindowExternal), copyright Meta Platforms, Inc. and affiliates, under the [Apache License 2.0](../LICENSE-Origami). They use colors sampled from the recordings and, in Layer Padding, shorter rows and no extra bottom padding on the cells. Import the original files instead to keep their authored values.
 

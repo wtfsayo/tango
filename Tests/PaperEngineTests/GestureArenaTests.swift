@@ -474,9 +474,29 @@ import PaperModel
         #expect(bench.arena.reading(owner: 8, hit: list)?.isActive == false)
     }
 
+    @Test func aScrollTakingAHandoffBeginsAtTheTransferPoint() {
+        var bench = Bench()
+        var pan = candidate(1, .pan(direction: .horizontal, minFingers: 1, maxFingers: 1))
+        pan.coordination.handoff = true
+        pan.coordination.moving = true
+        pan.enclosing = [list.layer]
+        // The scroll has already had its turn when the Pan transfers the finger.
+        bench.down(0, 100, 300, [candidate(9, .scroll(horizontal: false, moving: false), on: list), pan])
+        bench.move([0: point(120, 300)], frames: 1)
+        bench.move([0: point(120, 280)], frames: 1)
+        let scroll = bench.arena.reading(owner: 9, hit: list)
+        #expect(scroll?.began == true)
+        #expect(scroll?.position == point(120, 280))
+        #expect(scroll?.translation == .zero)
+        bench.move([0: point(120, 275)], frames: 1)
+        #expect(bench.arena.reading(owner: 9, hit: list)?.translation == point(0, -5))
+    }
+
     @Test func aMovingScrollViewIsCaughtAtOnceAndTheTouchIsNoTap() {
         var bench = Bench()
         bench.down(0, 200, 300, [candidate(1, .touch), candidate(9, .scroll(horizontal: false, moving: true), on: list)])
+        #expect(bench.arena.reading(owner: 9, hit: list)?.position == point(200, 300))
+        #expect(bench.arena.reading(owner: 9, hit: list)?.translation == .zero)
         #expect(bench.arena.reading(owner: 9, hit: list)?.isActive == true)
         #expect(bench.arena.reading(owner: 1, hit: photo)?.isActive == false)
         let touch = bench.lift(0)

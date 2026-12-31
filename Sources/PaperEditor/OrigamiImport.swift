@@ -24,6 +24,10 @@ public nonisolated enum OrigamiImport {
     }
 
     public static func load(_ data: Data, sourceProfile: SourceProfile = .displayP3) throws -> (package: DocumentPackage, warnings: [String]) {
+        try load(data, sourceProfile: sourceProfile, preview: nil)
+    }
+
+    static func load(_ data: Data, sourceProfile: SourceProfile, preview: URL?) throws -> (package: DocumentPackage, warnings: [String]) {
         guard data.count <= OrigamiArchive.limit else { throw Error.invalidArchive }
         // FlatBuffer and ZIP offsets are relative to the start of the supplied slice.
         let data = data.startIndex == 0 ? data : Data(data)
@@ -51,7 +55,7 @@ public nonisolated enum OrigamiImport {
             }
         }
         var importer = OrigamiGraph(data: graph, assets: assets, sourceProfile: sourceProfile)
-        let document = try importer.load()
+        let document = try importer.load(preview: preview)
         warnings.append(contentsOf: importer.warnings)
         return (DocumentPackage(document: document, assets: assets), warnings)
     }
@@ -59,7 +63,7 @@ public nonisolated enum OrigamiImport {
 
 nonisolated struct OrigamiGraph {
     let buffer: OrigamiFlatbuffer
-    let sourceProfile: OrigamiImport.SourceProfile
+    var sourceProfile: OrigamiImport.SourceProfile
     var warnings: [String] = []
     var patches: [UInt64: SourcePatch] = [:]
     var patchOrder: [UInt64] = []
@@ -111,7 +115,7 @@ nonisolated struct OrigamiGraph {
         var isInterfaceOrientation: Bool { builtin == 5013 || prototype == "builtin.deviceOrientation" }
     }
 
-    mutating func load() throws -> PaperModel.Document {
+    mutating func load(preview: URL? = nil) throws -> PaperModel.Document {
         guard buffer.data.count >= 8, buffer.data.dropFirst(4).prefix(4).elementsEqual([79, 82, 71, 77]) else { throw OrigamiImport.Error.invalidGraph }
         let root = Int(try buffer.uint(0, 4))
         guard root >= 8, let patch = try buffer.table(root, 4) else { throw OrigamiImport.Error.invalidGraph }
@@ -138,6 +142,12 @@ nonisolated struct OrigamiGraph {
             }
         }
         try readValues(buffer.table(root, 3))
+        if let preview, FileManager.default.fileExists(atPath: preview.path),
+           let size = try viewportSize(device: buffer.selectedDevice(patch), selected: buffer.editorPair(patch, key: "selectedScreenSize")),
+           let background = try screenBackground(patch),
+           PrototypeImport.matchesSRGB(preview, background: background, size: size) {
+            sourceProfile = .sRGB
+        }
         try collect(patch, depth: 0, isRoot: true)
         try expandComponents(documentComponents, cached: cachedComponents)
         try createNodes()
@@ -433,7 +443,8 @@ nonisolated struct OrigamiGraph {
                 let x = node.position.x, y = node.position.y
                 if gesture == 1 || gesture == 2 {
                     if drags[layer] == nil {
-                        let touch = PatchNode(kind: PatchKind.interaction, position: .init(x: x - 624, y: y), layerID: layer)
+                        var touch = PatchNode(kind: PatchKind.interaction, position: .init(x: x - 624, y: y), layerID: layer)
+                        touch.observesDescendantTouches = true
                         let split = PatchNode(kind: "splitPoint", position: .init(x: x - 312, y: y))
                         generated += [touch, split]
                         cables.append(Connection(from: .init(node: touch.id, port: "drag"), to: .init(node: split.id, port: "point")))
@@ -467,6 +478,7 @@ nonisolated struct OrigamiGraph {
                 continue
             }
             node.layerID = layer
+            if node.kind == PatchKind.interaction { node.observesDescendantTouches = true }
             if scroll {
                 // The source graph already applies the offset to its content. A scrolling
                 // stack here would move the same children a second time.
@@ -495,14 +507,19 @@ nonisolated struct OrigamiGraph {
                 // layer's geometry there would lose the other scroll's; keep it on this
                 // Scroll instead and leave the authored settings and their route untouched.
                 if let content = layers[target] {
-                    // Only an axis that scrolls reads the anchor, and only a paging one the padding.
-                    let styleX = setting("Scroll X", on: id)?.numberValue ?? 1
-                    let styleY = setting("Scroll Y", on: id)?.numberValue ?? 1
+                    // A wired mode can switch to paging even if its saved default is off or free.
+                    func geometry(_ name: String) -> (anchor: Bool, padding: Bool) {
+                        guard let input = source.inputs.first(where: { $0.name == name }) else { return (true, false) }
+                        if connections.contains(where: { $0.2 == id && $0.3 == input.id }) { return (true, true) }
+                        let mode = (values[input.id] ?? input.defaultValue)?.numberValue ?? 1
+                        return (mode > 0, mode == 2)
+                    }
+                    let x = geometry("Scroll X"), y = geometry("Scroll Y")
                     let origin = content.value(.anchor).pointValue
-                    let anchor = Point2(x: styleX > 0 ? origin.x : 0, y: styleY > 0 ? origin.y : 0)
+                    let anchor = Point2(x: x.anchor ? origin.x : 0, y: y.anchor ? origin.y : 0)
                     let padding = Size2(
-                        width: styleX == 2 ? content.value(.paddingLeft).numberValue + content.value(.paddingRight).numberValue : 0,
-                        height: styleY == 2 ? content.value(.paddingTop).numberValue + content.value(.paddingBottom).numberValue : 0)
+                        width: x.padding ? content.value(.paddingLeft).numberValue + content.value(.paddingRight).numberValue : 0,
+                        height: y.padding ? content.value(.paddingTop).numberValue + content.value(.paddingBottom).numberValue : 0)
                     let settings = source.inputs.first { $0.name == "Settings" }
                     let feeder = connections.first { $0.2 == id && $0.3 == settings?.id }
                     if let feeder {
@@ -533,6 +550,25 @@ nonisolated struct OrigamiGraph {
             }
             nodes[id] = node
         }
+    }
+
+    /// The patch list is flat. Only a top-level artboard can supply the preview's backdrop.
+    private func screenBackground(_ root: Int) throws -> ColorValue? {
+        guard let hierarchy = try buffer.table(root, 3) else { return nil }
+        let top = Set(try buffer.vector(hierarchy, 1).map { try buffer.scalar($0, 0, 8) })
+        var screen: Int?
+        for patch in try buffer.vector(root, 9) where top.contains(try buffer.scalar(patch, 0, 8)) {
+            let prototype = try buffer.string(patch, 2)
+            guard prototype == "ios.Screen" || prototype == "desktop.Screen" else { continue }
+            guard screen == nil else { return nil }
+            screen = patch
+        }
+        guard let screen else { return nil }
+        for port in try buffer.vector(screen, 5) where try buffer.string(port, 2) == "Background" {
+            let id = try buffer.scalar(port, 0, 8)
+            if case let .color(color)? = values[id] { return color }
+        }
+        return nil
     }
 
     mutating func collect(_ table: Int, depth: Int, isRoot: Bool = false) throws {

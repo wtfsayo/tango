@@ -20,7 +20,7 @@ struct OrigamiExampleTests {
         let registry = PatchRegistry.standard
         for file in files {
             let name = file.lastPathComponent
-            let result = try OrigamiImport.load(Data(contentsOf: file))
+            let result = try PrototypeImport.load(file)
             let losses = result.warnings.filter { $0.contains("connection") || $0.contains("no supported target") }
             #expect(losses.isEmpty, "\(name): \(losses)")
             let original = result.package.document
@@ -186,6 +186,23 @@ struct OrigamiExampleTests {
         let rowsAgain = try cards()
         #expect(rowsAgain.count == 4)
         #expect(rowsAgain.allSatisfy { $0.size == Size2(width: 315, height: 126.75) })
+    }
+
+    @Test func fileImportDistinguishesPreviewProfilesAndRespectsOverrides() throws {
+        for (name, expected) in [("Interaction_Drag", OrigamiImport.SourceProfile.sRGB),
+                                 ("Interaction_Scroll", .sRGB), ("Navigation_Swipeable", .sRGB),
+                                 ("Navigation_Vertical Page", .displayP3), ("Navigation_Collapse", .displayP3),
+                                 ("Layer_Padding", .displayP3)] {
+            let url = try examples().appendingPathComponent(name + ".origami")
+            func background(_ profile: OrigamiImport.SourceProfile?) throws -> Value {
+                let document = try PrototypeImport.load(url, sourceProfile: profile).package.document
+                let page = try #require(document.screen.pages.first)
+                return page.value(.fill)
+            }
+            let automatic = try background(nil)
+            #expect(try automatic == background(expected), "\(name)")
+            #expect(try automatic != background(expected == .sRGB ? .displayP3 : .sRGB), "\(name)")
+        }
     }
 
     @Test func accordionKeepsAuthoredPaddingAndSwitchesAllThreeCells() throws {

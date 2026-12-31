@@ -18,6 +18,27 @@ struct OrigamiScrollImportTests {
         document.graph.nodes.filter { $0.kind == kind }
     }
 
+    @Test func draggingThePressedSquareMovesItAfterReopening() throws {
+        let document = try PaperModel.Document.decode(from: load("Interaction_Drag").encoded())
+        let runtime = Runtime(document: document)
+        runtime.advance(seconds: 0.1)
+        let drag = try #require(nodes(document, "origamiDragPosition").first)
+        let press = try #require(nodes(document, "interaction").first { $0.name == "Interaction" })
+        let square = try #require(press.layerID)
+        let start = try #require(runtime.resolved.find(square)).origin
+        runtime.send(.touchDown(Point2(x: 158, y: 333)))
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(.init(node: press.id, port: "down")) == .bool(true))
+        runtime.send(.touchMoved(Point2(x: 188, y: 213)))
+        runtime.advance(seconds: 0.1)
+        let travel = Point2(x: 30, y: -120)
+        #expect(runtime.outputValue(.init(node: drag.id, port: "position")) == .point(travel))
+        #expect(runtime.resolved.find(square)?.origin == start + travel)
+        runtime.send(.touchUp(Point2(x: 188, y: 213)))
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(.init(node: press.id, port: "down")) == .bool(false))
+    }
+
     @Test func aPagingScrollKeepsThePaddingOfTheLayerItScrollsAndItsPagePadding() throws {
         // Navigation_Vertical Page: Scroll Y pages, the scrolled layer has 20 above and below
         // it, and Scroll Settings puts 24 between pages.
@@ -31,6 +52,28 @@ struct OrigamiScrollImportTests {
         #expect(document.graph.connections.contains {
             $0.from == PortRef(node: settings.id, port: "settings") && $0.to == PortRef(node: scroll.id, port: "settings")
         })
+    }
+
+    @Test func aWiredPagingModeKeepsTheLastCardsTrailingInset() throws {
+        let document = try load("Interaction_Scroll")
+        let carousel = try #require(nodes(document, "scroll").first { $0.inputs["axis"] == .text("Horizontal") })
+        let runtime = Runtime(document: document)
+        runtime.advance(seconds: 0.5)
+        let row = try #require(carousel.layerID.flatMap { runtime.resolved.find($0) })
+        let y = row.frame.midY
+        for page in 1...2 {
+            runtime.send(.touchDown(Point2(x: 300, y: y)))
+            runtime.tick(dt: 1 / 60)
+            for step in 1...8 {
+                runtime.send(.touchMoved(Point2(x: 300 - Double(step) * 16, y: y)))
+                runtime.tick(dt: 1 / 60)
+            }
+            runtime.send(.touchUp(Point2(x: 172, y: y)))
+            runtime.advance(seconds: 3)
+            #expect(runtime.outputValue(PortRef(node: carousel.id, port: "pageX")) == .number(Double(page)))
+        }
+        // Three 220 pt cards, two 24 pt gaps and two 36 pt insets in a 375 pt viewport.
+        #expect(runtime.outputValue(PortRef(node: carousel.id, port: "offsetX")) == .number(-405))
     }
 
     @Test func aScrollOnBothAxesKeepsBothModesAndItsAnimatedJumps() throws {

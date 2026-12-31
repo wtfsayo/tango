@@ -436,7 +436,7 @@ public final class Runtime {
         /// component's own root has inside when both drive the same input.
         /// `scrolls` marks a scroll view, whose patch also runs the scrolling.
         case view(LayerID, instance: Bool, scrolls: Bool)
-        case interaction(LayerID)
+        case interaction(LayerID, observesDescendants: Bool)
         case scenePick(LayerID)
         case sceneRead(LayerID)
         case drag3D(LayerID)
@@ -920,7 +920,7 @@ public final class Runtime {
                     scrolls: node.componentID == nil && layersByID[layer]?.arrangement == .scrollView
                 )
             } else if node.kind == PatchKind.interaction, let layer = node.layerID {
-                role = .interaction(layer)
+                role = .interaction(layer, observesDescendants: node.observesDescendantTouches == true)
             } else if node.kind == "scenePick", let layer = node.layerID {
                 role = .scenePick(layer)
             } else if node.kind == "drag3D", let layer = node.layerID {
@@ -1035,7 +1035,7 @@ public final class Runtime {
         }
         instanceReaders = Set(nodes.compactMap { node -> LayerID? in
             switch node.role {
-            case let .interaction(id), let .scenePick(id), let .sceneRead(id), let .drag3D(id),
+            case let .interaction(id, _), let .scenePick(id), let .sceneRead(id), let .drag3D(id),
                  let .textInput(id), let .swipe(id), let .tap(id), let .longPress(id),
                  let .pan(id), let .pinch(id), let .rotation(id), let .hover(id),
                  // Each copy of a repeated scroll view scrolls by itself.
@@ -1211,17 +1211,23 @@ public final class Runtime {
     }
 
     // Scroll eligibility and direction belong to the copy under the finger, not the first loop row.
-    private func scrollTarget(_ hit: ResolvedLayer.Hit) -> (owner: Int, horizontal: Bool)? {
+    private func scrollTarget(_ hit: ResolvedLayer.Hit) -> (owner: Int, horizontal: Bool, threshold: Double?)? {
         guard let owner = scrollOwners[hit.layer] else { return nil }
         if case .view = nodes[owner].role {
-            return (owner, shownScrollView(hit.layer, instance: hit.instance)?.value(.axis).textValue == "Horizontal")
+            return (owner, shownScrollView(hit.layer, instance: hit.instance)?.value(.axis).textValue == "Horizontal", nil)
         }
         func input(_ slot: Int) -> Value? { setting(owner, slot, instance: hit.instance) }
         guard input(9)?.boolValue != false else { return nil }
         let x = input(5)?.numberValue ?? -1, y = input(6)?.numberValue ?? -1
-        if x < 0 || y < 0 { return (owner, input(0)?.textValue == "Horizontal") }
+        if x < 0 || y < 0 { return (owner, input(0)?.textValue == "Horizontal", nil) }
         guard x > 0 || y > 0 else { return nil }
-        return (owner, y <= 0 && x > 0)
+        let locked: Bool
+        if case let .object(options)? = input(4) {
+            locked = options["DirectionalLockEnabled"]?.boolValue ?? true
+        } else {
+            locked = true
+        }
+        return (owner, y <= 0 && x > 0, locked ? 8 : 0)
     }
 
     private func touchTargets() -> TouchTargets {
@@ -1234,7 +1240,7 @@ public final class Runtime {
                 targets.gestures[layer, default: []].append((index, kind))
             }
             switch node.role {
-            case let .interaction(layer):
+            case let .interaction(layer, _):
                 if setting(index, 0)?.boolValue != false { listen(layer, .touch) }
             case let .scenePick(layer), let .drag3D(layer): listen(layer, .touch)
             case let .swipe(layer): listen(layer, .swipe(fingers: max(count(index, 0, 1), 1)))
@@ -1267,6 +1273,7 @@ public final class Runtime {
                 // A finger at rest on it leaves no speed; a flick, a bounce or a page settling does.
                 guard states[index].indices.contains(hit.instance),
                       let state = states[index][hit.instance] as? ScrollState else { return false }
+                if let physics = state.origami { return physics.isMoving }
                 return max(abs(state.velocity), abs(state.velocityX), abs(state.velocityY)) > Runtime.caughtScrollSpeed
             default: return false
             }
@@ -1320,6 +1327,7 @@ public final class Runtime {
     /// UIKit: it goes to the Interactions of the topmost view under the finger that has an
     /// Interaction or a Swipe, whatever gesture patches lie over it. So a picture that only
     /// listens for a pinch does not keep a tap from the button behind it or the view it is in.
+    /// Imported interactions also observe that touch on the hit's ancestors, not on siblings.
     private func touchBegan(_ id: Int, at point: Point2) {
         let targets = touchTargets()
         var hits = resolved.hits(at: point, options: .touch)
@@ -1356,15 +1364,21 @@ public final class Runtime {
                     || (handsOff && hit.layer != $0.layer && layersByID[$0.layer]?.contains(hit.layer) == true)
             }
             for gesture in targets.gestures[hit.layer] ?? [] {
-                guard gesture.kind == .touch ? hit == touched : holdsTarget == true else { continue }
+                if gesture.kind == .touch {
+                    if hit != touched {
+                        guard case .interaction(_, true) = nodes[gesture.owner].role, let touched,
+                              hit.layer != touched.layer, layersByID[hit.layer]?.contains(touched.layer) == true,
+                              instanceCounts[hit.layer] == 1 || hit.instance == touched.instance else { continue }
+                    }
+                } else if holdsTarget != true { continue }
                 candidates.append(gestureCandidate(gesture.owner, hit, gesture.kind))
             }
             if let scroll = scrollTarget(hit), holdsTarget != false, seen.insert(hit.layer).inserted {
                 let moving = isScrolling(hit)
                 caught = caught || moving
-                candidates.append(gestureCandidate(
-                    scroll.owner, hit, .scroll(horizontal: scroll.horizontal, moving: moving)
-                ))
+                var candidate = gestureCandidate(scroll.owner, hit, .scroll(horizontal: scroll.horizontal, moving: moving))
+                candidate.coordination.scrollThreshold = scroll.threshold
+                candidates.append(candidate)
             }
         }
         // A finger that catches moving content stops it, and does not reach what was
@@ -1659,7 +1673,7 @@ public final class Runtime {
                     }
                 }
                 if let slot = node.frameSlot { outputs[index] = frameRows(at: index, slot: slot, of: layer) }
-            case let .interaction(layer):
+            case let .interaction(layer, _):
                 evaluateInteraction(at: index, layer: layer, enabled: inputs[0])
             case let .scenePick(layer):
                 evaluatePick(at: index, layer: layer, targets: inputs.first ?? [])
@@ -2964,16 +2978,14 @@ public final class Runtime {
         var physics = state.origami ?? OrigamiScroll()
 
         var touch: SIMD2<Double>?
+        if finger?.resetScrollSamples == true { physics.clearTouchLocation() }
         if let finger, finger.isActive {
-            let position = SIMD2(finger.position.x.clampedFinite, finger.position.y.clampedFinite)
+            let position = pair(finger.position.x, finger.position.y)
             touch = position
-            if !physics.hadTouch {
-                // The arena hands the scroll its finger once it has left the tap slop, and
-                // counts from there: Origami's touch began where the finger first came down.
-                let travel = SIMD2(finger.translation.x.clampedFinite, finger.translation.y.clampedFinite)
-                let origin = arena.fingersDown.first { $0.current == finger.position }
-                    .map { SIMD2($0.start.x.clampedFinite, $0.start.y.clampedFinite) }
-                physics.touchDown(at: position - travel, origin: origin ?? position - travel)
+            if finger.began || !physics.hadTouch {
+                let travel = pair(finger.translation.x, finger.translation.y)
+                physics.touchDown(at: position - travel, origin: pair(finger.scrollOrigin.x, finger.scrollOrigin.y),
+                                  current: position)
             }
         }
 
@@ -2985,6 +2997,14 @@ public final class Runtime {
             anchor: pair(anchor.x, anchor.y),
             edgePadding: edgePadding,
             container: container))
+
+        // Pending frames count toward release speed, not displacement or dragging.
+        // Clear a finished gesture only after the solver has computed its release.
+        if let finger, finger.scrollPending {
+            physics.setTouchLocation(pair(finger.position.x, finger.position.y))
+        } else if touch == nil {
+            physics.clearTouchLocation()
+        }
 
         // Where each axis rests with the anchor taken out, for the arena's questions about
         // it. Both axes are tracked so a two-axis scroll can still move along either one.

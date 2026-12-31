@@ -13,11 +13,15 @@ enum PerspectiveSnapshot {
     private static let defaultColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
     private static let context = CIContext(options: [.cacheIntermediates: false])
 
-    /// Whether any descendant of `layer` has a perspective transform that `render(in:)`
-    /// would flatten.
-    static func hasProjectedDescendant(_ layer: CALayer) -> Bool {
+    private static func needsShadowPlate(_ layer: CALayer) -> Bool {
+        guard layer.shadowOpacity > 0, layer.shadowPath != nil, layer.opacity == 1,
+              let alpha = layer.backgroundColor?.alpha else { return false }
+        return alpha > 0 && alpha < 1
+    }
+
+    private static func needsProxies(_ layer: CALayer) -> Bool {
         for child in layer.sublayers ?? [] where !child.isHidden {
-            if isProjected(child) || hasProjectedDescendant(child) { return true }
+            if isProjected(child) || needsShadowPlate(child) || needsProxies(child) { return true }
         }
         return false
     }
@@ -32,10 +36,9 @@ enum PerspectiveSnapshot {
     }
 
     /// Draws `layer` into `context`, whose CTM already maps `layer`'s coordinate space at
-    /// `scale` pixels per point. Without projected descendants this is exactly
-    /// `layer.render(in:)`.
+    /// `scale` pixels per point.
     static func render(_ layer: CALayer, in context: CGContext, scale: CGFloat, colorSpace: CGColorSpace? = nil) {
-        guard scale.isFinite, scale > 0, hasProjectedDescendant(layer) else {
+        guard scale.isFinite, scale > 0, needsProxies(layer) else {
             layer.render(in: context)
             return
         }
@@ -120,6 +123,7 @@ enum PerspectiveSnapshot {
         private let colorSpace: CGColorSpace
         private var saved: [(layer: CALayer, sublayers: [CALayer]?)] = []
         private var savedIDs: Set<ObjectIdentifier> = []
+        private var shadows: [(layer: CALayer, opacity: Float)] = []
 
         init(colorSpace: CGColorSpace) {
             self.colorSpace = colorSpace
@@ -134,6 +138,7 @@ enum PerspectiveSnapshot {
         }
 
         func restore() {
+            for shadow in shadows { shadow.layer.shadowOpacity = shadow.opacity }
             for item in saved.reversed() {
                 item.layer.sublayers = item.sublayers
             }
@@ -147,18 +152,59 @@ enum PerspectiveSnapshot {
             guard let children = parent.sublayers, !children.isEmpty else { return }
             var updated: [CALayer]?
             for (index, child) in children.enumerated() {
-                if child.isHidden { continue }
-                if PerspectiveSnapshot.isProjected(child) {
-                    if let proxy = projectedProxy(for: child, destinationScale: scale) {
-                        if updated == nil { updated = children }
-                        updated![index] = proxy
+                if !child.isHidden {
+                    if PerspectiveSnapshot.isProjected(child) {
+                        if let proxy = projectedProxy(for: child, destinationScale: scale) {
+                            if updated == nil { updated = Array(children.prefix(index)) }
+                            updated?.append(proxy)
+                            continue
+                        }
+                    } else {
+                        let childScale = scale * PerspectiveSnapshot.affineScale(of: child)
+                        installProxies(in: child, scale: childScale)
+                        if PerspectiveSnapshot.needsShadowPlate(child), let plate = shadowPlate(child, scale: childScale) {
+                            if updated == nil { updated = Array(children.prefix(index)) }
+                            updated?.append(plate)
+                            shadows.append((child, child.shadowOpacity))
+                            child.shadowOpacity = 0
+                        }
                     }
-                } else {
-                    let childScale = scale * PerspectiveSnapshot.affineScale(of: child)
-                    installProxies(in: child, scale: childScale)
                 }
+                updated?.append(child)
             }
             if let updated { replaceSublayers(of: parent, with: updated) }
+        }
+
+        /// render(in:) ignores shadowPath and attenuates the shadow by the fill's
+        /// alpha a second time. Draw just the shadow, with the caster off the bitmap.
+        private func shadowPlate(_ layer: CALayer, scale: CGFloat) -> CALayer? {
+            guard let path = layer.shadowPath, let color = layer.shadowColor,
+                  let ink = color.copy(alpha: color.alpha * CGFloat(layer.shadowOpacity)) else { return nil }
+            let bounds = layer.bounds
+            let reach = PerspectiveSnapshot.margin(for: layer)
+            let rect = bounds.insetBy(dx: -reach, dy: -reach)
+            let width = ceil(rect.width * scale), height = ceil(rect.height * scale)
+            guard width >= 1, height >= 1, width <= CGFloat(maxDimension), height <= CGFloat(maxDimension),
+                  let bitmap = CGContext(data: nil, width: Int(width), height: Int(height), bitsPerComponent: 8, bytesPerRow: 0,
+                                         space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            let sx = width / rect.width, sy = height / rect.height
+            bitmap.translateBy(x: -width, y: height)
+            bitmap.scaleBy(x: sx, y: -sy)
+            bitmap.translateBy(x: -rect.minX, y: -rect.minY)
+            bitmap.setShadow(offset: CGSize(width: width + layer.shadowOffset.width * sx, height: -layer.shadowOffset.height * sy),
+                             blur: layer.shadowRadius * scale * 2, color: ink)
+            bitmap.addPath(path)
+            bitmap.fillPath()
+            guard let image = bitmap.makeImage() else { return nil }
+            let plate = CALayer()
+            plate.bounds = rect
+            plate.anchorPoint = CGPoint(x: (layer.anchorPoint.x * bounds.width + reach) / rect.width,
+                                        y: (layer.anchorPoint.y * bounds.height + reach) / rect.height)
+            plate.position = layer.position
+            plate.transform = layer.transform
+            plate.zPosition = layer.zPosition
+            plate.contents = image
+            return plate
         }
 
         private func projectedProxy(for layer: CALayer, destinationScale: CGFloat) -> CALayer? {

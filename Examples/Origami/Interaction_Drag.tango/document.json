@@ -433,6 +433,7 @@
         "kind" : "interaction",
         "layerID" : "18D1C46D-6208-4184-A9B5-52C1C2852565",
         "name" : "Drag",
+        "observesDescendantTouches" : true,
         "position" : {
           "x" : -12,
           "y" : 36
@@ -612,6 +613,7 @@
         "kind" : "interaction",
         "layerID" : "235E10C1-5C78-498A-9968-EB811109ED1E",
         "name" : "Interaction",
+        "observesDescendantTouches" : true,
         "position" : {
           "x" : -300,
           "y" : -144

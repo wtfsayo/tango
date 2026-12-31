@@ -636,6 +636,13 @@
       {
         "id" : "87D03927-4ED0-4246-94B8-4D4556592E62",
         "inputs" : {
+          "contentPadding" : {
+            "type" : "size",
+            "value" : {
+              "height" : 0,
+              "width" : 72
+            }
+          },
           "contentSize" : {
             "type" : "size",
             "value" : {
