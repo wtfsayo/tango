@@ -1,0 +1,27 @@
+import PaperModel
+
+extension PatchGuide {
+    static var hardwareGuides: [String: PatchGuide] {
+        [
+            "bluetoothAdvertisement": PatchGuide(
+                "Reads Bluetooth LE advertisements matching a service UUID while enabled and the prototype is visible. Tango asks before using device input, and the system may also ask for Bluetooth permission. The latest matching advertisement replaces the previous one.",
+                tip: "Use the Peripheral ID with Bluetooth Characteristic to read a service on that device.",
+                inputs: ["enabled": "Opt in to scanning. Off stops this subscription.", "service": "The 16-bit, 32-bit or 128-bit service UUID to scan for."],
+                outputs: ["available": "Whether Bluetooth is powered on and available.", "peripheral": "The last matching device’s identifier on this device.", "name": "The advertised device name, if present.", "rssi": "The received signal strength in dBm.", "data": "Up to 512 manufacturer-data bytes in hexadecimal."],
+                tags: ["ble", "scan", "beacon", "radio"]
+            ),
+            "bluetoothCharacteristic": PatchGuide(
+                "Connects to the selected peripheral and reads the selected service characteristic. It also subscribes to notifications or indications when supported. This patch never writes to the device.",
+                inputs: ["enabled": "Opt in to the connection. Off disconnects it when no longer needed.", "peripheral": "A peripheral identifier from Bluetooth Advertisement on this device.", "service": "The service UUID.", "characteristic": "The characteristic UUID."],
+                outputs: ["connected": "The selected characteristic was discovered on the connected peripheral.", "value": "The latest value, up to 512 bytes in hexadecimal.", "error": "The most recent connection or read error."],
+                tags: ["ble", "gatt", "notification", "sensor"]
+            ),
+            "gameController": PatchGuide(
+                "Reads an extended game controller while enabled and the prototype is visible. Index selects among the first four connected controllers. A disconnected or unsupported controller reports zero and Connected off.",
+                inputs: ["enabled": "Opt in to controller input.", "index": "Zero-based controller index, from 0 to 3."],
+                outputs: ["connected": "Whether a supported controller is connected.", "name": "The controller’s reported name.", "leftX": "Left stick horizontal position, −1 to 1.", "leftY": "Left stick vertical position, −1 to 1.", "rightX": "Right stick horizontal position, −1 to 1.", "rightY": "Right stick vertical position, −1 to 1.", "dpadX": "Directional pad horizontal position, −1 to 1.", "dpadY": "Directional pad vertical position, −1 to 1.", "a": "Whether the A button is pressed.", "b": "Whether the B button is pressed.", "x": "Whether the X button is pressed.", "y": "Whether the Y button is pressed.", "leftTrigger": "Left trigger pressure, 0 to 1.", "rightTrigger": "Right trigger pressure, 0 to 1."],
+                tags: ["gamepad", "joystick", "buttons", "controller"]
+            ),
+        ]
+    }
+}

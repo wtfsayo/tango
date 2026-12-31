@@ -15,6 +15,7 @@ extension ViewType {
         case .symbol: "star"
         case .camera: "camera"
         case .video: "play.rectangle"
+        case .lottie: "play.square.stack"
         case .textField: "character.cursor.ibeam"
         case .component: "puzzlepiece.extension"
         case .shader: "sparkles.rectangle.stack"
@@ -383,7 +384,7 @@ struct LayerRow: View {
                         Button("Text Input", systemImage: "character.cursor.ibeam") { store.addTouchPatch("textInput", for: layer.id) }
                         Divider()
                     }
-                    if layer.kind == .video {
+                    if layer.kind.hasPlayhead {
                         Button("Video Time", systemImage: "play.rectangle") { store.addTouchPatch(PatchKind.videoTime, for: layer.id) }
                         Divider()
                     }
@@ -470,7 +471,7 @@ struct LayerRow: View {
                         Button("Text Input") { store.addTouchPatch("textInput", for: layer.id) }
                         Divider()
                     }
-                    if layer.kind == .video {
+                    if layer.kind.hasPlayhead {
                         Button("Video Time") { store.addTouchPatch(PatchKind.videoTime, for: layer.id) }
                         Divider()
                     }

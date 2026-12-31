@@ -161,6 +161,8 @@ public final class Runtime {
 
     /// The services this prototype needs from its player, as of the last compile.
     public private(set) var capabilities: Set<DeviceCapability> = []
+    /// Enabled hardware subscriptions from the most recent frame.
+    public private(set) var hardwareRequests: [NodeID: HardwareRequest] = [:]
     private var device: [String: Value] = [:]
     private var pendingDeviceEvents: Set<String> = []
     private var deviceEvents: Set<String> = []
@@ -270,6 +272,10 @@ public final class Runtime {
 
     /// Supplies a value from the player's hardware, such as "microphone.level".
     public func setDevice(_ key: String, _ value: Value) {
+        if key.hasPrefix("hardware.") {
+            let parts = key.split(separator: ".", maxSplits: 2)
+            guard parts.count == 3, let id = UUID(uuidString: String(parts[1])), indexByID[id] != nil else { return }
+        }
         guard device[key] != value else { return }
         device[key] = value
         needsFrame = true
@@ -538,6 +544,7 @@ public final class Runtime {
     /// How many times each layer appeared in the last resolved tree. An Interaction on a
     /// repeated layer outputs a loop with one value per repetition.
     private var instanceCounts: [LayerID: Int] = [:]
+    private var instanceReaders: Set<LayerID> = []
 
     // MARK: Input state
 
@@ -549,14 +556,23 @@ public final class Runtime {
         var grab: Double?
         /// Where paging decided the content should come to rest.
         var pageTarget: Double?
+        var jumpTarget: Double?
+        var pageLength = 0.0
         /// The range the offset rests in, as of the last frame.
         var low = 0.0, high = 0.0
     }
 
+    /// An opt-in observer of the exact input and frame sequence supplied by the host.
+    public var interactionRecording: ((InputEvent?, Double?) -> Void)?
     private var pendingEvents: [InputEvent] = []
     /// Tells gestures apart from the touches the host sends (`Gestures.swift`). Each patch
     /// that listens for one is a recognizer there, named by its place in `nodes`.
     private var arena = GestureArena()
+    /// Receives actual gesture ownership changes. Owner and destination are patch IDs.
+    public var gestureTrace: (@Sendable (GestureArena.TraceEvent) -> Void)? {
+        get { arena.trace }
+        set { arena.trace = newValue }
+    }
     /// The patch that stands for each scroll view in the arena: the first that scrolls it.
     private var scrollOwners: [LayerID: Int] = [:]
     /// The scroll views of `resolved`, each the first of its layer as `find` would give
@@ -641,7 +657,6 @@ public final class Runtime {
         self.painter = painter
         expanded = ComponentExpansion.expand(document)
         resolved = ResolvedLayer(expanded.screen)
-        instanceCounts = resolved.instanceCounts()
         compile(keepingState: false)
     }
 
@@ -802,6 +817,8 @@ public final class Runtime {
         closeWebSockets()
         effects = []
         pendingDeviceEvents = []
+        hardwareRequests = [:]
+        device = device.filter { !$0.key.hasPrefix("hardware.") }
         videos = [:]
         unplayableVideos = []
         edgeSwipe = nil
@@ -812,6 +829,10 @@ public final class Runtime {
 
     private func compile(keepingState: Bool) {
         let graph = expanded.graph
+        let liveHardware = Set(graph.nodes.filter { HardwareRequest.isHardware(kind: $0.kind) }.map { "hardware.\($0.id.uuidString)." })
+        device = device.filter { key, _ in
+            !key.hasPrefix("hardware.") || liveHardware.contains { key.hasPrefix($0) }
+        }
         let previousIndex = indexByID
         let previousNodes = nodes
         let previousOutputs = outputs
@@ -852,7 +873,7 @@ public final class Runtime {
         hasShaders = !shaders.isEmpty
         hasCustomViews = layersByID.values.contains { $0.custom != nil }
         hasScenes = layersByID.values.contains { $0.scene != nil }
-        hasVideos = layersByID.values.contains { $0.kind == .video }
+        hasVideos = layersByID.values.contains { $0.kind.hasPlayhead }
         if !keepingState { navigation = Navigation() }
         navigation.settle(pages: expanded.screen.pages.map(\.id))
         if !keepingState, let startPage { navigation.start(at: startPage) }
@@ -982,6 +1003,15 @@ public final class Runtime {
                 frameSlot: frameSlot
             )
         }
+        instanceReaders = Set(nodes.compactMap { node -> LayerID? in
+            switch node.role {
+            case let .interaction(id), let .scenePick(id), let .sceneRead(id), let .drag3D(id),
+                 let .textInput(id), let .swipe(id), let .tap(id), let .longPress(id),
+                 let .pan(id), let .pinch(id), let .rotation(id), let .hover(id): id
+            default: nil
+            }
+        })
+        instanceCounts = instanceReaders.isEmpty ? [:] : resolved.instanceCounts()
         framedLayers = Set(nodes.compactMap { node -> LayerID? in
             switch node.role {
             case let .layerSize(layer): layer
@@ -1001,7 +1031,10 @@ public final class Runtime {
         }
 
         capabilities = Set(nodes.compactMap { registry.definition($0.kind)?.capability })
-        if layersByID.values.contains(where: { $0.kind == .camera }) { capabilities.insert(.camera) }
+        if layersByID.values.contains(where: { $0.kind == .camera })
+            || capabilities.contains(.faceTracking) || capabilities.contains(.handTracking) {
+            capabilities.insert(.camera)
+        }
 
         outputs = nodes.map { [$0.ports.outputs.map(\.defaultValue)] }
         states = nodes.map { _ in [nil] }
@@ -1114,6 +1147,7 @@ public final class Runtime {
     // MARK: Input
 
     public func send(_ event: InputEvent) {
+        interactionRecording?(event, nil)
         pendingEvents.append(event)
         needsFrame = true
     }
@@ -1201,6 +1235,32 @@ public final class Runtime {
         return along > 0 ? state.offset < state.high - 0.5 : state.offset > state.low + 0.5
     }
 
+    private func gestureCoordination(_ index: Int, instance: Int) -> GestureArena.Coordination {
+        func value(_ name: String) -> Value? {
+            guard let slot = nodes[index].ports.inputs.firstIndex(where: { $0.id == name }) else { return nil }
+            switch nodes[index].sources[slot] {
+            case let .literal(value): return value
+            case let .cable(from, output):
+                guard outputs[from].indices.contains(instance), outputs[from][instance].indices.contains(output) else {
+                    return setting(index, slot)
+                }
+                return outputs[from][instance][output]
+            }
+        }
+        var options = GestureArena.Coordination()
+        options.priority = value("priority")?.numberValue.clampedFinite ?? 0
+        options.simultaneousGroup = value("simultaneousGroup")?.textValue ?? ""
+        options.requireFailure = value("requireFailure").flatMap { UUID(uuidString: $0.textValue) }
+        options.directionalLock = value("directionalLock")?.boolValue ?? false
+        options.handoff = value("handoff")?.boolValue ?? false
+        return options
+    }
+
+    private func gestureCandidate(_ owner: Int, _ hit: ResolvedLayer.Hit, _ kind: GestureArena.Kind) -> GestureArena.Candidate {
+        GestureArena.Candidate(owner: owner, hit: hit, kind: kind, identity: nodes[owner].id,
+                               coordination: gestureCoordination(owner, instance: hit.instance))
+    }
+
     /// A finger comes down: the arena is told which recognizers it could mean.
     ///
     /// The touch belongs to the topmost view under it that listens for touches; views that
@@ -1237,21 +1297,31 @@ public final class Runtime {
             let holdsTarget = target.map { hit == $0 || (hit.layer != $0.layer && layersByID[hit.layer]?.contains($0.layer) == true) }
             for gesture in targets.gestures[hit.layer] ?? [] {
                 guard gesture.kind == .touch ? hit == touched : holdsTarget == true else { continue }
-                candidates.append(GestureArena.Candidate(owner: gesture.owner, hit: hit, kind: gesture.kind))
+                candidates.append(gestureCandidate(gesture.owner, hit, gesture.kind))
             }
             if let scroll = targets.scrolls[hit.layer], holdsTarget != false, seen.insert(hit.layer).inserted {
                 // One still moving is caught by the finger at once.
                 let moving = isScrolling(hit.layer)
                 caught = caught || moving
-                candidates.append(GestureArena.Candidate(
-                    owner: scroll.owner, hit: ResolvedLayer.Hit(layer: hit.layer, instance: 0),
-                    kind: .scroll(horizontal: scroll.horizontal, moving: moving)
+                candidates.append(gestureCandidate(
+                    scroll.owner, ResolvedLayer.Hit(layer: hit.layer, instance: 0),
+                    .scroll(horizontal: scroll.horizontal, moving: moving)
                 ))
             }
         }
         // A finger that catches moving content stops it, and does not reach what was
         // passing under it.
         if caught { candidates.removeAll { if case .scroll = $0.kind { false } else { true } } }
+        // Enabling handoff on a participating gesture also enables it for the scroll chain.
+        if candidates.contains(where: { $0.coordination.handoff }) {
+            for index in candidates.indices {
+                if case .scroll = candidates[index].kind { candidates[index].coordination.handoff = true }
+            }
+        }
+        candidates = candidates.enumerated().sorted {
+            let a = $0.element.coordination.priority, b = $1.element.coordination.priority
+            return a == b ? $0.offset < $1.offset : a > b
+        }.map(\.element)
         arena.begin(id: id, at: point, time: time, candidates: candidates)
     }
 
@@ -1385,7 +1455,7 @@ public final class Runtime {
                 }
                 let candidates = hit.map { hit in
                     (targets.gestures[hit.layer] ?? []).filter { twoFingered($0.kind) }
-                        .map { GestureArena.Candidate(owner: $0.owner, hit: hit, kind: $0.kind) }
+                        .map { gestureCandidate($0.owner, hit, $0.kind) }
                 } ?? []
                 arena.indirectBegan(at: finite(point), candidates: candidates)
             case let .pinchChanged(scale, rotation):
@@ -1419,12 +1489,15 @@ public final class Runtime {
     /// Advances the prototype by `dt` seconds. Returns whether another frame is needed.
     @discardableResult
     public func tick(dt: Double) -> Bool {
+        interactionRecording?(nil, dt)
         time += dt
         frameCount += 1
         processEvents(dt: dt)
         if !sceneFrames.isEmpty { sceneFrames.removeAll(keepingCapacity: true) }
         deviceEvents = pendingDeviceEvents
         pendingDeviceEvents = []
+        let previousHardwareRequests = hardwareRequests
+        hardwareRequests.removeAll(keepingCapacity: true)
         // Answers to scripts' requests go to their patches, which run this frame for them.
         if !scriptRequests.isEmpty {
             for (id, response) in responses {
@@ -1478,8 +1551,20 @@ public final class Runtime {
                     let axis = shown?.value(.axis) ?? .text("Vertical")
                     let size = shown?.size ?? .zero
                     let room = (axis.textValue == "Horizontal" ? size.width : size.height) - (shown?.contentLength ?? 0)
+                    func setting(_ property: LayerProperty) -> Value {
+                        if let slot = node.ports.inputs.firstIndex(where: { $0.id == property.rawValue }),
+                           let value = inputs[slot].first {
+                            return value
+                        }
+                        return shown?.value(property) ?? property.defaultValue(for: .view)
+                    }
                     evaluateScroll(at: index, layer: layer, inputs: [
-                        axis, .number(min(room, 0)), .number(0), shown?.value(.pageSize) ?? .number(0),
+                        axis, .number(min(room, 0)), .number(0), setting(.pageSize),
+                        setting(.scrollDeceleration), setting(.scrollRubberBand),
+                        setting(.scrollPageProjection), setting(.scrollPagePadding),
+                        setting(.scrollSnapResponse), setting(.scrollSnapDamping),
+                        setting(.scrollBoundaryResponse), setting(.scrollBoundaryDamping),
+                        setting(.scrollJumpOffset), setting(.scrollJumpAnimated), setting(.scrollJump),
                     ], dt: dt)
                     overrides[layer, default: [:]][.contentOffset] = [outputs[index][0][0]]
                 }
@@ -1605,6 +1690,10 @@ public final class Runtime {
                 }
                 outputs[index] = rows
             case let .device(definition, keys):
+                if hardwareRequests.count < 16, let request = HardwareRequest.make(kind: node.kind, inputs: inputs) {
+                    hardwareRequests[node.id] = request
+                }
+                let hardware = HardwareRequest.isHardware(kind: node.kind)
                 // Requests for effects run like any patch: when an input changes.
                 if lastInputs[index] != inputs {
                     evaluate(definition, at: index, inputs: inputs, dt: dt)
@@ -1612,10 +1701,13 @@ public final class Runtime {
                 var row = outputs[index].first ?? node.ports.outputs.map(\.defaultValue)
                 for (slot, key) in keys.enumerated() where slot < row.count {
                     let port = node.ports.outputs[slot]
-                    if port.type == .pulse {
-                        row[slot] = .pulse(deviceEvents.contains(key))
+                    let resolvedKey = hardware ? HardwareRequest.key(node.id, key) : key
+                    if hardware && (hardwareRequests[node.id] == nil || hardwareRequests[node.id] != previousHardwareRequests[node.id]) {
+                        row[slot] = port.defaultValue
+                    } else if port.type == .pulse {
+                        row[slot] = .pulse(deviceEvents.contains(resolvedKey))
                     } else {
-                        row[slot] = device[key]?.coerced(to: port.type) ?? port.defaultValue
+                        row[slot] = device[resolvedKey]?.coerced(to: port.type) ?? port.defaultValue
                     }
                 }
                 outputs[index] = [row]
@@ -1852,11 +1944,13 @@ public final class Runtime {
         }
         // The tree is final for this frame: scroll views are found in it again when asked.
         shownScrollViews = nil
-        // A loop that changed length changes how many values looped Interactions report.
-        let counts = resolved.instanceCounts()
-        if counts != instanceCounts {
+        // Only attached readers need another tick. A missing layer still has one idle row.
+        if !instanceReaders.isEmpty {
+            let counts = resolved.instanceCounts()
+            if !stillActive {
+                stillActive = instanceReaders.contains { max(counts[$0] ?? 0, 1) != max(instanceCounts[$0] ?? 0, 1) }
+            }
             instanceCounts = counts
-            stillActive = true
         }
         if !sceneFrames.isEmpty { sceneFrames.removeAll(keepingCapacity: true) }
         // Like frame outputs, scene queries read the last displayed pose. A
@@ -2072,7 +2166,7 @@ public final class Runtime {
         var rows: [[Value]] = []
         func walk(_ node: ResolvedLayer) {
             if node.id == layer {
-                let duration = node.kind == .video ? videoDurations[node.value(.video).textValue] ?? 0 : 0
+                let duration = node.kind.hasPlayhead ? videoDurations[node.value(.video).textValue] ?? 0 : 0
                 let time = node.playhead?.time ?? 0
                 let ended = videos[ResolvedLayer.Hit(layer: layer, instance: node.instance)]?.endedFrame == frame - 1
                 rows.append([
@@ -2467,10 +2561,27 @@ public final class Runtime {
     /// Scroll physics: follow the finger (rubber-banding past the ends), then coast with
     /// friction on release and spring back if the content was left past an end.
     private func evaluateScroll(at index: Int, layer: LayerID, inputs: [Value], dt: Double) {
-        // Inputs: axis, min, max, page size. Outputs: offset, velocity, dragging.
-        let rawPage = inputs.count > 3 ? inputs[3].numberValue : 0
-        let page = rawPage.isFinite && rawPage > 0 ? rawPage : 0
+        // The first four inputs also belong to the retired Scroll patch.
+        func number(_ index: Int, _ fallback: Double, _ range: ClosedRange<Double>) -> Double {
+            guard inputs.indices.contains(index) else { return fallback }
+            let value = inputs[index].numberValue
+            return value.isFinite ? min(max(value, range.lowerBound), range.upperBound) : fallback
+        }
+        let rawPage = number(3, 0, 0...1e9)
+        let padding = number(7, 0, 0...1e9)
+        let page = rawPage > 0 ? rawPage + padding : 0
+        let deceleration = number(4, 0.998, 0...0.9999)
+        let rubberBand = number(5, 0.55, 0...10)
+        let projection = number(6, 0.18, 0...10)
+        let snapResponse = number(8, 0.4, 0.02...10)
+        let snapDamping = number(9, 1, 0.05...5)
+        let boundaryResponse = number(10, 0.45, 0.02...10)
+        let boundaryDamping = number(11, 1, 0.05...5)
         var state = states[index].first as? ScrollState ?? ScrollState()
+        if state.pageLength != page {
+            state.pageTarget = nil
+            state.pageLength = page
+        }
         let horizontal = inputs[0].textValue == "Horizontal"
         let boundA = inputs[1].numberValue.isFinite ? inputs[1].numberValue : 0
         let boundB = inputs[2].numberValue.isFinite ? inputs[2].numberValue : 0
@@ -2481,7 +2592,10 @@ public final class Runtime {
         if !state.offset.isFinite { state.offset = min(max(0, low), high) }
         if !state.velocity.isFinite { state.velocity = 0 }
 
-        func rubber(_ distance: Double) -> Double { (1 - 1 / (distance * 0.55 / 500 + 1)) * 500 }
+        func rubber(_ distance: Double) -> Double {
+            guard rubberBand > 0 else { return 0 }
+            return (1 - 1 / (distance / 500 * rubberBand + 1)) * 500
+        }
         func banded(_ value: Double) -> Double {
             if value > high { return high + rubber(value - high) }
             if value < low { return low - rubber(low - value) }
@@ -2501,6 +2615,7 @@ public final class Runtime {
             let grab = state.grab ?? state.offset
             state.grab = grab
             state.pageTarget = nil
+            state.jumpTarget = nil
             state.raw = (grab + distance).clampedFinite
             let next = banded(state.raw)
             if dt.isFinite, dt > 0 {
@@ -2511,15 +2626,39 @@ public final class Runtime {
             moving = true
         } else {
             state.grab = nil
-            if page > 0 {
+            if inputs.count > 14, inputs[14].pulseValue {
+                let target = min(max(number(12, 0, -1e9...1e9), low), high)
+                state.pageTarget = target
+                if inputs[13].boolValue {
+                    state.jumpTarget = target
+                } else {
+                    state.jumpTarget = nil
+                    state.offset = target
+                    state.velocity = 0
+                }
+            }
+            if let jumpTarget = state.jumpTarget {
+                let target = min(max(jumpTarget, low), high)
+                let next = Spring.step(position: state.offset, velocity: state.velocity, target: target,
+                                       response: snapResponse, dampingRatio: snapDamping, dt: dt)
+                state.offset = next.position
+                state.velocity = next.velocity
+                if abs(state.offset - target) < 0.05, abs(state.velocity) < 1 {
+                    state.offset = target
+                    state.velocity = 0
+                    state.jumpTarget = nil
+                } else {
+                    moving = true
+                }
+            } else if page > 0, !(inputs.count > 14 && inputs[14].pulseValue) {
                 // Paging: pick the page the flick was heading for, once, and spring to it.
-                let computed = ((state.offset + state.velocity * 0.18) / page).rounded() * page
+                let computed = ((state.offset + state.velocity * projection) / page).rounded() * page
                 let candidate = computed.isFinite ? min(max(computed, low), high) : min(max(state.offset, low), high)
                 let target = state.pageTarget.flatMap { $0.isFinite ? min(max($0, low), high) : nil } ?? candidate
                 state.pageTarget = target
                 let next = Spring.step(
                     position: state.offset, velocity: state.velocity, target: target,
-                    response: 0.4, dampingRatio: 1, dt: dt
+                    response: snapResponse, dampingRatio: snapDamping, dt: dt
                 )
                 state.offset = next.position
                 state.velocity = next.velocity
@@ -2533,7 +2672,7 @@ public final class Runtime {
                 let target = min(max(state.offset, low), high)
                 let next = Spring.step(
                     position: state.offset, velocity: state.velocity, target: target,
-                    response: 0.45, dampingRatio: 1, dt: dt
+                    response: boundaryResponse, dampingRatio: boundaryDamping, dt: dt
                 )
                 state.offset = next.position
                 state.velocity = next.velocity
@@ -2545,7 +2684,7 @@ public final class Runtime {
                 }
             } else if abs(state.velocity) > 4 {
                 let step = dt.isFinite ? max(dt, 0) : 0
-                let nextVelocity = state.velocity * pow(0.998, step * 1000)
+                let nextVelocity = state.velocity * pow(deceleration, step * 1000)
                 let nextOffset = state.offset + nextVelocity * step
                 if nextVelocity.isFinite, nextOffset.isFinite {
                     state.velocity = nextVelocity

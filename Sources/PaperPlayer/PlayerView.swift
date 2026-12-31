@@ -41,6 +41,14 @@ public final class PlayerView: UIView, UIKeyInput {
         isMultipleTouchEnabled = true
         layer.addSublayer(host.layer)
         host.onWake = { [weak self] in self?.wake() }
+        host.hardware.requestAuthorization = { [weak self] answer in
+            guard let self, self.isShowing, var presenter = self.window?.rootViewController else { answer(false); return }
+            while let next = presenter.presentedViewController { presenter = next }
+            let alert = UIAlertController(title: "Allow device input?", message: "This prototype wants to read Bluetooth devices or game controllers while it is visible.", preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Don’t allow", style: .cancel) { _ in answer(false) })
+            alert.addAction(UIAlertAction(title: "Allow device input", style: .default) { _ in answer(true) })
+            presenter.present(alert, animated: true)
+        }
         let runtime = host.runtime
         // Photos the Camera patch took are kept by the host's pictures, not the camera: a
         // live prototype closed and opened again is a new view on the same host.
@@ -90,6 +98,7 @@ public final class PlayerView: UIView, UIKeyInput {
 
     isolated deinit {
         link?.invalidate()
+        host.hardware.isActive = false
         device?.stop()
     }
 
@@ -126,6 +135,7 @@ public final class PlayerView: UIView, UIKeyInput {
     /// uses the phone: its video, on-device speech, the clock, the camera.
     private func onScreenChanged() {
         host.isOnScreen = isShowing
+        host.hardware.isActive = isShowing
         if isShowing {
             device?.sync(host.runtime.capabilities)
             wake()

@@ -49,9 +49,11 @@ final class DeviceServices: NSObject {
             case .clock: needed ? startClock() : stopClock()
             case .appearance: needed ? startAppearance() : stopAppearance()
             case .motion: needed ? startMotion() : stopMotion()
+            case .faceTracking, .handTracking, .bluetooth, .gameController: break
             }
         }
         active = wanted
+        updateTracking()
     }
 
     func stop() {
@@ -267,6 +269,9 @@ final class DeviceServices: NSObject {
     static let maxPhotos = 5
 
     private var session: AVCaptureSession?
+    private var cameraObservers: [NSObjectProtocol] = []
+    private var cameraInterrupted = false
+    private lazy var tracking = LiveTracking { [weak self] key, value in self?.set(key, value) }
     private var photoOutput: AVCapturePhotoOutput?
     private var photos: [String: CGImage] = [:]
     private var photoOrder: [String] = []
@@ -296,15 +301,49 @@ final class DeviceServices: NSObject {
                 self.session = session
                 self.photoOutput = output
                 self.previewLayer = preview
+                self.watchCamera(session)
                 // Starting the session blocks, so it happens on the dedicated serial camera queue.
                 nonisolated(unsafe) let captureSession = session
-                Self.cameraQueue.async { captureSession.startRunning() }
-                self.set("camera.available", .bool(true))
+                Self.cameraQueue.async { [weak self] in
+                    captureSession.startRunning()
+                    let running = captureSession.isRunning
+                    Task { @MainActor in
+                        guard let self, self.session === captureSession else { return }
+                        self.set("camera.available", .bool(running))
+                        self.updateTracking()
+                    }
+                }
             }
         }
     }
 
+    private func watchCamera(_ session: AVCaptureSession) {
+        let center = NotificationCenter.default
+        let id = ObjectIdentifier(session)
+        for name in [AVCaptureSession.wasInterruptedNotification, AVCaptureSession.interruptionEndedNotification,
+                     AVCaptureSession.runtimeErrorNotification] {
+            cameraObservers.append(center.addObserver(forName: name, object: session, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let session = self.session, ObjectIdentifier(session) == id else { return }
+                    self.cameraInterrupted = name != AVCaptureSession.interruptionEndedNotification
+                    let available = !self.cameraInterrupted && session.isRunning
+                    self.set("camera.available", .bool(available))
+                    self.updateTracking()
+                }
+            })
+        }
+    }
+
+    private func updateTracking() {
+        tracking.configure(session: session, face: active.contains(.faceTracking),
+                           hand: active.contains(.handTracking), running: session?.isRunning == true && !cameraInterrupted)
+    }
+
     private func stopCamera() {
+        for observer in cameraObservers { NotificationCenter.default.removeObserver(observer) }
+        cameraObservers.removeAll()
+        cameraInterrupted = false
+        tracking.stop()
         if let session {
             nonisolated(unsafe) let captureSession = session
             Self.cameraQueue.async { captureSession.stopRunning() }

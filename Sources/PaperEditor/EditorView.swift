@@ -912,6 +912,7 @@ struct EditorCommands: Commands {
         CommandGroup(after: .newItem) {
             Button("New from Gallery…") { openWindow(id: GalleryView.windowID) }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
+            Button("Import from Origami or Figma…") { PrototypeImport.chooseFile() }
         }
         CommandGroup(after: .saveItem) {
             Divider()

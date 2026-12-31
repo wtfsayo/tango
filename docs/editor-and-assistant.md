@@ -652,6 +652,22 @@ The chat and shared MCP server prepare staged scene files and terrain maps off t
 
 ## How outside agents drive the app
 
+### Edit and measure an interaction
+
+1. Read `get_document`. Pass its `documentRevision` and an `operations` array to `edit_transaction` to make one undoable change or none. On a stale revision, read `changes_since` with the old `documentRevision`, then refresh and reconcile before retrying. Use `edit_document` instead when successful steps should survive a later error.
+2. Read `render_tree` for the running Viewer's screen-space bounds and parent indices. Pass `next` back as `offset` for another page. `runtime_values` reads live ports without advancing time. For example, `ports: [{node: \"<patch id>\", port: \"value\"}]` reads an output. Add `direction: \"input\"` for the value arriving on a cable.
+3. Run `watch_values`, `motion_trace` or `gesture_trace` with `steps` from `interact_prototype`. Use `frames` for settling time after the last step. These tools run a fresh simulation; they don't advance the person's Viewer. Gesture events identify the owning patch, view and repetition.
+4. To use a real gesture instead, start from a restarted prototype and call `record_interaction` with `action: \"start\"`, perform the gesture, then call it with `action: \"stop\"`. Input can include typed text. Avoid private data. Pass the resulting `recording` ID instead of `steps` to `replay_interaction` or the trace tools. Replay reproduces the input, not prior Viewer state, network responses or physical sensors.
+5. Use `create_variation` to change one tuning. Call `compare_motion` with the original document, `other` set to the variation ID and the same `ports`. Compare the traces before applying a variation. `get_changes` reports the motion settings and where a target platform needs custom behavior.
+
+### Import an editable copy
+
+Choose **File > Import from Origami or Figma…**, or run `swift run papertool import input.origami copy.tango` with a new destination. For Figma, use a JSON export rather than a `.fig` file. The command prints conversion warnings to standard error. Inspect the result before relying on a translated interaction; neither importer writes back to the source format.
+
+For Figma, load `Integrations/figma/manifest.json` as a development plugin and export a selection, or use a REST file or nodes response. Text and common layouts stay editable. Complex vectors use the plugin’s PNG previews.
+
+Origami’s Present and Dismiss use Tango’s screen stack. A Pop Switch becomes a Spring Switch with Tango’s timing. Check the starting screen, release behavior and bounds in the Viewer. Unsupported components, masks, effects and patch kinds can change appearance or leave connections out. Review the import warnings and inspect those connections in the Patch Editor.
+
 Claude Code, Codex or any MCP client can do what the built-in assistant does, on the documents open in the running app. Not in the product spec.
 
 ```

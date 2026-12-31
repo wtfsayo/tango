@@ -77,6 +77,7 @@ extension ViewType {
         case .textField: "A box the person can type in. Attach a Text Input patch to read what is typed."
         case .camera: "Shows the player's camera."
         case .video: "Plays a movie from a file or the web. Playing, Loop, Rate and Time control it; attach a Video Time patch to know where it is."
+        case .lottie: "Plays a Lottie JSON animation. Connect a drag to Time to scrub it."
         case .component: "A use of a component."
         case .shader: "A view drawn by Metal shader code you write. The shader's inputs are ports on its patch, and it can draw from scratch or change the look of the views inside it."
         case .custom: "A view an extension draws."
@@ -382,7 +383,7 @@ struct PatchLibraryView: View {
 
     private func isAvailable(_ item: LibraryItem) -> Bool {
         guard let kind = item.kind, DocumentStore.touchPatchKinds.contains(kind) else { return true }
-        // Text Input only means something on a text field, Video Time on a video.
+        if kind == PatchKind.videoTime { return selectedLayerKind?.hasPlayhead == true }
         if let needed = DocumentStore.viewKind(for: kind) { return selectedLayerKind == needed }
         if kind == PatchKind.navigate { return selectedLayerIsScreen }
         return selectedLayerName != nil
@@ -574,7 +575,7 @@ struct PatchLibraryView: View {
             if item.kind == PatchKind.navigate { return "Select a screen first: this patch shows the screen it is attached to." }
             switch item.kind.flatMap(DocumentStore.viewKind) {
             case .textField: return "Select a Text Field first: this patch attaches to one."
-            case .video: return "Select a Video first: this patch attaches to one."
+            case .video: return "Select a Video or Lottie view first."
             default: return "Select a view first: this patch attaches to a view."
             }
         }

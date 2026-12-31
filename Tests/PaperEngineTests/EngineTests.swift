@@ -234,6 +234,67 @@ extension Runtime {
         #expect(runtime.number(sum, "result") == 7)
     }
 
+    @Test func arithmeticPreservesBothDimensionsAndHandlesZeroPerAxis() {
+        var graph = Graph()
+        let ratio = graph.add(PatchNode(kind: "divide", inputs: [
+            "a": .size(Size2(width: 120, height: 300)), "b": .point(Point2(x: 0, y: 3)),
+        ], valueType: .size))
+        let offset = graph.add(PatchNode(kind: "add", inputs: ["b": .number(12)], valueType: .point))
+        graph.connect(from: .init(node: ratio, port: "result"), to: .init(node: offset, port: "a"))
+        let runtime = Runtime(document: Document(graph: graph))
+        runtime.tick(dt: frame)
+        #expect(runtime.outputValue(.init(node: ratio, port: "result")) == .size(Size2(width: 0, height: 100)))
+        #expect(runtime.outputValue(.init(node: offset, port: "result")) == .point(Point2(x: 12, y: 112)))
+    }
+
+    @Test func fourthOptionRoutesTheSelectedAndRestingValues() {
+        var graph = Graph()
+        let key = graph.add(PatchNode(kind: "keyboard", inputs: ["key": .text("a")]))
+        let selection = graph.add(PatchNode(kind: "optionSwitch", inputCount: 4))
+        let picker = graph.add(PatchNode(kind: "optionPicker", inputCount: 4))
+        let route = graph.add(PatchNode(kind: "optionRoute", inputs: [
+            "index": .number(3), "value": .text("Active"), "default": .text("Resting"),
+        ], valueType: .text))
+        graph.connect(from: .init(node: key, port: "pressed"), to: .init(node: selection, port: "set3"))
+        for target in [picker, route] {
+            graph.connect(from: .init(node: selection, port: "option"), to: .init(node: target, port: "option"))
+        }
+        let runtime = Runtime(document: Document(graph: graph))
+        runtime.tick(dt: 0)
+        #expect(runtime.outputValue(.init(node: route, port: "value")) == .text("Resting"))
+        runtime.send(.keyDown("a"))
+        runtime.tick(dt: frame)
+        #expect(runtime.number(picker, "value") == 3)
+        #expect(runtime.outputValue(.init(node: route, port: "value")) == .text("Active"))
+    }
+
+    @Test func timerStartsOnceAndMergedPulsesResetItOnTheFrameBoundary() {
+        var rig = Rig()
+        let start = rig.add("startPulse")
+        let timer = rig.add("stopwatch")
+        let repeatPulse = rig.add("repeatingPulse", ["interval": .number(0.5)])
+        let merge = rig.add("mergePulses")
+        let counter = rig.add("counter")
+        rig.connect(start, "pulse", timer, "start")
+        rig.connect(start, "pulse", merge, "pulse0")
+        rig.connect(repeatPulse, "pulse", merge, "pulse2")
+        rig.connect(merge, "pulse", timer, "reset")
+        rig.connect(merge, "pulse", counter, "increase")
+        let runtime = Runtime(document: rig.document)
+        runtime.tick(dt: 0)
+        #expect(runtime.number(counter, "value") == 1)
+        runtime.tick(dt: 0.25)
+        #expect(runtime.number(timer, "time") == 0.25)
+        runtime.tick(dt: 0.25)
+        #expect(runtime.number(timer, "time") == 0)
+        #expect(runtime.number(counter, "value") == 2)
+        rig.builder.document.graph.update(repeatPulse) { $0.inputs["interval"] = .number(0) }
+        runtime.update(document: rig.document)
+        runtime.tick(dt: 1)
+        #expect(runtime.number(counter, "value") == 2)
+        #expect(runtime.number(timer, "time") == 1)
+    }
+
     @Test func optionSwitchAndPickerSelectAValue() {
         var rig = Rig()
         let keyA = rig.add("keyboard", ["key": .text("a")])

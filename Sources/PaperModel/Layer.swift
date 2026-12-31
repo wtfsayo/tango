@@ -18,6 +18,7 @@ public enum LayerKind: String, Codable, Sendable, CaseIterable {
     case camera
     /// Plays a movie from the document's assets or the web.
     case video
+    case lottie
     /// A box the person can type in.
     case textField
     /// A use of a component. Its content comes from the component's definition.
@@ -33,12 +34,14 @@ public enum LayerKind: String, Codable, Sendable, CaseIterable {
         case .symbol: "Symbol"
         case .camera: "Camera"
         case .video: "Video"
+        case .lottie: "Lottie"
         case .textField: "Text Field"
         case .component: "Component"
         }
     }
 
     public var canHaveChildren: Bool { self == .screen || self == .view }
+    public var hasPlayhead: Bool { self == .video || self == .lottie }
 
     /// Names from before views were patches (document version 2). A rectangle was a box
     /// that could not hold anything; it is a view now.
@@ -151,6 +154,9 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     /// Whether a stack scrolls when its content is longer than it is: a scroll view.
     case scrolls
     case pageSize
+    case scrollDeceleration, scrollRubberBand, scrollPageProjection, scrollPagePadding
+    case scrollSnapResponse, scrollSnapDamping, scrollBoundaryResponse, scrollBoundaryDamping
+    case scrollJumpOffset, scrollJumpAnimated, scrollJump
     /// How far a scroll view's content has moved. Set by the runtime, never stored or shown.
     case contentOffset
     case widthMode
@@ -210,6 +216,17 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .columns: "Columns"
         case .scrolls: "Scrolls"
         case .pageSize: "Page Size"
+        case .scrollDeceleration: "Deceleration per millisecond"
+        case .scrollRubberBand: "Rubber band"
+        case .scrollPageProjection: "Page projection"
+        case .scrollPagePadding: "Page padding"
+        case .scrollSnapResponse: "Snap response"
+        case .scrollSnapDamping: "Snap damping"
+        case .scrollBoundaryResponse: "Boundary response"
+        case .scrollBoundaryDamping: "Boundary damping"
+        case .scrollJumpOffset: "Jump offset"
+        case .scrollJumpAnimated: "Animate jump"
+        case .scrollJump: "Jump"
         case .contentOffset: "Content Offset"
         case .widthMode: "Width Sizing"
         case .heightMode: "Height Sizing"
@@ -237,11 +254,15 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .size: .size
         case .opacity, .scale, .rotation, .cornerRadius, .strokeWidth, .shadowRadius, .backgroundBlur, .fontSize, .fontWeight,
              .spacing, .padding, .paddingHorizontal, .paddingVertical, .paddingTop, .paddingBottom, .paddingLeft, .paddingRight,
-             .columns, .pageSize, .contentOffset, .volume, .playbackRate, .time: .number
+             .columns, .pageSize, .contentOffset, .volume, .playbackRate, .time,
+             .scrollDeceleration, .scrollRubberBand, .scrollPageProjection, .scrollPagePadding,
+             .scrollSnapResponse, .scrollSnapDamping, .scrollBoundaryResponse, .scrollBoundaryDamping,
+             .scrollJumpOffset: .number
         case .fill, .strokeColor, .shadowColor, .textColor: .color
         case .text, .placeholder, .image, .symbol, .fontFamily, .video, .contentMode, .textAlignment, .layout, .axis, .alignment, .distribution,
              .widthMode, .heightMode: .text
-        case .clips, .enabled, .visible, .absolute, .singleLine, .italic, .scrolls, .playing, .loops, .muted: .bool
+        case .clips, .enabled, .visible, .absolute, .singleLine, .italic, .scrolls, .playing, .loops, .muted, .scrollJumpAnimated: .bool
+        case .scrollJump: .pulse
         }
     }
 
@@ -264,7 +285,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .fill:
             switch kind {
             case .screen: return .color(.white)
-            case .view, .text, .image, .component: return .color(.clear)
+            case .view, .text, .image, .component, .lottie: return .color(.clear)
             case .symbol: return .color(.black)
             case .textField: return .color(ColorValue(white: 0.93))
             case .video: return .color(.black)
@@ -304,7 +325,15 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .distribution: return .text("Start")
         case .columns: return .number(2)
         case .scrolls: return .bool(false)
-        case .pageSize, .contentOffset: return .number(0)
+        case .pageSize, .contentOffset, .scrollPagePadding, .scrollJumpOffset: return .number(0)
+        case .scrollDeceleration: return .number(0.998)
+        case .scrollRubberBand: return .number(0.55)
+        case .scrollPageProjection: return .number(0.18)
+        case .scrollSnapResponse: return .number(0.4)
+        case .scrollBoundaryResponse: return .number(0.45)
+        case .scrollSnapDamping, .scrollBoundaryDamping: return .number(1)
+        case .scrollJumpAnimated: return .bool(false)
+        case .scrollJump: return .pulse(false)
         case .widthMode, .heightMode: return .text("Fixed")
         case .absolute: return .bool(false)
         }
@@ -322,6 +351,11 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     static let paddings: [LayerProperty] = [.paddingHorizontal, .paddingVertical, .paddingTop, .paddingBottom, .paddingLeft, .paddingRight]
     static let stackSettings: [LayerProperty] = [.axis, .spacing] + paddings + [.alignment, .distribution]
     static let gridSettings: [LayerProperty] = [.columns, .spacing] + paddings + [.alignment]
+    static let scrollSettings: [LayerProperty] = [
+        .pageSize, .scrollDeceleration, .scrollRubberBand, .scrollPageProjection, .scrollPagePadding,
+        .scrollSnapResponse, .scrollSnapDamping, .scrollBoundaryResponse, .scrollBoundaryDamping,
+        .scrollJumpOffset, .scrollJumpAnimated, .scrollJump,
+    ]
 
     /// The properties a type of view shows, in Inspector order. A stack, a grid and a
     /// scroll view are views with their own settings added.
@@ -333,7 +367,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .screen: return [.size, .fill, .cornerRadius, .layout]
         case .view: return geometry + look + child
         case .stack: return geometry + look + stackSettings + child
-        case .scrollView: return geometry + look + stackSettings + [.pageSize] + child
+        case .scrollView: return geometry + look + stackSettings + scrollSettings + child
         case .grid: return geometry + look + gridSettings + child
         case .shader, .custom, .scene: return geometry + look + child
         case .ellipse: return properties(for: LayerKind.ellipse)
@@ -343,6 +377,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .textField: return properties(for: LayerKind.textField)
         case .camera: return properties(for: LayerKind.camera)
         case .video: return properties(for: LayerKind.video)
+        case .lottie: return properties(for: LayerKind.lottie)
         case .component: return instanceOwned
         }
     }
@@ -358,7 +393,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
             return [.size, .fill, .cornerRadius] + container
         case .view:
             return geometry + [.fill, .backgroundBlur, .cornerRadius, .strokeColor, .strokeWidth] + shadow + [.clips, .enabled]
-                + container + [.scrolls, .pageSize] + child
+                + container + [.scrolls] + scrollSettings + child
         case .ellipse:
             return geometry + [.fill, .strokeColor, .strokeWidth] + shadow + [.enabled] + child
         case .text:
@@ -371,6 +406,9 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
             return geometry + [.cornerRadius, .enabled] + child
         case .video:
             return geometry + [.video, .contentMode, .playing, .loops, .time, .playbackRate, .muted, .volume,
+                               .fill, .cornerRadius, .enabled] + child
+        case .lottie:
+            return geometry + [.video, .contentMode, .playing, .loops, .time, .playbackRate,
                                .fill, .cornerRadius, .enabled] + child
         case .textField:
             return geometry + [.text, .placeholder, .fontFamily, .fontSize, .fontWeight, .italic, .textColor, .textAlignment,
@@ -392,7 +430,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
 /// different settings: a stack is a view that arranges its children along an axis, a grid
 /// one that arranges them in columns.
 public enum ViewType: String, Sendable, CaseIterable {
-    case screen, view, stack, grid, scrollView, ellipse, text, image, symbol, textField, camera, video, component
+    case screen, view, stack, grid, scrollView, ellipse, text, image, symbol, textField, camera, video, lottie, component
     /// A view drawn through a Metal shader: stored as a view with `Layer.shader` set.
     case shader
     /// A view an extension draws: stored as a view with `Layer.custom` set. What it is
@@ -415,6 +453,7 @@ public enum ViewType: String, Sendable, CaseIterable {
         case .textField: "Text Field"
         case .camera: "Camera"
         case .video: "Video"
+        case .lottie: "Lottie"
         case .component: "Component"
         case .shader: "Shader"
         case .custom: "Extension View"
@@ -434,7 +473,7 @@ public enum ViewType: String, Sendable, CaseIterable {
         case .symbol: ["x", "y", "symbol"]
         case .textField: ["x", "y", "width", "text"]
         case .camera: ["x", "y", "width", "height"]
-        case .video: ["x", "y", "width", "height", "playing"]
+        case .video, .lottie: ["x", "y", "width", "height", "playing"]
         case .component: ["x", "y"]
         case .shader, .custom: ["x", "y", "width", "height"]
         case .scene: ["x", "y", "width", "height"] + SceneUse.presetPorts
@@ -723,6 +762,9 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         case .textField: kind = .textField
         case .camera: kind = .camera
         case .video: kind = .video
+        case .lottie:
+            kind = .lottie
+            properties[.contentMode] = .text("Fit")
         case .component: kind = .component
         case .shader, .custom:
             kind = .view
@@ -771,6 +813,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         case .symbol: return .symbol
         case .camera: return .camera
         case .video: return .video
+        case .lottie: return .lottie
         case .textField: return .textField
         case .component: return .component
         }
@@ -794,7 +837,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         if isPage {
             let settings: [LayerProperty] = switch arrangement {
             case .stack: LayerProperty.stackSettings
-            case .scrollView: LayerProperty.stackSettings + [.pageSize]
+            case .scrollView: LayerProperty.stackSettings + LayerProperty.scrollSettings
             case .grid: LayerProperty.gridSettings
             default: []
             }
@@ -808,7 +851,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         let settings: [LayerProperty]
         switch arrangement {
         case .stack: settings = LayerProperty.stackSettings
-        case .scrollView: settings = LayerProperty.stackSettings + (kind == .screen ? [] : [.pageSize])
+        case .scrollView: settings = LayerProperty.stackSettings + (kind == .screen ? [] : LayerProperty.scrollSettings)
         case .grid: settings = LayerProperty.gridSettings
         default: settings = []
         }

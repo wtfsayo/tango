@@ -94,6 +94,12 @@ final class PlayerCamera: NSObject {
 
     private var wanted = false
     private var session: AVCaptureSession?
+    private lazy var tracking = LiveTracking { [weak self] key, value in
+        self?.report(key, value)
+        self?.onChange?()
+    }
+    private var tracksFace = false
+    private var tracksHand = false
     private var photoOutput: AVCapturePhotoOutput?
     private var watch: SessionWatch?
     /// Whether the session runs and is not interrupted: what `camera.available` says.
@@ -136,8 +142,19 @@ final class PlayerCamera: NSObject {
         }
     }
 
+    func setTracking(face: Bool, hand: Bool) {
+        tracksFace = face
+        tracksHand = hand
+        updateTracking()
+    }
+
+    private func updateTracking() {
+        tracking.configure(session: session, face: tracksFace, hand: tracksHand, running: isAvailable)
+    }
+
     func stop() {
         wanted = false
+        tracking.stop()
         watch = nil
         if let session { CameraAccess.halt(session) }
         previewLayer?.removeFromSuperlayer()
@@ -176,6 +193,7 @@ final class PlayerCamera: NSObject {
 
     private func setAvailable(_ available: Bool) {
         isAvailable = available
+        updateTracking()
         report("camera.available", .bool(available))
         onChange?()
     }

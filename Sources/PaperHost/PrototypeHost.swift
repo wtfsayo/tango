@@ -22,6 +22,7 @@ public final class PrototypeHost {
     public let apple = AppleIntelligence()
     /// WebSocket patches' sockets.
     public let sockets = PrototypeSockets()
+    public let hardware = PrototypeHardware()
     /// Add this to the view's layer. It holds the renderer's root.
     public let layer = CALayer()
     /// The document's files: what `update(assets:)` set, or what `assetSource` reads.
@@ -145,6 +146,11 @@ public final class PrototypeHost {
         layer.addSublayer(renderer.rootLayer)
         // A press of a Tools button reaches the runtime, not the host: it wakes the host too.
         runtime.onWake = { [weak self] in self?.onWake?() }
+        hardware.report = { [weak self] key, value in
+            guard let self else { return }
+            self.runtime.setDevice(key, value)
+            self.onWake?()
+        }
         pictures.libraryPhoto = { [photoPicker] name in photoPicker.image(named: name) }
         runtime.sceneHeightField = { [weak self, pictures] name in
             pictures.heightField(name, assets: self?.assets ?? [:])
@@ -152,6 +158,7 @@ public final class PrototypeHost {
         renderer.imageProvider = { [weak self, pictures] name in
             pictures.picture(named: name, assets: self?.assets ?? [:], registry: self?.registry)
         }
+        renderer.animationData = { [weak self] in self?.assets[$0] }
         renderer.videoURL = { [weak self] source in
             let url = VideoFiles.url(for: source, assets: self?.assets ?? [:])
             // A shared prototype plays only the videos it carries. One from the web is loaded
@@ -364,6 +371,7 @@ public final class PrototypeHost {
             self.arrivalObserver = nil
         }
         cancelRequests()
+        hardware.stop()
         apple.stopAll()
         playsVideo = false
     }
@@ -390,6 +398,7 @@ public final class PrototypeHost {
             self.restartToken = restartToken
             runtime.startPage = startScreen
             cancelRequests()
+            hardware.sync([:])
             runtime.restart()
         }
         onWake?()
@@ -407,6 +416,7 @@ public final class PrototypeHost {
     public func restart() {
         apple.stopAll()
         cancelRequests()
+        hardware.sync([:])
         runtime.restart()
         onWake?()
     }
@@ -469,7 +479,10 @@ public final class PrototypeHost {
     /// snapshot runs that only draw at `.look` beats.
     public func tick(frames: Int = 1, of dt: Double) {
         let start = profiler == nil ? 0 : CACurrentMediaTime()
-        for _ in 0..<max(frames, 0) { runtime.tick(dt: dt) }
+        for _ in 0..<max(frames, 0) {
+            runtime.tick(dt: dt)
+            hardware.sync(runtime.hardwareRequests)
+        }
         profiler?.tickMS = (CACurrentMediaTime() - start) * 1000
         for effect in runtime.takeEffects() { onEffect?(effect) }
     }

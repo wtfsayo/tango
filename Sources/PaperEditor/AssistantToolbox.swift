@@ -111,7 +111,12 @@ public struct AssistantToolbox {
             if let target = input["scene"] {
                 do {
                     let id = try layerID(target, Batch())
-                    return try inspectScene(id, input)
+                    var result = try inspectScene(id, input)
+                    if var object = (try? JSONSerialization.jsonObject(with: Data(result.text.utf8))) as? [String: Any] {
+                        object["documentRevision"] = store.documentRevision
+                        result.text = Self.json(object)
+                    }
+                    return result
                 } catch {
                     return AssistantToolResult(text: "\(error)", isError: true, summary: "Could not inspect scene")
                 }
@@ -177,7 +182,7 @@ public struct AssistantToolbox {
     public func describe(fullScenes: Bool = false) -> [String: Any] {
         let document = store.document
         let registry = store.registry
-        var out: [String: Any] = [:]
+        var out: [String: Any] = ["documentRevision": store.documentRevision]
         if let scope = store.scope, let component = store.fullDocument.component(scope) {
             out["editing"] = "inside component \"\(component.name)\""
         } else {
@@ -899,7 +904,7 @@ public struct AssistantToolbox {
         }
         if !errors.isEmpty { summary += " (\(errors.count) of \(operations.count) steps failed)" }
 
-        var answer: [String: Any] = ["applied": operations.count - errors.count, "created": batch.created]
+        var answer: [String: Any] = ["applied": operations.count - errors.count, "created": batch.created, "documentRevision": store.documentRevision]
         if !errors.isEmpty { answer["errors"] = errors }
         if !tidied.isEmpty { answer["tidied"] = tidied }
         let warnings = staticWarnings(after: after, addedLayers: Set(addedLayers), addedNodes: Set(addedNodes))
@@ -1554,7 +1559,7 @@ public struct AssistantToolbox {
             } else if DocumentStore.touchPatchKinds.contains(kind) {
                 guard operation["view"] != nil else { throw Problem("A \(kind) patch needs a \"view\" to attach to.") }
                 let layer = try layerID(operation["view"], batch)
-                if let needed = DocumentStore.viewKind(for: kind), store.document.layer(layer)?.kind != needed {
+                if let needed = DocumentStore.viewKind(for: kind), let target = store.document.layer(layer), !DocumentStore.fits(kind, target) {
                     throw Problem("A \(kind) patch attaches to a view of kind \(needed.rawValue).")
                 }
                 if kind == PatchKind.navigate, store.document.layer(layer)?.isPage != true {
@@ -1611,7 +1616,7 @@ public struct AssistantToolbox {
                 guard kind == PatchKind.javascript else { throw Problem("Only a javascript patch has a script.") }
                 try setScript(script, of: id)
             }
-            try setInputs(operation["inputs"], of: id)
+            try setInputs(operation["inputs"], of: id, batch)
 
         case "set_source":
             let source = (operation["source"] as? String).flatMap { $0.isEmpty ? nil : $0 }
@@ -1646,7 +1651,7 @@ public struct AssistantToolbox {
                 }
                 break
             }
-            try setInputs(operation["inputs"], of: id)
+            try setInputs(operation["inputs"], of: id, batch)
 
         case "set_type":
             try setType(try text(operation, "type"), of: try nodeID(operation["patch"], batch))
@@ -2018,7 +2023,7 @@ public struct AssistantToolbox {
                 throw Problem("A graph plots a number; that output is not one.")
             }
         }
-        try setInputs(spec["inputs"], of: id)
+        try setInputs(spec["inputs"], of: id, batch)
         // Values given with the control are where the tool starts: Reset comes back to them.
         if spec["inputs"] != nil { store.rememberStart(ofControl: id) }
         let control = try node(id)
@@ -2271,7 +2276,7 @@ public struct AssistantToolbox {
         }
     }
 
-    private func setInputs(_ any: Any?, of id: NodeID) throws {
+    private func setInputs(_ any: Any?, of id: NodeID, _ batch: Batch) throws {
         guard let inputs = any as? [String: Any], !inputs.isEmpty else { return }
         let patch = try node(id)
         // A picker's `options` changes the allowed choices of its `value` port, so apply sequentially.
@@ -2288,6 +2293,13 @@ public struct AssistantToolbox {
         for (key, raw) in inputs.sorted(by: { $0.key < $1.key }) {
             let input = try port(key, in: ports, of: patch, "input")
             var value = try Self.value(raw, as: input.type, options: input.options)
+            if patch.isCoordinatedGesture, input.id == "requireFailure", !value.textValue.isEmpty {
+                let dependency = try nodeID(value.textValue, batch)
+                guard dependency != id, try node(dependency).isCoordinatedGesture else {
+                    throw Problem("Require Failure needs another gesture patch. Use its ID or ref.")
+                }
+                value = .text(dependency.uuidString)
+            }
             if case .pulse = value { value = .pulse(false) }
             parsed.append((input.id, value))
         }

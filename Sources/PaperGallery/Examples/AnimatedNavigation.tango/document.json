@@ -1,0 +1,1037 @@
+{
+  "components" : [
+
+  ],
+  "graph" : {
+    "comments" : [
+      {
+        "id" : "6EAFA4FB-DAF4-4032-8DD3-5E44DD413550",
+        "origin" : {
+          "x" : 24,
+          "y" : 48
+        },
+        "size" : {
+          "height" : 288,
+          "width" : 816
+        },
+        "text" : "Navigate · Push the coast"
+      },
+      {
+        "home" : "B9FC4C99-B62B-4B5B-8660-7276D0992462",
+        "id" : "A26EE9C7-64B8-49C8-9B4A-3A70E5DCAE2C",
+        "origin" : {
+          "x" : 24,
+          "y" : 384
+        },
+        "size" : {
+          "height" : 288,
+          "width" : 528
+        },
+        "text" : "Return · Go back to trips"
+      }
+    ],
+    "connections" : [
+      {
+        "from" : {
+          "node" : "DCBB2093-B786-414B-AC62-6FE8AA2F3991",
+          "port" : "tapped"
+        },
+        "to" : {
+          "node" : "74AED911-9B81-4263-908D-7B3F18E18BD1",
+          "port" : "go"
+        }
+      },
+      {
+        "from" : {
+          "node" : "74AED911-9B81-4263-908D-7B3F18E18BD1",
+          "port" : "progress"
+        },
+        "to" : {
+          "node" : "CD34D70F-35E7-460F-80E2-97028C6EABE2",
+          "port" : "value"
+        }
+      },
+      {
+        "from" : {
+          "node" : "CD34D70F-35E7-460F-80E2-97028C6EABE2",
+          "port" : "value"
+        },
+        "to" : {
+          "node" : "407E05D2-0CA7-4387-B58C-76986A501C45",
+          "port" : "opacity"
+        }
+      },
+      {
+        "from" : {
+          "node" : "DE44B70D-203E-4A7A-BC5A-58CE132990D5",
+          "port" : "tapped"
+        },
+        "to" : {
+          "node" : "C49CBAEE-2019-4933-8261-BE3068C1F46B",
+          "port" : "go"
+        }
+      }
+    ],
+    "nodes" : [
+      {
+        "id" : "90747467-37C4-4A2F-9C6C-170A28011364",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "33847D2E-3557-4F74-82D4-292BFC31F245",
+        "position" : {
+          "x" : 912,
+          "y" : 96
+        }
+      },
+      {
+        "id" : "6DC42FB4-6FE0-449B-B5B4-D2DE2C91AB82",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "894F49CF-30C2-4E07-BBB4-E7C96B24BCCE",
+        "position" : {
+          "x" : 1200,
+          "y" : 96
+        }
+      },
+      {
+        "id" : "19D595E0-356F-4D1B-A4DB-AE78CDC0B3A8",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "2F4DBE94-99AE-4A19-ACA7-DC0F0846A55E",
+        "position" : {
+          "x" : 336,
+          "y" : 96
+        }
+      },
+      {
+        "id" : "921456B6-2033-41C6-AF1F-242F2B8B35BB",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "CB3CE353-3187-418E-A8BA-3CEC1A51F93F",
+        "position" : {
+          "x" : 336,
+          "y" : 240
+        }
+      },
+      {
+        "id" : "349C59AB-BF64-41E4-B863-AAFFA9D40665",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "44C71C52-D240-4F20-9133-8EF8DB86D07C",
+        "position" : {
+          "x" : 336,
+          "y" : 384
+        }
+      },
+      {
+        "id" : "85C6B1F8-1847-4CC7-923D-38F4AFD03881",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "B35D78DE-AFF6-4533-AD7D-DDB3B9842D6F",
+        "position" : {
+          "x" : 48,
+          "y" : 48
+        }
+      },
+      {
+        "id" : "D54E86BF-6F89-467A-8767-605948743E76",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "DCA6CAE5-0F1C-4FFC-A213-4BC0F3682400",
+        "position" : {
+          "x" : 336,
+          "y" : 576
+        }
+      },
+      {
+        "id" : "808F8E9C-834A-4045-8A95-BDBC02E63609",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "D3BD3654-2DE8-481A-8D44-9A057CBAF769",
+        "position" : {
+          "x" : 48,
+          "y" : 48
+        }
+      },
+      {
+        "id" : "AB27BEBB-921D-4ECD-933B-E193A7A52001",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "418F458E-3A31-444B-8BFB-B71D56DA0D38",
+        "position" : {
+          "x" : 48,
+          "y" : 48
+        }
+      },
+      {
+        "id" : "C65F9E3C-6C21-4410-8ABB-EA5A6A02B8E8",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "DBD4A625-3BE0-4F7F-8924-A184E33CC6FD",
+        "position" : {
+          "x" : 48,
+          "y" : 192
+        }
+      },
+      {
+        "id" : "14325B90-F69D-41BA-9B0E-1CA257034B8A",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "B9FC4C99-B62B-4B5B-8660-7276D0992462",
+        "position" : {
+          "x" : 1200,
+          "y" : 192
+        }
+      },
+      {
+        "id" : "EA45FF2C-E798-46E6-B1AA-B99D6B8ADC2A",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "648905D6-24C1-47F4-82D9-574242FCE896",
+        "position" : {
+          "x" : 1200,
+          "y" : 96
+        }
+      },
+      {
+        "id" : "7DBF4D77-1EC3-417D-B00F-DDA2E864C504",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "C1FA7BC0-1C44-44BE-9CF8-21587F6F5058",
+        "position" : {
+          "x" : 1200,
+          "y" : 240
+        }
+      },
+      {
+        "id" : "407E05D2-0CA7-4387-B58C-76986A501C45",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "3A1B6A53-5379-4414-A8F5-85C6245453A5",
+        "position" : {
+          "x" : 912,
+          "y" : 96
+        }
+      },
+      {
+        "id" : "848F8966-EBF6-438B-B7EC-CF4FDC1C1B9F",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "B6260F6A-B687-4E40-BDDB-62F6B86A5BB5",
+        "position" : {
+          "x" : 912,
+          "y" : 264
+        }
+      },
+      {
+        "id" : "00F2CCF3-AF0A-4B52-B61C-BF2379336621",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "E8D56AFC-90CB-4F82-8A7A-435E9A161EB0",
+        "position" : {
+          "x" : 48,
+          "y" : 48
+        }
+      },
+      {
+        "id" : "DCBB2093-B786-414B-AC62-6FE8AA2F3991",
+        "inputs" : {
+
+        },
+        "kind" : "tap",
+        "layerID" : "44C71C52-D240-4F20-9133-8EF8DB86D07C",
+        "position" : {
+          "x" : 48,
+          "y" : 96
+        }
+      },
+      {
+        "id" : "74AED911-9B81-4263-908D-7B3F18E18BD1",
+        "inputs" : {
+          "style" : {
+            "type" : "text",
+            "value" : "Push"
+          }
+        },
+        "kind" : "navigate",
+        "layerID" : "B9FC4C99-B62B-4B5B-8660-7276D0992462",
+        "position" : {
+          "x" : 336,
+          "y" : 96
+        }
+      },
+      {
+        "id" : "CD34D70F-35E7-460F-80E2-97028C6EABE2",
+        "inputs" : {
+          "time" : {
+            "type" : "number",
+            "value" : 0.12
+          }
+        },
+        "kind" : "smoothValue",
+        "name" : "Caption fade",
+        "position" : {
+          "x" : 624,
+          "y" : 96
+        }
+      },
+      {
+        "id" : "DE44B70D-203E-4A7A-BC5A-58CE132990D5",
+        "inputs" : {
+
+        },
+        "kind" : "tap",
+        "layerID" : "B6260F6A-B687-4E40-BDDB-62F6B86A5BB5",
+        "position" : {
+          "x" : 48,
+          "y" : 432
+        }
+      },
+      {
+        "home" : "B9FC4C99-B62B-4B5B-8660-7276D0992462",
+        "id" : "C49CBAEE-2019-4933-8261-BE3068C1F46B",
+        "inputs" : {
+
+        },
+        "kind" : "navigateBack",
+        "position" : {
+          "x" : 336,
+          "y" : 432
+        }
+      }
+    ]
+  },
+  "screen" : {
+    "children" : [
+      {
+        "children" : [
+          {
+            "children" : [
+
+            ],
+            "id" : "2F4DBE94-99AE-4A19-ACA7-DC0F0846A55E",
+            "kind" : "text",
+            "name" : "Kicker",
+            "properties" : {
+              "fontSize" : {
+                "type" : "number",
+                "value" : 13
+              },
+              "fontWeight" : {
+                "type" : "number",
+                "value" : 600
+              },
+              "heightMode" : {
+                "type" : "text",
+                "value" : "Auto"
+              },
+              "position" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 20,
+                  "y" : 76
+                }
+              },
+              "text" : {
+                "type" : "text",
+                "value" : "WEEKEND GUIDE"
+              },
+              "textColor" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 1,
+                  "blue" : 0.4588235294117647,
+                  "green" : 0.4235294117647059,
+                  "red" : 0.43137254901960786
+                }
+              },
+              "widthMode" : {
+                "type" : "text",
+                "value" : "Auto"
+              }
+            }
+          },
+          {
+            "children" : [
+
+            ],
+            "id" : "CB3CE353-3187-418E-A8BA-3CEC1A51F93F",
+            "kind" : "text",
+            "name" : "Title",
+            "properties" : {
+              "fontSize" : {
+                "type" : "number",
+                "value" : 34
+              },
+              "fontWeight" : {
+                "type" : "number",
+                "value" : 700
+              },
+              "heightMode" : {
+                "type" : "text",
+                "value" : "Auto"
+              },
+              "position" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 20,
+                  "y" : 96
+                }
+              },
+              "text" : {
+                "type" : "text",
+                "value" : "Go somewhere new"
+              },
+              "textColor" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 1,
+                  "blue" : 0.11372549019607843,
+                  "green" : 0.09411764705882353,
+                  "red" : 0.09411764705882353
+                }
+              },
+              "widthMode" : {
+                "type" : "text",
+                "value" : "Auto"
+              }
+            }
+          },
+          {
+            "children" : [
+              {
+                "children" : [
+
+                ],
+                "id" : "B35D78DE-AFF6-4533-AD7D-DDB3B9842D6F",
+                "kind" : "text",
+                "name" : "Label",
+                "properties" : {
+                  "fontSize" : {
+                    "type" : "number",
+                    "value" : 17
+                  },
+                  "fontWeight" : {
+                    "type" : "number",
+                    "value" : 600
+                  },
+                  "heightMode" : {
+                    "type" : "text",
+                    "value" : "Auto"
+                  },
+                  "position" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0,
+                      "y" : 0
+                    }
+                  },
+                  "text" : {
+                    "type" : "text",
+                    "value" : "Explore the coast"
+                  },
+                  "textColor" : {
+                    "type" : "color",
+                    "value" : {
+                      "alpha" : 1,
+                      "blue" : 1,
+                      "green" : 1,
+                      "red" : 1
+                    }
+                  },
+                  "widthMode" : {
+                    "type" : "text",
+                    "value" : "Auto"
+                  }
+                }
+              }
+            ],
+            "id" : "44C71C52-D240-4F20-9133-8EF8DB86D07C",
+            "kind" : "view",
+            "name" : "Open",
+            "properties" : {
+              "alignment" : {
+                "type" : "text",
+                "value" : "Center"
+              },
+              "axis" : {
+                "type" : "text",
+                "value" : "Horizontal"
+              },
+              "cornerRadius" : {
+                "type" : "number",
+                "value" : 27
+              },
+              "distribution" : {
+                "type" : "text",
+                "value" : "Center"
+              },
+              "fill" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 1,
+                  "blue" : 0.9411764705882353,
+                  "green" : 0.3607843137254902,
+                  "red" : 0.29411764705882354
+                }
+              },
+              "layout" : {
+                "type" : "text",
+                "value" : "Stack"
+              },
+              "position" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 20,
+                  "y" : 300
+                }
+              },
+              "size" : {
+                "type" : "size",
+                "value" : {
+                  "height" : 54,
+                  "width" : 362
+                }
+              }
+            }
+          },
+          {
+            "children" : [
+              {
+                "children" : [
+                  {
+                    "children" : [
+
+                    ],
+                    "id" : "418F458E-3A31-444B-8BFB-B71D56DA0D38",
+                    "kind" : "symbol",
+                    "name" : "Glyph",
+                    "properties" : {
+                      "fill" : {
+                        "type" : "color",
+                        "value" : {
+                          "alpha" : 1,
+                          "blue" : 0.9411764705882353,
+                          "green" : 0.3607843137254902,
+                          "red" : 0.29411764705882354
+                        }
+                      },
+                      "position" : {
+                        "type" : "point",
+                        "value" : {
+                          "x" : 0,
+                          "y" : 0
+                        }
+                      },
+                      "size" : {
+                        "type" : "size",
+                        "value" : {
+                          "height" : 15,
+                          "width" : 15
+                        }
+                      },
+                      "symbol" : {
+                        "type" : "text",
+                        "value" : "hand.tap.fill"
+                      }
+                    }
+                  },
+                  {
+                    "children" : [
+
+                    ],
+                    "id" : "DBD4A625-3BE0-4F7F-8924-A184E33CC6FD",
+                    "kind" : "text",
+                    "name" : "Words",
+                    "properties" : {
+                      "fontSize" : {
+                        "type" : "number",
+                        "value" : 14
+                      },
+                      "fontWeight" : {
+                        "type" : "number",
+                        "value" : 600
+                      },
+                      "heightMode" : {
+                        "type" : "text",
+                        "value" : "Auto"
+                      },
+                      "position" : {
+                        "type" : "point",
+                        "value" : {
+                          "x" : 0,
+                          "y" : 0
+                        }
+                      },
+                      "text" : {
+                        "type" : "text",
+                        "value" : "Tap to explore"
+                      },
+                      "textColor" : {
+                        "type" : "color",
+                        "value" : {
+                          "alpha" : 1,
+                          "blue" : 0.11372549019607843,
+                          "green" : 0.09411764705882353,
+                          "red" : 0.09411764705882353
+                        }
+                      },
+                      "widthMode" : {
+                        "type" : "text",
+                        "value" : "Auto"
+                      }
+                    }
+                  }
+                ],
+                "id" : "D3BD3654-2DE8-481A-8D44-9A057CBAF769",
+                "kind" : "view",
+                "name" : "Pill",
+                "properties" : {
+                  "alignment" : {
+                    "type" : "text",
+                    "value" : "Center"
+                  },
+                  "axis" : {
+                    "type" : "text",
+                    "value" : "Horizontal"
+                  },
+                  "cornerRadius" : {
+                    "type" : "number",
+                    "value" : 18
+                  },
+                  "fill" : {
+                    "type" : "color",
+                    "value" : {
+                      "alpha" : 0.92,
+                      "blue" : 1,
+                      "green" : 1,
+                      "red" : 1
+                    }
+                  },
+                  "layout" : {
+                    "type" : "text",
+                    "value" : "Stack"
+                  },
+                  "paddingHorizontal" : {
+                    "type" : "number",
+                    "value" : 16
+                  },
+                  "paddingVertical" : {
+                    "type" : "number",
+                    "value" : 0
+                  },
+                  "shadowColor" : {
+                    "type" : "color",
+                    "value" : {
+                      "alpha" : 0.12,
+                      "blue" : 0.2,
+                      "green" : 0.08,
+                      "red" : 0.1
+                    }
+                  },
+                  "shadowOffset" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0,
+                      "y" : 4
+                    }
+                  },
+                  "shadowRadius" : {
+                    "type" : "number",
+                    "value" : 12
+                  },
+                  "size" : {
+                    "type" : "size",
+                    "value" : {
+                      "height" : 36,
+                      "width" : 100
+                    }
+                  },
+                  "spacing" : {
+                    "type" : "number",
+                    "value" : 8
+                  },
+                  "strokeColor" : {
+                    "type" : "color",
+                    "value" : {
+                      "alpha" : 1,
+                      "blue" : 0.8549019607843137,
+                      "green" : 0.8862745098039215,
+                      "red" : 0.9019607843137255
+                    }
+                  },
+                  "strokeWidth" : {
+                    "type" : "number",
+                    "value" : 1
+                  },
+                  "widthMode" : {
+                    "type" : "text",
+                    "value" : "Auto"
+                  }
+                }
+              }
+            ],
+            "id" : "DCA6CAE5-0F1C-4FFC-A213-4BC0F3682400",
+            "kind" : "view",
+            "name" : "Hint",
+            "properties" : {
+              "alignment" : {
+                "type" : "text",
+                "value" : "Center"
+              },
+              "axis" : {
+                "type" : "text",
+                "value" : "Horizontal"
+              },
+              "distribution" : {
+                "type" : "text",
+                "value" : "Center"
+              },
+              "layout" : {
+                "type" : "text",
+                "value" : "Stack"
+              },
+              "position" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 0,
+                  "y" : 420
+                }
+              },
+              "size" : {
+                "type" : "size",
+                "value" : {
+                  "height" : 36,
+                  "width" : 402
+                }
+              }
+            }
+          }
+        ],
+        "id" : "894F49CF-30C2-4E07-BBB4-E7C96B24BCCE",
+        "kind" : "view",
+        "name" : "Trips",
+        "page" : true,
+        "properties" : {
+          "clips" : {
+            "type" : "bool",
+            "value" : true
+          },
+          "fill" : {
+            "type" : "color",
+            "value" : {
+              "alpha" : 1,
+              "blue" : 0.9333333333333333,
+              "green" : 0.9490196078431372,
+              "red" : 0.9568627450980393
+            }
+          }
+        }
+      },
+      {
+        "children" : [
+          {
+            "children" : [
+
+            ],
+            "id" : "648905D6-24C1-47F4-82D9-574242FCE896",
+            "kind" : "text",
+            "name" : "Kicker",
+            "properties" : {
+              "fontSize" : {
+                "type" : "number",
+                "value" : 13
+              },
+              "fontWeight" : {
+                "type" : "number",
+                "value" : 600
+              },
+              "heightMode" : {
+                "type" : "text",
+                "value" : "Auto"
+              },
+              "position" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 20,
+                  "y" : 76
+                }
+              },
+              "text" : {
+                "type" : "text",
+                "value" : "CALIFORNIA"
+              },
+              "textColor" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 1,
+                  "blue" : 0.4588235294117647,
+                  "green" : 0.4235294117647059,
+                  "red" : 0.43137254901960786
+                }
+              },
+              "widthMode" : {
+                "type" : "text",
+                "value" : "Auto"
+              }
+            }
+          },
+          {
+            "children" : [
+
+            ],
+            "id" : "C1FA7BC0-1C44-44BE-9CF8-21587F6F5058",
+            "kind" : "text",
+            "name" : "Title",
+            "properties" : {
+              "fontSize" : {
+                "type" : "number",
+                "value" : 34
+              },
+              "fontWeight" : {
+                "type" : "number",
+                "value" : 700
+              },
+              "heightMode" : {
+                "type" : "text",
+                "value" : "Auto"
+              },
+              "position" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 20,
+                  "y" : 96
+                }
+              },
+              "text" : {
+                "type" : "text",
+                "value" : "The coast"
+              },
+              "textColor" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 1,
+                  "blue" : 0.11372549019607843,
+                  "green" : 0.09411764705882353,
+                  "red" : 0.09411764705882353
+                }
+              },
+              "widthMode" : {
+                "type" : "text",
+                "value" : "Auto"
+              }
+            }
+          },
+          {
+            "children" : [
+
+            ],
+            "id" : "3A1B6A53-5379-4414-A8F5-85C6245453A5",
+            "kind" : "text",
+            "name" : "Caption",
+            "properties" : {
+              "fontSize" : {
+                "type" : "number",
+                "value" : 17
+              },
+              "fontWeight" : {
+                "type" : "number",
+                "value" : 400
+              },
+              "heightMode" : {
+                "type" : "text",
+                "value" : "Auto"
+              },
+              "position" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 20,
+                  "y" : 188
+                }
+              },
+              "text" : {
+                "type" : "text",
+                "value" : "A slower way to travel"
+              },
+              "textColor" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 1,
+                  "blue" : 0.4588235294117647,
+                  "green" : 0.4235294117647059,
+                  "red" : 0.43137254901960786
+                }
+              },
+              "widthMode" : {
+                "type" : "text",
+                "value" : "Auto"
+              }
+            }
+          },
+          {
+            "children" : [
+              {
+                "children" : [
+
+                ],
+                "id" : "E8D56AFC-90CB-4F82-8A7A-435E9A161EB0",
+                "kind" : "text",
+                "name" : "Label",
+                "properties" : {
+                  "fontSize" : {
+                    "type" : "number",
+                    "value" : 17
+                  },
+                  "fontWeight" : {
+                    "type" : "number",
+                    "value" : 600
+                  },
+                  "heightMode" : {
+                    "type" : "text",
+                    "value" : "Auto"
+                  },
+                  "position" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0,
+                      "y" : 0
+                    }
+                  },
+                  "text" : {
+                    "type" : "text",
+                    "value" : "Back to trips"
+                  },
+                  "textColor" : {
+                    "type" : "color",
+                    "value" : {
+                      "alpha" : 1,
+                      "blue" : 1,
+                      "green" : 1,
+                      "red" : 1
+                    }
+                  },
+                  "widthMode" : {
+                    "type" : "text",
+                    "value" : "Auto"
+                  }
+                }
+              }
+            ],
+            "id" : "B6260F6A-B687-4E40-BDDB-62F6B86A5BB5",
+            "kind" : "view",
+            "name" : "Back",
+            "properties" : {
+              "alignment" : {
+                "type" : "text",
+                "value" : "Center"
+              },
+              "axis" : {
+                "type" : "text",
+                "value" : "Horizontal"
+              },
+              "cornerRadius" : {
+                "type" : "number",
+                "value" : 27
+              },
+              "distribution" : {
+                "type" : "text",
+                "value" : "Center"
+              },
+              "fill" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 1,
+                  "blue" : 0.9411764705882353,
+                  "green" : 0.3607843137254902,
+                  "red" : 0.29411764705882354
+                }
+              },
+              "layout" : {
+                "type" : "text",
+                "value" : "Stack"
+              },
+              "position" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 20,
+                  "y" : 650
+                }
+              },
+              "size" : {
+                "type" : "size",
+                "value" : {
+                  "height" : 54,
+                  "width" : 362
+                }
+              }
+            }
+          }
+        ],
+        "id" : "B9FC4C99-B62B-4B5B-8660-7276D0992462",
+        "kind" : "view",
+        "name" : "Coast",
+        "page" : true,
+        "properties" : {
+          "clips" : {
+            "type" : "bool",
+            "value" : true
+          },
+          "fill" : {
+            "type" : "color",
+            "value" : {
+              "alpha" : 1,
+              "blue" : 0.9333333333333333,
+              "green" : 0.9490196078431372,
+              "red" : 0.9568627450980393
+            }
+          }
+        }
+      }
+    ],
+    "id" : "33847D2E-3557-4F74-82D4-292BFC31F245",
+    "kind" : "screen",
+    "name" : "Device",
+    "properties" : {
+      "size" : {
+        "type" : "size",
+        "value" : {
+          "height" : 874,
+          "width" : 402
+        }
+      }
+    }
+  },
+  "version" : 5
+}

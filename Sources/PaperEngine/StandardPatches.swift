@@ -10,10 +10,21 @@ enum StandardPatches {
 
     static var all: [PatchDefinition] {
         let spatial = SpatialPatches.readers + [SpatialPatches.drag, SpatialPatches.orbit] + SpatialPatches.math + SpatialPatches.dynamics
-        return input + state + [dragValue] + logic + math + animation + [impulse] + loops + data + [webSocket] + ai + media + device + controls + utility + [Script.definition] + components + spatial
+        let core = input + state + [dragValue] + logic + math + animation + [impulse]
+        let services = loops + data + [webSocket] + ai + media + device + HardwarePatches.all + controls + utility
+        let interactions = motionPhysics + motionComposition + collectionOperators + particlePatches
+        return core + services + [Script.definition] + components + spatial + interactions
     }
 
     // MARK: Input
+
+    private static let gestureCoordination: [PortSpec] = [
+        PortSpec("priority", "Priority", .number, .number(0)),
+        PortSpec("simultaneousGroup", "Simultaneous Group", .text, .text("")),
+        PortSpec("requireFailure", "Require Failure", .text, .text("")),
+        PortSpec("directionalLock", "Directional Lock", .bool, .bool(false)),
+        PortSpec("handoff", "Handoff", .bool, .bool(false)),
+    ]
 
     static let input: [PatchDefinition] = [
         // Interaction and Keyboard are fed by the runtime; their definitions describe ports only.
@@ -116,7 +127,7 @@ enum StandardPatches {
             inputs: [
                 PortSpec("taps", "Taps", .number, .number(1)),
                 PortSpec("fingers", "Fingers", .number, .number(1)),
-            ],
+            ] + gestureCoordination,
             outputs: [
                 PortSpec("tapped", "Tapped", .pulse),
                 PortSpec("position", "Position", .point),
@@ -130,7 +141,7 @@ enum StandardPatches {
             inputs: [
                 PortSpec("duration", "Duration", .number, .number(GestureMetrics.longPressDelay)),
                 PortSpec("fingers", "Fingers", .number, .number(1)),
-            ],
+            ] + gestureCoordination,
             outputs: [
                 PortSpec("pressing", "Pressing", .bool),
                 PortSpec("began", "Began", .pulse),
@@ -147,7 +158,7 @@ enum StandardPatches {
                 PortSpec("direction", "Direction", .text, .text("Any"), options: ["Any", "Horizontal", "Vertical"]),
                 PortSpec("minFingers", "Min Fingers", .number, .number(1)),
                 PortSpec("maxFingers", "Max Fingers", .number, .number(0)),
-            ],
+            ] + gestureCoordination,
             outputs: [
                 PortSpec("translation", "Translation", .point),
                 PortSpec("velocity", "Velocity", .point),
@@ -162,7 +173,7 @@ enum StandardPatches {
             name: "Swipe",
             category: .input,
             summary: "Pulses when a finger flicks across a view, by direction.",
-            inputs: [PortSpec("fingers", "Fingers", .number, .number(1))],
+            inputs: [PortSpec("fingers", "Fingers", .number, .number(1))] + gestureCoordination,
             outputs: [
                 PortSpec("left", "Left", .pulse),
                 PortSpec("right", "Right", .pulse),
@@ -175,6 +186,7 @@ enum StandardPatches {
             name: "Pinch",
             category: .input,
             summary: "Two fingers on a view moving apart or together: how far they have spread since the pinch began (1 is where it began), how fast, and the point between them. What it measured stays once the fingers lift.",
+            inputs: gestureCoordination,
             outputs: [
                 PortSpec("scale", "Scale", .number, .number(1)),
                 PortSpec("rotation", "Rotation", .number),
@@ -190,6 +202,7 @@ enum StandardPatches {
             name: "Rotation",
             category: .input,
             summary: "Two fingers on a view turning around each other: how far they have turned since the turn began, in degrees clockwise, how fast, and the point between them.",
+            inputs: gestureCoordination,
             outputs: [
                 PortSpec("rotation", "Rotation", .number),
                 PortSpec("velocity", "Velocity", .number),
@@ -317,14 +330,11 @@ enum StandardPatches {
             name: "Option Switch",
             category: .state,
             summary: "Selects one of several mutually exclusive states and remembers it.",
-            inputs: [
-                PortSpec("set0", "Set to 0", .pulse),
-                PortSpec("set1", "Set to 1", .pulse),
-                PortSpec("set2", "Set to 2", .pulse),
-            ],
-            outputs: [PortSpec("option", "Option", .number)]
+            inputs: [PortSpec("set", "Set to", .pulse)],
+            outputs: [PortSpec("option", "Option", .number)],
+            variableInputs: VariableInputs(standard: 3, range: 1...24)
         ) { ctx in
-            for index in 0..<3 where ctx.pulse(index) {
+            for index in ctx.inputs.indices where ctx.pulse(index) {
                 ctx.outputs[0] = .number(Double(index))
             }
         },
@@ -368,15 +378,73 @@ enum StandardPatches {
             summary: "Outputs the value that matches the active option.",
             inputs: [
                 PortSpec("option", "Option", .number),
-                .generic("value0", "Value 0"),
-                .generic("value1", "Value 1", .number(1)),
-                .generic("value2", "Value 2", .number(2)),
+                .generic("value", "Value"),
             ],
             outputs: [.generic("value", "Value")],
-            genericTypes: anyValue
+            genericTypes: anyValue,
+            variableInputs: VariableInputs(standard: 3, range: 1...24)
         ) { ctx in
-            let option = min(max(ctx.number(0).whole, 0), 2)
+            let option = min(max(ctx.number(0).whole, 0), ctx.inputs.count - 2)
             ctx.outputs[0] = ctx.inputs[1 + option]
+        },
+        PatchDefinition(
+            kind: "optionRoute", name: "Option Route", category: .state,
+            summary: "Sends a value to one destination when its index matches the selected option.",
+            inputs: [PortSpec("option", "Option", .number), PortSpec("index", "Index", .number),
+                     .generic("value", "Value", .number(1)), .generic("default", "Default")],
+            outputs: [.generic("value", "Value")], genericTypes: anyValue
+        ) { ctx in
+            ctx.outputs[0] = ctx.inputs[ctx.number(0).whole == ctx.number(1).whole ? 2 : 3]
+        },
+        PatchDefinition(
+            kind: "startPulse", name: "When Prototype Starts", category: .state,
+            summary: "Pulses once on the first frame of a run.",
+            outputs: [PortSpec("pulse", "Pulse", .pulse)]
+        ) { ctx in
+            if ctx.state == nil {
+                ctx.outputs[0] = .pulse(true)
+                ctx.state = true
+            }
+        },
+        PatchDefinition(
+            kind: "repeatingPulse", name: "Repeating Pulse", category: .state,
+            summary: "Pulses immediately and again at the given interval in seconds. Zero stops it.",
+            inputs: [PortSpec("interval", "Interval", .number, .number(1))],
+            outputs: [PortSpec("pulse", "Pulse", .pulse)]
+        ) { ctx in
+            let interval = ctx.number(0)
+            guard interval.isFinite, interval > 0 else { ctx.state = nil; return }
+            if let last = ctx.state(as: Double.self), ctx.time - last + 1e-8 < interval {
+                ctx.wantsNextFrame = true
+                return
+            }
+            ctx.outputs[0] = .pulse(true)
+            ctx.state = ctx.time
+            ctx.wantsNextFrame = true
+        },
+        PatchDefinition(
+            kind: "stopwatch", name: "Stopwatch", category: .state,
+            summary: "Measures elapsed seconds between Start and Stop pulses. Reset returns the reading to zero.",
+            inputs: [PortSpec("start", "Start", .pulse), PortSpec("stop", "Stop", .pulse), PortSpec("reset", "Reset", .pulse)],
+            outputs: [PortSpec("time", "Time", .number)]
+        ) { ctx in
+            var running = ctx.state(as: Bool.self) ?? false
+            var elapsed = ctx.outputs[0].numberValue
+            if running { elapsed += ctx.dt }
+            if ctx.pulse(0) { running = true }
+            if ctx.pulse(1) { running = false }
+            ctx.outputs[0] = .number(ctx.pulse(2) ? 0 : elapsed.clampedFinite)
+            ctx.wantsNextFrame = running
+            ctx.state = running
+        },
+        PatchDefinition(
+            kind: "mergePulses", name: "Merge Pulses", category: .state,
+            summary: "Pulses once when one or more inputs fire in the same frame.",
+            inputs: [PortSpec("pulse", "Pulse", .pulse)],
+            outputs: [PortSpec("pulse", "Pulse", .pulse)],
+            variableInputs: VariableInputs(standard: 3, range: 1...24)
+        ) { ctx in
+            ctx.outputs[0] = .pulse(ctx.inputs.contains { $0.pulseValue })
         },
         PatchDefinition(
             kind: "pulse",
@@ -547,6 +615,13 @@ enum StandardPatches {
             outputs: [PortSpec("result", "Result", .bool)]
         ) { ctx in ctx.outputs[0] = .bool(!ctx.bool(0)) },
         comparison("equal", "=", "On when A equals B.") { abs($0 - $1) < 1e-9 },
+        PatchDefinition(
+            kind: "approximatelyEqual", name: "Within Tolerance", category: .logic,
+            summary: "On when two numbers differ by at most the tolerance.",
+            inputs: [PortSpec("a", "First Value", .number), PortSpec("b", "Second Value", .number),
+                     PortSpec("tolerance", "Tolerance", .number)],
+            outputs: [PortSpec("result", "Result", .bool)]
+        ) { ctx in ctx.outputs[0] = .bool(abs(ctx.number(0) - ctx.number(1)) <= abs(ctx.number(2))) },
         comparison("notEqual", "≠", "On when A differs from B.") { abs($0 - $1) >= 1e-9 },
         comparison("greater", ">", "On when A is greater than B.") { $0 > $1 },
         comparison("greaterEqual", "≥", "On when A is greater than or equal to B.") { $0 >= $1 },
@@ -675,11 +750,22 @@ enum StandardPatches {
     ) -> PatchDefinition {
         PatchDefinition(
             kind: kind, name: name, category: .math, summary: summary,
-            inputs: [PortSpec("a", "A", .number), PortSpec("b", "B", .number, .number(defaultB))],
-            outputs: [PortSpec("result", "Result", .number)]
+            inputs: [.generic("a", "A"), .generic("b", "B", .number(defaultB))],
+            outputs: [.generic("result", "Result")],
+            genericTypes: [.number, .point, .size]
         ) { ctx in
-            let result = operation(ctx.number(0), ctx.number(1))
-            ctx.outputs[0] = .number(result.isFinite ? result : 0)
+            func apply(_ a: Double, _ b: Double) -> Double {
+                let result = operation(a, b)
+                return result.isFinite ? result : 0
+            }
+            if ctx.valueType == .number {
+                ctx.outputs[0] = .number(apply(ctx.number(0), ctx.number(1)))
+            } else {
+                let a = ctx.point(0), b = ctx.point(1)
+                let x = apply(a.x, b.x), y = apply(a.y, b.y)
+                ctx.outputs[0] = ctx.valueType == .point
+                    ? .point(Point2(x: x, y: y)) : .size(Size2(width: x, height: y))
+            }
         }
     }
 
@@ -712,6 +798,8 @@ enum StandardPatches {
                 PortSpec("damping", "Damping", .number, .number(0.8)),
                 PortSpec("hold", "Hold", .bool),
                 PortSpec("held", "Follow", .number),
+                PortSpec("useReleaseVelocity", "Use Release Velocity", .bool),
+                PortSpec("releaseVelocity", "Release Velocity", .number),
             ],
             outputs: [
                 PortSpec("value", "Value", .number),
@@ -744,26 +832,31 @@ enum StandardPatches {
                 state.position = held
                 animating = true
                 ctx.wantsNextFrame = true
-            } else if !Spring.isAtRest(position: state.position, velocity: state.velocity, target: target) {
-                state.grabOffset = nil
-                let next = Spring.step(
-                    position: state.position,
-                    velocity: state.velocity,
-                    target: target,
-                    response: ctx.number(1),
-                    dampingRatio: ctx.number(2),
-                    dt: ctx.dt
-                )
-                state.position = next.position
-                state.velocity = next.velocity
-                if Spring.isAtRest(position: state.position, velocity: state.velocity, target: target) {
-                    state = SpringState(position: target, velocity: 0, grabOffset: nil)
-                } else {
-                    animating = true
-                    ctx.wantsNextFrame = true
-                }
             } else {
-                state = SpringState(position: target, velocity: 0, grabOffset: nil)
+                if state.grabOffset != nil, ctx.bool(5) {
+                    state.velocity = ctx.number(6).isFinite ? ctx.number(6) : 0
+                }
+                state.grabOffset = nil
+                if !Spring.isAtRest(position: state.position, velocity: state.velocity, target: target) {
+                    let next = Spring.step(
+                        position: state.position,
+                        velocity: state.velocity,
+                        target: target,
+                        response: ctx.number(1),
+                        dampingRatio: ctx.number(2),
+                        dt: ctx.dt
+                    )
+                    state.position = next.position
+                    state.velocity = next.velocity
+                    if Spring.isAtRest(position: state.position, velocity: state.velocity, target: target) {
+                        state = SpringState(position: target, velocity: 0, grabOffset: nil)
+                    } else {
+                        animating = true
+                        ctx.wantsNextFrame = true
+                    }
+                } else {
+                    state = SpringState(position: target, velocity: 0, grabOffset: nil)
+                }
             }
 
             ctx.state = state
@@ -1026,6 +1119,23 @@ enum StandardPatches {
     }()
 
     static let device: [PatchDefinition] = [
+        PatchDefinition(
+            kind: "liveFaceTracking", name: "Live Face Tracking", category: .device,
+            summary: "Tracks the first face in the live camera, with normalized position and size.",
+            outputs: [
+                PortSpec("available", "Available", .bool), PortSpec("detected", "Detected", .bool),
+                PortSpec("position", "Position", .point), PortSpec("size", "Size", .size),
+            ]
+        ).device(.faceTracking, outputs: ["tracking.face.available", "tracking.face.detected", "tracking.face.position", "tracking.face.size"]),
+        PatchDefinition(
+            kind: "liveHandTracking", name: "Live Hand Tracking", category: .device,
+            summary: "Tracks the wrist and index fingertip of the first hand in the live camera.",
+            outputs: [
+                PortSpec("available", "Available", .bool), PortSpec("detected", "Detected", .bool),
+                PortSpec("wrist", "Wrist", .point), PortSpec("indexTip", "Index Tip", .point),
+                PortSpec("wristDetected", "Wrist Detected", .bool), PortSpec("indexTipDetected", "Index Tip Detected", .bool),
+            ]
+        ).device(.handTracking, outputs: ["tracking.hand.available", "tracking.hand.detected", "tracking.hand.wrist", "tracking.hand.indexTip", "tracking.hand.wristDetected", "tracking.hand.indexTipDetected"]),
         PatchDefinition(
             kind: "camera",
             name: "Camera",

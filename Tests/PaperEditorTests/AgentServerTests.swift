@@ -102,8 +102,34 @@ import PaperModel
             "create_variation", "apply_variation", "clear_variations",
             "set_window", "undo", "redo",
             "mark_baseline", "get_changes", "compare_prototype",
+            "edit_transaction", "changes_since", "runtime_values", "render_tree", "record_interaction",
+            "replay_interaction", "watch_values", "gesture_trace", "motion_trace", "compare_motion",
         ])
         for tool in tools { #expect((tool["inputSchema"] as? [String: Any])?["type"] as? String == "object") }
+    }
+
+    @Test func inspectionReadsTheLiveFrameAndChecksRevision() throws {
+        let store = DocumentStore()
+        let server = server(("Inspect", store))
+        #expect(try call(server, "render_tree").isError)
+        let revision = store.documentRevision
+        let operations = [["op": "add_view", "kind": "ellipse", "name": "Dot"]]
+        let batch: [String: Any] = ["documentRevision": revision, "operations": operations]
+        let saved = try call(server, "edit_transaction", batch)
+        #expect(!saved.isError, "\(saved.text)")
+        #expect(try call(server, "edit_transaction", batch).isError)
+        #expect(store.document.screen.children.map(\.name) == ["Dot"])
+        let runtime = Runtime(document: store.runtimeDocument)
+        store.runtime = runtime
+        runtime.tick(dt: 0)
+        let result = try call(server, "render_tree")
+        let tree = try #require(JSONSerialization.jsonObject(with: Data(result.text.utf8)) as? [String: Any])
+        let views = try #require(tree["views"] as? [[String: Any]])
+        let dot = try #require(views.first { $0["name"] as? String == "Dot" })
+        #expect(dot["parent"] as? Int == 0)
+        #expect(dot["visible"] as? Bool == true)
+        #expect(try call(server, "render_tree", ["offset": -1]).isError)
+        #expect(try call(server, "changes_since", ["documentRevision": revision]).isError == false)
     }
 
     @Test func setWindowSwitchesModesOpensThePaneAndMovesTheViewer() throws {
@@ -566,6 +592,8 @@ import PaperModel
             "get_document", "edit_document", "view_prototype", "interact_prototype",
             "profile_scene", "capture_debug_view", "inspect_material", "compare_render_quality",
             "apply_variation", "undo", "redo", "mark_baseline", "get_changes", "compare_prototype",
+            "edit_transaction", "changes_since", "runtime_values", "render_tree", "record_interaction",
+            "replay_interaction", "watch_values", "gesture_trace", "motion_trace", "compare_motion",
         ]
         for tool in tools {
             let name = try #require(tool["name"] as? String)

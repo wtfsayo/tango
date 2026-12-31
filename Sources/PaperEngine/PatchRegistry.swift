@@ -121,7 +121,8 @@ public struct PatchRegistry: Sendable {
             for index in 0..<inputCount(for: node, variable) {
                 inputs.append(Port(
                     id: "\(template.id)\(index)", name: "\(template.name) \(index)",
-                    type: template.type, defaultValue: template.defaultValue, options: template.options
+                    type: template.type, defaultValue: node.kind == "optionPicker" ? .number(Double(index)) : template.defaultValue,
+                    options: template.options
                 ))
             }
         }

@@ -156,6 +156,8 @@ public final class DocumentStore {
     public private(set) var fullDocument: Document {
         didSet {
             if oldValue.components != fullDocument.components { registryCache = nil }
+            revisionHistory.append((documentRevision, oldValue))
+            if revisionHistory.count > 64 { revisionHistory.removeFirst() }
             documentRevision &+= 1
             // A step of a drag or an open transaction (such as live-streamed assistant edits)
             // defers saving/web-asset sync until the drag or transaction finishes.
@@ -172,6 +174,38 @@ public final class DocumentStore {
     /// Counts changes of `fullDocument`, so what is worked out from it (and SwiftUI views
     /// checking whether a snapshot still matches) is kept without comparing whole documents.
     public private(set) var documentRevision = 0
+    @ObservationIgnored private var revisionHistory: [(revision: Int, document: Document)] = []
+
+    /// Retained pre-change snapshots, oldest first. Revision history belongs to this store,
+    /// not the saved document, and is bounded independently of the number of edits.
+    func documentsSince(_ revision: Int) -> [(revision: Int, document: Document)]? {
+        guard revision >= 0, revision <= documentRevision else { return nil }
+        if revision == documentRevision { return [(documentRevision, fullDocument)] }
+        guard let first = revisionHistory.firstIndex(where: { $0.revision == revision }) else { return nil }
+        return Array(revisionHistory[first...]) + [(documentRevision, fullDocument)]
+    }
+
+    var canCommitAtomicEdit: Bool { transactionBase == nil && interactiveBase == nil && pendingEnd == nil }
+
+    /// Commit a staged document and its files as a single undoable edit.
+    func commitAtomicEdit(from staged: DocumentStore, actionName: String) {
+        let before = fullDocument
+        let beforeAssets = assets
+        let documentChanged = before != staged.fullDocument
+        let assetsChanged = beforeAssets != staged.assets
+        if assetsChanged { assets = staged.assets }
+        if documentChanged { fullDocument = staged.fullDocument }
+        if documentChanged || assetsChanged {
+            pruneSelection()
+            registerUndo(restoring: before, actionName: actionName, files: assetsChanged ? beforeAssets : nil)
+        }
+        agentRefs = staged.agentRefs
+        showScope(staged.scopePath, restoring: false)
+        open(staged.openView)
+        selectedNodes = staged.selectedNodes
+        previewScreen = staged.previewScreen
+    }
+
     /// Set while a step of a drag that only changed values is stored: saving and keeping web
     /// assets wait for the end of the drag (`finishSkippedSettling`).
     @ObservationIgnored private var changesQuietly = false

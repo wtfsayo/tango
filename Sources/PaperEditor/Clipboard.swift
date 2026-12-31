@@ -270,6 +270,9 @@ extension DocumentStore {
             nodeIDs[node.id] = clone.id
             nodes.append(clone)
         }
+        for index in nodes.indices {
+            nodes[index].remapGestureDependency { nodeIDs[$0] ?? document.graph.node($0)?.id }
+        }
         // What a copied view published points at the copies inside it.
         for index in nodes.indices where nodes[index].published != nil {
             let kept = (nodes[index].published ?? []).compactMap { port -> PublishedPort? in

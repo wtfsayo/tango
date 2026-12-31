@@ -35,7 +35,7 @@ struct PatchLibraryTests {
 
     @Test func theDetailPaneListsEachPortWithItsNote() {
         let spring = LibraryItem.patch(PatchRegistry.standard.definition("spring")!)
-        #expect(spring.inputs.map(\.name) == ["Target", "Response", "Damping", "Hold", "Follow"])
+        #expect(spring.inputs.map(\.name) == ["Target", "Response", "Damping", "Hold", "Follow", "Use Release Velocity", "Release Velocity"])
         #expect(spring.inputs.allSatisfy { $0.note != nil })
         #expect(spring.outputs.map(\.typeName) == ["Number", "Number", "Boolean"])
 

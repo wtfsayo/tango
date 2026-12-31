@@ -62,6 +62,17 @@ public struct PatchGuide: Sendable {
         "playbackRate": "How fast it plays: 1 as recorded, 0.5 half speed, 2 twice as fast, negative backwards.",
         "muted": "Silences its sound.",
         "volume": "How loud its sound is, from 0 to 1.",
+        "scrollDeceleration": "Fraction of velocity retained per millisecond while coasting; closer to 1 travels farther.",
+        "scrollRubberBand": "Resistance beyond the content's ends; higher values allow more overscroll.",
+        "scrollPageProjection": "Seconds of release velocity used to choose the destination page.",
+        "scrollPagePadding": "Padding used when choosing a page.",
+        "scrollSnapResponse": "Page settling spring response in seconds.",
+        "scrollSnapDamping": "Page settling spring damping; 1 settles without bouncing.",
+        "scrollBoundaryResponse": "Boundary return spring response in seconds.",
+        "scrollBoundaryDamping": "Boundary return spring damping.",
+        "scrollJumpOffset": "Destination offset in points for the next Jump.",
+        "scrollJumpAnimated": "On, a Jump moves to the destination with a spring; off, it moves immediately.",
+        "scrollJump": "A pulse moves the scroll view to Jump Offset.",
     ]
 
     /// What a scroll view's patch reports.
@@ -133,6 +144,11 @@ public struct PatchGuide: Sendable {
             "Shows the live feed of the Mac's camera, standing in for the phone's. macOS asks for access the first time a prototype uses it. Add a Camera patch to take a photo from it.",
             tags: ["video", "live feed", "viewfinder", "webcam", "capture", "avfoundation", "preview"]
         ),
+        .lottie: PatchGuide(
+            "Choose a Lottie JSON animation in the Inspector. Playing, Loop, Time and Playback Rate follow the prototype clock. A Video Time patch reports duration and progress.",
+            tip: "Turn off Playing and connect a slider to Time to scrub in seconds.",
+            tags: ["animation", "vector", "json", "bodymovin", "scrub"]
+        ),
         .video: PatchGuide(
             "Plays a movie, from a file in the document or a web address. Playing starts and stops it, Loop starts it over at the end, Playback Rate sets its speed (negative plays it backwards), and Time makes it jump: cable a drag into Time to scrub. Where it is comes from the prototype's own clock, so a paused video costs nothing and a picture of it is the same every time. Attach a Video Time patch to know where it is and when it ends.",
             tip: "Cable an Interaction's Down through Not into Playing and a drag into Time: the video pauses under the finger and scrubs with it.",
@@ -169,13 +185,15 @@ public struct PatchGuide: Sendable {
 
     static let patches: [String: PatchGuide] = {
         var all: [String: PatchGuide] = [:]
-        for group in [input, spatial, dynamics, state, logic, math, animation, loops, data, sockets, media, device, utility] {
+        for group in [input, spatial, dynamics, state, logic, math, animation, loops, data, sockets, media, device,
+                      utility, interactionDesign, trackingGuides, hardwareGuides, particleGuides] {
             all.merge(group) { first, _ in first }
         }
         return all
     }()
 
-    static let input: [String: PatchGuide] = [
+    static let input: [String: PatchGuide] = {
+        var guides: [String: PatchGuide] = [
         "interaction": PatchGuide(
             "Attach it to a view to make that view respond to touch. It reports whether a finger is down on the view, pulses on a tap, a double tap and a long press, and follows a drag: how far the finger has moved since it came down, where it is, and how fast it is going. A tap only counts when the finger lifts near where it came down.",
             tip: "Down into a Spring Animation's Target, and its Value through a Transition (1 to 0.95) into the view's Scale, makes a button that presses in.",
@@ -355,7 +373,23 @@ public struct PatchGuide: Sendable {
             outputs: ["time": "Seconds since the prototype started or was restarted."],
             tags: ["clock", "seconds", "elapsed", "timer", "frame", "loop", "forever", "ticker", "continuous", "oscillate"]
         ),
-    ]
+        ]
+        let coordination = [
+            "priority": "Higher priority recognizers are considered first when gestures compete.",
+            "simultaneousGroup": "Gestures with the same nonempty group can recognize together.",
+            "requireFailure": "The patch ID of a gesture that must fail before this one can begin.",
+            "directionalLock": "For a pan, lock translation to the axis chosen when the gesture begins.",
+            "handoff": "Allow a scroll gesture to hand its touch to another scroll view at a boundary.",
+        ]
+        for kind in ["tap", "longPress", "pan", "swipe", "pinch", "rotation"] {
+            if let guide = guides[kind] {
+                guides[kind] = PatchGuide(guide.details, tip: guide.tip,
+                    inputs: guide.inputs.merging(coordination) { first, _ in first },
+                    outputs: guide.outputs, tags: guide.tags)
+            }
+        }
+        return guides
+    }()
 
     static let state: [String: PatchGuide] = [
         "navigate": PatchGuide(
@@ -413,13 +447,9 @@ public struct PatchGuide: Sendable {
             tags: ["filter", "condition", "if", "allow", "block", "only when", "guard", "enabled"]
         ),
         "optionSwitch": PatchGuide(
-            "Remembers which of three choices was picked last, as 0, 1 or 2. Each input picks one. Use it for tabs, segmented controls and screens of a flow; for more than three choices use a Counter or a Loop Option Switch.",
+            "Remembers which choice was picked last. Right-click to add or remove choices, up to 24.",
             tip: "Cable the Taps of three tab buttons into the three inputs, and Option into the Option of an Option Picker to choose each tab's content.",
-            inputs: [
-                "set0": "A pulse picks option 0.",
-                "set1": "A pulse picks option 1.",
-                "set2": "A pulse picks option 2.",
-            ],
+            inputs: ["set": "A pulse picks the option with this number."],
             outputs: ["option": "The option picked last, starting at 0."],
             tags: ["tabs", "segmented control", "radio", "selection", "enum", "mode", "index", "state", "picker", "selected tab"]
         ),
@@ -439,13 +469,11 @@ public struct PatchGuide: Sendable {
             tags: ["count", "increment", "decrement", "stepper", "index", "page", "number", "state", "tally", "plus minus"]
         ),
         "optionPicker": PatchGuide(
-            "Chooses one of three values by number: Option 0 gives Value 0, 1 gives Value 1, 2 gives Value 2. Numbers in between round down and numbers outside are kept to the nearest end. Right-click to change the type of value it picks.",
+            "Chooses a value by number. Numbers in between round to the nearest choice and numbers outside are kept to the nearest end. Right-click to change the type or add up to 24 choices.",
             tip: "Cable the Option of an Option Switch in, and three colors into the values, to color a selected tab.",
             inputs: [
-                "option": "Which value to output: 0, 1 or 2.",
-                "value0": "What to output when Option is 0.",
-                "value1": "What to output when Option is 1.",
-                "value2": "What to output when Option is 2.",
+                "option": "Which value to output, starting at zero.",
+                "value": "What to output when Option matches this number.",
             ],
             outputs: ["value": "The value Option chose."],
             tags: ["switch case", "select", "choose", "mux", "multiplexer", "lookup", "map", "index", "pick"]
@@ -802,6 +830,8 @@ public struct PatchGuide: Sendable {
                 "damping": "How much bounce: 1 settles without overshooting, lower values bounce more. Between 0.6 and 0.9 is usual.",
                 "hold": "While on, the spring lets go and the value follows Follow instead.",
                 "held": "What the value moves with while Hold is on, such as a drag. It moves by the same amount from where it was grabbed.",
+                "useReleaseVelocity": "On, use Release Velocity when Hold turns off; otherwise use the speed estimated while held.",
+                "releaseVelocity": "Speed in value units per second to carry into the spring when released.",
             ],
             outputs: [
                 "value": "The animated value.",

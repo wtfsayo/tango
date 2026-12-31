@@ -237,7 +237,20 @@ Building `chat` found four gaps in the engine, each now fixed and held by `Engin
   - The loop has to reach the view that should repeat as a whole: one that reaches only some of its children repeats those apart.
   - Loop Select, Loop Count and Loop Builder take every type a loop can hold, JSON included (`StandardPatches.loopValue`).
 
+### Shaping motion and repeated views (spec 6.4, 7.2, 7.4 and 8)
+
+For a sheet, connect **Pan** to **Momentum**: use Panning for Hold, the vertical translation for Drag and vertical velocity for Release Velocity. Set Detents to an array of positions in points. On release, Projection Time looks ahead in seconds and picks the nearest stop. With no detents the sheet coasts. Grabbing it again starts at its current position. To make movement past an edge harder without clipping the finger's input, put **Rubber Band** between the position and the view.
+
+- **Detent Snap** selects a target without animating it. Use **Velocity**, **Smooth Value**, **Decay**, **Magnetic Attraction** and **Hysteresis** to build a different response. **Fluid Spring Parameters** converts the spring settings. **Spring Animation** estimates velocity unless Use Release Velocity is on; then it takes Release Velocity when Hold turns off.
+- **Spring Switch** combines two stops with a drag and Flip, Turn On and Turn Off events. It follows the finger between the stops, then projects 180 ms ahead to choose a destination. Use **Within Tolerance** to tell when a position is close enough to a stop.
+- Use **Stagger**, **Sequence**, **Timeline** and **Repeat Animation** to map a shared clock into progress. **Bézier Path 2D** and **Shared Geometry** turn progress into positions or frames.
+- Connect **When Prototype Starts** to **Stopwatch** to measure elapsed time. **Repeating Pulse** fires immediately, then at the interval in seconds. Set the interval to zero to stop. **Merge Pulses** combines events into one pulse per frame.
+- **Option Switch** and **Option Picker** support up to 24 choices. Use **Option Route** to send each tab its active or resting value from a shared selection.
+- Whole-loop patches can filter, deduplicate, reverse, reorder, shuffle, insert, append and remove entries. **Running Total** keeps one result per entry, while **Loop Sum**, **Loop Any** and **Loop to Array** return one result for the whole loop.
+
 ## Input, touches and gestures
+
+Tap, Long Press, Pan, Swipe, Pinch and Rotation can coordinate. Higher **Priority** goes first at touch-down. A shared nonempty **Simultaneous Group** lets two recognizers win together. Choose another gesture in **Require Failure** to wait for it to lose. In agent edits supply the other patch's ID or an earlier ref. **Directional Lock** keeps a pan on its initial axis. **Handoff** lets movement pass to an enclosing scroll view. With the defaults, recognition follows the rules below.
 
 ### Input is fed by the runtime, not by patches
 
@@ -324,6 +337,8 @@ The rules:
 - Typing comes from the Mac's keyboard (`ViewerView.type`) or from `.text` events; the Mac's Viewer has no on-screen keyboard. The iPhone player shows the system keyboard while a field has focus (`PlayerView.followFocus`, switching `inputView`).
 
 ### Scroll views are recognizers too
+
+On a Scroll View, Deceleration is the velocity retained per millisecond. Rubber Band controls resistance at an edge; zero clamps to the edge. Page Size plus Page Padding is the distance between stops. Page Projection looks ahead in seconds. Snap and boundary springs have separate response and damping. Pulse Jump after setting Jump Offset to move within the scrollable range, optionally animated. The offset uses the same sign as the Offset output.
 
 `Kind.scroll`, one per scroll view, owned by the first patch that scrolls it (`scrollOwners`).
 

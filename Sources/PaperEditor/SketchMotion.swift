@@ -127,7 +127,120 @@ extension SketchChanges {
             if let start = started(node, in: new, registry) { entry["started_by"] = start }
             out.append(entry)
         }
+        out += composedMotion(old, new, registry)
         return out
+    }
+
+    /// Motion relationships have different ports and do not all produce normalized progress.
+    /// Preserve their actual inputs and outputs rather than describing every cable as 0 → 1.
+    private func composedMotion(_ old: Side, _ new: Side, _ registry: PatchRegistry) -> [[String: Any]] {
+        let kinds: Set<String> = [
+            "fluidSpring", "motionVelocity", "smoothValue", "motionDecay", "rubberBand",
+            "magneticAttraction", "motionHysteresis", "detentSnap", "momentum", "springSwitch", "stagger",
+            "sequence", "timeline", "repeatAnimation", "path2D", "sharedGeometry",
+        ]
+        func snapshot(_ node: PatchNode, _ side: Side) -> [String: String] {
+            var result: [String: String] = [:]
+            for port in registry.ports(for: node).inputs {
+                if let value = carried(port.id, of: node, in: side, registry) {
+                    result[port.id] = AssistantToolbox.json(["value": AssistantToolbox.plain(value)])
+                } else if let cable = side.graph.connection(into: PortRef(node: node.id, port: port.id)) {
+                    result[port.id] = "from \(end(cable.from, in: side, registry))"
+                } else {
+                    result[port.id] = AssistantToolbox.json(["value": AssistantToolbox.plain(registry.literal(for: port, of: node))])
+                }
+            }
+            return result
+        }
+        func destinations(_ node: PatchNode, _ side: Side) -> [String] {
+            side.graph.connections.filter { $0.from.node == node.id }.map {
+                "\($0.from.port) → \(end($0.to, in: side, registry))"
+            }.sorted()
+        }
+        var result: [[String: Any]] = []
+        for node in new.graph.patches where kinds.contains(node.kind) {
+            let before = old.nodes[node.id]
+            let inputs = snapshot(node, new)
+            let previous = before.map { snapshot($0, old) }
+            let targets = destinations(node, new)
+            let previousTargets = before.map { destinations($0, old) }
+            guard before == nil || previous != inputs || previousTargets != targets else { continue }
+            var entry: [String: Any] = [
+                "animation": title(node, in: new, registry), "kind": node.kind,
+                "status": before == nil ? "new" : "changed", "inputs": inputs,
+                "units": Self.composedUnits(node.kind), "code": Self.composedCode(node.kind),
+            ]
+            if let source = node.source { entry["source"] = source }
+            if let previous, previous != inputs { entry["inputs_before"] = previous }
+            if !targets.isEmpty { entry["drives"] = targets }
+            if let previousTargets, previousTargets != targets, !previousTargets.isEmpty {
+                entry["drove_before"] = previousTargets
+            }
+            result.append(entry)
+        }
+        return result
+    }
+
+    private static func composedUnits(_ kind: String) -> String {
+        switch kind {
+        case "fluidSpring": "Duration and response are seconds; bounce and damping are dimensionless."
+        case "motionVelocity": "Velocity is value units per second."
+        case "smoothValue": "Time is an exponential time constant in seconds; value keeps its input units."
+        case "motionDecay": "Position is in value units; velocity is units per second; decay rate is per second."
+        case "rubberBand": "Bounds and resistance distance use the same units as value."
+        case "magneticAttraction": "Range and target use value units; strength is dimensionless."
+        case "motionHysteresis": "Thresholds use value units."
+        case "springSwitch": "Stops and drag use value units, response is seconds and progress is normalized."
+        case "detentSnap", "momentum": "Position, drag and detents use value units; velocity is units per second; projection and response are seconds; decay rate is per second; damping is dimensionless."
+        case "stagger": "Progress and delay are normalized; index is zero-based."
+        case "sequence": "Progress is normalized; index is zero-based."
+        case "timeline": "Duration is seconds, speed is a multiplier, and progress is normalized."
+        case "repeatAnimation": "Duration is seconds and progress is normalized."
+        case "path2D": "Progress is normalized; points use coordinate units; angle is degrees."
+        default: "Progress is normalized; positions and sizes use coordinate units."
+        }
+    }
+
+    private static func composedCode(_ kind: String) -> [String: String] {
+        switch kind {
+        case "fluidSpring":
+            return ["swiftui": ".spring(response: max(0.01, duration), dampingFraction: max(0.05, min(2, 1 - bounce)))",
+                    "reanimated": "withSpring(value, { mass: 1, stiffness: (2 * Math.PI / response) ** 2, damping: 4 * Math.PI * damping / response })",
+                    "note": "First compute response = max(0.01, duration) and damping = clamp(1 - bounce, 0.05, 2). Reanimated uses those parameters for a mass-1 spring; its integrator and rest thresholds may differ. This mapping is not SwiftUI's duration/bounce spring."]
+        case "springSwitch":
+            return ["note": "Hold follows the grab offset, clamped between distinct stops. Equal stops allow free dragging. On release spring to the stop nearest position + velocity * 0.18, preserving velocity. Flip, Turn On and Turn Off select the destination in that order."]
+        case "momentum":
+            return ["swiftui": ".spring(response: response, dampingFraction: damping)",
+                    "reanimated": "withSpring(target, { mass: 1, stiffness: (2 * Math.PI / response) ** 2, damping: 4 * Math.PI * damping / response, velocity: releaseVelocity })",
+                    "note": "On hold, preserve the initial position-to-drag offset. On release choose the nearest detent to position + velocity * projection (projection clamped to 0–10 seconds), then spring with release velocity. With no detents, use exponential decay. SwiftUI's spring snippet alone does not supply the gesture handoff or arbitrary initial velocity. CSS has no equivalent interactive handoff."]
+        case "detentSnap":
+            return ["note": "Choose the first closest detent to value + velocity * clamp(projection, 0, 10); with no detents retain value. This selects a target, not an animation."]
+        case "motionDecay":
+            return ["note": "After Start, integrate v = v0 * exp(-rate * t), x = x0 + v0 * (1 - exp(-rate * t)) / rate. Rate is clamped to 0.01–100; stop below 0.005 units/second. Reanimated decay and CSS timing curves are not equivalent without adapting their decay model."]
+        case "smoothValue":
+            return ["note": "Each frame use value += (target - value) * (1 - exp(-dt / time)); time zero snaps. This follows changing targets, unlike a fixed CSS transition."]
+        case "motionVelocity":
+            return ["note": "Measure (value - previousValue) / dt; the first sample has zero velocity. Use frame time in seconds."]
+        case "rubberBand":
+            return ["note": "Clamp to the bounds, then add overshoot * distance / (distance + abs(overshoot)); resistance distance is at least 0.001."]
+        case "magneticAttraction":
+            return ["note": "Add (target - value) * max(0, 1 - abs(target - value) / range) * clamp(strength, 0, 1); zero range applies no attraction."]
+        case "motionHysteresis":
+            return ["note": "Keep state: turn on at the upper threshold, off at the lower threshold, and retain it between them."]
+        case "stagger":
+            return ["note": "clamp(progress * (1 + delay * (count - 1)) - index * delay, 0, 1); delay is a normalized overlap parameter, not seconds."]
+        case "sequence":
+            return ["css": "clamp(0, calc(var(--progress) * var(--count) - var(--index)), 1)",
+                    "note": "Clamp progress to 0–1, count to an integer in 1–4096 and index to an integer in 0–count-1 first; reversing progress reverses the sequence. The CSS expression expects those sanitized inputs."]
+        case "timeline":
+            return ["note": "Advance normalized progress by dt * speed / duration; clamp to 0–1. Scrubbing sets progress and reset takes precedence. A fixed CSS animation does not reproduce interactive scrubbing."]
+        case "repeatAnimation":
+            return ["note": "Advance normalized progress by dt / duration modulo 1 while running; reset returns it to zero. A CSS infinite linear animation approximates visual progress but does not reproduce cycle pulses."]
+        case "path2D":
+            return ["note": "Evaluate the cubic Bézier at normalized progress; tangent is normalized and angle is atan2(y, x) in degrees. A CSS motion path can approximate position but has different orientation and distance parameterization."]
+        default:
+            return ["note": "Linearly interpolate position and size between the two frames with clamped progress. SwiftUI matchedGeometryEffect and CSS view transitions may approximate the visual result but do not expose the same interpolated geometry."]
+        }
     }
 
     /// What an animation moves: each view property it reaches, straight or through a

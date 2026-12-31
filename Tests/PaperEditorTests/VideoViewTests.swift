@@ -57,6 +57,32 @@ import PaperRender
         }
     }
 
+    @Test func lottieUsesThePrototypeClockAndRendersDistinctFrames() throws {
+        let data = Data("""
+        {"v":"5.7.4","fr":30,"ip":0,"op":30,"w":100,"h":100,"layers":[
+          {"ty":1,"ind":1,"nm":"Tile","sw":30,"sh":30,"sc":"#ff0000","ip":0,"op":30,"st":0,
+           "ks":{"a":{"a":0,"k":[0,0,0]},"s":{"a":0,"k":[100,100,100]},"r":{"a":0,"k":0},
+                 "o":{"a":0,"k":100},"p":{"a":1,"k":[
+                    {"t":0,"s":[0,20,0],"h":1},{"t":12,"s":[60,20,0],"h":1}]}}}]}
+        """.utf8)
+        #expect(!LottieSurface.canPlay(Data("{}".utf8)))
+        #expect(LottieSurface.canPlay(data))
+        let store = DocumentStore()
+        let name = store.addAsset(data, named: "Tile.json")
+        let id = store.addView(.lottie)
+        store.setProperty(.video, of: id, to: .text(name))
+        store.setProperty(.playing, of: id, to: .bool(true))
+        store.addTouchPatch(PatchKind.videoTime, for: id)
+        #expect(store.document.graph.nodes.contains { $0.kind == PatchKind.videoTime && $0.layerID == id })
+        let steps: [ViewerSnapshot.Step] = [.look, .wait(0.6), .look]
+        let pictures = try ViewerSnapshot.bitmaps(of: store.document, assets: store.assets, steps: steps).map { try #require(png($0)) }
+        try #require(pictures.count == 2)
+        #expect(pictures[0] != pictures[1])
+        let view = ViewerView(store: store, sendsRequests: false)
+        view.advance(by: 1.0 / 60)
+        #expect(view.runtime.videoDuration(of: name) == 1)
+    }
+
     @Test func picturesShowTheFrameAtThePlayheadEveryTime() throws {
         let item = try #require(Gallery.item("video"))
         let package = item.package()

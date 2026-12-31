@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import PaperEngine
 import PaperModel
+import PaperGallery
 import simd
 @testable import PaperPlayer
 
@@ -56,6 +57,28 @@ import simd
         device.stop()
         device.perform(.capturePhoto)
         #expect(heard == ["start", "capture", "stop"])
+    }
+
+    @Test func trackingFollowsRuntimeCapabilitiesAndStopsWithThePlayer() {
+        var b = SampleDocuments.Builder(screen: Layer(kind: .screen))
+        _ = b.add("liveHandTracking", at: .zero)
+        let runtime = Runtime(document: b.document)
+        var changes: [(Bool, Bool)] = []
+        var starts = 0
+        var stops = 0
+        let device = PlayerDevice(
+            report: { runtime.setDevice($0, $1) }, appearance: { ("Phone", false, 3) },
+            haptic: { _ in }, sound: { _, _ in },
+            camera: .init(start: { starts += 1 }, stop: { stops += 1 }, capture: {},
+                          tracking: { changes.append(($0, $1)) })
+        )
+        device.sync(runtime.capabilities)
+        #expect(starts == 1)
+        #expect(changes.last?.0 == false && changes.last?.1 == true)
+        device.stop()
+        #expect(stops == 1)
+        #expect(changes.last?.0 == false && changes.last?.1 == false)
+        #expect(device.active.isEmpty)
     }
 
     /// A turn as the patch counts it: `Rz(yaw) · Rx(pitch) · Ry(roll)`, right-handed, degrees.

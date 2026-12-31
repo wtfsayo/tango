@@ -207,6 +207,8 @@ public final class AgentServer {
             return try runTool(name, arguments)
         } catch let problem as OpenDocuments.NotFound {
             return reply(problem.message, isError: true)
+        } catch let problem as AssistantToolbox.Problem {
+            return reply(problem.message, isError: true)
         } catch {
             return reply(error.localizedDescription, isError: true)
         }
@@ -279,6 +281,35 @@ public final class AgentServer {
             let store = try documents.find(arguments["document"] as? String).store
             let result = Self.setWindow(store, arguments)
             return reply(result.text, isError: result.isError)
+
+        case "edit_transaction", "changes_since":
+            let store = try target(arguments)
+            let toolbox = AssistantToolbox(store: store, editName: Self.editName)
+            if name == "changes_since" { return reply(AssistantToolbox.json(try toolbox.changesSince(arguments))) }
+            let result = try toolbox.editTransaction(arguments)
+            store.noteExternalAgentActivity()
+            return reply(AssistantToolbox.json(result))
+
+        case "runtime_values", "render_tree", "watch_values", "motion_trace", "gesture_trace",
+             "record_interaction", "replay_interaction", "compare_motion":
+            let store = try target(arguments)
+            if name == "render_tree" { return reply(AssistantToolbox.json(try Self.renderTree(store: store, input: arguments))) }
+            if name == "runtime_values" {
+                return reply(AssistantToolbox.json(try InteractionReplay.runtimeValues(input: arguments, store: store)))
+            }
+            var other: DocumentStore?
+            if name == "compare_motion" {
+                guard let id = arguments["other"] as? String else {
+                    throw AssistantToolbox.Problem("Pass other: the variation ID to compare against.")
+                }
+                let entry = try variations.find(id)
+                let parent = try (arguments["variation"] as? String).map { try variations.find($0).parent } ?? store
+                guard entry.parent === parent, entry.store !== store else {
+                    throw AssistantToolbox.Problem("Choose a different variation of the same document.")
+                }
+                other = entry.store
+            }
+            return reply(AssistantToolbox.json(try InteractionReplay.run(name, input: arguments, store: store, other: other)))
 
         case "get_reference":
             var store = documents.front?.store
@@ -548,6 +579,9 @@ public final class AgentServer {
     at a time so the person sees it grow), and check interactions with `view_prototype` or `interact_prototype` using \
     semantic `view` names instead of guessing coordinates. For open-ended ideation, call `create_variation` to show 2–4 \
     directions side-by-side live in tango's mirrored-touch Viewer Deck. \
+    Use `edit_transaction` with the revision from `get_document` for all-or-nothing edits, then `changes_since` to \
+    reconcile concurrent changes. Read the running Viewer with `runtime_values` and `render_tree`. Replay the same \
+    input with `motion_trace`, `gesture_trace` or `compare_motion` before choosing a variation. \
     The person sees the graph one view at a time, so build with containers that hold their own \
     views and patches, and pipe values in and out of a container through ports it publishes \
     (`publish_port`). For icons, type and photos use what the app brings in (Lucide and Material \
@@ -854,6 +888,30 @@ public final class AgentServer {
                    "description": "Default pan. Named scripts require the corresponding example."] as [String: Any],
     ]
 
+    private static let portSelection: [String: Any] = [
+        "type": "array", "maxItems": 64,
+        "items": [
+            "type": "object", "required": ["node", "port"], "additionalProperties": false,
+            "properties": [
+                "node": ["type": "string", "description": "Patch ID from get_document."],
+                "port": ["type": "string", "description": "Port ID, not its display name."],
+                "direction": ["type": "string", "enum": ["input", "output"], "default": "output"] as [String: Any],
+            ] as [String: Any],
+        ] as [String: Any],
+    ]
+
+    private static let traceInputs: [String: Any] = [
+        "ports": portSelection,
+        "steps": ["type": "array", "maxItems": 256, "items": ["type": "object"],
+                  "description": "interact_prototype steps. Omit when passing a recording."] as [String: Any],
+        "recording": ["type": "string", "description": "Recording ID from record_interaction."],
+        "frames": ["type": "integer", "minimum": 0, "maximum": 3600, "description": "Additional frames after input."] as [String: Any],
+    ]
+
+    private static let revisionInput: [String: Any] = [
+        "type": "integer", "minimum": 0, "description": "Revision returned by get_document for this document or variation.",
+    ]
+
     static let tools: [[String: Any]] = [
         tool(
             "get_reference",
@@ -876,7 +934,7 @@ public final class AgentServer {
             [
                 "name": ["type": "string", "description": "Optional title for the new document."],
                 "device": ["type": "string", "description": "Optional device template such as \"iPhone 18 Pro\" or \"MacBook Pro\"."],
-                "from_example": ["type": "string", "description": "Optional gallery example id (e.g. \"card\", \"chat\", \"player\", \"product\")."],
+                "from_example": ["type": "string", "description": "Optional gallery example ID: \(Gallery.items.map(\.id).joined(separator: ", "))."],
             ],
             forDocument: false
         ),
@@ -1025,5 +1083,23 @@ public final class AgentServer {
             ],
             required: ["path"], readOnly: true
         ),
+        tool("edit_transaction", "Apply edit_document operations as one undo step. Reject stale revisions and roll back the whole batch on any error.",
+             ["documentRevision": revisionInput, "operations": ["type": "array", "items": ["type": "object"]] as [String: Any]],
+             required: ["documentRevision", "operations"]),
+        tool("changes_since", "Read incremental changes since a previously observed revision.",
+             ["documentRevision": revisionInput], required: ["documentRevision"], readOnly: true),
+        tool("runtime_values", "Read selected live Viewer ports, including repeated values, without advancing time.",
+             ["ports": portSelection], required: ["ports"], readOnly: true),
+        tool("render_tree", "Read the live Viewer layout in screen points. Parent indices refer to preorder rows. Visibility accounts for clipping and opacity, not occlusion. Use next as offset.",
+             ["offset": ["type": "integer", "minimum": 0] as [String: Any]], readOnly: true),
+        tool("record_interaction", "Start capturing Viewer input including typed text, or stop and return a recording ID. Ask before recording personal input.",
+             ["action": ["type": "string", "enum": ["start", "stop"]] as [String: Any]], required: ["action"]),
+        tool("replay_interaction", "Replay recorded input or scripted steps on a fresh runtime without changing the Viewer.", traceInputs, readOnly: true),
+        tool("watch_values", "Sample selected ports every frame during an isolated replay.", traceInputs, required: ["ports"], readOnly: true),
+        tool("gesture_trace", "Trace recognition, ownership, cancellation and handoff during replay.", traceInputs, readOnly: true),
+        tool("motion_trace", "Measure position, velocity, acceleration, overshoot and settling for numeric ports during replay.",
+             traceInputs, required: ["ports"], readOnly: true),
+        tool("compare_motion", "Replay identical input against this prototype and a second variation, comparing selected ports.",
+             traceInputs.merging(["other": variationArgument]) { $1 }, required: ["ports", "other"], readOnly: true),
     ]
 }

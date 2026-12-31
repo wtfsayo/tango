@@ -198,6 +198,17 @@ public final class ViewerView: NSView {
         host.renderer.onDrawnWebAssets = { [weak store] in store?.setDrawnWebAssets($0, by: renderer) }
         host.usesWebAsset = { [weak store] name in store?.usesWebAsset(name) ?? false }
         host.onWake = { [weak self] in self?.wake() }
+        host.hardware.requestAuthorization = { [weak self] answer in
+            guard let self, self.isVisibleOnScreen, let window = self.window else { answer(false); return }
+            let alert = NSAlert()
+            alert.messageText = "Allow Device Input?"
+            alert.informativeText = "This prototype wants to read Bluetooth devices or game controllers while it is visible."
+            alert.addButton(withTitle: "Allow Device Input")
+            alert.addButton(withTitle: "Don’t Allow")
+            alert.beginSheetModal(for: window) { response in
+                answer(response == .alertFirstButtonReturn)
+            }
+        }
         host.runtime.previewPhotoSheet = { [weak self, weak host] request, dark in
             guard let self, self.canPresentPicker, !self.host.photoPicker.isChoosing else {
                 host?.runtime.finishPickingPhoto(request, name: nil)
@@ -377,7 +388,9 @@ public final class ViewerView: NSView {
     }
 
     private func syncDevice() {
-        if usesDevice && isVisibleOnScreen { services?.sync(runtime.capabilities) } else { services?.stop() }
+        let active = usesDevice && isVisibleOnScreen
+        host.hardware.isActive = active
+        if active { services?.sync(runtime.capabilities) } else { services?.stop() }
     }
 
     /// An extension was installed, updated or switched off: what patches do changed.

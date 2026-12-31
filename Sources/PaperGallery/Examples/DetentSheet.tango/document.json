@@ -1,0 +1,1085 @@
+{
+  "components" : [
+
+  ],
+  "graph" : {
+    "comments" : [
+      {
+        "id" : "26B8BF32-D5A0-413D-B43E-18C12217216C",
+        "origin" : {
+          "x" : 24,
+          "y" : 48
+        },
+        "size" : {
+          "height" : 420,
+          "width" : 528
+        },
+        "text" : "Drag · Follow the finger"
+      },
+      {
+        "id" : "63B21CE3-A848-4DFC-BE29-1B7EF3DBC6A8",
+        "origin" : {
+          "x" : 600,
+          "y" : 48
+        },
+        "size" : {
+          "height" : 324,
+          "width" : 528
+        },
+        "text" : "Settle · Project to a detent"
+      }
+    ],
+    "connections" : [
+      {
+        "from" : {
+          "node" : "07ACEB4C-A3C7-4ADC-966E-31B0B41B7FFF",
+          "port" : "translation"
+        },
+        "to" : {
+          "node" : "D87686A5-D28D-4C5A-B1BE-5BDC52B58ED9",
+          "port" : "point"
+        }
+      },
+      {
+        "from" : {
+          "node" : "07ACEB4C-A3C7-4ADC-966E-31B0B41B7FFF",
+          "port" : "velocity"
+        },
+        "to" : {
+          "node" : "B54DC6EA-3325-4459-919F-9F520571FABD",
+          "port" : "point"
+        }
+      },
+      {
+        "from" : {
+          "node" : "07ACEB4C-A3C7-4ADC-966E-31B0B41B7FFF",
+          "port" : "panning"
+        },
+        "to" : {
+          "node" : "C6343B49-DB32-4338-859B-494A7E9F747F",
+          "port" : "hold"
+        }
+      },
+      {
+        "from" : {
+          "node" : "D87686A5-D28D-4C5A-B1BE-5BDC52B58ED9",
+          "port" : "y"
+        },
+        "to" : {
+          "node" : "C6343B49-DB32-4338-859B-494A7E9F747F",
+          "port" : "drag"
+        }
+      },
+      {
+        "from" : {
+          "node" : "B54DC6EA-3325-4459-919F-9F520571FABD",
+          "port" : "y"
+        },
+        "to" : {
+          "node" : "C6343B49-DB32-4338-859B-494A7E9F747F",
+          "port" : "releaseVelocity"
+        }
+      },
+      {
+        "from" : {
+          "node" : "C6343B49-DB32-4338-859B-494A7E9F747F",
+          "port" : "value"
+        },
+        "to" : {
+          "node" : "D57A1055-DC67-4130-930A-CE685EA5BEB9",
+          "port" : "value"
+        }
+      },
+      {
+        "from" : {
+          "node" : "D57A1055-DC67-4130-930A-CE685EA5BEB9",
+          "port" : "value"
+        },
+        "to" : {
+          "node" : "8D380227-3DA4-4D04-A364-1FB2101698FA",
+          "port" : "y"
+        }
+      }
+    ],
+    "nodes" : [
+      {
+        "id" : "96444683-74E5-43CB-A555-E3CE016DB841",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "BE7EFA08-4D56-498B-A9B5-06FCC9FCCDAA",
+        "position" : {
+          "x" : 1488,
+          "y" : 96
+        }
+      },
+      {
+        "id" : "8D45442B-6633-418C-BF3E-09BCA148D44C",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "8B425D5F-0AC8-457E-87C0-57EA6865ABA1",
+        "position" : {
+          "x" : 1776,
+          "y" : 96
+        }
+      },
+      {
+        "id" : "98583EBF-6A1A-432C-9577-F466A21C57FD",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "3F689C5C-4C87-4013-8A6D-C69DBB7A050C",
+        "position" : {
+          "x" : 1776,
+          "y" : 240
+        }
+      },
+      {
+        "id" : "A2C764DD-BE16-4B62-8A08-81B4E88B18EA",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "43EF2E25-CA7C-4178-A431-22CA95FF0FDD",
+        "position" : {
+          "x" : 1776,
+          "y" : 384
+        }
+      },
+      {
+        "id" : "3F34AD75-4189-4E2E-8CE4-5E658F025B58",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "C803A6A7-4125-4BAB-860B-54FA920450D0",
+        "position" : {
+          "x" : 1776,
+          "y" : 528
+        }
+      },
+      {
+        "id" : "4EA2ED1F-6705-4C47-AE26-C48DB6331640",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "B795B705-6FE4-45BE-88E5-7AEEC91CD457",
+        "position" : {
+          "x" : 48,
+          "y" : 48
+        }
+      },
+      {
+        "id" : "0A23CCC2-7419-4515-93B0-71F9EC6727CB",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "F89914FD-516B-45DD-A06B-C5F4062A8472",
+        "position" : {
+          "x" : 48,
+          "y" : 48
+        }
+      },
+      {
+        "id" : "F0EE9028-B633-414B-A492-DBA27B8DD14A",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "51F16561-45A4-4FC6-9ACD-4EA3F00391BF",
+        "position" : {
+          "x" : 48,
+          "y" : 192
+        }
+      },
+      {
+        "id" : "8D380227-3DA4-4D04-A364-1FB2101698FA",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "81A17BA1-C08D-434A-96D9-1E4F9F3F4522",
+        "position" : {
+          "x" : 1200,
+          "y" : 96
+        }
+      },
+      {
+        "id" : "CBACF2DD-5FE5-4F2D-8405-82C577F57469",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "D2FC1F77-175F-4ED9-BED2-EBA638149759",
+        "position" : {
+          "x" : 48,
+          "y" : 48
+        }
+      },
+      {
+        "id" : "4A664F4F-D219-41F2-9CC6-3A84A6EB2D6F",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "D1265C13-3137-408C-A151-B33BA41AFE1B",
+        "position" : {
+          "x" : 48,
+          "y" : 240
+        }
+      },
+      {
+        "id" : "A016B48A-8F92-40C8-9A00-C1AA622929F1",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "41CC6406-98EA-485C-8D69-F220AB652523",
+        "position" : {
+          "x" : 48,
+          "y" : 384
+        }
+      },
+      {
+        "id" : "D16205FF-2C60-49B3-9463-8723622486F9",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "6216081B-425B-4CD8-97A0-8CE5A672F859",
+        "position" : {
+          "x" : 48,
+          "y" : 528
+        }
+      },
+      {
+        "id" : "0025DCB8-E1FD-42C1-9C3F-8A7673307971",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "850AEBF2-FC9E-41A0-8A91-824344B95382",
+        "position" : {
+          "x" : 48,
+          "y" : 672
+        }
+      },
+      {
+        "id" : "8700FD46-1D29-43B3-8948-726770B154E4",
+        "inputs" : {
+
+        },
+        "kind" : "view",
+        "layerID" : "EEECA99B-AEE4-4AE6-91C0-DE45E6D46FD9",
+        "position" : {
+          "x" : 48,
+          "y" : 816
+        }
+      },
+      {
+        "id" : "07ACEB4C-A3C7-4ADC-966E-31B0B41B7FFF",
+        "inputs" : {
+          "direction" : {
+            "type" : "text",
+            "value" : "Vertical"
+          }
+        },
+        "kind" : "pan",
+        "layerID" : "81A17BA1-C08D-434A-96D9-1E4F9F3F4522",
+        "position" : {
+          "x" : 48,
+          "y" : 96
+        }
+      },
+      {
+        "id" : "D87686A5-D28D-4C5A-B1BE-5BDC52B58ED9",
+        "inputs" : {
+
+        },
+        "kind" : "splitPoint",
+        "name" : "Drag distance",
+        "position" : {
+          "x" : 336,
+          "y" : 96
+        }
+      },
+      {
+        "id" : "B54DC6EA-3325-4459-919F-9F520571FABD",
+        "inputs" : {
+
+        },
+        "kind" : "splitPoint",
+        "name" : "Release velocity",
+        "position" : {
+          "x" : 336,
+          "y" : 360
+        }
+      },
+      {
+        "id" : "C6343B49-DB32-4338-859B-494A7E9F747F",
+        "inputs" : {
+          "damping" : {
+            "type" : "number",
+            "value" : 0.86
+          },
+          "detents" : {
+            "type" : "array",
+            "value" : [
+              {
+                "type" : "number",
+                "value" : 180
+              },
+              {
+                "type" : "number",
+                "value" : 460
+              },
+              {
+                "type" : "number",
+                "value" : 700
+              }
+            ]
+          },
+          "initial" : {
+            "type" : "number",
+            "value" : 460
+          },
+          "projection" : {
+            "type" : "number",
+            "value" : 0.2
+          },
+          "response" : {
+            "type" : "number",
+            "value" : 0.4
+          }
+        },
+        "kind" : "momentum",
+        "name" : "Projected detents",
+        "position" : {
+          "x" : 624,
+          "y" : 96
+        }
+      },
+      {
+        "id" : "D57A1055-DC67-4130-930A-CE685EA5BEB9",
+        "inputs" : {
+          "dimension" : {
+            "type" : "number",
+            "value" : 100
+          },
+          "maximum" : {
+            "type" : "number",
+            "value" : 700
+          },
+          "minimum" : {
+            "type" : "number",
+            "value" : 180
+          }
+        },
+        "kind" : "rubberBand",
+        "name" : "Soft edges",
+        "position" : {
+          "x" : 912,
+          "y" : 96
+        }
+      }
+    ]
+  },
+  "screen" : {
+    "children" : [
+      {
+        "children" : [
+
+        ],
+        "id" : "8B425D5F-0AC8-457E-87C0-57EA6865ABA1",
+        "kind" : "text",
+        "name" : "Kicker",
+        "properties" : {
+          "fontSize" : {
+            "type" : "number",
+            "value" : 13
+          },
+          "fontWeight" : {
+            "type" : "number",
+            "value" : 600
+          },
+          "heightMode" : {
+            "type" : "text",
+            "value" : "Auto"
+          },
+          "position" : {
+            "type" : "point",
+            "value" : {
+              "x" : 20,
+              "y" : 76
+            }
+          },
+          "text" : {
+            "type" : "text",
+            "value" : "SAVED PLACES"
+          },
+          "textColor" : {
+            "type" : "color",
+            "value" : {
+              "alpha" : 1,
+              "blue" : 0.4588235294117647,
+              "green" : 0.4235294117647059,
+              "red" : 0.43137254901960786
+            }
+          },
+          "widthMode" : {
+            "type" : "text",
+            "value" : "Auto"
+          }
+        }
+      },
+      {
+        "children" : [
+
+        ],
+        "id" : "3F689C5C-4C87-4013-8A6D-C69DBB7A050C",
+        "kind" : "text",
+        "name" : "Title",
+        "properties" : {
+          "fontSize" : {
+            "type" : "number",
+            "value" : 34
+          },
+          "fontWeight" : {
+            "type" : "number",
+            "value" : 700
+          },
+          "heightMode" : {
+            "type" : "text",
+            "value" : "Auto"
+          },
+          "position" : {
+            "type" : "point",
+            "value" : {
+              "x" : 20,
+              "y" : 96
+            }
+          },
+          "text" : {
+            "type" : "text",
+            "value" : "Make a little room"
+          },
+          "textColor" : {
+            "type" : "color",
+            "value" : {
+              "alpha" : 1,
+              "blue" : 0.11372549019607843,
+              "green" : 0.09411764705882353,
+              "red" : 0.09411764705882353
+            }
+          },
+          "widthMode" : {
+            "type" : "text",
+            "value" : "Auto"
+          }
+        }
+      },
+      {
+        "children" : [
+
+        ],
+        "id" : "43EF2E25-CA7C-4178-A431-22CA95FF0FDD",
+        "kind" : "text",
+        "name" : "Intro",
+        "properties" : {
+          "fontSize" : {
+            "type" : "number",
+            "value" : 17
+          },
+          "fontWeight" : {
+            "type" : "number",
+            "value" : 400
+          },
+          "heightMode" : {
+            "type" : "text",
+            "value" : "Auto"
+          },
+          "position" : {
+            "type" : "point",
+            "value" : {
+              "x" : 20,
+              "y" : 158
+            }
+          },
+          "text" : {
+            "type" : "text",
+            "value" : "Pull the sheet up to explore your list."
+          },
+          "textColor" : {
+            "type" : "color",
+            "value" : {
+              "alpha" : 1,
+              "blue" : 0.4588235294117647,
+              "green" : 0.4235294117647059,
+              "red" : 0.43137254901960786
+            }
+          },
+          "widthMode" : {
+            "type" : "text",
+            "value" : "Auto"
+          }
+        }
+      },
+      {
+        "children" : [
+          {
+            "children" : [
+              {
+                "children" : [
+
+                ],
+                "id" : "F89914FD-516B-45DD-A06B-C5F4062A8472",
+                "kind" : "symbol",
+                "name" : "Glyph",
+                "properties" : {
+                  "fill" : {
+                    "type" : "color",
+                    "value" : {
+                      "alpha" : 1,
+                      "blue" : 0.9411764705882353,
+                      "green" : 0.3607843137254902,
+                      "red" : 0.29411764705882354
+                    }
+                  },
+                  "position" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0,
+                      "y" : 0
+                    }
+                  },
+                  "size" : {
+                    "type" : "size",
+                    "value" : {
+                      "height" : 15,
+                      "width" : 15
+                    }
+                  },
+                  "symbol" : {
+                    "type" : "text",
+                    "value" : "hand.draw.fill"
+                  }
+                }
+              },
+              {
+                "children" : [
+
+                ],
+                "id" : "51F16561-45A4-4FC6-9ACD-4EA3F00391BF",
+                "kind" : "text",
+                "name" : "Words",
+                "properties" : {
+                  "fontSize" : {
+                    "type" : "number",
+                    "value" : 14
+                  },
+                  "fontWeight" : {
+                    "type" : "number",
+                    "value" : 600
+                  },
+                  "heightMode" : {
+                    "type" : "text",
+                    "value" : "Auto"
+                  },
+                  "position" : {
+                    "type" : "point",
+                    "value" : {
+                      "x" : 0,
+                      "y" : 0
+                    }
+                  },
+                  "text" : {
+                    "type" : "text",
+                    "value" : "Drag the sheet up or down"
+                  },
+                  "textColor" : {
+                    "type" : "color",
+                    "value" : {
+                      "alpha" : 1,
+                      "blue" : 0.11372549019607843,
+                      "green" : 0.09411764705882353,
+                      "red" : 0.09411764705882353
+                    }
+                  },
+                  "widthMode" : {
+                    "type" : "text",
+                    "value" : "Auto"
+                  }
+                }
+              }
+            ],
+            "id" : "B795B705-6FE4-45BE-88E5-7AEEC91CD457",
+            "kind" : "view",
+            "name" : "Pill",
+            "properties" : {
+              "alignment" : {
+                "type" : "text",
+                "value" : "Center"
+              },
+              "axis" : {
+                "type" : "text",
+                "value" : "Horizontal"
+              },
+              "cornerRadius" : {
+                "type" : "number",
+                "value" : 18
+              },
+              "fill" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 0.92,
+                  "blue" : 1,
+                  "green" : 1,
+                  "red" : 1
+                }
+              },
+              "layout" : {
+                "type" : "text",
+                "value" : "Stack"
+              },
+              "paddingHorizontal" : {
+                "type" : "number",
+                "value" : 16
+              },
+              "paddingVertical" : {
+                "type" : "number",
+                "value" : 0
+              },
+              "shadowColor" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 0.12,
+                  "blue" : 0.2,
+                  "green" : 0.08,
+                  "red" : 0.1
+                }
+              },
+              "shadowOffset" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 0,
+                  "y" : 4
+                }
+              },
+              "shadowRadius" : {
+                "type" : "number",
+                "value" : 12
+              },
+              "size" : {
+                "type" : "size",
+                "value" : {
+                  "height" : 36,
+                  "width" : 100
+                }
+              },
+              "spacing" : {
+                "type" : "number",
+                "value" : 8
+              },
+              "strokeColor" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 1,
+                  "blue" : 0.8549019607843137,
+                  "green" : 0.8862745098039215,
+                  "red" : 0.9019607843137255
+                }
+              },
+              "strokeWidth" : {
+                "type" : "number",
+                "value" : 1
+              },
+              "widthMode" : {
+                "type" : "text",
+                "value" : "Auto"
+              }
+            }
+          }
+        ],
+        "id" : "C803A6A7-4125-4BAB-860B-54FA920450D0",
+        "kind" : "view",
+        "name" : "Hint",
+        "properties" : {
+          "alignment" : {
+            "type" : "text",
+            "value" : "Center"
+          },
+          "axis" : {
+            "type" : "text",
+            "value" : "Horizontal"
+          },
+          "distribution" : {
+            "type" : "text",
+            "value" : "Center"
+          },
+          "layout" : {
+            "type" : "text",
+            "value" : "Stack"
+          },
+          "position" : {
+            "type" : "point",
+            "value" : {
+              "x" : 0,
+              "y" : 300
+            }
+          },
+          "size" : {
+            "type" : "size",
+            "value" : {
+              "height" : 36,
+              "width" : 402
+            }
+          }
+        }
+      },
+      {
+        "children" : [
+          {
+            "children" : [
+
+            ],
+            "id" : "D2FC1F77-175F-4ED9-BED2-EBA638149759",
+            "kind" : "view",
+            "name" : "Handle",
+            "properties" : {
+              "cornerRadius" : {
+                "type" : "number",
+                "value" : 3
+              },
+              "fill" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 1,
+                  "blue" : 0.6823529411764706,
+                  "green" : 0.6509803921568628,
+                  "red" : 0.6588235294117647
+                }
+              },
+              "position" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 178,
+                  "y" : 12
+                }
+              },
+              "size" : {
+                "type" : "size",
+                "value" : {
+                  "height" : 5,
+                  "width" : 46
+                }
+              }
+            }
+          },
+          {
+            "children" : [
+
+            ],
+            "id" : "D1265C13-3137-408C-A151-B33BA41AFE1B",
+            "kind" : "text",
+            "name" : "Title",
+            "properties" : {
+              "fontSize" : {
+                "type" : "number",
+                "value" : 26
+              },
+              "fontWeight" : {
+                "type" : "number",
+                "value" : 700
+              },
+              "heightMode" : {
+                "type" : "text",
+                "value" : "Auto"
+              },
+              "position" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 24,
+                  "y" : 42
+                }
+              },
+              "text" : {
+                "type" : "text",
+                "value" : "Your weekend"
+              },
+              "textColor" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 1,
+                  "blue" : 0.11372549019607843,
+                  "green" : 0.09411764705882353,
+                  "red" : 0.09411764705882353
+                }
+              },
+              "widthMode" : {
+                "type" : "text",
+                "value" : "Auto"
+              }
+            }
+          },
+          {
+            "children" : [
+
+            ],
+            "id" : "41CC6406-98EA-485C-8D69-F220AB652523",
+            "kind" : "text",
+            "name" : "Description",
+            "properties" : {
+              "fontSize" : {
+                "type" : "number",
+                "value" : 17
+              },
+              "fontWeight" : {
+                "type" : "number",
+                "value" : 400
+              },
+              "heightMode" : {
+                "type" : "text",
+                "value" : "Auto"
+              },
+              "position" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 24,
+                  "y" : 82
+                }
+              },
+              "text" : {
+                "type" : "text",
+                "value" : "Three places saved for later"
+              },
+              "textColor" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 1,
+                  "blue" : 0.4588235294117647,
+                  "green" : 0.4235294117647059,
+                  "red" : 0.43137254901960786
+                }
+              },
+              "widthMode" : {
+                "type" : "text",
+                "value" : "Auto"
+              }
+            }
+          },
+          {
+            "children" : [
+
+            ],
+            "id" : "6216081B-425B-4CD8-97A0-8CE5A672F859",
+            "kind" : "text",
+            "name" : "Place one",
+            "properties" : {
+              "fontSize" : {
+                "type" : "number",
+                "value" : 19
+              },
+              "fontWeight" : {
+                "type" : "number",
+                "value" : 600
+              },
+              "heightMode" : {
+                "type" : "text",
+                "value" : "Auto"
+              },
+              "position" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 24,
+                  "y" : 150
+                }
+              },
+              "text" : {
+                "type" : "text",
+                "value" : "01   Ocean Beach"
+              },
+              "textColor" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 1,
+                  "blue" : 0.11372549019607843,
+                  "green" : 0.09411764705882353,
+                  "red" : 0.09411764705882353
+                }
+              },
+              "widthMode" : {
+                "type" : "text",
+                "value" : "Auto"
+              }
+            }
+          },
+          {
+            "children" : [
+
+            ],
+            "id" : "850AEBF2-FC9E-41A0-8A91-824344B95382",
+            "kind" : "text",
+            "name" : "Place two",
+            "properties" : {
+              "fontSize" : {
+                "type" : "number",
+                "value" : 19
+              },
+              "fontWeight" : {
+                "type" : "number",
+                "value" : 600
+              },
+              "heightMode" : {
+                "type" : "text",
+                "value" : "Auto"
+              },
+              "position" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 24,
+                  "y" : 208
+                }
+              },
+              "text" : {
+                "type" : "text",
+                "value" : "02   Lands End"
+              },
+              "textColor" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 1,
+                  "blue" : 0.11372549019607843,
+                  "green" : 0.09411764705882353,
+                  "red" : 0.09411764705882353
+                }
+              },
+              "widthMode" : {
+                "type" : "text",
+                "value" : "Auto"
+              }
+            }
+          },
+          {
+            "children" : [
+
+            ],
+            "id" : "EEECA99B-AEE4-4AE6-91C0-DE45E6D46FD9",
+            "kind" : "text",
+            "name" : "Place three",
+            "properties" : {
+              "fontSize" : {
+                "type" : "number",
+                "value" : 19
+              },
+              "fontWeight" : {
+                "type" : "number",
+                "value" : 600
+              },
+              "heightMode" : {
+                "type" : "text",
+                "value" : "Auto"
+              },
+              "position" : {
+                "type" : "point",
+                "value" : {
+                  "x" : 24,
+                  "y" : 266
+                }
+              },
+              "text" : {
+                "type" : "text",
+                "value" : "03   Golden Gate Park"
+              },
+              "textColor" : {
+                "type" : "color",
+                "value" : {
+                  "alpha" : 1,
+                  "blue" : 0.11372549019607843,
+                  "green" : 0.09411764705882353,
+                  "red" : 0.09411764705882353
+                }
+              },
+              "widthMode" : {
+                "type" : "text",
+                "value" : "Auto"
+              }
+            }
+          }
+        ],
+        "id" : "81A17BA1-C08D-434A-96D9-1E4F9F3F4522",
+        "kind" : "view",
+        "name" : "Sheet",
+        "properties" : {
+          "cornerRadius" : {
+            "type" : "number",
+            "value" : 30
+          },
+          "fill" : {
+            "type" : "color",
+            "value" : {
+              "alpha" : 1,
+              "blue" : 1,
+              "green" : 1,
+              "red" : 1
+            }
+          },
+          "position" : {
+            "type" : "point",
+            "value" : {
+              "x" : 0,
+              "y" : 460
+            }
+          },
+          "shadowColor" : {
+            "type" : "color",
+            "value" : {
+              "alpha" : 0.12,
+              "blue" : 0.2,
+              "green" : 0.08,
+              "red" : 0.1
+            }
+          },
+          "shadowRadius" : {
+            "type" : "number",
+            "value" : 18
+          },
+          "size" : {
+            "type" : "size",
+            "value" : {
+              "height" : 700,
+              "width" : 402
+            }
+          }
+        }
+      }
+    ],
+    "id" : "BE7EFA08-4D56-498B-A9B5-06FCC9FCCDAA",
+    "kind" : "screen",
+    "name" : "Screen",
+    "properties" : {
+      "fill" : {
+        "type" : "color",
+        "value" : {
+          "alpha" : 1,
+          "blue" : 0.9333333333333333,
+          "green" : 0.9490196078431372,
+          "red" : 0.9568627450980393
+        }
+      },
+      "size" : {
+        "type" : "size",
+        "value" : {
+          "height" : 874,
+          "width" : 402
+        }
+      }
+    }
+  },
+  "version" : 5
+}

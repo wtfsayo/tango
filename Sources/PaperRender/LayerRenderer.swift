@@ -53,6 +53,7 @@ public final class LayerRenderer {
         let glyph = CALayer()
         var source = ""
         var player: VideoPlayer?
+        var animation: LottieSurface?
 
         init() {
             picture.masksToBounds = true
@@ -96,6 +97,7 @@ public final class LayerRenderer {
     /// Finds the file or web address a Video view's `video` names. Without one, or for a
     /// name it does not know, the view shows a placeholder.
     public var videoURL: ((String) -> URL?)?
+    public var animationData: ((String) -> Data?)?
     /// Only live playback can choose a cheaper moving frame for Automatic.
     public var movingPreview = false
     public private(set) var needsRefinement = false
@@ -767,7 +769,7 @@ public final class LayerRenderer {
             scenes[key] = nil
             backdrops[key] = nil
         }
-        if node.kind != .video {
+        if !node.kind.hasPlayhead {
             videos.removeValue(forKey: key)?.player?.stop()
         }
         if node.kind == .camera || node.kind == .textField {
@@ -775,7 +777,7 @@ public final class LayerRenderer {
             drawings[key] = nil
             return layer
         }
-        if node.kind == .video {
+        if node.kind.hasPlayhead {
             clippers[key] = nil
             drawings[key] = nil
             showVideo(node, key: key, in: layer)
@@ -923,7 +925,7 @@ public final class LayerRenderer {
                 layer.contentsScale = scaleFactor
             }
 
-        case .video:
+        case .video, .lottie:
             // The picture is a sublayer, managed in `showVideo`; around it, the fill.
             layer.backgroundColor = node.value(.fill).colorValue.cgColor
             layer.cornerRadius = cornerRadius
@@ -1034,6 +1036,21 @@ public final class LayerRenderer {
             entry.player = nil
             entry.source = source
             entry.picture.contents = nil
+        }
+        if node.kind == .lottie {
+            let data = animationData?(source)
+            if entry.animation?.data != data {
+                entry.animation?.remove()
+                entry.animation = data.flatMap { LottieSurface($0, in: entry.picture) }
+            }
+            entry.glyph.isHidden = entry.animation != nil
+            if let animation = entry.animation {
+                onVideoDuration?(source, animation.duration)
+                animation.show(time: time, bounds: bounds, fit: entry.picture.contentsGravity == .resizeAspect, scale: scaleFactor)
+            } else if !source.isEmpty {
+                onVideoFailure?(source)
+            }
+            return
         }
         guard !source.isEmpty, let url = videoURL?(source) else {
             if !source.isEmpty { onVideoFailure?(source) }

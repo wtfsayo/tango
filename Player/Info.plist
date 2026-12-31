@@ -53,6 +53,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>A prototype you enable reads nearby Bluetooth devices.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_tango._tcp</string>

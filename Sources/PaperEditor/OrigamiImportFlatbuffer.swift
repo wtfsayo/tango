@@ -1,0 +1,108 @@
+import Foundation
+import PaperModel
+
+nonisolated struct OrigamiFlatbuffer {
+    let data: Data
+
+    func uint(_ offset: Int, _ width: Int) throws -> UInt64 {
+        guard offset >= 0, width > 0, width <= 8, offset <= data.count - width else { throw OrigamiImport.Error.invalidGraph }
+        var value: UInt64 = 0
+        for i in 0..<width { value |= UInt64(data[data.startIndex + offset + i]) << (8 * i) }
+        return value
+    }
+
+    func field(_ table: Int, _ index: Int) throws -> Int? {
+        let raw = UInt32(try uint(table, 4))
+        let distance = Int(Int32(bitPattern: raw))
+        let (vtable, overflow) = table.subtractingReportingOverflow(distance)
+        guard !overflow, vtable >= 0 else { throw OrigamiImport.Error.invalidGraph }
+        let length = Int(try uint(vtable, 2)), objectLength = Int(try uint(vtable + 2, 2))
+        guard length >= 4, length % 2 == 0, vtable <= data.count - length,
+              objectLength >= 4, table <= data.count - objectLength else { throw OrigamiImport.Error.invalidGraph }
+        let slot = 4 + index * 2
+        guard slot + 2 <= length else { return nil }
+        let relative = Int(try uint(vtable + slot, 2))
+        guard relative != 0 else { return nil }
+        guard relative >= 4, relative < objectLength else { throw OrigamiImport.Error.invalidGraph }
+        return table + relative
+    }
+
+    func scalar(_ table: Int, _ index: Int, _ width: Int) throws -> UInt64 {
+        guard let offset = try field(table, index) else { return 0 }
+        return try uint(offset, width)
+    }
+
+    func reference(_ offset: Int) throws -> Int {
+        let distance = Int(try uint(offset, 4))
+        guard distance >= 4, distance <= data.count - offset else { throw OrigamiImport.Error.invalidGraph }
+        return offset + distance
+    }
+
+    func table(_ parent: Int, _ index: Int) throws -> Int? {
+        guard let offset = try field(parent, index) else { return nil }
+        return try reference(offset)
+    }
+
+    func string(_ parent: Int, _ index: Int) throws -> String? {
+        guard let offset = try table(parent, index) else { return nil }
+        let count = Int(try uint(offset, 4))
+        guard count <= 16_384, offset <= data.count - 4, count < data.count - offset - 4,
+              try uint(offset + 4 + count, 1) == 0,
+              let string = String(data: data.subdata(in: (offset + 4)..<(offset + 4 + count)), encoding: .utf8) else { throw OrigamiImport.Error.invalidGraph }
+        return string
+    }
+
+    func vector(_ parent: Int, _ index: Int) throws -> [Int] {
+        guard let offset = try table(parent, index) else { return [] }
+        let count = Int(try uint(offset, 4))
+        guard count <= 100_000, offset <= data.count - 4, count <= (data.count - offset - 4) / 4 else { throw OrigamiImport.Error.invalidGraph }
+        return try (0..<count).map { try reference(offset + 4 + $0 * 4) }
+    }
+
+    func double(_ offset: Int) throws -> Double {
+        let value = Double(bitPattern: try uint(offset, 8))
+        guard value.isFinite else { throw OrigamiImport.Error.invalidGraph }
+        return value
+    }
+
+    func editorPair(_ patch: Int, key: String) throws -> Point2? {
+        guard let editor = try table(patch, 8) else { return nil }
+        for entry in try vector(editor, 1) where try string(entry, 0) == key {
+            guard let point = try table(entry, 1), let array = try table(point, 2) else { return nil }
+            let pair = try vector(array, 0)
+            guard pair.count == 2 else { return nil }
+            func axis(_ item: Int) throws -> Double {
+                let coordinate = try field(item, 3).map { try double($0) } ?? 0
+                guard abs(coordinate) <= 1_000_000 else { throw OrigamiImport.Error.invalidGraph }
+                return coordinate
+            }
+            return try Point2(x: axis(pair[0]), y: axis(pair[1]))
+        }
+        return nil
+    }
+
+    func value(_ table: Int) throws -> Value? {
+        switch try scalar(table, 0, 1) {
+        case 0:
+            return .number(try field(table, 1).map { try double($0) } ?? 0)
+        case 1, 2:
+            guard let p = try field(table, try scalar(table, 0, 1) == 1 ? 2 : 3) else { return .point(.zero) }
+            return .point(Point2(x: try double(p), y: try double(p + 8)))
+        case 3, 30:
+            guard let p = try field(table, 4) else { return .color(.clear) }
+            return .color(ColorValue(red: try double(p), green: try double(p + 8), blue: try double(p + 16), alpha: try double(p + 24)))
+        case 5: return .bool(try scalar(table, 6, 1) != 0)
+        case 6: return .number(Double(Int64(bitPattern: try scalar(table, 7, 8))))
+        case 11: return .text(try string(table, 8) ?? "")
+        case 16:
+            guard let p = try self.table(table, 11), try scalar(p, 0, 1) == 0 else { return nil }
+            return .number(try field(p, 1).map { try double($0) } ?? 0)
+        case 17:
+            guard let p = try self.table(table, 12),
+                  let x = try self.table(p, 0), let y = try self.table(p, 1) else { return nil }
+            return .size(Size2(width: try field(x, 1).map { try double($0) } ?? 0,
+                               height: try field(y, 1).map { try double($0) } ?? 0))
+        default: return nil
+        }
+    }
+}

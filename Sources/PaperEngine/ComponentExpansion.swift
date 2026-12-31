@@ -88,6 +88,7 @@ public enum ComponentExpansion {
                 var copy = node
                 copy.id = map(node.id)
                 copy.layerID = node.layerID.map(map)
+                if depth > 0 { copy.remapGestureDependency { map($0) } }
                 if node.kind == "broadcast" || node.kind == "receive" { variableScopes[copy.id] = scope }
                 nodes.append(copy)
             }

@@ -47,7 +47,13 @@ let inspectorSections: [(title: String, symbol: String, rows: [InspectorRow])] =
         .one("layout"), .one("axis"), .one("columns"), .one("alignment"), .one("distribution"), .one("spacing"),
         .group("Padding", ["paddingHorizontal", "paddingVertical"], ["H", "V"]),
         .group("Sides", ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft"], ["T", "R", "B", "L"]),
-        .one("pageSize"),
+    ]),
+    ("Scrolling", "scroll", [
+        .one("pageSize"), .one("scrollPagePadding"), .one("scrollPageProjection"),
+        .one("scrollDeceleration"), .one("scrollRubberBand"),
+        .one("scrollSnapResponse"), .one("scrollSnapDamping"),
+        .one("scrollBoundaryResponse"), .one("scrollBoundaryDamping"),
+        .one("scrollJumpOffset"), .one("scrollJumpAnimated"), .one("scrollJump"),
     ]),
     ("Appearance", "paintpalette", [
         .one("visible"), .one("opacity"), .one("fill"), .one("backgroundBlur"), .one("cornerRadius"),
@@ -1049,16 +1055,23 @@ struct VideoField: View {
     var body: some View {
         HStack(spacing: 6) {
             TextValueField(text: layer.value(.video).textValue) { store.setProperty(.video, of: layer.id, to: .text($0)) }
-                .help("A movie in the document, or a web address")
+                .help(layer.kind == .lottie ? "A Lottie JSON file in the document" : "A movie in the document, or a web address")
             Button("Choose…") { choose() }
         }
     }
 
     private func choose() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = VideoFiles.types
+        panel.allowedContentTypes = layer.kind == .lottie ? [.json] : VideoFiles.types
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url, let data = AssetImport.read(url) else { return }
+        if layer.kind == .lottie, !LottieSurface.canPlay(data) {
+            let alert = NSAlert()
+            alert.messageText = "This file isn’t a playable Lottie animation"
+            alert.informativeText = "Choose a Lottie JSON file with a positive duration and frame rate."
+            alert.runModal()
+            return
+        }
         store.setProperty(.video, of: layer.id, to: .text(store.addAsset(data, named: url.lastPathComponent)))
     }
 }
@@ -1315,6 +1328,11 @@ struct PatchInspector: View {
                     InspectorSectionHeader(title: "Outputs", symbol: "arrow.turn.down.right")
                 }
             }
+            let numericOutputs = ports.outputs.filter { $0.type == .number }
+            if !numericOutputs.isEmpty,
+               (store.viewMode == .design ? store.showsInspector : store.showsAgentInspector && store.agentSidebarTab == .inspector) {
+                MotionInspector(store: store, node: node, outputs: numericOutputs)
+            }
         }
         .formStyle(.grouped)
     }
@@ -1338,6 +1356,21 @@ struct PatchInputRow: View {
                         PatchPortValue.shown(store.liveInputValues(of: ref), type: type)
                     }
                 }
+            } else if node.isCoordinatedGesture && port.id == "requireFailure" {
+                let choices = store.document.graph.nodes.filter { $0.id != node.id && $0.isCoordinatedGesture }
+                let current = store.literal(for: port, of: node).textValue
+                Picker(port.name, selection: Binding(get: { current }, set: {
+                    store.setLiteral(.text($0), node: node.id, port: port.id)
+                })) {
+                    Text("None").tag("")
+                    if !current.isEmpty && !choices.contains(where: { $0.id.uuidString == current }) {
+                        Text("Missing gesture").tag(current)
+                    }
+                    ForEach(choices) { candidate in
+                        Text("\(store.title(for: candidate)) · \(AssistantToolbox.short(candidate.id))").tag(candidate.id.uuidString)
+                    }
+                }
+                .labelsHidden()
             } else {
                 ValueEditor(value: store.literal(for: port, of: node), type: port.type, options: store.options(for: port, of: node), name: port.name) { new, interactive in
                     store.setLiteral(new, node: node.id, port: port.id, interactive: interactive)

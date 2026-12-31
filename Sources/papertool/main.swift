@@ -321,6 +321,7 @@ guard let command = arguments.first else {
       papertool examples [<directory>]   (opens and re-saves each gallery file in Sources/PaperGallery/Examples)
       papertool sample-video <out.mov>
       papertool json <document>
+      papertool import <file.origami|figma.json> <new.tango>
       papertool arrange <document> [<out.tango>] [--layout builtin|elk] [--scope level|cabled|free] [--tidy] [--elk key=value]… [--picture out.png [--level view]]   (lays the patches out again and counts crossings; no --layout counts them as they are)
       papertool link <document> [--port n] [--edit "<text>"] [--design [--rehearse [ask] | --model <model>]]
       papertool profile <RayRoom|Midnight|Cloudline|document> [--compare shadows|rays|clouds|hud|counters] [--out report.json] [--capture folder --view mode] [--help]
@@ -636,6 +637,23 @@ case "arrange":
     if arguments.count >= 3, !arguments[2].hasPrefix("--") {
         do { try store.package.write(to: URL(fileURLWithPath: arguments[2])) } catch { fail("Could not write \(arguments[2]): \(error)") }
         print("Wrote \(arguments[2])")
+    }
+
+case "import":
+    guard arguments.count == 3, arguments[2].hasSuffix(".tango") else {
+        fail("Use papertool import <file.origami|figma.json> <new.tango>.")
+    }
+    do {
+        let result = try PrototypeImport.load(URL(fileURLWithPath: arguments[1]))
+        let destination = URL(fileURLWithPath: arguments[2])
+        let staged = destination.deletingLastPathComponent().appendingPathComponent(".\(UUID()).tango")
+        defer { try? FileManager.default.removeItem(at: staged) }
+        try result.package.write(to: staged)
+        try FileManager.default.moveItem(at: staged, to: destination)
+        for warning in result.warnings { FileHandle.standardError.write(Data("Import: \(warning)\n".utf8)) }
+        print("Imported \(result.package.document.screen.flattened.count - 1) views into \(destination.path)")
+    } catch {
+        fail("Could not import: \(error.localizedDescription)")
     }
 
 case "json":

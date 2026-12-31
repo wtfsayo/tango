@@ -21,6 +21,7 @@ public final class PlayerDevice {
         var start: () -> Void
         var stop: () -> Void
         var capture: () -> Void
+        var tracking: (Bool, Bool) -> Void = { _, _ in }
     }
 
     /// The phone's motion sensors: what starts them, handing each reading on (the attitude
@@ -38,7 +39,7 @@ public final class PlayerDevice {
     /// What the player can supply: the camera and motion too, where the phone has them.
     public var supported: Set<DeviceCapability> {
         var supported = Self.always
-        if camera != nil { supported.insert(.camera) }
+        if camera != nil { supported.formUnion([.camera, .faceTracking, .handTracking]) }
         if motion != nil { supported.insert(.motion) }
         return supported
     }
@@ -102,6 +103,7 @@ public final class PlayerDevice {
             onMotion?(nil)
         }
         active = wanted
+        camera?.tracking(wanted.contains(.faceTracking), wanted.contains(.handTracking))
         if started.contains(.clock) { startClock() }
         if started.contains(.appearance) { reportAppearance() }
         if started.contains(.camera) { camera?.start() }
@@ -246,7 +248,8 @@ extension PlayerDevice {
             haptic: { feedback.play($0) },
             sound: { name, _ in Self.playSound(name) },
             camera: camera.map { camera in
-                Camera(start: { camera.start() }, stop: { camera.stop() }, capture: { camera.capture() })
+                Camera(start: { camera.start() }, stop: { camera.stop() }, capture: { camera.capture() },
+                       tracking: { camera.setTracking(face: $0, hand: $1) })
             },
             motion: Self.phoneMotion()
         )

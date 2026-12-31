@@ -284,6 +284,56 @@ import PaperModel
         }
     }
 
+    @Test func momentumHandoffReportsDetentsVelocityAndChangedTunings() throws {
+        let store = DocumentStore()
+        #expect(edit(store, [
+            ["op": "add_view", "kind": "view", "name": "Sheet"],
+            ["op": "add_patch", "kind": "momentum", "name": "Sheet Motion", "ref": "motion",
+             "inputs": ["detents": [0, 200, 400], "projection": 0.3, "releaseVelocity": 120]],
+            ["op": "connect", "from": "motion", "output": "value", "to": "Sheet", "input": "y"],
+        ]) == [])
+        store.markBaseline()
+        #expect(edit(store, [["op": "set_inputs", "patch": "Sheet Motion",
+                              "inputs": ["detents": [0, 300], "releaseVelocity": -80]]]) == [])
+        let motion = try #require(try changes(store)["motion"] as? [[String: Any]])
+        let entry = try #require(motion.first { $0["kind"] as? String == "momentum" })
+        let inputs = try #require(entry["inputs"] as? [String: String])
+        let previous = try #require(entry["inputs_before"] as? [String: String])
+        #expect(inputs["detents"] == "{\"value\":[0,300]}")
+        #expect(previous["detents"] == "{\"value\":[0,200,400]}")
+        #expect(inputs["releaseVelocity"] == "{\"value\":-80}")
+        #expect((entry["units"] as? String)?.contains("units per second") == true)
+        #expect(entry["drives"] as? [String] == ["value → Sheet.y"])
+        let code = try #require(entry["code"] as? [String: String])
+        #expect(code["reanimated"]?.contains("releaseVelocity") == true)
+        #expect(code["note"]?.contains("no detents") == true)
+        #expect(code["css"] == nil)
+    }
+
+    @Test func compositionHandoffKeepsLiveInputsAndActualOutputPorts() throws {
+        let store = DocumentStore()
+        #expect(edit(store, [
+            ["op": "add_view", "kind": "view", "name": "Card"],
+            ["op": "add_patch", "kind": "timeline", "name": "Clock", "ref": "clock"],
+            ["op": "add_patch", "kind": "sequence", "name": "Step", "ref": "step",
+             "inputs": ["index": 1, "count": 3]],
+            ["op": "connect", "from": "clock", "output": "progress", "to": "step", "input": "progress"],
+            ["op": "connect", "from": "step", "output": "progress", "to": "Card", "input": "opacity"],
+        ]) == [])
+        store.markBaseline()
+        #expect(edit(store, [["op": "set_inputs", "patch": "Step", "inputs": ["index": 2]]]) == [])
+        let motion = try #require(try changes(store)["motion"] as? [[String: Any]])
+        let step = try #require(motion.first { $0["kind"] as? String == "sequence" })
+        let inputs = try #require(step["inputs"] as? [String: String])
+        #expect(inputs["progress"] == "from Clock.progress")
+        #expect(inputs["index"] == "{\"value\":2}")
+        #expect(step["drives"] as? [String] == ["progress → Card.opacity"])
+        #expect((step["code"] as? [String: String])?["css"]?.contains("clamp(") == true)
+        #expect(motion.first { $0["kind"] as? String == "timeline" } == nil)
+        store.markBaseline()
+        #expect(try changes(store)["motion"] == nil)
+    }
+
     // MARK: Pictures
 
     @Test func changesComeWithBeforeAndAfterPicturesWhenAsked() throws {

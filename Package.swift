@@ -14,6 +14,9 @@ let package = Package(
         .library(name: "PaperEditor", targets: ["PaperEditor"]),
         .library(name: "PaperPlayer", targets: ["PaperPlayer"]),
     ],
+    dependencies: [
+        .package(url: "https://github.com/airbnb/lottie-spm.git", exact: "4.6.1"),
+    ],
     targets: [
         .target(name: "PaperModel"),
         .target(
@@ -32,7 +35,7 @@ let package = Package(
         ),
         .target(
             name: "PaperRender",
-            dependencies: ["PaperModel", "PaperEngine"],
+            dependencies: ["PaperModel", "PaperEngine", .product(name: "Lottie", package: "lottie-spm")],
             swiftSettings: [.defaultIsolation(MainActor.self)]
         ),
         // The wire between the Mac and a phone's player. It knows documents, not the engine.

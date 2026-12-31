@@ -37,7 +37,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
 
     /// Calls `body` on every video in the tree, so the runtime can give each its playhead.
     mutating func eachVideo(_ body: (inout ResolvedLayer) -> Void) {
-        if kind == .video { body(&self) }
+        if kind.hasPlayhead { body(&self) }
         for index in children.indices { children[index].eachVideo(body) }
     }
 

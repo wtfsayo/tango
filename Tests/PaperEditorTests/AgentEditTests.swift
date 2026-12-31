@@ -20,6 +20,24 @@ import PaperRender
         )
     }
 
+    @Test func gestureDependenciesFollowCopiesAndResolveBatchRefs() throws {
+        let store = DocumentStore()
+        let result = edit(store, [
+            ["op": "add_view", "kind": "ellipse", "ref": "dot"],
+            ["op": "add_patch", "kind": "pan", "view": "dot", "ref": "drag"],
+            ["op": "add_patch", "kind": "swipe", "view": "dot", "inputs": ["requireFailure": "drag"]],
+        ])
+        #expect(result.errors.isEmpty)
+        let dot = try #require(store.document.screen.children.first)
+        let copy = try #require(store.duplicateView(dot.id))
+        for id in [dot.id, copy] {
+            let patches = store.document.graph.nodes.filter { $0.layerID == id }
+            let pan = try #require(patches.first { $0.kind == PatchKind.pan })
+            let swipe = try #require(patches.first { $0.kind == PatchKind.swipe })
+            #expect(swipe.inputs["requireFailure"] == .text(pan.id.uuidString))
+        }
+    }
+
     /// The batch the reference shows for screens is run as written, and then played.
     @Test func theReferenceExampleBuildsTwoScreensAndTheWayThereAndBack() throws {
         let store = DocumentStore()

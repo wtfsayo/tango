@@ -1,0 +1,252 @@
+import Foundation
+import PaperEngine
+import PaperModel
+
+/// Spec 7.2 and 7.9: inspect the same input sequence on fresh prototype runtimes.
+enum InteractionReplay {
+    private enum Entry {
+        case event(InputEvent)
+        case frame(Double)
+    }
+
+    private final class Recording {
+        weak var runtime: Runtime?
+        var entries: [Entry] = []
+        var truncated = false
+        init(_ runtime: Runtime) { self.runtime = runtime }
+        func append(_ entry: Entry) {
+            guard entries.count < 20_000 else { truncated = true; return }
+            entries.append(entry)
+        }
+    }
+
+    private struct Watch {
+        let ref: PortRef
+        let input: Bool
+    }
+
+    private nonisolated final class Trace: @unchecked Sendable {
+        var events: [GestureArena.TraceEvent] = []
+    }
+
+    private static var active: [ObjectIdentifier: Recording] = [:]
+    private static var saved: [String: [Entry]] = [:]
+    private static var savedOrder: [String] = []
+
+    private static func watches(_ input: [String: Any], store: DocumentStore) throws -> [Watch] {
+        guard input["ports"] == nil || input["ports"] is [[String: Any]] else {
+            throw AssistantToolbox.Problem("Ports must be an array of objects.")
+        }
+        let raw = input["ports"] as? [[String: Any]] ?? []
+        guard raw.count <= 64 else { throw AssistantToolbox.Problem("At most 64 ports can be watched.") }
+        let document = store.runtimeDocument
+        return try raw.map { item in
+            guard let text = item["node"] as? String, text.count >= 8,
+                  let port = item["port"] as? String, !port.isEmpty else {
+                throw AssistantToolbox.Problem("Each port needs a node UUID or unique prefix and port id.")
+            }
+            let prefix = text.lowercased()
+            let matches = document.graph.nodes.filter { $0.id.uuidString.lowercased().hasPrefix(prefix) }
+            guard matches.count == 1, let node = matches.first else {
+                throw AssistantToolbox.Problem("Node prefix must identify exactly one patch.")
+            }
+            let direction = item["direction"] as? String ?? "output"
+            guard direction == "input" || direction == "output" else {
+                throw AssistantToolbox.Problem("Direction must be input or output.")
+            }
+            let available = store.registry.ports(for: node)
+            let ports = direction == "input" ? available.inputs : available.outputs
+            guard ports.contains(where: { $0.id == port }) else {
+                throw AssistantToolbox.Problem("The patch has no \(direction) port named \(port).")
+            }
+            return Watch(ref: PortRef(node: node.id, port: port), input: direction == "input")
+        }
+    }
+
+    private static func values(_ watches: [Watch], runtime: Runtime, bytes: inout Int) throws -> [[String: Any]] {
+        try watches.map { watch in
+            let rows = watch.input ? runtime.inputValues(watch.ref) : runtime.outputValues(watch.ref)
+            guard rows.count <= 64 else { throw AssistantToolbox.Problem("A watched port has more than 64 rows.") }
+            let encoded: [Any] = try rows.map { value in
+                if case let .pulse(firing) = value {
+                    bytes += 32
+                    guard bytes <= 1_000_000 else { throw AssistantToolbox.Problem("The value report exceeds 1 MB.") }
+                    return ["type": "pulse", "value": firing]
+                }
+                let data = try JSONEncoder().encode(value)
+                bytes += data.count
+                guard data.count <= 8192, bytes <= 1_000_000 else { throw AssistantToolbox.Problem("A value exceeds 8192 bytes or the report exceeds 1 MB.") }
+                return try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
+            }
+            return ["node": watch.ref.node.uuidString, "port": watch.ref.port,
+                    "direction": watch.input ? "input" : "output", "values": encoded]
+        }
+    }
+
+    static func runtimeValues(input: [String: Any], store: DocumentStore) throws -> [String: Any] {
+        guard let runtime = store.runtime else { throw AssistantToolbox.Problem("The Viewer is not running.") }
+        var bytes = 0
+        return ["ports": try values(watches(input, store: store), runtime: runtime, bytes: &bytes)]
+    }
+
+    static func run(_ name: String, input: [String: Any], store: DocumentStore, other: DocumentStore?) throws -> [String: Any] {
+        func fail(_ message: String) -> AssistantToolbox.Problem { AssistantToolbox.Problem(message) }
+        if name == "record_interaction" {
+            let key = ObjectIdentifier(store)
+            switch input["action"] as? String {
+            case "start":
+                active = active.filter { $0.value.runtime != nil }
+                guard active[key] == nil else { throw fail("A recording is already active.") }
+                guard let runtime = store.runtime else { throw fail("The Viewer is not running.") }
+                let recording = Recording(runtime)
+                active[key] = recording
+                runtime.interactionRecording = { [weak recording] event, dt in
+                    if let event { recording?.append(.event(event)) }
+                    if let dt { recording?.append(.frame(dt)) }
+                }
+                return ["action": "start"]
+            case "stop":
+                guard let recording = active.removeValue(forKey: key) else { throw fail("No recording is active.") }
+                recording.runtime?.interactionRecording = nil
+                let id = UUID().uuidString
+                saved[id] = recording.entries
+                savedOrder.append(id)
+                if savedOrder.count > 16 { saved.removeValue(forKey: savedOrder.removeFirst()) }
+                return ["action": "stop", "recording": id, "entries": recording.entries.count, "truncated": recording.truncated]
+            default: throw fail("Action must be start or stop.")
+            }
+        }
+        guard ["replay_interaction", "watch_values", "motion_trace", "gesture_trace", "compare_motion"].contains(name) else {
+            throw fail("Unknown interaction diagnostic.")
+        }
+        let watches = try watches(input, store: store)
+        let extra: Int
+        if let n = input["frames"] as? NSNumber {
+            let number = n.doubleValue
+            guard CFGetTypeID(n) != CFBooleanGetTypeID(), number.isFinite, number >= 0, number <= 3600,
+                  number.rounded() == number else { throw fail("Frames must be an integer from 0 to 3600.") }
+            extra = Int(number)
+        } else if input["frames"] == nil { extra = 0 }
+        else { throw fail("Frames must be an integer from 0 to 3600.") }
+        let entries: [Entry]
+        if let id = input["recording"] as? String {
+            guard input["steps"] == nil, let found = saved[id] else { throw fail("Recording not found or steps also supplied.") }
+            entries = found
+        } else {
+            guard input["recording"] == nil, input["steps"] == nil || input["steps"] is [[String: Any]] else {
+                throw fail("Recording must be an id and steps must be an array.")
+            }
+            let steps = input["steps"] as? [[String: Any]] ?? []
+            guard steps.count <= 256, JSONSerialization.isValidJSONObject(steps),
+                  let data = try? JSONSerialization.data(withJSONObject: steps), data.count <= 65_536 else {
+                throw fail("Steps must contain finite JSON and fit within 256 steps and 64 KiB.")
+            }
+            let parsed = try AssistantToolbox(store: store).interactionSteps(steps).steps
+            let resolver = Runtime(document: store.runtimeDocument, registry: store.runtimeRegistry)
+            resolver.tick(dt: ViewerSnapshot.frameLength)
+            var playback = ViewerSnapshot.Playback(steps: parsed, limit: 30)
+            var sequence: [Entry] = []
+            while let beat = playback.next(in: resolver.resolved) {
+                if case let .frame(frame) = beat {
+                    for event in frame.events { sequence.append(.event(event)); resolver.send(event) }
+                    for _ in 0..<frame.ticks { sequence.append(.frame(ViewerSnapshot.frameLength)); resolver.tick(dt: ViewerSnapshot.frameLength) }
+                }
+            }
+            guard playback.missing.isEmpty else { throw fail("A targeted view was not visible.") }
+            entries = sequence
+        }
+        let frameCount = entries.reduce(extra) { count, entry in
+            if case .frame = entry { return count + 1 }
+            return count
+        }
+        guard frameCount <= 3600, frameCount * max(watches.count, 1) <= 20_000 else {
+            throw fail("The run exceeds the 3600-frame or 20000 port-sample limit.")
+        }
+        let first = try sample(entries, extra: extra, watches: watches, store: store)
+        if name == "compare_motion" {
+            guard let other else { throw fail("A second prototype is required.") }
+            let otherWatches = try self.watches(input, store: other)
+            guard watches.map(\.ref) == otherWatches.map(\.ref) else {
+                throw fail("The selected ports must identify the same patches in both variations.")
+            }
+            let second = try sample(entries, extra: extra, watches: otherWatches, store: other)
+            return ["first": first, "second": second]
+        }
+        return first
+    }
+
+    private static func sample(_ entries: [Entry], extra: Int, watches: [Watch], store: DocumentStore) throws -> [String: Any] {
+        let runtime = Runtime(document: store.runtimeDocument, registry: store.runtimeRegistry)
+        runtime.tick(dt: ViewerSnapshot.frameLength)
+        let trace = Trace()
+        runtime.gestureTrace = { event in if trace.events.count < 20_000 { trace.events.append(event) } }
+        var samples: [[String: Any]] = []
+        var elapsed = 0.0
+        var bytes = 0
+        var traceTimes: [(Int, Double)] = []
+        func frame(_ dt: Double) throws {
+            guard dt.isFinite, dt >= 0, (elapsed + dt).isFinite else { throw AssistantToolbox.Problem("Recording contains an invalid frame delta.") }
+            let previousTraceCount = trace.events.count
+            runtime.tick(dt: dt)
+            elapsed += dt
+            traceTimes.append(contentsOf: repeatElement((samples.count, elapsed), count: trace.events.count - previousTraceCount))
+            samples.append(["time": elapsed, "dt": dt, "ports": try values(watches, runtime: runtime, bytes: &bytes)])
+        }
+        for entry in entries {
+            switch entry {
+            case let .event(event): runtime.send(event)
+            case let .frame(dt): try frame(dt)
+            }
+        }
+        for _ in 0..<extra { try frame(ViewerSnapshot.frameLength) }
+        var metrics: [[String: Any]] = []
+        for (index, watch) in watches.enumerated() {
+            var points: [(Double, Double)] = []
+            for sample in samples {
+                guard let ports = sample["ports"] as? [[String: Any]],
+                      let values = ports[index]["values"] as? [Any], let value = values.first as? [String: Any],
+                      value["type"] as? String == "number", let number = value["value"] as? Double, number.isFinite,
+                      let time = sample["time"] as? Double else { continue }
+                points.append((time, number))
+            }
+            var velocity: [Double] = [], acceleration: [Double] = []
+            if points.count > 1 {
+                for i in 1..<points.count {
+                    let dt = points[i].0 - points[i-1].0
+                    let speed = dt > 0 ? (points[i].1 - points[i-1].1) / dt : 0
+                    velocity.append(speed.isFinite ? speed : 0)
+                }
+                if velocity.count > 1 {
+                    for i in 1..<velocity.count {
+                        let dt = points[i+1].0 - points[i].0
+                        let rate = dt > 0 ? (velocity[i] - velocity[i-1]) / dt : 0
+                        acceleration.append(rate.isFinite ? rate : 0)
+                    }
+                }
+            }
+            guard let firstPoint = points.first, let lastPoint = points.last else { continue }
+            let final = lastPoint.1
+            let initial = firstPoint.1
+            let low = min(initial, final), high = max(initial, final)
+            let excess = points.map { max(0, max($0.1 - high, low - $0.1)) }.max() ?? 0
+            let overshoot = excess.isFinite ? excess : Double.greatestFiniteMagnitude
+            let range = abs(final - initial)
+            let tolerance = max((range.isFinite ? range : Double.greatestFiniteMagnitude) * 0.02, 0.001)
+            let lastOutside = points.lastIndex { abs($0.1 - final) > tolerance }
+            let settling: Double
+            if let lastOutside, lastOutside + 1 < points.count {
+                settling = points[lastOutside + 1].0
+            } else {
+                settling = firstPoint.0
+            }
+            metrics.append(["node": watch.ref.node.uuidString, "port": watch.ref.port, "velocity": velocity, "acceleration": acceleration, "overshoot": overshoot, "settlingTime": settling])
+        }
+        let gestures: [[String: Any]] = trace.events.enumerated().map { index, event in
+            var row: [String: Any] = ["action": String(describing: event.action), "touch": event.touchID, "owner": event.owner.uuidString, "layer": event.hit.layer.uuidString, "instance": event.hit.instance, "frame": traceTimes[index].0, "time": traceTimes[index].1]
+            if let destination = event.destination { row["destination"] = destination.uuidString }
+            return row
+        }
+        return ["samples": samples, "motion": metrics, "gestures": gestures,
+                "tree": ViewerSnapshot.frames(in: runtime.resolved)]
+    }
+}

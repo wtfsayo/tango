@@ -943,6 +943,7 @@ extension DocumentStore {
     public static func fits(_ patchKind: String, _ layer: Layer) -> Bool {
         if scenePatchKinds.contains(patchKind) { return layer.scene != nil }
         if patchKind == PatchKind.navigate { return layer.isPage }
+        if patchKind == PatchKind.videoTime { return layer.kind.hasPlayhead }
         return viewKind(for: patchKind).map { $0 == layer.kind } ?? true
     }
 
