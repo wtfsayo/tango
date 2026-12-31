@@ -3,13 +3,16 @@ import PaperEngine
 import PaperModel
 
 nonisolated extension OrigamiGraph.SourcePort {
+    /// Origami's VEC4 CornerRadius: four radii in TL, TR, BL, BR order, not a color.
+    var isCornerRadius: Bool { type == 3 && subtype == 13 }
+
     var signalType: PortType? {
         switch type {
         case 0, 6, 16: .number
         case 1: .point
         case 2: .array
         case 3 where subtype == 12: .array
-        case 3 where subtype == 13: .number
+        case 3 where subtype == 13: .array
         case 3, 30: .color
         case 5: subtype == 1 ? .pulse : .bool
         case 7, 8, 9, 11, 27: .text

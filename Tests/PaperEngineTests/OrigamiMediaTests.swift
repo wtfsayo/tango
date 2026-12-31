@@ -32,7 +32,7 @@ import PaperModel
     private func meterReading(
         spectrum: [Double], level: Double, peak: Double,
         resolution: Int, format: Int = 0, enable: Bool = true
-    ) -> (volume: Double, peak: Double, bands: [Double]) {
+    ) -> (volume: Double, peak: Double, bands: [Double], indices: [Double]) {
         var graph = Graph()
         let microphone = graph.add(PatchNode(kind: "microphone"))
         let pack = graph.add(PatchNode(kind: "origamiMicrophone", inputs: ["enable": .bool(enable)]))
@@ -51,7 +51,8 @@ import PaperModel
         return (
             runtime.outputValue(.init(node: meter, port: "volume"))!.numberValue,
             runtime.outputValue(.init(node: meter, port: "peak"))!.numberValue,
-            runtime.outputValue(.init(node: meter, port: "bands"))!.arrayValue.map(\.numberValue)
+            runtime.outputValue(.init(node: meter, port: "bands"))!.arrayValue.map(\.numberValue),
+            runtime.outputValue(.init(node: meter, port: "indices"))!.arrayValue.map(\.numberValue)
         )
     }
 
@@ -121,6 +122,36 @@ import PaperModel
             #expect(reading.peak == 0)
             #expect(reading.bands == [0, 0, 0, 0])
         }
+    }
+
+    @Test func meterTreatsAbsentMicrophoneSamplesAsNoData() {
+        for format in [0, 1] {
+            var graph = Graph()
+            let microphone = graph.add(PatchNode(kind: "microphone"))
+            let pack = graph.add(PatchNode(kind: "origamiMicrophone", inputs: ["enable": .bool(true)]))
+            let meter = graph.add(PatchNode(kind: "origamiAudioMeter", inputs: [
+                "resolution": .number(3), "format": .number(Double(format)),
+            ]))
+            for port in ["spectrum", "level", "peak"] {
+                graph.connect(from: .init(node: microphone, port: port), to: .init(node: pack, port: port))
+            }
+            graph.connect(from: .init(node: pack, port: "metering"), to: .init(node: meter, port: "metering"))
+            let runtime = Runtime(document: Document(graph: graph))
+            runtime.tick(dt: 0)
+            #expect(runtime.outputValue(.init(node: meter, port: "volume")) == .number(0))
+            #expect(runtime.outputValue(.init(node: meter, port: "peak")) == .number(0))
+            #expect(runtime.outputValue(.init(node: meter, port: "bands")) == .array([0, 0, 0].map(Value.number)))
+            #expect(runtime.outputValue(.init(node: meter, port: "indices")) == .array([0, 0, 0].map(Value.number)))
+        }
+    }
+
+    @Test func meterIndexesBandsOnlyWhenSpectrumIsReady() {
+        let ready = meterReading(spectrum: [0.1, 0.3, 0.4, 0.6, 0.8, 1.0], level: 1, peak: 1, resolution: 3)
+        #expect(ready.indices == [0, 1, 2])
+        let noSpectrum = meterReading(spectrum: [], level: 0.5, peak: 0.8, resolution: 4)
+        #expect(noSpectrum.indices == [0, 0, 0, 0])
+        let disabled = meterReading(spectrum: [0.1], level: 1, peak: 1, resolution: 3, enable: false)
+        #expect(disabled.indices == [0, 0, 0])
     }
 
     @Test func meterMapsSilentDataToDecibelFloor() {

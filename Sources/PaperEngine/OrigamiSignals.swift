@@ -112,10 +112,10 @@ extension StandardPatches {
             }
         },
         PatchDefinition(kind: "origamiMouse", name: "Mouse", category: .input,
-            summary: "Reports the current pointer position.",
+            summary: "Reports the pointer position measured from the center of the prototype.",
             outputs: [PortSpec("position", "Position", .point)]),
         PatchDefinition(kind: "origamiSingleTouch", name: "Single Touch", category: .input,
-            summary: "Reports the first active touch and its location.",
+            summary: "Reports whether a finger is down and its last location measured from the center of the prototype.",
             outputs: [PortSpec("down", "Down", .bool), PortSpec("location", "Location", .point)]),
         PatchDefinition(kind: "origamiTwoFinger", name: "Two Finger", category: .input,
             summary: "Reports two fingers anywhere on the screen, or a trackpad pinch, from the moment they touch down.",

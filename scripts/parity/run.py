@@ -8,7 +8,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 PAIR_LIMIT, FILE_LIMIT, INPUT_LIMIT, PREVIEW_LIMIT, STDERR_LIMIT = 32 << 20, 128 << 20, 256 << 20, 16 << 20, 4096
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS orchestrator_runs (run_id TEXT PRIMARY KEY, started_at TEXT, finished_at TEXT, examples_dir TEXT, reference_exe TEXT, reference_sha256 TEXT, tango_exe TEXT, tango_sha256 TEXT, traces_sha256 TEXT, schedule_source TEXT, color_mode TEXT, random_seed INTEGER, sandbox_profile TEXT, discovered_count INTEGER, expect_count INTEGER, status TEXT, exit_code INTEGER, notes TEXT);
+CREATE TABLE IF NOT EXISTS orchestrator_runs (run_id TEXT PRIMARY KEY, started_at TEXT, finished_at TEXT, examples_dir TEXT, reference_exe TEXT, reference_sha256 TEXT, tango_exe TEXT, tango_sha256 TEXT, traces_sha256 TEXT, schedule_source TEXT, color_mode TEXT, capture_mode TEXT, random_seed INTEGER, sandbox_profile TEXT, discovered_count INTEGER, expect_count INTEGER, status TEXT, exit_code INTEGER, notes TEXT);
 CREATE TABLE IF NOT EXISTS captures (
     case_id TEXT, side TEXT, frame INTEGER, metadata TEXT NOT NULL, rgba_sha256 TEXT NOT NULL,
     PRIMARY KEY (case_id, side, frame)
@@ -232,7 +232,7 @@ def stop_owned(proc, ident, identity_ok):
         return {"stopped": False, "ambiguous": True}
 
 
-def run_child(exe, input_path, schedule_path, workdir, invocation, timeout, srgb=False, seed=None):
+def run_child(exe, input_path, schedule_path, workdir, invocation, timeout, srgb=False, seed=None, composited=False):
     output_dir = invocation / "out"
     profile = invocation / "sandbox.sb"
     profile.write_text(build_profile(exe, workdir, invocation), encoding="utf-8")
@@ -244,6 +244,8 @@ def run_child(exe, input_path, schedule_path, workdir, invocation, timeout, srgb
     command = ["/usr/bin/sandbox-exec", "-f", str(profile), str(exe), str(input_path), str(schedule_path), str(output_dir)]
     if srgb:
         command.append("--srgb")
+    if composited:
+        command.append("--composited")
     result = {"output_dir": str(output_dir), "identity": None, "error": None, "timed_out": False, "stderr": "", "ambiguous": False}
     proc = ident = None
     identity_ok = False
@@ -375,6 +377,7 @@ def parse_args(argv):
     parser.add_argument("--expect-count", type=int, default=69, help="expected originals (0 disables)")
     parser.add_argument("--timeout", type=float, default=120.0, help="seconds per capture invocation")
     parser.add_argument("--srgb", action="store_true", help="use sRGB color profile in both capture CLIs")
+    parser.add_argument("--composited", action="store_true", help="render both live layer trees with the Metal compositor instead of bitmap snapshots")
     parser.add_argument("--seed", type=int, help="instrument both Random patches with the same uint32 seed")
     args = parser.parse_args(argv)
     if args.seed is not None and not 0 <= args.seed <= 0xffffffff:
@@ -408,6 +411,7 @@ def main(argv=None):
     run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(4)
     run_row = {"run_id": run_id, "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "examples_dir": str(args.examples), "reference_exe": str(args.reference), "tango_exe": str(args.tango), "color_mode": "srgb" if args.srgb else "default", "sandbox_profile": SBPL_TEMPLATE, "expect_count": args.expect_count, "status": "running", "notes": LIMITATIONS}
     run_row["random_seed"] = args.seed
+    run_row["capture_mode"] = "composited" if args.composited else "snapshot"
 
     def fatal(message):
         run_row.update(status="blocked", exit_code=2, finished_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), notes=f"{message}\n{LIMITATIONS}")
@@ -586,7 +590,7 @@ def main(argv=None):
                         invocation.mkdir(parents=True, exist_ok=True)
                         os.chmod(invocation, 0o700)
                         results[label] = run_child(executable, staged, staged_schedule, workdir, invocation,
-                                                   args.timeout, args.srgb, args.seed)
+                                                   args.timeout, args.srgb, args.seed, args.composited)
                         identity = results[label]["identity"]
                         row[f"{label}_identity"] = json.dumps(identity, sort_keys=True) if identity is not None else None
                         if results[label]["ambiguous"]:

@@ -236,11 +236,14 @@ nonisolated extension OrigamiGraph {
             case "builtin.audioMetering":
                 var loop = PatchNode(kind: "loopOverArray", position: .init(x: node.position.x + 300, y: node.position.y))
                 loop.valueType = .number
-                generated.append(loop)
+                var indexLoop = PatchNode(kind: "loopOverArray", position: .init(x: node.position.x + 300, y: node.position.y + 120))
+                indexLoop.valueType = .number
+                generated += [loop, indexLoop]
                 cables.append(Connection(from: .init(node: node.id, port: "bands"), to: .init(node: loop.id, port: "array")))
+                cables.append(Connection(from: .init(node: node.id, port: "indices"), to: .init(node: indexLoop.id, port: "array")))
                 for port in source.outputs {
                     if port.name == "Waveform Data" { routedOutputs[id, default: [:]][port.id] = .init(node: loop.id, port: "value") }
-                    if port.name == "Index" { routedOutputs[id, default: [:]][port.id] = .init(node: loop.id, port: "index") }
+                    if port.name == "Index" { routedOutputs[id, default: [:]][port.id] = .init(node: indexLoop.id, port: "value") }
                 }
             case "builtin.gps":
                 let device = PatchNode(kind: "location", position: .init(x: node.position.x - 300, y: node.position.y))

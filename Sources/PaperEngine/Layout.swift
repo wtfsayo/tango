@@ -173,7 +173,7 @@ extension ResolvedLayer {
                 italic: value(.italic).boolValue,
                 styles: value(.textStyles).arrayValue,
                 // A single-line label never wraps; it is cut short with an ellipsis instead.
-                maxWidth: autoWidth || value(.singleLine).boolValue ? nil : width
+                maxWidth: autoWidth || value(.singleLine).boolValue ? nil : width, origami: origamiTransform
             )
             if autoWidth { width = measured.width }
             if autoHeight { height = measured.height }
@@ -499,9 +499,18 @@ extension ResolvedLayer {
     ) {
         let child = children[index]
         let fills = growWithMask || (child.origamiTransform && child.value(.absolute).boolValue)
-        let width = fills && child.mode(.widthMode) == "Grow" ? parent.width : nil
-        let height = fills && child.mode(.heightMode) == "Grow" ? parent.height : nil
-        children[index].layout(width: width, height: height, known: memo(known, for: index), at: slot)
+        let growsHeight = fills && child.mode(.heightMode) == "Grow"
+        // Origami sets width to 100% for absolute Grow height, then copies the
+        // parent's height only after Yoga has laid out the child's descendants.
+        let lateHeight = growsHeight && !growWithMask && arrangesChildren
+        let growsWidth = fills && (child.mode(.widthMode) == "Grow" || (lateHeight && child.mode(.widthMode) == "Auto"))
+        children[index].layout(width: growsWidth ? parent.width : nil, height: growsHeight && !lateHeight ? parent.height : nil,
+                               known: memo(known, for: index), at: slot)
+        if lateHeight, children[index].size.height != parent.height {
+            let size = Size2(width: children[index].size.width, height: parent.height)
+            children[index].overrides[.size] = .size(size)
+            children[index].anchorFreeChildren(in: size)
+        }
     }
 
     /// Lays this layer and its children out. `known` holds the wanted sizes of its subtree
@@ -692,6 +701,7 @@ public enum TextMeasurer {
         var styles: [Value]
         var maxWidth: Double?
         var fonts: Int
+        var origamiGlyph: Bool
     }
 
     /// Sizes already measured. Layout asks for every text's size every frame, and setting
@@ -707,11 +717,13 @@ public enum TextMeasurer {
 
     public static func measure(
         _ text: String, fontSize: Double, weight: Double, family: String = "", italic: Bool = false,
-        styles: [Value] = [], maxWidth: Double?
+        styles: [Value] = [], maxWidth: Double?, origami: Bool = false
     ) -> Size2 {
+        let glyph = origami && family.isEmpty && text.unicodeScalars.first?.properties.generalCategory == .privateUse
+            && text.unicodeScalars.dropFirst().isEmpty
         let asked = Asked(
             text: text, fontSize: fontSize, weight: weight, family: family, italic: italic, styles: styles, maxWidth: maxWidth,
-            fonts: FontBook.generation
+            fonts: FontBook.generation, origamiGlyph: glyph
         )
         if let known = measured.withLock({ $0[asked] }) { return known }
         let size = set(asked)
@@ -730,6 +742,7 @@ public enum TextMeasurer {
         let attributed = asked.styles.isEmpty
             ? NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
             : styledText(text, styles: asked.styles, font: font)
+        if asked.origamiGlyph { return OrigamiGlyphText.size(attributed, font: font) }
         let framesetter = CTFramesetterCreateWithAttributedString(attributed)
         let limit = CGSize(width: maxWidth.map { max($0, 1) } ?? .greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
         let fitted = CTFramesetterSuggestFrameSizeWithConstraints(framesetter, CFRange(location: 0, length: 0), nil, limit, nil)

@@ -1,5 +1,10 @@
 extension PatchGuide {
     static let origamiSpatial: [String: PatchGuide] = [
+        "origamiCornerRadii": PatchGuide(
+            "Use one radius for all corners or keep square corners in a four-value array.",
+            inputs: ["value": "One number or four in top-left, top-right, bottom-left, bottom-right order."],
+            outputs: ["corners": "The four corner values.", "radius": "Largest positive radius.",
+                      "mask": "Rounded corners as bits 1, 2, 4 and 8."], tags: ["origami", "corners", "radius"]),
         "origamiConvertPosition": PatchGuide(
             "Convert a 3D position between the coordinate systems of two views.",
             inputs: ["from": "Source view ID; empty selects the screen.", "position": "Position as X, Y and Z.",

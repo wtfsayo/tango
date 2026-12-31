@@ -16,8 +16,12 @@ extension PatchGuide {
         "origamiDragPosition": PatchGuide("Accumulates movement across touches.", inputs: [
             "enabled": "Allow the drag to move.", "start": "Position before the first drag.", "reset": "Return to Start.",
             "settings": "Clipping and momentum from Drag Settings.", "down": "Whether a finger is touching.",
-            "translation": "Distance since the finger landed.", "velocity": "Release speed in points per second.",
-        ], outputs: ["position": "Current accumulated position.", "enabled": "Enables the attached Interaction."], tags: ["drag", "position"]),
+            "translation": "Distance since the finger landed.", "velocity": "Release speed in points per second from the Interaction; Velocity is measured from Translation.",
+        ], outputs: [
+            "position": "Current accumulated position, to whole pixels.", "enabled": "Enables the attached Interaction.",
+            "translation": "Distance dragged since the touch began, zero until it passes 4 points and on release.",
+            "velocity": "Drag speed in points per second with the vertical sign flipped, zero until the touch passes 4 points and on release.",
+        ], tags: ["drag", "position"]),
         "origamiScrollaway": PatchGuide("Hides and reveals a bar after the scroll changes direction.", inputs: [
             "position": "Current scroll offset.", "offset": "Half the travel for a full change.", "bottom": "Lower limit.", "top": "Upper limit.",
         ], outputs: ["progress": "Visibility from zero to one."], tags: ["scroll", "header"]),

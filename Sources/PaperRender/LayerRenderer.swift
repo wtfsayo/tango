@@ -104,6 +104,19 @@ public final class LayerRenderer {
     /// For views that blur what is behind them: the layer under the view's children that
     /// shows the blurred picture with the view's fill over it.
     private var backdrops: [Key: CALayer] = [:]
+    /// An imported ios.Screen's Push backdrop and edge shadow, under its content while it
+    /// is being pushed or dismissed (`ResolvedLayer.importedPush`).
+    private struct PushDecoration {
+        let backdrop: CALayer
+        let shadow: CAGradientLayer
+    }
+    private var pushes: [Key: PushDecoration] = [:]
+    /// Width of the edge shadow Origami's ios.Screen rides just left of its content.
+    static let importedPushEdgeWidth = 10.0
+    /// The Push Background's black at full Progress, and the edge shadow's black on its
+    /// right edge, as fractions of a point's alpha.
+    static let importedPushBackdropAlpha = 0.1
+    static let importedPushEdgeAlpha = 0.166
     /// The blurring views of the tree being rendered, each with its place in `visits`.
     private var pendingBackdrops: [(view: CALayer, backdrop: CALayer, radius: CGFloat, order: Int)] = []
     /// How many views `sync` has visited in the tree being rendered: a view is visited
@@ -344,6 +357,7 @@ public final class LayerRenderer {
             scenes[key] = nil
             particles[key] = nil
             backdrops[key] = nil
+            dropPushDecoration(for: key)
             videos.removeValue(forKey: key)?.player?.stop()
         }
         CATransaction.commit()
@@ -899,6 +913,7 @@ public final class LayerRenderer {
                 scenes[key] = nil
                 particles[key] = nil
                 backdrops[key] = nil
+                dropPushDecoration(for: key)
                 videos.removeValue(forKey: key)?.player?.stop()
             }
             layer = makeLayer(for: node.kind)
@@ -920,7 +935,7 @@ public final class LayerRenderer {
             scenes[key] = nil
             backdrops[key] = nil
             videos.removeValue(forKey: key)?.player?.stop()
-            let children = node.children.map { sync($0, seen: &seen) }
+            let children = node.paintOrder.map { sync($0, seen: &seen) }
             let current = surface.content.sublayers ?? []
             if current.count != children.count || !zip(current, children).allSatisfy({ $0 === $1 }) {
                 surface.content.sublayers = children
@@ -974,7 +989,25 @@ public final class LayerRenderer {
             showVideo(node, key: key, in: layer)
             return layer
         }
-        var children = node.children.map { sync($0, seen: &seen) }
+        var children: [CALayer] = []
+        children.reserveCapacity(node.children.count)
+        for child in node.paintOrder {
+            let content = sync(child, seen: &seen)
+            // Siblings below the page keep its fill undimmed and its children clipped.
+            if child.isPage {
+                let pageKey = Key(id: child.id, instance: child.instance)
+                if let push = child.importedPush {
+                    let decoration = pushDecoration(for: pageKey, node: child, push: push)
+                    decoration.backdrop.zPosition = content.zPosition
+                    decoration.shadow.zPosition = content.zPosition
+                    children.append(decoration.backdrop)
+                    children.append(decoration.shadow)
+                } else if !pushes.isEmpty {
+                    dropPushDecoration(for: pageKey)
+                }
+            }
+            children.append(content)
+        }
         let mask = node.isMaskGroup && !children.isEmpty ? children.removeFirst() : nil
         // Offscreen CALayer.render(in:) paints in sublayer order, ignoring zPosition.
         if children.contains(where: { $0.zPosition != 0 }) {
@@ -1152,6 +1185,42 @@ public final class LayerRenderer {
         entry.layer.cornerCurve = layer.cornerCurve
         drawings[key] = entry
         return entry.layer
+    }
+
+    /// ios.Screen eases the dimming and edge shadow with Quadratic Out.
+    private func pushDecoration(for key: Key, node: ResolvedLayer, push: ImportedPush) -> PushDecoration {
+        let decoration: PushDecoration
+        if let existing = pushes[key] {
+            decoration = existing
+        } else {
+            let backdrop = CALayer()
+            backdrop.backgroundColor = ColorValue.black.cgColor
+            let shadow = CAGradientLayer()
+            shadow.colors = [ColorValue.clear.cgColor, ColorValue(white: 0, alpha: Self.importedPushEdgeAlpha).cgColor]
+            shadow.startPoint = CGPoint(x: 0, y: 0.5)
+            shadow.endPoint = CGPoint(x: 1, y: 0.5)
+            decoration = PushDecoration(backdrop: backdrop, shadow: shadow)
+            pushes[key] = decoration
+        }
+        let progress = finite(push.progress).clampedFinite(0...1)
+        let eased = 1 - (1 - progress) * (1 - progress)
+        let origin = node.origin
+        let size = node.size
+        let width = max(finite(size.width), 0)
+        let height = max(finite(size.height), 0)
+        decoration.backdrop.frame = CGRect(x: finite(node.value(.pageOffsetX).numberValue), y: 0, width: width, height: height)
+        decoration.backdrop.opacity = Float(Self.importedPushBackdropAlpha * eased)
+        decoration.shadow.frame = CGRect(x: finite(origin.x) - Self.importedPushEdgeWidth, y: 0,
+                                         width: Self.importedPushEdgeWidth, height: height)
+        decoration.shadow.opacity = Float(push.presenting ? 1 - eased : eased)
+        return decoration
+    }
+
+    /// Takes an imported screen's Push decoration out of the layer tree and lets it go.
+    private func dropPushDecoration(for key: Key) {
+        guard let decoration = pushes.removeValue(forKey: key) else { return }
+        decoration.backdrop.removeFromSuperlayer()
+        decoration.shadow.removeFromSuperlayer()
     }
 
     /// The layer a view's children go in: the view's own, or the clipping layer inside it
@@ -1411,7 +1480,7 @@ public final class LayerRenderer {
                 let measured = TextMeasurer.measure(
                     string, fontSize: fontSize, weight: node.value(.fontWeight).numberValue,
                     family: node.value(.fontFamily).textValue, italic: node.value(.italic).boolValue,
-                    styles: styles, maxWidth: singleLine ? nil : width
+                    styles: styles, maxWidth: singleLine ? nil : width, origami: node.origamiTransform
                 )
                 if measured.height > 0, measured.height < height {
                     // CATextLayer draws at the top. Inset its drawing box without

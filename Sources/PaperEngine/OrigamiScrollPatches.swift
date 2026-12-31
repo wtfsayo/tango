@@ -86,20 +86,24 @@ private struct OrigamiMomentum: Sendable {
     }
 }
 
-/// `origami.Drag`: the position it keeps is the sum of the finger's per-frame movement on
-/// every frame the touch was down the frame before too, so a touch never jumps and a
-/// release never slides; it is clipped for display only, and with momentum it coasts.
+/// Drag feeds its rounded position back into the next frame. The momentum
+/// solver keeps the unrounded sample for coasting after release.
 private struct OrigamiDragState: Sendable {
     /// What Origami calls the stored position: not clipped, so a finger that goes past an
-    /// edge and back finds the layer where it left it.
+    /// edge and back finds the layer where it left it, and kept to whole pixels.
     var position: Point2
     var lastTranslation = Point2.zero
     var wasDown = false
+    /// Gesture's 4-point slop, kept for the rest of the touch once passed.
+    var moved = false
     var x = OrigamiMomentum()
     var y = OrigamiMomentum()
     /// With momentum, a reset springs to Start and holds there until the next touch.
     var resetting = true
 }
+
+/// Gesture's own slop before a touch counts as a drag: 4 points from where it landed.
+private let origamiDragSlop = 4.0
 
 extension StandardPatches {
     static let origamiScroll: [PatchDefinition] = [
@@ -134,7 +138,10 @@ extension StandardPatches {
                 PortSpec("down", "Down", .bool), PortSpec("translation", "Translation", .point),
                 PortSpec("velocity", "Velocity", .point),
             ],
-            outputs: [PortSpec("position", "Position", .point), PortSpec("enabled", "Enabled", .bool)]
+            outputs: [
+                PortSpec("position", "Position", .point), PortSpec("enabled", "Enabled", .bool),
+                PortSpec("translation", "Translation", .size), PortSpec("velocity", "Velocity", .size),
+            ]
         ) { ctx in
             var state = ctx.state(as: OrigamiDragState.self) ?? OrigamiDragState(position: ctx.point(1))
             let options: [String: Value]
@@ -147,6 +154,12 @@ extension StandardPatches {
             let start = ctx.point(1)
             let dt = max(1.0 / 1000, min(ctx.dt, 0.1))
             let first = ctx.state == nil
+            // Gesture gates these outputs, but Position follows even a sub-threshold move.
+            state.moved = down && state.wasDown && (state.moved || translation.length > origamiDragSlop)
+            let reportedTranslation = state.moved ? translation : .zero
+            let delta = translation - state.lastTranslation
+            let reportedVelocity = state.moved && ctx.dt > 0
+                ? Point2(x: delta.x / ctx.dt, y: -delta.y / ctx.dt) : .zero
 
             func clipped(_ point: Point2) -> Point2 {
                 guard clips else { return point }
@@ -169,8 +182,7 @@ extension StandardPatches {
             }
             // The movement of the finger since the frame before, counted once it has been
             // down for two frames.
-            var movement = Point2.zero
-            if down, state.wasDown { movement = translation - state.lastTranslation }
+            let movement = down && state.wasDown ? delta : .zero
             var running = false
             var input = state.position + movement
             if resetting, !momentum { input = start }
@@ -188,13 +200,15 @@ extension StandardPatches {
                 input = Point2(x: xs.value, y: ys.value)
                 running = xs.running || ys.running
             }
-            state.position = input
+            state.position = Point2(x: input.x.rounded(), y: input.y.rounded())
             state.lastTranslation = translation
             state.wasDown = down
             ctx.wantsNextFrame = running && (momentum || down)
             ctx.state = state
             ctx.outputs[0] = .point(clipped(state.position))
             ctx.outputs[1] = .bool(enabled)
+            ctx.outputs[2] = .size(Size2(width: reportedTranslation.x, height: reportedTranslation.y))
+            ctx.outputs[3] = .size(Size2(width: reportedVelocity.x, height: reportedVelocity.y))
         },
         PatchDefinition(
             kind: "origamiScrollSettings", name: "Origami Scroll Settings", category: .input,

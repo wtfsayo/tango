@@ -176,8 +176,13 @@ extension StandardPatches {
                      PortSpec("level", "Level", .number), PortSpec("peak", "Peak", .number)],
             outputs: [PortSpec("metering", "Metering", .array)]
         ) { ctx in
-            guard ctx.bool(0) else { ctx.outputs[0] = .array([]); return }
-            ctx.outputs[0] = .array([.number(ctx.number(2)), .number(ctx.number(3))] + ctx.inputs[1].arrayValue)
+            let spectrum = ctx.inputs[1].arrayValue
+            let level = ctx.number(2)
+            let peak = ctx.number(3)
+            // A microphone that has not produced samples yet is absent, not silent.
+            let hasSamples = level != 0 || peak != 0 || !spectrum.isEmpty
+            guard ctx.bool(0), hasSamples else { ctx.outputs[0] = .array([]); return }
+            ctx.outputs[0] = .array([.number(level), .number(peak)] + spectrum)
         },
         PatchDefinition(
             kind: "origamiAudioMeter", name: "Audio Metering", category: .media,
@@ -185,17 +190,22 @@ extension StandardPatches {
             inputs: [PortSpec("metering", "Metering", .array), PortSpec("resolution", "Resolution", .number, .number(3)),
                      PortSpec("format", "Format", .number)],
             outputs: [PortSpec("volume", "Volume", .number), PortSpec("peak", "Peak Volume", .number),
-                      PortSpec("bands", "Frequency Bands", .array)]
+                      PortSpec("bands", "Frequency Bands", .array), PortSpec("indices", "Band Indices", .array)]
         ) { ctx in
             let data = ctx.inputs[0].arrayValue
             let resolution = min(512, max(3, ctx.number(1).whole))
             let outputAsPercent = ctx.number(2).whole != 1
+            func zeroBands() {
+                let zeros = Value.array(Array(repeating: .number(0), count: resolution))
+                ctx.outputs[2] = zeros
+                ctx.outputs[3] = zeros
+            }
 
             // No metering from the microphone: Origami clears every output to zero.
             guard data.count >= 2 else {
                 ctx.outputs[0] = .number(0)
                 ctx.outputs[1] = .number(0)
-                ctx.outputs[2] = .array(Array(repeating: .number(0), count: resolution))
+                zeroBands()
                 return
             }
 
@@ -213,9 +223,10 @@ extension StandardPatches {
             let averages = OrigamiAudioMetering.averagePowersFromFFT(spectrum, frequencyRangeCount: resolution)
             if averages.isEmpty {
                 // Microphone connected but no FFT data: Origami emits resolution zeros.
-                ctx.outputs[2] = .array(Array(repeating: .number(0), count: resolution))
+                zeroBands()
             } else {
                 ctx.outputs[2] = .array(averages.map { .number(output(fromDecibels: $0)) })
+                ctx.outputs[3] = .array(averages.indices.map { .number(Double($0)) })
             }
         },
         PatchDefinition(

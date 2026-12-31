@@ -42,6 +42,10 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
     /// Set on a video by the runtime: where it is this frame and whether it is moving.
     /// Without one (the Canvas) a video shows the frame its `time` names.
     public var playhead: Playhead?
+    /// Set on an imported Origami screen that is being pushed or dismissed: how far its
+    /// own spring has got, and which way it is going. The renderer draws the Push
+    /// Background and edge shadow that ride with it (`LayerRenderer`).
+    public var importedPush: ImportedPush?
 
     /// Calls `body` on every video in the tree, so the runtime can give each its playhead.
     mutating func eachVideo(_ body: (inout ResolvedLayer) -> Void) {
@@ -113,6 +117,21 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         guard !lifted.isEmpty else { return }
         children.removeAll { ids.contains($0.id) }
         children.append(contentsOf: lifted)
+    }
+
+    /// Origami lays out loop copies in index order but paints the first copy on top.
+    public var paintOrder: [ResolvedLayer] {
+        var ordered = children
+        var start = 0
+        while start + 1 < children.count {
+            var end = start + 1
+            while end < children.count, children[end].id == children[start].id { end += 1 }
+            if end - start > 1, children[start].origamiTransform {
+                ordered[start..<end].reverse()
+            }
+            start = end
+        }
+        return ordered
     }
 
     /// Marks the text field being typed in. Returns whether it was found.
@@ -388,18 +407,33 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         let inside = local.x >= 0 && local.y >= 0 && local.x <= size.width && local.y <= size.height
         if clips, !inside { return }
 
-        if children.contains(where: { $0.positionZ != 0 }) {
-            for (_, child) in children.enumerated().sorted(by: {
+        let paint = paintOrder
+        if paint.contains(where: { $0.positionZ != 0 }) {
+            for (_, child) in paint.enumerated().sorted(by: {
                 $0.element.positionZ == $1.element.positionZ ? $0.offset > $1.offset : $0.element.positionZ > $1.element.positionZ
             }) {
                 child.collectHits(local, options: options, into: &result)
             }
         } else {
-            for child in children.reversed() {
+            for child in paint.reversed() {
                 child.collectHits(local, options: options, into: &result)
             }
         }
         if inside { result.append(Hit(layer: id, instance: instance)) }
+    }
+}
+
+/// An imported Origami screen on its way in or out with the Push transition: the Progress
+/// of its own spring and which way it is going.
+public struct ImportedPush: Sendable, Hashable {
+    /// 0 fully dismissed, 1 fully presented.
+    public var progress: Double
+    /// Whether the screen is arriving; false while it is leaving or being dragged back.
+    public var presenting: Bool
+
+    public init(progress: Double, presenting: Bool) {
+        self.progress = progress
+        self.presenting = presenting
     }
 }
 

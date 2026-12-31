@@ -64,4 +64,45 @@ import Testing
         ], in: root)
         #expect(result[1] == .bool(true))
     }
+
+    @Test func conversionLoopsOverEachInstanceOfFromLayer() {
+        var frame = Layer(name: "Frame", kind: .view)
+        frame.set(.size, .size(Size2(width: 62, height: 40)))
+        frame.set(.anchor, .point(.zero))
+        let screen = Layer(name: "Screen", kind: .screen, children: [frame])
+        let positions: [Value] = [40, 102, 164, 226, 288].map { .point(Point2(x: $0, y: 0)) }
+        let root = ResolvedLayer(screen, loops: [frame.id: [.position: positions]])
+        let inputs: [[Value]] = [
+            [.text(frame.id.uuidString)], [.array([.number(0), .number(0), .number(0)])],
+            [.point(.zero)], [.text("")], [.point(.zero)],
+        ]
+        let rows = OrigamiSpatialConversion.rows(inputs, in: root)
+        #expect(rows.count == 5)
+        #expect(rows.map { $0[1] } == Array(repeating: .bool(false), count: 5))
+        #expect(rows.map { $0[0].arrayValue[0].numberValue } == [40, 102, 164, 226, 288])
+        // The first frame has no laid-out tree yet, so it reports one error row.
+        let first = OrigamiSpatialConversion.rows(inputs, in: root, firstFrame: true)
+        #expect(first == [[.array([.number(0), .number(0), .number(0)]), .bool(true)]])
+    }
+
+    @Test func conversionUsesFirstInstanceOfRepeatedDestination() {
+        var source = Layer(name: "Source", kind: .view)
+        source.set(.size, .size(Size2(width: 10, height: 10)))
+        var destination = Layer(name: "Destination", kind: .view)
+        destination.set(.size, .size(Size2(width: 10, height: 10)))
+        let screen = Layer(name: "Screen", kind: .screen, children: [source, destination])
+        let sourcePositions: [Value] = [100, 200, 300].map { .point(Point2(x: $0, y: 0)) }
+        let destinationPositions: [Value] = [10, 20, 30].map { .point(Point2(x: $0, y: 0)) }
+        let root = ResolvedLayer(screen, loops: [
+            source.id: [.position: sourcePositions],
+            destination.id: [.position: destinationPositions],
+        ])
+        let inputs: [[Value]] = [
+            [.text(source.id.uuidString)], [.array([.number(0), .number(0), .number(0)])],
+            [.point(.zero)], [.text(destination.id.uuidString)], [.point(.zero)],
+        ]
+        let rows = OrigamiSpatialConversion.rows(inputs, in: root)
+        #expect(rows.count == 3)
+        #expect(rows.map { $0[0].arrayValue[0].numberValue } == [90, 190, 290])
+    }
 }

@@ -80,8 +80,8 @@ import PaperModel
     }
 
     @Test func importedContainerWithOnlyCrossGrowChildrenKeepsTheirWantedCrossSize() {
-        // Loop_Pile's card: an Auto-width column whose only child grows across it. With
-        // no fixed sibling to size the column, the child's wanted width still sets it.
+        // An Auto-width, Fixed-height column whose only child grows across it. With no
+        // fixed sibling to size the column, the child's wanted width still sets it.
         var column = Layer(kind: .view, properties: [
             .layout: .text("Stack"), .axis: .text("Vertical"),
             .size: .size(Size2(width: 0, height: 100)),
@@ -109,6 +109,26 @@ import PaperModel
         let laidWrap = laid(wrap)
         #expect(laidWrap.size.height == 112)
         #expect(laidWrap.children[0].size.height == 100)
+    }
+
+    @Test func importedAbsoluteGrowHeightIsAppliedAfterChildLayout() {
+        var frame = box(320, 576, [.layout: .text("Stack"), .axis: .text("Vertical")])
+        var card = box(0, 0, [
+            .widthMode: .text("Auto"), .heightMode: .text("Grow"), .absolute: .bool(true),
+            .layout: .text("Stack"), .axis: .text("Vertical"),
+        ])
+        card.children = [box(102, 581, [.widthMode: .text("Grow"), .heightMode: .text("Grow")])]
+        frame.children = [card]
+        let grown = laid(frame).children[0]
+        #expect(grown.size == Size2(width: 320, height: 576))
+        #expect(grown.children[0].size == Size2(width: 320, height: 0))
+
+        card.set(.widthMode, .text("Fixed"))
+        card.set(.size, .size(Size2(width: 102, height: 581)))
+        frame.children = [card]
+        let fixed = laid(frame).children[0]
+        #expect(fixed.size == Size2(width: 102, height: 576))
+        #expect(fixed.children[0].size == Size2(width: 102, height: 581))
     }
 
     @Test func nativeStackStillCountsItsCrossGrowChildWhenSizingAuto() {

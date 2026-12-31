@@ -514,11 +514,12 @@ public struct GestureArena: Sendable {
             if previousState != .failed, recognizer.state == .failed { emit(.failed, recognizer) }
         }
 
-        // A scroll view that was still moving is caught by the finger at once.
+        // Stop the coast at once. An imported Interaction keeps the press until a drag.
         for key in order {
             if let recognizer = recognizers[key], recognizer.state == .possible, recognizer.touches == [id],
                case .scroll(_, moving: true) = recognizer.kind {
                 recognizers[key]?.base = point
+                recognizers[key]?.caught = candidates.contains { $0.kind == .origamiTouch }
                 begin(key)
                 break
             }
@@ -699,6 +700,10 @@ public struct GestureArena: Sendable {
             case .scroll:
                 guard let id = recognizer.touches.first, ids.contains(id), let touch = touches[id] else { continue }
                 if recognizer.state == .active {
+                    if recognizer.caught, recognizer.canBeginScroll(touch) {
+                        recognizer.caught = false
+                        takeOverScroll(recognizer)
+                    }
                     if recognizer.coordination.handoff {
                         let delta = touch.current - touch.previous
                         let along: Double
@@ -1252,19 +1257,20 @@ public struct GestureArena: Sendable {
         recognizers[key] = recognizer
         emit(.began, recognizer)
         failOthers(than: key)
-        if case .scroll = recognizer.kind {
-            // What is inside a scroll view loses its touch once the view scrolls.
-            for id in recognizer.touches { touches[id]?.wasTaken = true }
-            for other in order where other != key {
-                guard var inside = recognizers[other], inside.kind.isRawTouch, inside.state == .active,
-                      shares(inside, recognizer) else { continue }
-                emit(.cancelled, inside)
-                inside.state = .ended
-                inside.reading.isActive = false
-                recognizers[other] = inside
-            }
-        }
+        if recognizer.isScroll, !recognizer.caught { takeOverScroll(recognizer) }
         return true
+    }
+
+    private mutating func takeOverScroll(_ recognizer: Recognizer) {
+        for id in recognizer.touches { touches[id]?.wasTaken = true }
+        for other in order {
+            guard var inside = recognizers[other], inside.kind.isRawTouch, inside.state == .active,
+                  shares(inside, recognizer) else { continue }
+            emit(.cancelled, inside)
+            inside.state = .ended
+            inside.reading.isActive = false
+            recognizers[other] = inside
+        }
     }
 
     /// Whether a tap with more taps on the same view could still happen.

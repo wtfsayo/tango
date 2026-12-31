@@ -1,6 +1,6 @@
 // Origami reference capture CLI for Tango parity.
 //
-//   OrigamiCapture input.origami schedule.json NEW_OUTPUT_DIR [--srgb]
+//   OrigamiCapture input.origami schedule.json NEW_OUTPUT_DIR [--srgb] [--composited]
 //
 // Steps the real Origami engine/renderer frame by frame with a controlled
 // ITimeProvider, no display link, and writes <index>.rgba and <index>.json.
@@ -28,6 +28,7 @@
 #import <Renderer/DRAVPlayerLayer.h>
 #import <Renderer/DRAbstractTouch.h>
 #import <Renderer/DREvaluator.h>
+#import <Renderer/DROffscreenRendererImage.h>
 #import <Renderer/DRRenderStateInspector.h>
 #import <Renderer/DRRenderer.h>
 #import <Renderer/DRRendererEngineBridge.h>
@@ -49,12 +50,14 @@
 #import <EngineAPI/basic_message_channel.h>
 #import <diamond/dispatch/QueueApple.h>
 #import <diamond/foundation/audio_metering_info.h>
+#import <diamond/foundation/defs.h>
 #import <diamond/foundation/ExecPatch.h>
 #import <diamond/foundation/Loop.h>
 #import <diamond/foundation/LoopUtils.h>
 #import <diamond/foundation/Subtypes_generated.h>
 #import <diamond/foundation/render_layer.h>
 #import <diamond/foundation/render_state.h>
+#import <diamond/foundation/timed_asset_info.h>
 #import <diamond/foundation/type_info.h>
 #import <diamond/foundation/types.h>
 #import <diamond/foundation/types_generated.h>
@@ -344,6 +347,72 @@ void ResolveScreenSize(
 bool IsGestureBuiltin(Builtin builtin)
 {
   return builtin == Builtin::INTERACTION || builtin == Builtin::GESTURE || builtin == Builtin::SCROLL;
+}
+
+// Reads the Layer input of a gesture patch (Interaction, Gesture, Scroll) the
+// engine evaluates and records the root source layer id it targets. No target,
+// a nested component layer, or loop indices naming different layers stay
+// unobserved rather than being guessed from a name or a container id.
+BOOL GestureLayerSource(PatchID patchID,
+                        DEPatchInstance *patch,
+                        EvalContainer *container,
+                        const std::map<PatchID, DEPatchInstance *> &rootPatches,
+                        NSString **outLayer)
+{
+  DEPortModel *layerPort = nil;
+  for (DEPortModel *input in patch.inputs) {
+    if (input.tag == 100) { // LayerID port tag shared by Interaction, Gesture and Scroll.
+      layerPort = input;
+      break;
+    }
+  }
+  if (!layerPort) {
+    for (DEPortModel *input in patch.inputs) {
+      if ([input.name isEqualToString:@"Layer"] || [input.name isEqualToString:@"Content Layer"]) {
+        layerPort = input;
+        break;
+      }
+    }
+  }
+  if (!layerPort) {
+    return NO;
+  }
+  EvalPort *port = container->childEvalPort(patchID, layerPort.identifier, true);
+  if (!port) {
+    return NO;
+  }
+  const Loop &loop = port->readLoop();
+  if (loop.empty()) {
+    return NO;
+  }
+  PatchID target = IDInvalid;
+  for (const Value &value : loop) {
+    PatchID candidate = IDInvalid;
+    if (value.type() == Type::PATCH_INDEX_PATH) {
+      const PatchIndexPath path = value;
+      if (path.empty() || path.depth() != 1) {
+        return NO;
+      }
+      candidate = path.lastPatchID();
+    } else {
+      candidate = static_cast<PatchID>(static_cast<ID>(value));
+    }
+    if (candidate == IDInvalid || !rootPatches.count(candidate)) {
+      return NO;
+    }
+    if (target == IDInvalid) {
+      target = candidate;
+    } else if (target != candidate) {
+      return NO;
+    }
+  }
+  if (target == IDInvalid) {
+    return NO;
+  }
+  if (outLayer) {
+    *outLayer = @(target).stringValue;
+  }
+  return YES;
 }
 
 bool IsAnimationBuiltin(Builtin builtin)
@@ -1017,11 +1086,13 @@ static BOOL ValidateSchedule(
 int main(int argc, const char *argv[])
 {
   @autoreleasepool {
-    if (argc != 4 && !(argc == 5 && strcmp(argv[4], "--srgb") == 0)) {
-      fprintf(stderr, "usage: OrigamiCapture input.origami schedule.json NEW_OUTPUT_DIR [--srgb]\n");
+    const bool composited = argc > 4 && strcmp(argv[argc - 1], "--composited") == 0;
+    const int args = argc - (composited ? 1 : 0);
+    const bool srgb = args == 5 && strcmp(argv[4], "--srgb") == 0;
+    if (args != 4 && !srgb) {
+      fprintf(stderr, "usage: OrigamiCapture input.origami schedule.json NEW_OUTPUT_DIR [--srgb] [--composited]\n");
       return 2;
     }
-    const bool srgb = argc == 5;
     if (srgb) {
       [[DRMainColorSpace deviceColorSpace] useGenericColorSpace];
     }
@@ -1529,14 +1600,36 @@ int main(int argc, const char *argv[])
         return Fail([NSString stringWithFormat:@"frame %zu was dropped or failed", frameIndex]);
       }
 
+      // DREvaluator skips this feedback when camera and audio capture are disabled.
+      [evaluator threadSafeAccessUserInput:^(id<DRRendererUserInput> input) {
+        input.timedAssetInfos = renderer.timedAssetInfos;
+      }];
+
       WaitForVideoPlayersReady(renderer, timedOutVideoURLs, 5.0);
 
-      DRImage *image = [renderer imageFromRendererWithScale:1.0
-                                                    flipped:YES
-                                              updateShadows:NO
-                                       shouldPauseExecution:NO
-                                                     opaque:YES
-                                                    maxSize:screenSize];
+      __block DRImage *image = nil;
+      if (composited) {
+        // The Viewer snapshots a copy of the evaluated tree. renderInContext: loses 3D transforms.
+        __block BOOL finished = NO;
+        [DROffscreenRendererImage imageOfRenderer:renderer scale:1.0 completion:^(DRImage *result) {
+          image = result;
+          finished = YES;
+        }];
+        NSDate *captureDeadline = [NSDate dateWithTimeIntervalSinceNow:10.0];
+        while (!finished && captureDeadline.timeIntervalSinceNow > 0) {
+          CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
+        }
+        if (!finished || testEvaluator->frameNumber() != frameIndex + 1) {
+          return Fail([NSString stringWithFormat:@"frame %zu compositor timed out or advanced the evaluator", frameIndex]);
+        }
+      } else {
+        image = [renderer imageFromRendererWithScale:1.0
+                                             flipped:YES
+                                       updateShadows:NO
+                                shouldPauseExecution:NO
+                                              opaque:YES
+                                             maxSize:screenSize];
+      }
       CGImageRef cgImage = image.CGImage;
       if (!cgImage) {
         return Fail([NSString stringWithFormat:@"frame %zu produced no image", frameIndex]);
@@ -1644,11 +1737,20 @@ int main(int argc, const char *argv[])
             [unavailable addObject:gesture ? @"gestures" : @"animations"];
           }
           NSMutableArray *group = gesture ? gestures : animations;
-          [group addObject:@{
+          NSMutableDictionary *entry = [@{
             @"source": @(patch.identifier).stringValue,
             @"kind": @(patch.builtin).stringValue,
             @"state": state,
-          }];
+          } mutableCopy];
+          NSString *layer = nil;
+          if (gesture) {
+            if (GestureLayerSource(patchID, patch, container, rootPatches, &layer)) {
+              entry[@"layer"] = layer;
+            } else {
+              [unavailable addObject:@"gestures"];
+            }
+          }
+          [group addObject:entry];
         }
       }
 

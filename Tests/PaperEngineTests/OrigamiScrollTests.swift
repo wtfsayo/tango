@@ -9,7 +9,8 @@ import PaperModel
                                        "Max X": .number(10), "Max Y": .number(0)])
         var context = EvalContext(inputs: [.bool(true), .point(.zero), .pulse(false), settings, .bool(true),
                                            .point(.zero), .point(.zero)],
-                                  outputs: [.point(.zero), .bool(false)], state: nil, dt: 1.0 / 60, time: 0, valueType: .number)
+                                  outputs: [.point(.zero), .bool(false), .size(.zero), .size(.zero)],
+                                  state: nil, dt: 1.0 / 60, time: 0, valueType: .number)
         definition.evaluate(&context)
         var next = EvalContext(inputs: [.bool(true), .point(.zero), .pulse(false), settings, .bool(true),
                                         .point(.init(x: 30, y: 4)), .point(.zero)],
@@ -45,26 +46,31 @@ import PaperModel
     struct DragRig {
         let definition: PatchDefinition
         var state: (any Sendable)?
-        var outputs: [Value] = [.point(.zero), .bool(false)]
+        var outputs: [Value] = [.point(.zero), .bool(false), .size(.zero), .size(.zero)]
         var settings: Value
         var start: Point2
+        var dt: Double
 
-        init(settings: [String: Value] = [:], start: Point2 = .zero) throws {
+        init(settings: [String: Value] = [:], start: Point2 = .zero, dt: Double = 1.0 / 60) throws {
             definition = try #require(StandardPatches.origamiScroll.first { $0.kind == "origamiDragPosition" })
             self.settings = .object(settings)
             self.start = start
+            self.dt = dt
         }
 
         @discardableResult
-        mutating func step(down: Bool = false, _ translation: Point2 = .zero, reset: Bool = false) -> Point2 {
+        mutating func step(enabled: Bool = true, down: Bool = false, _ translation: Point2 = .zero, reset: Bool = false) -> Point2 {
             var context = EvalContext(
-                inputs: [.bool(true), .point(start), .pulse(reset), settings, .bool(down), .point(translation), .point(.zero)],
-                outputs: outputs, state: state, dt: 1.0 / 60, time: 0, valueType: .number)
+                inputs: [.bool(enabled), .point(start), .pulse(reset), settings, .bool(down), .point(translation), .point(.zero)],
+                outputs: outputs, state: state, dt: dt, time: 0, valueType: .number)
             definition.evaluate(&context)
             state = context.state
             outputs = context.outputs
             return context.outputs[0].pointValue
         }
+
+        var translation: Size2 { outputs[2].sizeValue }
+        var velocity: Size2 { outputs[3].sizeValue }
     }
 
     @Test func dragsAddUpAndAFreshTouchNeverJumps() throws {
@@ -126,6 +132,58 @@ import PaperModel
         // The speed is averaged over the frames, so the last few that did not move dilute it
         // to almost nothing: under a point of coasting.
         #expect(abs(position.x - held.x) < 1)
+    }
+
+    /// Interaction_Drag's run: 2.8125, -5.0025 a frame for 16 frames, then released.
+    /// Reference frames 69..115: Position 3,-5 growing by the rounded movement, coasting
+    /// from the stored position to 87,-146, with Translation and Velocity the Gesture
+    /// patch's own (Velocity's vertical sign flipped) and zero on release.
+    @Test func dragRoundsItsStoredPositionAndReportsGestureTranslationAndVelocity() throws {
+        var rig = try DragRig(settings: ["Momentum": .number(1), "Rubber Band Friction": .number(4)],
+                              dt: 0.016666667)
+        rig.step()
+        rig.step(down: true)
+        var position = Point2.zero
+        for frame in 1...16 {
+            let translation = Point2(x: 2.8125 * Double(frame), y: -5.0025 * Double(frame))
+            position = rig.step(down: true, translation)
+            #expect(position == Point2(x: 3 * Double(frame), y: -5 * Double(frame)), "frame \(frame)")
+            #expect(rig.translation == Size2(width: translation.x, height: translation.y), "frame \(frame)")
+            #expect(abs(rig.velocity.width - 168.749996625) < 1e-6, "frame \(frame)")
+            #expect(abs(rig.velocity.height - 300.149993997) < 1e-6, "frame \(frame)")
+        }
+        #expect(position == Point2(x: 48, y: -80))
+        // The Interaction keeps its last translation after the lift; the release frame
+        // still adds the last movement and zeroes Translation and Velocity.
+        let held = Point2(x: 45, y: -80.04)
+        #expect(rig.step(down: false, held) == Point2(x: 51, y: -85))
+        #expect(rig.translation == .zero)
+        #expect(rig.velocity == .zero)
+        for _ in 0..<30 { position = rig.step(down: false, held) }
+        #expect(position == Point2(x: 87, y: -146))
+        #expect(rig.translation == .zero)
+        #expect(rig.velocity == .zero)
+    }
+
+    @Test func translationAndVelocityStayZeroUntilTheTouchPassesFourPointsAndWhenDisabled() throws {
+        var rig = try DragRig()
+        rig.step()
+        rig.step(down: true)
+        // Under 4 points from where the finger landed: Position still follows, the outputs do not.
+        #expect(rig.step(down: true, Point2(x: 2, y: 2)) == Point2(x: 2, y: 2))
+        #expect(rig.translation == .zero)
+        #expect(rig.velocity == .zero)
+        #expect(rig.step(down: true, Point2(x: 3, y: 0)) == Point2(x: 3, y: 0))
+        #expect(rig.translation == .zero)
+        #expect(rig.velocity == .zero)
+        // Past 4 points both jump to the full value: 7 points on in this frame, 2 up.
+        #expect(rig.step(down: true, Point2(x: 10, y: -2)) == Point2(x: 10, y: -2))
+        #expect(rig.translation == Size2(width: 10, height: -2))
+        #expect(rig.velocity == Size2(width: 420, height: 120))
+        // Disabling mid-touch reads zero and stops following the finger.
+        #expect(rig.step(enabled: false, down: true, Point2(x: 50, y: -2)) == Point2(x: 10, y: -2))
+        #expect(rig.translation == .zero)
+        #expect(rig.velocity == .zero)
     }
 
     @Test func resetWithMomentumSpringsBackToStartAndHoldsThere() throws {

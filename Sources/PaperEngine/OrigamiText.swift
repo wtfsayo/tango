@@ -35,6 +35,29 @@ public struct OrigamiTextFace {
     }
 }
 
+// Adapted from Meta Platforms’ DTTextBuilder and DTFontLineHeight (Apache 2.0).
+enum OrigamiGlyphText {
+    // Origami uses iOS SFUI metrics on macOS too, rounding fractional point sizes up.
+    private static let heights: [UInt8] = [
+        0, 1, 2, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 23,
+        24, 25, 26, 27, 29, 30, 31, 32, 33, 35, 36, 37, 38, 39, 41, 42, 43, 44, 45, 47,
+        48, 49, 50, 51, 53, 54, 55, 56, 57, 58, 60, 61, 62, 63, 64, 66, 67, 68, 69, 70,
+        72, 73, 74, 75, 76, 78, 79, 80, 81, 82, 84, 85, 86, 87, 88, 90, 91, 92, 93, 94,
+        95, 97, 98, 99, 100, 101, 103, 104, 105, 106, 107, 109, 110, 111, 112, 113, 115, 116, 117, 118,
+        119, 121, 122, 123, 124, 125, 126, 128, 129, 130, 131, 132, 134, 135, 136, 137, 138, 140, 141, 142, 143,
+    ]
+
+    static func size(_ attributed: NSAttributedString, font: CTFont) -> Size2 {
+        let line = CTLineCreateWithAttributedString(attributed)
+        var ascent: CGFloat = 0, descent: CGFloat = 0
+        let width = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+        let points = ceil(CTFontGetSize(font))
+        let last = heights.count - 1
+        let minimum = Double(heights[min(Int(points), last)]) + 1.25 * max(0, points - Double(last))
+        return Size2(width: ceil(width), height: max(minimum, ascent.rounded() + descent))
+    }
+}
+
 extension TextMeasurer {
     /// Text Style Builder ranges refer to the original UTF-16 string. Resolve overlaps
     /// before case conversion, which can change length (for instance, ß to SS).

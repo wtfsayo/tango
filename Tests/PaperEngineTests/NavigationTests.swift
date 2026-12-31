@@ -64,6 +64,11 @@ import PaperFixtures
                 _ = navigation.step(dt: frame)
                 let reference = pop.frame([.number(1), .number(0), .number(10)], dt: frame)
                 #expect(navigation.move?.shown == reference.numberValue)
+                let placed = navigation.placement(of: pages[1], in: size)
+                let extent = style == .push ? size.width : size.height
+                let offset = style == .push ? placed.offset.x : placed.offset.y
+                #expect(abs(offset - 1.4 * extent * (1 - reference.numberValue)) < 1e-9)
+                #expect(navigation.placement(of: pages[0], in: size).offset == .zero)
             }
             settled(&navigation)
             navigation.back()
@@ -74,10 +79,75 @@ import PaperFixtures
                 _ = navigation.step(dt: frame)
                 let reference = returning.frame([.number(0), .number(0), .number(speed)], dt: frame)
                 #expect(navigation.move?.shown == reference.numberValue)
+                let placed = navigation.placement(of: pages[1], in: size)
+                let extent = style == .push ? size.width : size.height
+                let offset = style == .push ? placed.offset.x : placed.offset.y
+                #expect(abs(offset - extent * (1 - reference.numberValue)) < 1e-9)
             }
             settled(&navigation)
             #expect(navigation.current == pages[0])
         }
+    }
+
+    @Test func importedScreensKeepTheirOwnProgressAndPresentation() throws {
+        var (navigation, pages) = three()
+        navigation.go(to: pages[1], style: .push, origamiTiming: true)
+        _ = navigation.step(dt: frame)
+        #expect(navigation.presented(of: pages[1]))
+        #expect(navigation.importedPresence(of: pages[1]) > 0.031 && navigation.importedPresence(of: pages[1]) < 0.032)
+        #expect(navigation.presented(of: pages[0]))
+        #expect(navigation.importedPresence(of: pages[0]) == 1)
+
+        // A modal presented over a screen that is still arriving does not cut its spring short.
+        for _ in 0..<27 { _ = navigation.step(dt: frame) }
+        let pushBefore = navigation.importedPresence(of: pages[1])
+        #expect(pushBefore > 0.99 && pushBefore < 1)
+        navigation.go(to: pages[2], style: .modal, origamiTiming: true)
+        _ = navigation.step(dt: frame)
+        let pushCovered = navigation.importedPresence(of: pages[1])
+        let modalFirst = navigation.importedPresence(of: pages[2])
+        #expect(pushCovered > pushBefore && pushCovered < 1)
+        #expect(modalFirst > 0.031 && modalFirst < 0.032)
+        #expect(navigation.presented(of: pages[1]) && navigation.presented(of: pages[2]))
+        #expect(navigation.placement(of: pages[1], in: size).visible)
+        #expect(navigation.placement(of: pages[2], in: size).visible)
+
+        // The push finishes its spring under the modal, and both are presented.
+        for _ in 0..<80 { _ = navigation.step(dt: frame) }
+        #expect(navigation.importedPresence(of: pages[1]) == 1)
+        #expect(navigation.importedPresence(of: pages[2]) == 1)
+        #expect(navigation.presented(of: pages[1]) && navigation.presented(of: pages[2]))
+
+        // Dismissing the modal stops presenting it at once and springs it away.
+        navigation.back()
+        #expect(!navigation.presented(of: pages[2]))
+        #expect(navigation.presented(of: pages[1]))
+        var returningModal = try OrigamiAnimationTests.Driver("origamiPopAnimation")
+        returningModal.frame([.number(1), .number(0), .number(11.5)], dt: frame)
+        _ = navigation.step(dt: frame)
+        let modalReference = returningModal.frame([.number(0), .number(0), .number(11.5)], dt: frame)
+        let modalDismiss = navigation.importedPresence(of: pages[2])
+        #expect(modalDismiss == modalReference.numberValue)
+        #expect(navigation.importedPresence(of: pages[1]) == 1)
+
+        // Dismissing the push while the modal is still leaving advances both springs independently.
+        navigation.back()
+        #expect(!navigation.presented(of: pages[1]))
+        var returningPush = try OrigamiAnimationTests.Driver("origamiPopAnimation")
+        returningPush.frame([.number(1), .number(0), .number(10)], dt: frame)
+        _ = navigation.step(dt: frame)
+        let pushReference = returningPush.frame([.number(0), .number(0), .number(10)], dt: frame)
+        #expect(navigation.importedPresence(of: pages[1]) == pushReference.numberValue)
+        let modalNext = navigation.importedPresence(of: pages[2])
+        #expect(modalNext < modalDismiss && modalNext > 0)
+        #expect(navigation.placement(of: pages[1], in: size).visible)
+        #expect(navigation.placement(of: pages[2], in: size).visible)
+
+        for _ in 0..<300 { _ = navigation.step(dt: frame) }
+        #expect(navigation.importedPresence(of: pages[1]) == 0)
+        #expect(navigation.importedPresence(of: pages[2]) == 0)
+        #expect(!navigation.presented(of: pages[1]) && !navigation.presented(of: pages[2]))
+        #expect(navigation.current == pages[0])
     }
 
     @Test func goingBackReplaysTheArrivalInReverse() {
@@ -405,6 +475,119 @@ import PaperFixtures
         }
         runtime.send(.touchEnded(id: 0, Point2(x: 280, y: 400)))
         rest(runtime)
+        #expect(runtime.navigation.current == home.id)
+    }
+
+    @Test func nativeNavigateKeepsItsFrameTimingAndShowing() {
+        let made = flow(origamiTiming: false)
+        let runtime = made.runtime
+        tap(runtime, 150, 120)
+        #expect(out(runtime, made.go, "progress").numberValue == 0)
+        #expect(!out(runtime, made.go, "showing").boolValue)
+        rest(runtime)
+        #expect(out(runtime, made.go, "progress").numberValue == 1)
+        #expect(out(runtime, made.go, "showing").boolValue)
+    }
+
+    @Test func importedNavigateReportsProgressAndPresentedFromTheTriggerFrame() {
+        func button(_ name: String, x: Double, y: Double) -> Layer {
+            Layer(name: name, kind: .view, properties: [
+                .position: .point(Point2(x: x, y: y)), .size: .size(Size2(width: 60, height: 40)),
+            ])
+        }
+        let open = button("Open", x: 100, y: 200)
+        let toModal = button("Modal", x: 100, y: 300)
+        let pushBack = button("Push Back", x: 8, y: 4)
+        let dismiss = button("Dismiss", x: 100, y: 200)
+        var home = Layer.newPage(name: "Home")
+        home.children = [open]
+        var push = Layer.newPage(name: "Push")
+        push.children = [toModal, pushBack]
+        var modal = Layer.newPage(name: "Modal")
+        modal.children = [dismiss]
+        let tapOpen = PatchNode(kind: PatchKind.tap, layerID: open.id)
+        let tapModal = PatchNode(kind: PatchKind.tap, layerID: toModal.id)
+        let tapPushBack = PatchNode(kind: PatchKind.tap, layerID: pushBack.id)
+        let tapDismiss = PatchNode(kind: PatchKind.tap, layerID: dismiss.id)
+        let goPush = PatchNode(kind: PatchKind.navigate, inputs: [
+            "style": .text("Push"), "origamiTiming": .bool(true),
+        ], layerID: push.id)
+        let goModal = PatchNode(kind: PatchKind.navigate, inputs: [
+            "style": .text("Modal"), "origamiTiming": .bool(true),
+        ], layerID: modal.id)
+        let backPush = PatchNode(kind: PatchKind.navigateBack)
+        let backModal = PatchNode(kind: PatchKind.navigateBack)
+        var graph = Graph(nodes: [tapOpen, tapModal, tapPushBack, tapDismiss, goPush, goModal, backPush, backModal])
+        graph.connect(from: PortRef(node: tapOpen.id, port: "tapped"), to: PortRef(node: goPush.id, port: "go"))
+        graph.connect(from: PortRef(node: tapModal.id, port: "tapped"), to: PortRef(node: goModal.id, port: "go"))
+        graph.connect(from: PortRef(node: tapPushBack.id, port: "tapped"), to: PortRef(node: backPush.id, port: "go"))
+        graph.connect(from: PortRef(node: tapDismiss.id, port: "tapped"), to: PortRef(node: backModal.id, port: "go"))
+        let screen = Layer(name: "Screen", kind: .screen, properties: [.size: .size(Size2(width: 375, height: 667))],
+                           children: [home, push, modal])
+        let runtime = Runtime(document: Document(screen: screen, graph: graph))
+        runtime.tick(dt: frame)
+        func tapPoint(_ x: Double, _ y: Double) {
+            runtime.send(.touchBegan(id: 0, Point2(x: x, y: y)))
+            runtime.tick(dt: frame)
+            runtime.send(.touchEnded(id: 0, Point2(x: x, y: y)))
+            runtime.tick(dt: frame)
+        }
+        func visible(_ page: Layer) -> Bool {
+            runtime.resolved.children.contains { $0.id == page.id }
+        }
+
+        // The release frame already carries the first Pop step and Presented.
+        tapPoint(130, 220)
+        let pushFirst = out(runtime, goPush.id, "progress").numberValue
+        #expect(pushFirst > 0.031 && pushFirst < 0.032)
+        #expect(out(runtime, goPush.id, "showing").boolValue)
+        #expect(!out(runtime, goModal.id, "showing").boolValue)
+
+        // Present a modal while the push is still springing: both stay presented,
+        // and the push keeps its own progress under the modal.
+        for _ in 0..<28 { runtime.tick(dt: frame) }
+        let pushBeforeModal = out(runtime, goPush.id, "progress").numberValue
+        #expect(pushBeforeModal > 0.99 && pushBeforeModal < 1)
+        tapPoint(130, 320)
+        let pushCovered = out(runtime, goPush.id, "progress").numberValue
+        let modalFirst = out(runtime, goModal.id, "progress").numberValue
+        #expect(pushCovered > pushBeforeModal && pushCovered < 1)
+        #expect(modalFirst > 0.031 && modalFirst < 0.032)
+        #expect(out(runtime, goPush.id, "showing").boolValue)
+        #expect(out(runtime, goModal.id, "showing").boolValue)
+        #expect(visible(push) && visible(modal))
+
+        for _ in 0..<30 { runtime.tick(dt: frame) }
+        #expect(out(runtime, goPush.id, "progress").numberValue == 1)
+        #expect(out(runtime, goPush.id, "showing").boolValue)
+        #expect(out(runtime, goModal.id, "showing").boolValue)
+        for _ in 0..<40 { runtime.tick(dt: frame) }
+        #expect(out(runtime, goModal.id, "progress").numberValue == 1)
+
+        // Dismissing the modal stops presenting it at once and springs it away.
+        tapPoint(130, 220)
+        let modalDismiss = out(runtime, goModal.id, "progress").numberValue
+        #expect(modalDismiss > 0.96 && modalDismiss < 0.97)
+        #expect(!out(runtime, goModal.id, "showing").boolValue)
+        #expect(out(runtime, goPush.id, "progress").numberValue == 1)
+        #expect(out(runtime, goPush.id, "showing").boolValue)
+        #expect(visible(push) && visible(modal))
+
+        // Dismissing the push while the modal is still leaving advances both springs.
+        tapPoint(28, 14)
+        let pushDismiss = out(runtime, goPush.id, "progress").numberValue
+        let modalAfter = out(runtime, goModal.id, "progress").numberValue
+        #expect(pushDismiss > 0.96 && pushDismiss < 0.98)
+        #expect(!out(runtime, goPush.id, "showing").boolValue)
+        #expect(!out(runtime, goModal.id, "showing").boolValue)
+        #expect(modalAfter < modalDismiss && modalAfter > 0.5)
+        #expect(visible(push) && visible(modal))
+
+        rest(runtime)
+        #expect(out(runtime, goPush.id, "progress").numberValue == 0)
+        #expect(out(runtime, goModal.id, "progress").numberValue == 0)
+        #expect(!out(runtime, goPush.id, "showing").boolValue)
+        #expect(!out(runtime, goModal.id, "showing").boolValue)
         #expect(runtime.navigation.current == home.id)
     }
 

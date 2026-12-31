@@ -324,6 +324,56 @@ import Testing
         #expect(!runtime.needsAnotherFrame)
     }
 
+    @Test func anImportedInteractionCanTapACoastingRowOrYieldToAnotherDrag() {
+        func coast() -> (Runtime, scroll: NodeID, nodes: [NodeID]) {
+            var interaction = patch(PatchKind.interaction)
+            interaction.origamiInteraction = true
+            let (runtime, scroll, nodes) = list([interaction])
+            runtime.send(.touchDown(Point2(x: 150, y: 250)))
+            runtime.tick(dt: frame)
+            for step in 1...8 {
+                runtime.send(.touchMoved(Point2(x: 150, y: 250 - Double(step) * 15)))
+                runtime.tick(dt: frame)
+            }
+            runtime.send(.touchUp(Point2(x: 150, y: 130)))
+            runtime.tick(dt: frame)
+            return (runtime, scroll, nodes)
+        }
+        // The coast is stopped where it was, and the row reports the touch.
+        var (runtime, scroll, nodes) = coast()
+        #expect(out(runtime, scroll, "velocity").numberValue != 0)
+        let row = Point2(x: 150, y: 130)
+        runtime.send(.touchDown(row))
+        runtime.tick(dt: frame)
+        #expect(out(runtime, nodes[0], "down").boolValue)
+        let caught = out(runtime, scroll, "offset").numberValue
+        #expect(out(runtime, scroll, "velocity").numberValue == 0)
+        runtime.tick(dt: frame)
+        runtime.tick(dt: frame)
+        #expect(out(runtime, nodes[0], "down").boolValue)
+        #expect(out(runtime, scroll, "offset").numberValue == caught)
+        runtime.send(.touchUp(row))
+        runtime.tick(dt: frame)
+        #expect(out(runtime, nodes[0], "tap").pulseValue)
+        #expect(out(runtime, scroll, "offset").numberValue == caught)
+
+        // Dragged past the tap slop, the list takes the touch from the row.
+        (runtime, scroll, nodes) = coast()
+        runtime.send(.touchDown(row))
+        runtime.tick(dt: frame)
+        #expect(out(runtime, nodes[0], "down").boolValue)
+        let held = out(runtime, scroll, "offset").numberValue
+        let end = Point2(x: 150, y: 70)
+        runtime.send(.touchMoved(end))
+        runtime.tick(dt: frame)
+        #expect(out(runtime, scroll, "dragging").boolValue)
+        #expect(out(runtime, scroll, "offset").numberValue < held)
+        #expect(!out(runtime, nodes[0], "down").boolValue)
+        runtime.send(.touchUp(end))
+        runtime.tick(dt: frame)
+        #expect(!out(runtime, nodes[0], "tap").pulseValue)
+    }
+
     @Test func aDragAcrossTheListIsLeftToTheRow() {
         let (runtime, scroll, nodes) = list([patch(PatchKind.interaction)])
         runtime.send(.touchDown(Point2(x: 220, y: 250)))

@@ -370,6 +370,9 @@ public final class Runtime {
     private var edgeSwipe: (id: Int, startX: Double, lastX: Double, lastTime: Double, velocity: Double)?
     /// Which screen is showing, when the document has screens.
     public private(set) var navigation = Navigation()
+    /// The Navigate patches attached to each screen, so a transition started by one
+    /// patch is reflected in the screens' outputs on the same frame.
+    private var navigateNodes: [LayerID: [Int]] = [:]
 
     private var videos: [ResolvedLayer.Hit: VideoState] = [:]
     /// How long each video is, by its `video` value, as its player found out.
@@ -682,6 +685,10 @@ public final class Runtime {
     public var isEditingText: Bool { focus != nil }
 
     private var hoverPoint: Point2?
+    /// Where the screen's center is, the origin of Mouse and Single Touch positions.
+    private var origamiPointerOrigin: Point2 {
+        Point2(x: resolved.size.width / 2, y: resolved.size.height / 2)
+    }
     private var hovered: ResolvedLayer.Hit?
     private var sceneHovered: ResolvedLayer.Hit?
     private var sceneHoverLayers: Set<LayerID> = []
@@ -1098,10 +1105,13 @@ public final class Runtime {
         laidOut = frames(in: resolved)
         scrollOwners = [:]
         shownScrollViews = nil
+        navigateNodes = [:]
         for (index, node) in nodes.enumerated() {
             switch node.role {
             case let .view(layer, _, true), let .scroll(layer):
                 if scrollOwners[layer] == nil { scrollOwners[layer] = index }
+            case let .navigate(layer):
+                if let layer { navigateNodes[layer, default: []].append(index) }
             default: break
             }
         }
@@ -1431,9 +1441,8 @@ public final class Runtime {
                 candidates.append(candidate)
             }
         }
-        // A finger that catches moving content stops it, and does not reach what was
-        // passing under it.
-        // A Pan around it with Handoff stays, to take the touch once the content reaches its end.
+        // Imported Interactions still observe the press that stops a coast. Native
+        // controls wait for the next press, except a Pan that can take a handoff.
         if caught {
             let coasting = candidates.compactMap { candidate -> LayerID? in
                 if case .scroll(_, moving: true) = candidate.kind { candidate.hit.layer } else { nil }
@@ -1445,6 +1454,7 @@ public final class Runtime {
                     return !handsOff || !coasting.contains { layer in
                         layer != candidate.hit.layer && layersByID[candidate.hit.layer]?.contains(layer) == true
                     }
+                case .origamiTouch: return false
                 default: return true
                 }
             }
@@ -1652,7 +1662,9 @@ public final class Runtime {
             return
         }
         let first = fingers[0], second = fingers[1]
-        let arm = second.current - first.current
+        // The subtraction order matters even on a horizontal press: atan2(+0, -x)
+        // starts at +π, and Origami does not wrap the subsequent angle difference.
+        let arm = first.current - second.current
         let spread = max(arm.length, 1)
         let angle = atan2(arm.y, arm.x)
         let center = Point2(x: (first.current.x + second.current.x) * 0.5,
@@ -1713,6 +1725,9 @@ public final class Runtime {
         // Where each copy of a repeated scroll view has scrolled to, by layer and instance.
         var contentOffsets: [LayerID: [Value]] = [:]
         var stillActive = !pendingEvents.isEmpty
+        // Imported screens step their own springs before the patches read Progress, so
+        // this frame's values are already this frame's.
+        if navigation.hasPages, !showsEveryScreen, navigation.beginTick(dt: dt) { stillActive = true }
 
         for index in nodes.indices {
             let node = nodes[index]
@@ -1810,27 +1825,40 @@ public final class Runtime {
             case let .videoTime(layer):
                 outputs[index] = videoRows(of: layer, asking: frameCount)
             case let .navigate(layer):
-                // Inputs: go, style, response, origamiTiming, edgeSwipe. Outputs: progress, arrived, showing.
+                // Inputs: go, style, response, origamiTiming, edgeSwipe.
                 let edgeSwipe = inputs.count > 4 ? (inputs[4].first?.boolValue ?? true) : true
+                let style = Navigation.Style.named(inputs[1].first?.textValue ?? "") ?? .push
+                let origamiTiming = inputs[3].first?.boolValue == true
+                let imported = origamiTiming && (style == .push || style == .modal || style == .replace)
                 if let layer {
                     if inputs[0].contains(where: \.pulseValue) {
-                        let style = Navigation.Style.named(inputs[1].first?.textValue ?? "") ?? .push
+                        var previousPages: [LayerID] = []
+                        if imported, style == .replace {
+                            previousPages = Array(Set(navigation.stack.map(\.page) + navigation.transitioningPages))
+                        }
                         navigation.go(to: layer, style: style, response: inputs[2].first?.numberValue ?? Navigation.defaultResponse,
-                                      origamiTiming: inputs[3].first?.boolValue == true, edgeSwipe: edgeSwipe,
+                                      origamiTiming: origamiTiming, edgeSwipe: edgeSwipe,
                                       source: node.id)
+                        if origamiTiming, navigation.stepTriggered(dt: dt) { stillActive = true }
+                        if imported {
+                            refreshNavigateOutputs(for: layer, before: index)
+                            for page in previousPages where page != layer {
+                                refreshNavigateOutputs(for: page, before: index)
+                            }
+                        }
                         stillActive = true
                     }
                     navigation.setEdgeSwipe(edgeSwipe, for: layer, from: node.id)
                 }
-                outputs[index] = [[
-                    .number(layer.map(navigation.presence) ?? 0),
-                    .pulse(layer != nil && navigation.event == layer.map(Navigation.Event.arrived)),
-                    .bool(layer != nil && navigation.current == layer && navigation.move == nil),
-                ]]
+                outputs[index] = navigateOutput(layer: layer, imported: imported)
             case .navigateBack:
                 // Inputs: go, response. Outputs: can go back, arrived.
                 if inputs[0].contains(where: \.pulseValue) {
+                    let leaving = navigation.current
+                    let imported = leaving.map(navigation.isOrigamiTimed) ?? false
                     navigation.back(response: inputs[1].first?.numberValue ?? Navigation.defaultResponse)
+                    if navigation.stepTriggered(dt: dt) { stillActive = true }
+                    if imported, let leaving = leaving { refreshNavigateOutputs(for: leaving, before: index) }
                     stillActive = true
                 }
                 var wentBack = false
@@ -1921,10 +1949,13 @@ public final class Runtime {
                 }
                 outputs[index] = rows
             case .origamiMouse:
-                outputs[index] = [[.point(arena.fingersDown.first?.current ?? hoverPoint ?? .zero)]]
+                let point = arena.fingersDown.first?.current ?? hoverPoint
+                outputs[index] = [[.point(point.map { $0 - origamiPointerOrigin } ?? .zero)]]
             case .origamiSingleTouch:
                 let touch = arena.fingersDown.first
-                outputs[index] = [[.bool(touch != nil), .point(touch?.current ?? .zero)]]
+                outputs[index][0][0] = .bool(touch != nil)
+                // Single Touch, unlike Mouse, keeps its last location after release.
+                if let touch { outputs[index][0][1] = .point(touch.current - origamiPointerOrigin) }
             case .origamiTwoFinger:
                 outputs[index] = [[
                     .bool(twoFinger.active),
@@ -2090,7 +2121,9 @@ public final class Runtime {
                 outputs[index][0][1] = .pulse(keysPressed.contains(key))
             case let .patch(definition):
                 if node.kind == "origamiConvertPosition" {
-                    outputs[index] = spatialConversionRows(inputs)
+                    outputs[index] = spatialConversionRows(inputs, firstFrame: frameCount == 1)
+                    // The first frame has no laid-out tree, so the next frame is asked for.
+                    wantsFrame[index] = frameCount == 1
                     break
                 }
                 // A pulse that arrives two frames running is two pulses, though the inputs
@@ -2130,7 +2163,7 @@ public final class Runtime {
         // Only the screen that is showing is there, and one giving way to another is moved.
         // This goes in before what cables bring, so a cable on a screen still wins.
         if navigation.hasPages, !showsEveryScreen {
-            if navigation.step(dt: dt) { stillActive = true }
+            if navigation.endTick(dt: dt) { stillActive = true }
             let device = resolved.size
             for page in navigation.pages {
                 let placement = navigation.placement(of: page, in: device)
@@ -2149,6 +2182,12 @@ public final class Runtime {
         if navigation.hasPages, !showsEveryScreen {
             let covering = navigation.pages.filter(navigation.coversEverything)
             if !covering.isEmpty { tree.liftToTop(covering) }
+            // An imported ios.Screen draws its own Push backdrop and edge shadow, which
+            // follow its spring's Progress and which way it is going.
+            for index in tree.children.indices where tree.children[index].isPage {
+                guard let push = navigation.importedPush(of: tree.children[index].id) else { continue }
+                tree.children[index].importedPush = ImportedPush(progress: push.progress, presenting: push.presenting)
+            }
         }
         if !fieldText.isEmpty { tree.setTyped(fieldText) }
         if !contentOffsets.isEmpty { tree.setContentOffsets(contentOffsets) }
@@ -2482,11 +2521,8 @@ public final class Runtime {
         return values
     }
 
-    private func spatialConversionRows(_ inputs: [[Value]]) -> [[Value]] {
-        let count = inputs.contains(where: \.isEmpty) ? 0 : (inputs.map(\.count).max() ?? 1)
-        return (0..<count).map { row in
-            OrigamiSpatialConversion.convert(inputs.map { $0[row % $0.count] }, in: resolved, instance: row)
-        }
+    private func spatialConversionRows(_ inputs: [[Value]], firstFrame: Bool = false) -> [[Value]] {
+        OrigamiSpatialConversion.rows(inputs, in: resolved, firstFrame: firstFrame)
     }
 
     private func evaluate(_ definition: PatchDefinition, at index: Int, inputs: [[Value]], dt: Double) {
@@ -2937,6 +2973,39 @@ public final class Runtime {
         return (false, [.number(state.offset), .number(0), .bool(false)])
     }
 
+    /// Keep X Offset with Progress so a later navigation pulse refreshes both in the same frame.
+    private func navigateOutput(layer: LayerID?, imported: Bool) -> [[Value]] {
+        guard let layer else { return [[.number(0), .pulse(false), .bool(false), .number(0)]] }
+        let progress: Double
+        let presented: Bool
+        if imported {
+            progress = navigation.importedPresence(of: layer)
+            presented = navigation.presented(of: layer)
+        } else {
+            progress = navigation.presence(of: layer)
+            presented = navigation.current == layer && navigation.move == nil
+        }
+        return [[
+            .number(progress),
+            .pulse(navigation.event == .arrived(layer)),
+            .bool(presented),
+            .number(-Navigation.parallax * resolved.size.width * progress),
+        ]]
+    }
+
+    /// Rewrites a screen's Navigate outputs that already ran this frame when a later
+    /// patch changed the navigation state. Only screens affected by the change are
+    /// touched, and only on the frame of the change.
+    private func refreshNavigateOutputs(for layer: LayerID, before index: Int) {
+        guard let indices = navigateNodes[layer] else { return }
+        for nodeIndex in indices where nodeIndex < index {
+            guard let inputs = lastInputs[nodeIndex] else { continue }
+            let style = Navigation.Style.named(inputs[1].first?.textValue ?? "") ?? .push
+            let imported = inputs[3].first?.boolValue == true && (style == .push || style == .modal || style == .replace)
+            outputs[nodeIndex] = navigateOutput(layer: layer, imported: imported)
+        }
+    }
+
     /// Scroll physics for one copy of a scroll view: follow the finger (rubber-banding past
     /// the ends), then coast with friction on release and spring back if the content was
     /// left past an end. Returns whether it is still moving and its first outputs.
@@ -2992,6 +3061,8 @@ public final class Runtime {
             let distance = rawDistance.isFinite ? rawDistance : 0
             // The travel is counted from where the scrolling began, so the content starts
             // from where it was.
+            // A new finger stops the previous fling; only its own movement can start another.
+            if finger.began { state.velocity = 0 }
             let grab = state.grab ?? state.offset
             state.grab = grab
             state.pageTarget = nil

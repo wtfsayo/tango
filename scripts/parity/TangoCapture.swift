@@ -79,11 +79,15 @@ struct TangoCapture {
     @MainActor
     static func main() throws {
         _ = NSApplication.shared
-        let arguments = CommandLine.arguments
+        var arguments = CommandLine.arguments
+        let composited = arguments.count > 4 && arguments.last == "--composited"
+        if composited { arguments.removeLast() }
         guard arguments.count == 4 || (arguments.count == 5 && arguments[4] == "--srgb") else {
-            throw CaptureError.arguments("usage: tango-capture input.origami schedule.json NEW_OUTPUT_DIR [--srgb]")
+            throw CaptureError.arguments("usage: tango-capture input.origami schedule.json NEW_OUTPUT_DIR [--srgb] [--composited]")
         }
         let srgb = arguments.count == 5
+        let compositor = composited ? TangoCompositor() : nil
+        if composited && compositor == nil { throw CaptureError.render("Metal compositor unavailable") }
         let input = URL(fileURLWithPath: arguments[1])
         guard input.pathExtension.lowercased() == "origami" else {
             throw CaptureError.arguments("input must be an .origami document: \(arguments[1])")
@@ -155,7 +159,13 @@ struct TangoCapture {
                 host.renderCurrent()
                 let width = Int(current.width.rounded())
                 let height = Int(current.height.rounded())
-                let rgba = try renderRGBA(host: host, width: width, height: height, index: index)
+                let image: CGImage?
+                if let compositor {
+                    image = compositor.picture(host: host, width: width, height: height)
+                } else {
+                    image = host.picture(scale: 1)
+                }
+                let rgba = try renderRGBA(image: image, width: width, height: height, index: index)
                 let layers = try layerReport(runtime.resolved, sources: source.layerSources, context: "frame \(index)")
                 let report = makeFrameReport(runtime: runtime, source: source, bindings: bindings)
                 let object: [String: Any] = [
@@ -450,8 +460,8 @@ struct TangoCapture {
     }
 
     @MainActor
-    private static func renderRGBA(host: PrototypeHost, width: Int, height: Int, index: Int) throws -> Data {
-        guard let image = host.picture(scale: 1) else {
+    private static func renderRGBA(image: CGImage?, width: Int, height: Int, index: Int) throws -> Data {
+        guard let image else {
             throw CaptureError.render("frame \(index): picture failed")
         }
         guard image.width == width, image.height == height else {
@@ -503,9 +513,9 @@ struct TangoCapture {
             record["source"] = sources[layer.id] ?? ""
             record["instance"] = layer.instance
             result.append(record)
-            for child in layer.children { try walk(child) }
+            for child in layer.paintOrder { try walk(child) }
         }
-        for child in root.children { try walk(child) }
+        for child in root.paintOrder { try walk(child) }
         return result
     }
 
@@ -592,7 +602,7 @@ struct TangoCapture {
             ports[binding.key] = json
         }
         func stateEntries(
-            _ builtins: Set<UInt64>, nested: Bool
+            _ builtins: Set<UInt64>, nested: Bool, gestures: Bool
         ) -> (entries: [[String: Any]], incomplete: Bool) {
             var entries: [[String: Any]] = []
             var incomplete = nested
@@ -606,16 +616,27 @@ struct TangoCapture {
                     if let value = ports[key] { state[key] = value }
                     else { incomplete = true }
                 }
-                entries.append([
+                var entry: [String: Any] = [
                     "source": String(patchID),
                     "kind": String(kind),
                     "state": state,
-                ])
+                ]
+                // The layer this imported gesture patch is actually bound to, named by
+                // its root source id. Internal layers have none and stay unobserved.
+                if gestures {
+                    if let layerID = source.nodes[patchID]?.layerID,
+                       let layer = source.layerSources[layerID] {
+                        entry["layer"] = layer
+                    } else {
+                        incomplete = true
+                    }
+                }
+                entries.append(entry)
             }
             return (entries, incomplete)
         }
-        let gestures = stateEntries(StateGroups.gestures, nested: source.nestedGestures)
-        let animations = stateEntries(StateGroups.animations, nested: source.nestedAnimations)
+        let gestures = stateEntries(StateGroups.gestures, nested: source.nestedGestures, gestures: true)
+        let animations = stateEntries(StateGroups.animations, nested: source.nestedAnimations, gestures: false)
         if gestures.incomplete { unavailable.insert("gestures") }
         if animations.incomplete { unavailable.insert("animations") }
         return FrameReport(

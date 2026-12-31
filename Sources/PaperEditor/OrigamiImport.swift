@@ -240,6 +240,16 @@ nonisolated struct OrigamiGraph {
         var portTypes: [NodeID: NodePorts] = [:]
         for node in nodes.values { portTypes[node.id] = registry.ports(for: node) }
         for node in generated { portTypes[node.id] = registry.ports(for: node) }
+        // Tango's dependency walk follows node and cable order. Origami starts at
+        // consumers and follows input port order, which decides where cycles read
+        // the previous frame (Engine/topological_sort.cpp).
+        var consumers = Set(connections.lazy.map { $0.2 })
+        consumers.subtract(connections.lazy.map { $0.0 })
+        var inputRank: [UInt64: Int] = [:]
+        for id in patchOrder {
+            for port in patches[id]?.inputs ?? [] { inputRank[port.id] = inputRank.count }
+        }
+        connections.sort { inputRank[$0.3, default: .max] < inputRank[$1.3, default: .max] }
         var risingEdges: [PortRef: PortRef] = [:]
         for (fromPatch, fromPort, toPatch, toPort) in connections {
             let output: PortRef?
@@ -260,6 +270,8 @@ nonisolated struct OrigamiGraph {
                 continue
             }
             let origin = nodes[toPatch]?.position ?? .zero
+            let sourcePort = patches[fromPatch]?.outputs.first { $0.id == fromPort }
+            let targetPort = patches[toPatch]?.inputs.first { $0.id == toPort }
             if right == .pulse, left == .bool || left == .number {
                 if let edge = risingEdges[output] {
                     output = edge
@@ -271,6 +283,13 @@ nonisolated struct OrigamiGraph {
                     risingEdges[output] = edge
                     output = edge
                 }
+            } else if left == .size, right == .number,
+                      patches[toPatch]?.inputs.contains(where: { $0.id == toPort && $0.type == 0 }) == true {
+                // Origami reads the first component at a scalar input, before arithmetic.
+                let split = PatchNode(kind: "splitPoint", position: .init(x: origin.x - 288, y: origin.y))
+                generated.append(split)
+                cables.append(Connection(from: output, to: .init(node: split.id, port: "point")))
+                output = .init(node: split.id, port: "x")
             } else if left == .number && right == .array && patches[toPatch]?.inputs.contains(where: { $0.id == toPort && $0.name == "Rotation" }) == true {
                 let rotation = PatchNode(kind: "vector3D", position: .init(x: origin.x - 576, y: origin.y))
                 generated.append(rotation)
@@ -280,6 +299,22 @@ nonisolated struct OrigamiGraph {
                 output = bridgeVector(output, to3D: true, at: origin, cables: &cables)
             } else if left == .array && (right == .point || right == .size) && patches[fromPatch]?.outputs.contains(where: { $0.id == fromPort && $0.type == 2 }) == true {
                 output = bridgeVector(output, to3D: false, at: origin, cables: &cables)
+            } else if (targetPort?.isCornerRadius == true && right == .array && left == .number)
+                        || (left == .array && right == .number && (sourcePort?.isCornerRadius == true || target.port == "cornerRadius")) {
+                let bridge = PatchNode(kind: "origamiCornerRadii", position: .init(x: origin.x - 288, y: origin.y))
+                generated.append(bridge)
+                cables.append(.init(from: output, to: .init(node: bridge.id, port: "value")))
+                output = .init(node: bridge.id, port: right == .array ? "corners" : "radius")
+                if target.port == "cornerRadius", portTypes[target.node]?.input("cornerMask") != nil {
+                    let mask = PortRef(node: bridge.id, port: "mask")
+                    cables.append(.init(from: mask, to: .init(node: target.node, port: "cornerMask")))
+                    for route in routes[toPatch] ?? [] {
+                        cables.append(.init(from: mask, to: .init(node: route, port: "cornerMask")))
+                    }
+                    if let literal = nodes[fromPatch]?.inputs["value"], OrigamiCornerRadii(value: literal)?.hasVaryingRadii == true {
+                        warnings.append("“\(layers[toPatch]?.name ?? "A view")” uses several corner radii. Tango uses the largest radius for rounded corners.")
+                    }
+                }
             } else if !Value.canConnect(from: left, to: right) {
                 warnings.append("A connection from patch \(fromPatch) to \(toPatch) requires \(left.rawValue) to \(right.rawValue) conversion and was omitted.")
                 continue
@@ -297,7 +332,12 @@ nonisolated struct OrigamiGraph {
         }
         guard generated.count <= 30_000, cables.count <= 200_000 else { throw OrigamiImport.Error.invalidGraph }
         warnings.append("Origami and Tango use different layout and rendering models; verify imported positions, sizing, masks, fonts, and effects.")
-        var graph = Graph(nodes: patchOrder.compactMap { nodes[$0] } + generated, connections: cables)
+        var ordered = patchOrder.compactMap { consumers.contains($0) ? nodes[$0] : nil }
+        for id in patchOrder where !consumers.contains(id) {
+            if let node = nodes[id] { ordered.append(node) }
+        }
+        ordered.append(contentsOf: generated)
+        var graph = Graph(nodes: ordered, connections: cables)
         if graph.connections.count != cables.count {
             warnings.append("\(cables.count - graph.connections.count) connections were replaced because more than one cable reached the same input.")
         }
@@ -321,14 +361,65 @@ nonisolated struct OrigamiGraph {
         "random seed", "scale", "blend mode", "effects",
     ]
 
+    /// Native viewport sizes for known Origami device keys, adapted from Origami's
+    /// `DVDeviceFallbackInfoForDeviceKey` in `DVDeviceFallbackInfo.cpp`, copyright Meta Platforms,
+    /// Inc. and affiliates and licensed under the Apache License 2.0 (see LICENSE-Origami).
+    /// Source: xplat/diamond/ViewerCore/ViewerCore/DVDeviceFallbackInfo.cpp in
+    /// https://github.com/facebookincubator/origami-oss.
+    static let deviceFallbackSizes: [String: Size2] = [
+        "AppleThunderbolt": Size2(width: 2560, height: 1440),
+        "AppleWatch-38mm": Size2(width: 136, height: 170),
+        "AppleWatch-42mm": Size2(width: 156, height: 195),
+        "DellUltraSharpHD": Size2(width: 2560, height: 1440),
+        "DellXPS15": Size2(width: 1920, height: 1080),
+        "GalaxyNote5": Size2(width: 360, height: 640),
+        "GalaxySDuos": Size2(width: 480, height: 800),
+        "GalaxyY": Size2(width: 320, height: 427),
+        "GooglePixel": Size2(width: 411, height: 731),
+        "GooglePixelXL": Size2(width: 411.4859, height: 822.85718),
+        "MacBookPro-15": Size2(width: 1440, height: 900),
+        "MotoE": Size2(width: 360, height: 640),
+        "MotoG": Size2(width: 360, height: 640),
+        "Nexus5-3x": Size2(width: 360, height: 640),
+        "Nexus5x": Size2(width: 411, height: 731),
+        "Nexus9": Size2(width: 1024, height: 768),
+        "SamsungGalaxyS8": Size2(width: 360, height: 740),
+        "SonyTV": Size2(width: 1280, height: 720),
+        "SonySmartWatch": Size2(width: 213, height: 213),
+        "MacWindow": Size2(width: 1440, height: 900),
+        "iPad": Size2(width: 1024, height: 768),
+        "iPadPro": Size2(width: 1366, height: 1024),
+        "iPhone6": Size2(width: 375, height: 667),
+        "iPhone6Plus": Size2(width: 414, height: 736),
+        "iPhone5": Size2(width: 320, height: 568),
+        "iPhoneX": Size2(width: 375, height: 812),
+        "iPhoneXS": Size2(width: 375, height: 812),
+        "iPhoneXS Max": Size2(width: 414, height: 896),
+        "iPhoneXR": Size2(width: 414, height: 896),
+        "iPhone12Pro": Size2(width: 390, height: 844),
+        "iPhone13": Size2(width: 390, height: 844),
+        "iPhone13Pro": Size2(width: 390, height: 844),
+        "iPhone13ProMax": Size2(width: 428, height: 926),
+        "iPhone13Mini": Size2(width: 375, height: 812),
+    ]
+
+    /// Some keys were stored with different casing; the native lookup compares case-insensitively.
+    private static let deviceFallbackSizesByKey: [String: Size2] = Dictionary(
+        uniqueKeysWithValues: deviceFallbackSizes.map { ($0.key.lowercased(), $0.value) }
+    )
+
     func viewportSize(device: String?, selected: Point2?) -> Size2? {
         let size = selected.flatMap { point in
             (1...8192).contains(point.x) && (1...8192).contains(point.y) ? Size2(width: point.x, height: point.y) : nil
         }
+        // Origami historically omits the device key for its default phone.
+        let key = device.flatMap { $0.isEmpty ? nil : $0 } ?? "iPhone6"
+        // Unknown devices have no native dimensions to fall back to.
+        guard let portrait = Self.deviceFallbackSizesByKey[key.lowercased()] else { return size }
         // selectedScreenSize can record an editor rotation, not a playback lock.
-        // Only reinterpret the known device's native dimensions, never a custom canvas.
-        let portrait = Size2(width: 375, height: 667), landscape = Size2(width: 667, height: 375)
-        guard device == "iPhone6", size == nil || size == portrait || size == landscape else { return size }
+        // Only reinterpret a known device's native dimensions, never a custom canvas.
+        let landscape = Size2(width: portrait.height, height: portrait.width)
+        guard size == nil || size == portrait || size == landscape else { return size }
 
         var initial = portrait
         for id in patchOrder {
@@ -359,11 +450,35 @@ nonisolated struct OrigamiGraph {
             if layers[from]?.isPage == true { connected[from, default: []].insert(output) }
             if layers[to]?.isPage == true { connected[to, default: []].insert(input) }
         }
+        // Origami's screens report Progress (the transition's progress), Presented (on while
+        // the screen is out) and, on ios.Screen, X Offset (−0.3 × screen width × Progress).
+        func screenOutput(_ port: SourcePort) -> String? {
+            switch port.tag {
+            case 1001: return "progress"
+            case 1002: return "showing"
+            case 1003: return "xOffset"
+            default: break
+            }
+            switch port.name.lowercased().filter({ $0.isLetter || $0.isNumber }) {
+            case "progress": return "progress"
+            case "presented": return "showing"
+            case "xoffset": return "xOffset"
+            default: return nil
+            }
+        }
         for id in patchOrder {
             guard let layer = layers[id], pages.contains(layer.id), let source = patches[id],
-                  let origin = nodes[id]?.position, let used = connected[id] else { continue }
-            let transition = setting("Transition", on: id)?.numberValue
-            let style: Navigation.Style = transition == 1 ? .modal : transition == 2 ? .replace : .push
+                  let node = nodes[id] else { continue }
+            let origin = node.position
+            let used = connected[id] ?? []
+            let style: Navigation.Style
+            if source.prototype == "desktop.Screen" {
+                // desktop.Screen has no transition: Present and Dismiss show or hide it at once.
+                style = .replace
+            } else {
+                let transition = setting("Transition", on: id)?.numberValue
+                style = transition == 1 ? .modal : transition == 2 ? .replace : .push
+            }
             var show = PatchNode(kind: PatchKind.navigate, position: .init(x: origin.x - 336, y: origin.y),
                                  inputs: ["style": .text(style.rawValue), "origamiTiming": .bool(true)], layerID: layer.id)
             let back = PatchNode(kind: PatchKind.navigateBack, position: .init(x: origin.x - 336, y: origin.y + 252))
@@ -374,10 +489,10 @@ nonisolated struct OrigamiGraph {
                 if present { usesShow = true } else { usesBack = true }
                 routedInputs[id, default: [:]][port.id] = .init(node: present ? show.id : back.id, port: "go")
             }
-            for port in source.outputs where port.name == "Progress" || port.name == "Presented" {
-                guard used.contains(port.id) else { continue }
-                usesShow = true
-                routedOutputs[id, default: [:]][port.id] = .init(node: show.id, port: port.name == "Progress" ? "progress" : "showing")
+            for port in source.outputs {
+                guard let name = screenOutput(port) else { continue }
+                if used.contains(port.id) { usesShow = true }
+                routedOutputs[id, default: [:]][port.id] = .init(node: show.id, port: name)
             }
             if let edge = source.inputs.first(where: { $0.name == "Edge Swipe" }) {
                 if used.contains(edge.id) {
@@ -387,7 +502,7 @@ nonisolated struct OrigamiGraph {
                     show.inputs["edgeSwipe"] = .bool(setting("Edge Swipe", on: id)?.boolValue ?? true)
                 }
             }
-            if usesShow { generated.append(show) }
+            generated.append(show)
             if usesBack { generated.append(back) }
             if usesShow || usesBack {
                 warnings.append("“\(layer.name)” uses the \(style.rawValue) transition. Dismiss goes back one screen.")
@@ -664,14 +779,7 @@ nonisolated struct OrigamiGraph {
         let components = ["origami.Drag": PatchKind.interaction, "origami.Velocity": "origamiDelta",
                           "origami.PopSwitch": "origamiPopSwitch",
                           "origami.LoopSum": "loopSum", "origami.LoopOptionSwitch": "loopOptionSwitch"]
-        var sizeMath = Set<UInt64>()
-        for (from, output, to, _) in connections {
-            guard let sender = patches[from], let receiver = patches[to] else { continue }
-            if sender.builtin == 7100, (1000...1006).contains(receiver.builtin),
-               sender.outputs.contains(where: { $0.id == output && $0.name == "Size" }) {
-                sizeMath.insert(to)
-            }
-        }
+        let connectedInputs = Set(connections.lazy.map { $0.3 })
         var pulseCounts: [UInt64: Int] = [:]
         for (from, port, to, _) in connections where patches[to]?.builtin == 2000 {
             guard let sender = patches[from] else { continue }
@@ -848,32 +956,19 @@ nonisolated struct OrigamiGraph {
                     // blur's Radius (tag 163) is a different input with the same name.
                     let isCornerRadius = port.tag == 24
                         || (port.tag != 163 && (name == "corner radius" || (port.tag == 0 && name == "radius")))
-                    if isCornerRadius, !applied.contains(.cornerRadius) {
-                        switch value {
-                        case let .color(radii):
-                            let sentinel = -10000.0
-                            let topLeft = radii.red
-                            let topRight = radii.green == sentinel ? topLeft : radii.green
-                            let bottomLeft = radii.blue == sentinel ? topLeft : radii.blue
-                            let bottomRight = radii.alpha == sentinel ? bottomLeft : radii.alpha
-                            let corners = [topLeft, topRight, bottomLeft, bottomRight]
-                            let radius = corners.filter { $0 > 0 }.max() ?? 0
-                            layer.set(.cornerRadius, .number(radius))
-                            applied.insert(.cornerRadius)
-                            if radius > 0 {
-                                let mask = corners.indices.reduce(0) { corners[$1] > 0 ? $0 | (1 << $1) : $0 }
-                                if mask != 15 { layer.set(.cornerMask, .number(Double(mask))) }
-                                if corners.contains(where: { $0 > 0 && $0 != radius }) {
-                                    warnings.append("“\(layer.name)” uses several corner radii. Tango uses the largest radius for rounded corners.")
-                                }
+                    if isCornerRadius, !applied.contains(.cornerRadius), let radii = OrigamiCornerRadii(value: value) {
+                        layer.set(.cornerRadius, .number(radii.radius))
+                        applied.insert(.cornerRadius)
+                        // A cabled Radius input overrides the layer's own value; its mask comes
+                        // from the connection: uniform scalars round every corner, while a
+                        // corner-radius vector drives cornerMask through its conversion.
+                        if !connectedInputs.contains(port.id), radii.radius > 0 {
+                            if radii.mask != 15 { layer.set(.cornerMask, .number(Double(radii.mask))) }
+                            if radii.hasVaryingRadii {
+                                warnings.append("“\(layer.name)” uses several corner radii. Tango uses the largest radius for rounded corners.")
                             }
-                        case let .number(radius):
-                            layer.set(.cornerRadius, .number(radius > 0 ? radius : 0))
-                            applied.insert(.cornerRadius)
-                        default:
-                            break
                         }
-                        if applied.contains(.cornerRadius) { continue }
+                        continue
                     }
                     if name == "layout", case let .bool(enabled) = value {
                         layer.set(.layout, .text(enabled ? "Stack" : "None"))
@@ -931,7 +1026,8 @@ nonisolated struct OrigamiGraph {
                     layer.set(.shimmerWidth, .number(size.x * length))
                 }
                 if kind == .text || kind == .textField { try applyText(source, to: &layer) }
-                if kind == .text, let symbol = Self.systemSymbols[layer.value(.text).textValue] {
+                if kind == .text, let symbol = Self.systemSymbols[layer.value(.text).textValue],
+                   !FontBook.isAvailable(layer.value(.fontFamily).textValue) {
                     let side = layer.value(.fontSize).numberValue
                     let color = layer.value(.textColor)
                     layer.kind = .symbol
@@ -964,8 +1060,6 @@ nonisolated struct OrigamiGraph {
                 if source.builtin == 4018 {
                     patch.valueType = .number
                     warnings.append("“\(source.name)” uses the bound property directly. Check its blend and start value.")
-                } else if sizeMath.contains(id) {
-                    patch.valueType = .size
                 } else if (1000...1006).contains(source.builtin), source.outputs.first?.type == 2 {
                     patch.valueType = .point
                 } else if kind == "loopReorder", source.inputs.first?.type == 2 {
@@ -1060,7 +1154,10 @@ nonisolated struct OrigamiGraph {
                     let positional = !isLayer && (normal.isEmpty || (sourcePorts.count == 1 && nativePorts.count == 1))
                     guard let match = match ?? (positional && index < nativePorts.count ? nativePorts[index] : nil) else { continue }
                     mapped[port.id] = match.id
-                    if input, match.type == .array, let value = try arrayLiteral(port) {
+                    if input, !isLayer, match.type == .array, port.isCornerRadius,
+                       let value = values[port.id] ?? port.defaultValue, let radii = OrigamiCornerRadii(value: value) {
+                        mutable.inputs[match.id] = radii.arrayValue
+                    } else if input, match.type == .array, let value = try arrayLiteral(port) {
                         mutable.inputs[match.id] = value
                     } else if input, node.kind == "value", match.type == .number, case let .color(radii)? = values[port.id] ?? port.defaultValue {
                         mutable.inputs[match.id] = .number(radii.red)

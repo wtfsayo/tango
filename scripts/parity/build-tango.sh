@@ -21,7 +21,7 @@ swiftc -parse-as-library -package-name tango -target arm64-apple-macosx27.0 \
   -I .build/debug -F .build/debug -framework Lottie \
   -import-bridging-header "$bridge_header" \
   -Xlinker -rpath -Xlinker @executable_path \
-  scripts/parity/TangoCapture.swift \
+  scripts/parity/TangoCapture.swift scripts/parity/TangoCompositor.swift \
   "$bridge_obj" \
   .build/debug/{PaperModel,PaperEngine,PaperLink,PaperGallery,PaperRender,PaperHost,PaperEditor}.o \
   -lc++ \

@@ -56,8 +56,18 @@ nonisolated extension OrigamiGraph {
                         drag.inputs[key] = converted
                     }
                 }
-                for output in source.outputs where output.name == "Position" {
-                    routedOutputs[id, default: [:]][output.id] = .init(node: drag.id, port: "position")
+                // Origami types the Drag patch's Translation and Velocity outputs as
+                // DIMENSION_VEC2 (width, height), and its Drag Position patch reports them
+                // as sizes, so downstream wiring reaches the same destination directly.
+                for output in source.outputs {
+                    let port: String
+                    switch output.name {
+                    case "Position": port = "position"
+                    case "Translation": port = "translation"
+                    case "Velocity": port = "velocity"
+                    default: continue
+                    }
+                    routedOutputs[id, default: [:]][output.id] = .init(node: drag.id, port: port)
                 }
                 for (from, to) in [("down", "down"), ("drag", "translation"), ("velocity", "velocity")] {
                     cables.append(Connection(from: .init(node: node.id, port: from), to: .init(node: drag.id, port: to)))

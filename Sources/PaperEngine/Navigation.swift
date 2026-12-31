@@ -49,6 +49,9 @@ public struct Navigation: Sendable, Equatable {
         /// The Navigate patch that put this screen on the stack. A live Edge Swipe
         /// update from another Navigate patch for the same screen does not apply.
         var source: NodeID? = nil
+        /// Where this screen sits in the stack, so an imported screen leaving above
+        /// another stays in front of it until its own spring ends.
+        var rank = 0
     }
 
     /// One screen giving way to another. `over` is the one that travels (arriving, or
@@ -82,10 +85,27 @@ public struct Navigation: Sendable, Equatable {
         public var opacity = 1.0
     }
 
+    /// An imported screen's own transition: Origami's ios.Screen animates each screen
+    /// by itself, so one keeps arriving under a modal while another slides away.
+    struct ScreenSpring: Sendable, Equatable {
+        var progress: Double
+        var velocity: Double
+        var target: Double
+        var style: Style
+        var under: LayerID?
+        var rank: Int
+        /// Whether this screen has already taken its step in the current frame.
+        var stepped = false
+    }
+
     public private(set) var pages: [LayerID] = []
     public private(set) var stack: [Entry] = []
     public private(set) var move: Move?
     public private(set) var event: Event?
+    private var springs: [LayerID: ScreenSpring] = [:]
+    /// The page whose spring the public `move` mirrors, when it is an imported one.
+    private var springMove: LayerID?
+    private var nextRank = 0
 
     public init() {}
 
@@ -94,7 +114,14 @@ public struct Navigation: Sendable, Equatable {
     public var current: LayerID? { stack.last?.page }
     public var canGoBack: Bool { stack.count > 1 }
     /// The screen that is drawn over the others while one gives way to another.
-    public var front: LayerID? { move?.over }
+    public var front: LayerID? {
+        guard !springs.isEmpty else { return move?.over }
+        var top = stack.last.map { ($0.page, $0.rank) }
+        for (page, spring) in springs where top == nil || spring.rank > top!.1 {
+            top = (page, spring.rank)
+        }
+        return top?.0
+    }
 
     /// Tells it which screens there are, in order. The first is where it starts; screens
     /// that are gone leave the stack.
@@ -103,8 +130,18 @@ public struct Navigation: Sendable, Equatable {
         self.pages = pages
         let known = Set(pages)
         stack.removeAll { !known.contains($0.page) }
-        if let move, !known.contains(move.over) || !known.contains(move.under) { self.move = nil }
-        if stack.isEmpty, let first = pages.first { stack = [Entry(page: first, style: .replace)] }
+        springs = springs.filter { known.contains($0.key) && ($0.value.under.map(known.contains) ?? true) }
+        if let move, !known.contains(move.over) || !known.contains(move.under) {
+            self.move = nil
+            springMove = nil
+        } else if let springMove = springMove, springs[springMove] == nil {
+            self.springMove = nil
+            if move?.origamiTiming == true { self.move = nil }
+        }
+        if stack.isEmpty, let first = pages.first {
+            stack = [Entry(page: first, style: .replace)]
+            nextRank = max(nextRank, 1)
+        }
     }
 
     /// Starts over on a screen, with nothing to go back to: what a person previewing a
@@ -113,6 +150,9 @@ public struct Navigation: Sendable, Equatable {
         guard pages.contains(page) else { return }
         move = nil
         event = nil
+        springs.removeAll()
+        springMove = nil
+        nextRank = 1
         stack = [Entry(page: page, style: .replace)]
     }
 
@@ -149,6 +189,7 @@ public struct Navigation: Sendable, Equatable {
             move = held
         } else {
             guard canSwipeBack else { return }
+            springMove = nil
             move = Move(over: top, under: under, style: .push, back: false, shown: shown, velocity: 0,
                         response: Navigation.defaultResponse, dragging: true, origamiTiming: stack.last?.origamiTiming == true)
         }
@@ -177,24 +218,59 @@ public struct Navigation: Sendable, Equatable {
         origamiTiming: Bool = false, edgeSwipe: Bool = true, source: NodeID? = nil
     ) {
         guard pages.contains(page), let from = current, from != page else { return }
+        let safeResponse = response.isFinite ? max(response, 0.01) : Navigation.defaultResponse
+        if origamiTiming, style == .push || style == .modal {
+            // Imported screens keep their own spring: a screen already arriving or
+            // leaving above this one is not cut short by this screen's arrival.
+            if let existing = move, !existing.origamiTiming { finish() }
+            let rank = nextRank
+            nextRank += 1
+            stack.append(Entry(page: page, style: style, origamiTiming: true, edgeSwipe: edgeSwipe, source: source, rank: rank))
+            let previous = springs[page]
+            let spring = ScreenSpring(progress: previous?.progress ?? 0, velocity: previous?.velocity ?? 0,
+                                      target: 1, style: style, under: from, rank: rank, stepped: previous?.stepped ?? false)
+            springs[page] = spring
+            springMove = page
+            move = Move(over: page, under: from, style: style, back: false, shown: spring.progress,
+                        velocity: spring.velocity, response: safeResponse, origamiTiming: true)
+            return
+        }
         finish()
         guard style != .replace else {
-            stack = [Entry(page: page, style: .replace, edgeSwipe: edgeSwipe, source: source)]
+            springs.removeAll()
+            springMove = nil
+            let rank = nextRank
+            nextRank += 1
+            stack = [Entry(page: page, style: .replace, edgeSwipe: edgeSwipe, source: source, rank: rank)]
             event = .arrived(page)
             fresh = true
             return
         }
-        let safeResponse = response.isFinite ? max(response, 0.01) : Navigation.defaultResponse
-        let pop = origamiTiming && (style == .push || style == .modal)
-        stack.append(Entry(page: page, style: style, origamiTiming: pop, edgeSwipe: edgeSwipe, source: source))
+        stack.append(Entry(page: page, style: style, edgeSwipe: edgeSwipe, source: source, rank: nextRank))
+        nextRank += 1
         move = Move(over: page, under: from, style: style, back: false, shown: 0, velocity: 0,
-                    response: safeResponse, origamiTiming: pop)
+                    response: safeResponse)
     }
 
     /// Goes back to the screen before. One that is still arriving turns round where it is.
     public mutating func back(response: Double = Navigation.defaultResponse) {
         guard stack.count > 1 else { return }
         let safeResponse = response.isFinite ? max(response, 0.01) : Navigation.defaultResponse
+        let top = stack[stack.count - 1]
+        if top.origamiTiming {
+            stack.removeLast()
+            let to = current ?? top.page
+            var spring = springs[top.page] ?? ScreenSpring(
+                progress: 1, velocity: 0, target: 0, style: top.style, under: to, rank: top.rank)
+            spring.target = 0
+            spring.under = to
+            spring.rank = top.rank
+            springs[top.page] = spring
+            springMove = top.page
+            move = Move(over: top.page, under: to, style: top.style, back: true, shown: spring.progress,
+                        velocity: spring.velocity, response: safeResponse, origamiTiming: true)
+            return
+        }
         if var turning = move, !turning.back {
             turning.back = true
             turning.dragging = false
@@ -215,6 +291,7 @@ public struct Navigation: Sendable, Equatable {
     private mutating func finish() {
         guard let move else { return }
         self.move = nil
+        springMove = nil
         guard !move.quiet, !move.dragging else { return }
         event = move.back ? .wentBack(to: move.under) : .arrived(move.over)
         fresh = true
@@ -228,7 +305,86 @@ public struct Navigation: Sendable, Equatable {
         let kept = fresh
         fresh = false
         if !kept { event = nil }
-        guard var moving = move else { return kept }
+        let springsMoving = stepSprings(dt: dt, onlyNew: false)
+        let moveMoving = stepActiveMove(dt: dt)
+        return kept || springsMoving || moveMoving
+    }
+
+    /// Steps imported screens that were already moving before this frame's patches, so
+    /// their Progress reads this frame's value. The runtime calls this before the patches.
+    mutating func beginTick(dt: Double) -> Bool {
+        stepSprings(dt: dt, onlyNew: false)
+    }
+
+    /// Steps an imported screen a Navigate or Navigate Back pulse just started in this
+    /// frame, once, so its Progress is already moving when the patches read it.
+    mutating func stepTriggered(dt: Double) -> Bool {
+        stepSprings(dt: dt, onlyNew: true)
+    }
+
+    /// Finishes the frame after the patches: reports and clears events and steps a native
+    /// (or edge-dragged) move, as `step` did before imported screens had their own springs.
+    mutating func endTick(dt: Double) -> Bool {
+        let kept = fresh
+        fresh = false
+        if !kept { event = nil }
+        let moveMoving = stepActiveMove(dt: dt)
+        return kept || moveMoving
+    }
+
+    private mutating func stepSprings(dt: Double, onlyNew: Bool) -> Bool {
+        guard !springs.isEmpty else { return false }
+        var wants = false
+        for page in Array(springs.keys) {
+            guard var spring = springs[page], !onlyNew || !spring.stepped else { continue }
+            spring.stepped = true
+            let target = spring.target
+            if !dt.isFinite || !spring.progress.isFinite || !spring.velocity.isFinite {
+                springs.removeValue(forKey: page)
+                event = target == 0 ? .wentBack(to: spring.under ?? page) : .arrived(page)
+                wants = true
+                continue
+            }
+            let springConstants = spring.style == .modal && target == 0 ? Self.dismissSpring : Self.screenSpring
+            OrigamiAnimation.popStep(value: &spring.progress, velocity: &spring.velocity, target: target,
+                                     tension: springConstants.tension, friction: springConstants.friction, dt: dt)
+            if abs(spring.progress - target) < OrigamiAnimation.valueTolerance { spring.progress = target }
+            let settled = !spring.progress.isFinite || !spring.velocity.isFinite
+                || (spring.progress == target && abs(spring.velocity) < OrigamiAnimation.velocityTolerance)
+            if settled {
+                springs.removeValue(forKey: page)
+                event = target == 0 ? .wentBack(to: spring.under ?? page) : .arrived(page)
+            } else {
+                springs[page] = spring
+            }
+            wants = true
+        }
+        syncMoveWithSprings()
+        return wants
+    }
+
+    private mutating func syncMoveWithSprings() {
+        guard let page = springMove, var move = move else { return }
+        if let spring = springs[page] {
+            move.shown = spring.progress
+            move.velocity = spring.velocity
+            move.back = spring.target == 0
+            if let under = spring.under { move.under = under }
+            self.move = move
+        } else if let next = springs.max(by: { $0.value.rank < $1.value.rank }) {
+            springMove = next.key
+            self.move = Move(over: next.key, under: next.value.under ?? stack.last?.page ?? next.key,
+                             style: next.value.style, back: next.value.target == 0,
+                             shown: next.value.progress, velocity: next.value.velocity,
+                             response: Navigation.defaultResponse, origamiTiming: true)
+        } else {
+            self.move = nil
+            springMove = nil
+        }
+    }
+
+    private mutating func stepActiveMove(dt: Double) -> Bool {
+        guard springMove == nil, var moving = move else { return false }
         // A finger holds it: it is where the finger is.
         if moving.dragging { return true }
         guard dt.isFinite else {
@@ -278,6 +434,19 @@ public struct Navigation: Sendable, Equatable {
 
     /// Where a screen is, on a device of a size.
     public func placement(of page: LayerID, in size: Size2) -> Placement {
+        if let spring = springs[page] {
+            let shown = spring.progress.clampedFinite(0...1)
+            // ios.Screen starts 40% farther away on entry only. The screen
+            // underneath moves through its X Offset input, not native parallax.
+            let travel = (spring.target == 1 ? 1.4 : 1) * (1 - shown)
+            var placement = Placement(visible: shown > 0 && (spring.target == 1 || shown >= 0.001))
+            if spring.style == .push { placement.offset.x = travel * size.width }
+            else { placement.offset.y = travel * size.height }
+            return placement
+        }
+        if springs.values.contains(where: { $0.under == page }) {
+            return Placement(visible: true)
+        }
         guard let move, move.over == page || move.under == page else {
             return Placement(visible: page == current)
         }
@@ -291,7 +460,7 @@ public struct Navigation: Sendable, Equatable {
             // Both stay where they rest: the runtime blends what is on them.
             case .replace, .morph: break
             }
-        } else if move.style == .push {
+        } else if move.style == .push && !move.origamiTiming {
             placement.offset.x = -Navigation.parallax * shown * size.width
         }
         return placement
@@ -301,9 +470,44 @@ public struct Navigation: Sendable, Equatable {
     /// presented with Modal covers everything, as a sheet does on iPhone, and so does one
     /// leaving that way.
     public func coversEverything(_ page: LayerID) -> Bool {
+        if let spring = springs[page] { return spring.style == .modal }
         if let move, move.over == page { return move.style == .modal }
         return stack.contains { $0.page == page && $0.style == .modal }
     }
+
+    /// How much of an imported screen is in place: its own spring's Progress, 1 while it
+    /// is presented, 0 while it is not. A screen keeps its own Progress under another.
+    public func importedPresence(of page: LayerID) -> Double {
+        if let spring = springs[page] { return spring.progress.clampedFinite(0...1) }
+        if springMove == nil, let move, move.origamiTiming, move.over == page {
+            return move.shown.clampedFinite(0...1)
+        }
+        return stack.contains { $0.page == page } ? 1 : 0
+    }
+
+    /// Whether an imported screen is presented: on the stack from the frame it starts
+    /// arriving until the frame it starts leaving.
+    public func presented(of page: LayerID) -> Bool {
+        stack.contains { $0.page == page }
+    }
+
+    func importedPush(of page: LayerID) -> (progress: Double, presenting: Bool)? {
+        if let spring = springs[page], spring.style == .push {
+            return (spring.progress.clampedFinite(0...1), spring.target == 1)
+        }
+        if let move, move.origamiTiming, move.over == page, move.style == .push {
+            return (move.shown.clampedFinite(0...1), false)
+        }
+        return nil
+    }
+
+    func isOrigamiTimed(_ page: LayerID) -> Bool {
+        if springs[page] != nil { return true }
+        return stack.last?.page == page && stack.last?.origamiTiming == true
+    }
+
+    /// Screens whose own imported spring is still moving.
+    var transitioningPages: [LayerID] { Array(springs.keys) }
 
     /// How much of a screen is in place, from 0 to 1: what a Navigate patch reports.
     public func presence(of page: LayerID) -> Double {

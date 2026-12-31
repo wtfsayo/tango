@@ -441,7 +441,8 @@ public struct PatchGuide: Sendable {
             outputs: [
                 "progress": "How much of the screen is in place: 0 while it is away, 1 while it shows, and in between as it arrives or leaves.",
                 "arrived": "Pulses when the screen has finished arriving.",
-                "showing": "On while this is the screen showing and nothing is moving.",
+                "showing": "On when this screen has settled in front. With Origami Timing, it stays on from presentation until dismissal, even under another screen.",
+                "xOffset": "How far to shift the screen underneath this one, in points. At full progress it moves left by 30% of the screen width.",
             ],
             tags: ["screen", "flow", "push", "present", "modal", "sheet", "segue", "route", "navigation", "navigationstack", "navigate", "go to", "link", "transition", "tab", "page", "router", "fade", "cross dissolve", "smart animate", "magic move", "shared element", "hero", "morph", "matched geometry", "swipe back", "edge swipe"]
         ),

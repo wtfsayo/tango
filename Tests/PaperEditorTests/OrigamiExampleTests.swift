@@ -78,7 +78,7 @@ struct OrigamiExampleTests {
                 reaches(origin, PortRef(node: output.node, port: key), depth: depth + 1)
             }
             switch nodes[output.node] {
-            case "pulse": return through("value")
+            case "pulse", "origamiCornerRadii": return through("value")
             case "split3D": return through("vector")
             case "splitPoint": return through("point")
             case "makePoint": return through("x") && through("y")
@@ -110,6 +110,18 @@ struct OrigamiExampleTests {
     func viewportUsesDeviceOrientationNotEditorRotation(_ name: String, width: Double, height: Double) throws {
         let runtime = try open(name)
         #expect(runtime.resolved.size == Size2(width: width, height: height))
+    }
+
+    @Test func radiusBindingsKeepTheirFourComponentsAfterReopening() throws {
+        let runtime = try open("Layer_Full")
+        let document = try PaperModel.Document.decode(from: runtime.document.encoded())
+        let reopened = Runtime(document: document)
+        reopened.tick(dt: 1 / 60)
+        let bindings = document.graph.nodes.filter { $0.kind == "value" && $0.name == "Radius" }
+        try #require(!bindings.isEmpty)
+        for binding in bindings {
+            #expect(reopened.outputValue(.init(node: binding.id, port: "value")) == .array(Array(repeating: .number(20), count: 4)))
+        }
     }
 
     @Test func backgroundUsesTheDeviceGamutWithoutConvertingInsets() throws {
@@ -186,6 +198,15 @@ struct OrigamiExampleTests {
         let rowsAgain = try cards()
         #expect(rowsAgain.count == 4)
         #expect(rowsAgain.allSatisfy { $0.size == Size2(width: 315, height: 126.75) })
+    }
+
+    @Test func scalarDivisionOfLayerSizeMakesASquare() throws {
+        let runtime = try open("Logic_Sample")
+        let divide = try #require(runtime.document.graph.nodes.first { $0.kind == "divide" })
+        let result = PortRef(node: divide.id, port: "result")
+        #expect(runtime.outputValue(result) == .number(187.5))
+        let binding = try #require(runtime.document.graph.connections.first { $0.from == result })
+        #expect(runtime.inputValues(binding.to) == [.size(Size2(width: 187.5, height: 187.5))])
     }
 
     @Test func layerInfoReportsThePreviousLayoutOnTheRealExample() throws {
@@ -307,6 +328,23 @@ struct OrigamiExampleTests {
         runtime.send(.touchMoved(.init(x: point.x + 60, y: point.y - 65)))
         runtime.advance(seconds: 0.05)
         #expect(runtime.inputValue(group.to) != before)
+    }
+
+    @Test func replacementRemovesBeforeInsertingOnTheSameTap() throws {
+        let runtime = try open("Loop_Replace")
+        let insert = try #require(runtime.document.graph.nodes.first { $0.kind == "loopInsert" })
+        let remove = try #require(runtime.document.graph.nodes.first { $0.kind == "loopRemove" })
+        let tap = Point2(x: 102.5, y: 163.5)
+        runtime.send(.touchDown(tap))
+        runtime.tick(dt: 1 / 60)
+        runtime.tick(dt: 1 / 60)
+        runtime.send(.touchUp(tap))
+        runtime.tick(dt: 1 / 60)
+        let replacement = [7, 1, 2, 3, 4, 5].map(Value.number)
+        #expect(runtime.outputValues(.init(node: remove.id, port: "loop")) == [1, 2, 3, 4, 5].map(Value.number))
+        #expect(runtime.outputValues(.init(node: insert.id, port: "loop")) == replacement)
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValues(.init(node: remove.id, port: "loop")) == replacement)
     }
 
     @Test func loopSelectionTurnsOnTheTappedRowWhileClearingTheOthers() throws {

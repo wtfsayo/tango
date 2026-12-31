@@ -288,6 +288,7 @@ enum StandardPatches {
                 PortSpec("progress", "Progress", .number),
                 PortSpec("arrived", "Arrived", .pulse),
                 PortSpec("showing", "Showing", .bool),
+                PortSpec("xOffset", "X Offset", .number),
             ]
         ),
         PatchDefinition(

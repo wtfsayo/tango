@@ -62,6 +62,47 @@ import PaperEngine
         #expect(graph.viewportSize(device: "iPhone6", selected: nil) == landscape)
     }
 
+    @Test func knownDevicesFallBackToNativeSizeWhenSelectionIsMissingOrZero() {
+        let graph = OrigamiGraph(data: Data(), assets: [:])
+        let mac = Size2(width: 1440, height: 900)
+        #expect(graph.viewportSize(device: "MacBookPro-15", selected: .zero) == mac)
+        #expect(graph.viewportSize(device: "MacBookPro-15", selected: nil) == mac)
+        #expect(graph.viewportSize(device: "iPhone13Pro", selected: .zero) == Size2(width: 390, height: 844))
+        #expect(graph.viewportSize(device: "SonySmartWatch", selected: nil) == Size2(width: 213, height: 213))
+        // Keys are matched case-insensitively, as in the native lookup.
+        #expect(graph.viewportSize(device: "macbookpro-15", selected: .zero) == mac)
+        #expect(graph.viewportSize(device: "iPhoneXS Max", selected: .zero) == Size2(width: 414, height: 896))
+        #expect(graph.viewportSize(device: "iphonexs max", selected: nil) == Size2(width: 414, height: 896))
+        // Origami omits the device key for its default phone.
+        #expect(graph.viewportSize(device: nil, selected: .zero) == Size2(width: 375, height: 667))
+        #expect(graph.viewportSize(device: "", selected: nil) == Size2(width: 375, height: 667))
+        // Unknown devices keep the selected bounds, or none.
+        #expect(graph.viewportSize(device: "Custom", selected: nil) == nil)
+        #expect(graph.viewportSize(device: "FuturePhone", selected: .zero) == nil)
+        #expect(graph.viewportSize(device: "FuturePhone", selected: Point2(x: 500, y: 300)) == Size2(width: 500, height: 300))
+        // Known devices keep custom bounds and interpret a rotated native selection.
+        #expect(graph.viewportSize(device: "MacBookPro-15", selected: Point2(x: 640, y: 400)) == Size2(width: 640, height: 400))
+        #expect(graph.viewportSize(device: "MacBookPro-15", selected: Point2(x: 900, y: 1440)) == mac)
+    }
+
+    @Test func knownPhoneFallbackFollowsAllowedOrientation() {
+        var graph = OrigamiGraph(data: Data(), assets: [:])
+        graph.patchOrder = [1]
+        graph.patches[1] = .init(builtin: 5013, prototype: "", name: "", inputs: [
+            .init(id: 101, name: "", defaultValue: nil, defaultTable: nil, tag: 101),
+        ], outputs: [], position: nil)
+        graph.values = [101: .number(1)]
+        let landscape = Size2(width: 844, height: 390)
+        #expect(graph.viewportSize(device: "iPhone13Pro", selected: .zero) == landscape)
+        #expect(graph.viewportSize(device: "iPhone13Pro", selected: nil) == landscape)
+        #expect(graph.viewportSize(device: "iPhone13Pro", selected: Point2(x: 390, y: 844)) == landscape)
+        #expect(graph.viewportSize(device: "iPhone13Pro", selected: Point2(x: 844, y: 390)) == landscape)
+        #expect(graph.viewportSize(device: "iPhone13Pro", selected: Point2(x: 640, y: 400)) == Size2(width: 640, height: 400))
+        // An unknown device never reinterprets its bounds from orientation.
+        #expect(graph.viewportSize(device: "FuturePhone", selected: Point2(x: 390, y: 844)) == Size2(width: 390, height: 844))
+        #expect(graph.viewportSize(device: "FuturePhone", selected: .zero) == nil)
+    }
+
     @Test func sourceProfileAppliesToViewGraphAndFormattedTextButNotInsets() throws {
         let data = OrigamiFixture.colors()
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).origami")
@@ -185,7 +226,39 @@ import PaperEngine
         runtime.send(.touchChanged(id: 0, Point2(x: 195, y: 400) - arm))
         runtime.send(.touchChanged(id: 1, Point2(x: 195, y: 400) + arm))
         runtime.tick(dt: frame)
-        #expect(abs(runtime.outputValue(.init(node: pop.id, port: "value"))!.numberValue - 2) < 1e-6)
+        // The reference subtracts the second touch from the first, so a horizontal
+        // press starts at 180° and a 2° turn is -358°, not wrapped to +2°.
+        #expect(abs(runtime.outputValue(.init(node: pop.id, port: "value"))!.numberValue + 358) < 1e-6)
+    }
+
+    @Test func importedPopSwitchPinchRotateMatchesOrigamiInteractionPinch() throws {
+        let page = Layer.newPage(name: "Page")
+        let screen = Layer(name: "Screen", kind: .screen, children: [page])
+        let (graph, cables) = popSwitchGraph(gesture: 4, start: 0, end: 90, enable: .bool(false), screen: screen)
+        let pop = try #require(graph.nodes[1])
+        let document = Document(screen: screen, graph: Graph(nodes: Array(graph.nodes.values) + graph.generated, connections: cables))
+        let runtime = Runtime(document: document)
+        let frame = 1.0 / 60
+        runtime.tick(dt: frame)
+        runtime.send(.touchBegan(id: 1, Point2(x: 147.5, y: 333.5)))
+        runtime.send(.touchBegan(id: 2, Point2(x: 227.5, y: 333.5)))
+        runtime.tick(dt: frame)
+        runtime.send(.touchChanged(id: 1, Point2(x: 137.5, y: 329.5)))
+        runtime.send(.touchChanged(id: 2, Point2(x: 237.5, y: 337.5)))
+        runtime.tick(dt: frame)
+        #expect(abs(runtime.outputValue(.init(node: pop.id, port: "value"))!.numberValue + 355.4260787400991) < 1e-9)
+        runtime.send(.touchChanged(id: 1, Point2(x: 127.5, y: 317.5)))
+        runtime.send(.touchChanged(id: 2, Point2(x: 247.5, y: 349.5)))
+        runtime.tick(dt: frame)
+        #expect(abs(runtime.outputValue(.init(node: pop.id, port: "value"))!.numberValue + 350.2473307809808) < 1e-6)
+        runtime.send(.touchChanged(id: 1, Point2(x: 117.5, y: 303.5)))
+        runtime.send(.touchChanged(id: 2, Point2(x: 257.5, y: 363.5)))
+        runtime.tick(dt: frame)
+        #expect(abs(runtime.outputValue(.init(node: pop.id, port: "value"))!.numberValue + 346.11374411322549) < 1e-6)
+        runtime.send(.touchEnded(id: 1, Point2(x: 117.5, y: 303.5)))
+        runtime.send(.touchEnded(id: 2, Point2(x: 257.5, y: 363.5)))
+        runtime.tick(dt: frame)
+        #expect(abs(runtime.outputValue(.init(node: pop.id, port: "value"))!.numberValue + 341.45757679978851) < 1e-6)
     }
 
     @Test func importedPopSwitchPinchPanUsesTwoFingerOffset() throws {
@@ -417,6 +490,126 @@ import PaperEngine
         let show = try #require(live.generated.first { $0.kind == PatchKind.navigate })
         #expect(show.inputs["edgeSwipe"] == nil)
         #expect(live.routedInputs[1]?[12] == PortRef(node: show.id, port: "edgeSwipe"))
+    }
+
+    @Test func unwiredScreenOutputsReportTheLiveTransitionState() throws {
+        typealias Port = OrigamiGraph.SourcePort
+        for width in [375.0, 1440.0] {
+            let page = Layer.newPage(name: "Home")
+            let screen = Layer(name: "Screen", kind: .screen,
+                               properties: [.size: .size(Size2(width: width, height: 667))], children: [page])
+            var graph = OrigamiGraph(data: Data(), assets: [:])
+            graph.layers = [1: page]
+            graph.nodes = [1: PatchNode(kind: PatchKind.view, position: Point2(x: 400, y: 300), layerID: page.id)]
+            graph.patches = [1: .init(builtin: 7000, prototype: "ios.Screen", name: "Home", inputs: [], outputs: [
+                Port(id: 11, name: "Progress", tag: 1001),
+                Port(id: 12, name: "Presented", tag: 1002),
+                Port(id: 13, name: "X Offset", tag: 1003),
+            ])]
+            graph.patchOrder = [1]
+            graph.attachNavigation(to: screen)
+            let progress = try #require(graph.routedOutputs[1]?[11])
+            let presented = try #require(graph.routedOutputs[1]?[12])
+            let xOffset = try #require(graph.routedOutputs[1]?[13])
+            let document = Document(screen: screen, graph: Graph(nodes: Array(graph.nodes.values) + graph.generated))
+            let runtime = Runtime(document: document)
+            runtime.tick(dt: 1.0 / 60)
+            #expect(runtime.outputValue(progress)?.numberValue == 1)
+            #expect(runtime.outputValue(presented)?.boolValue == true)
+            let expected = -Navigation.parallax * width
+            #expect(abs((runtime.outputValue(xOffset)?.numberValue ?? .nan) - expected) < 1e-9)
+        }
+    }
+
+    @Test func screenOutputsFollowPresentWithoutAnyWires() throws {
+        typealias Port = OrigamiGraph.SourcePort
+        func makeGraph() -> (OrigamiGraph, Layer, Layer, Layer) {
+            let home = Layer.newPage(name: "Home")
+            let detail = Layer.newPage(name: "Detail")
+            let screen = Layer(name: "Screen", kind: .screen,
+                               properties: [.size: .size(Size2(width: 375, height: 667))], children: [home, detail])
+            var graph = OrigamiGraph(data: Data(), assets: [:])
+            graph.layers = [1: home, 2: detail]
+            graph.nodes = [
+                1: PatchNode(kind: PatchKind.view, position: Point2(x: 400, y: 300), layerID: home.id),
+                2: PatchNode(kind: PatchKind.view, position: Point2(x: 400, y: 500), layerID: detail.id),
+                3: PatchNode(kind: "startPulse", position: Point2(x: 700, y: 500)),
+            ]
+            let outputs: [Port] = [
+                Port(id: 11, name: "Progress", tag: 1001),
+                Port(id: 12, name: "Presented", tag: 1002),
+                Port(id: 13, name: "X Offset", tag: 1003),
+            ]
+            graph.patches = [
+                1: .init(builtin: 7000, prototype: "ios.Screen", name: "Home", inputs: [], outputs: outputs),
+                2: .init(builtin: 7000, prototype: "ios.Screen", name: "Detail", inputs: [
+                    Port(id: 21, name: "Present"),
+                    Port(id: 22, name: "Transition", defaultValue: .number(2)),
+                ], outputs: outputs),
+                3: .init(builtin: 4021, prototype: "", name: "When Prototype Starts", inputs: [], outputs: [
+                    Port(id: 31, name: "Pulse"),
+                ]),
+            ]
+            graph.patchOrder = [1, 2, 3]
+            graph.connections = [(3, 31, 2, 21)]
+            return (graph, screen, home, detail)
+        }
+        @MainActor func values(_ runtime: Runtime, _ graph: OrigamiGraph, _ patch: UInt64) throws -> (Double, Bool, Double) {
+            let progress = try #require(graph.routedOutputs[patch]?[11])
+            let presented = try #require(graph.routedOutputs[patch]?[12])
+            let xOffset = try #require(graph.routedOutputs[patch]?[13])
+            return (runtime.outputValue(progress)?.numberValue ?? .nan,
+                    runtime.outputValue(presented)?.boolValue ?? false,
+                    runtime.outputValue(xOffset)?.numberValue ?? .nan)
+        }
+
+        // With nothing wired, the first page is presented and the second is not.
+        var (quiet, quietScreen, _, _) = makeGraph()
+        quiet.attachNavigation(to: quietScreen)
+        let quietRuntime = Runtime(document: Document(screen: quietScreen, graph: Graph(nodes: Array(quiet.nodes.values) + quiet.generated)))
+        quietRuntime.tick(dt: 1.0 / 60)
+        let quietHome = try values(quietRuntime, quiet, 1), quietDetail = try values(quietRuntime, quiet, 2)
+        #expect(quietHome.0 == 1 && quietHome.1 && abs(quietHome.2 + Navigation.parallax * 375) < 1e-9)
+        #expect(quietDetail.0 == 0 && !quietDetail.1 && quietDetail.2 == 0)
+
+        // A Present pulse moves the same bindings to the second page.
+        var (wired, wiredScreen, _, _) = makeGraph()
+        var wiredCables: [Connection] = []
+        wired.attachNavigation(to: wiredScreen)
+        let go = try #require(wired.routedInputs[2]?[21])
+        let pulse = try #require(wired.nodes[3]).id
+        wiredCables.append(Connection(from: PortRef(node: pulse, port: "pulse"), to: go))
+        let wiredRuntime = Runtime(document: Document(screen: wiredScreen, graph: Graph(nodes: Array(wired.nodes.values) + wired.generated, connections: wiredCables)))
+        wiredRuntime.tick(dt: 1.0 / 60)
+        let wiredHome = try values(wiredRuntime, wired, 1), wiredDetail = try values(wiredRuntime, wired, 2)
+        #expect(wiredHome.0 == 0 && !wiredHome.1 && wiredHome.2 == 0)
+        #expect(wiredDetail.0 == 1 && wiredDetail.1 && abs(wiredDetail.2 + Navigation.parallax * 375) < 1e-9)
+    }
+
+    @Test func desktopScreenOutputsBindWithoutATransition() throws {
+        typealias Port = OrigamiGraph.SourcePort
+        let page = Layer.newPage(name: "Home")
+        let screen = Layer(name: "Screen", kind: .screen,
+                           properties: [.size: .size(Size2(width: 375, height: 667))], children: [page])
+        var graph = OrigamiGraph(data: Data(), assets: [:])
+        graph.layers = [1: page]
+        graph.nodes = [1: PatchNode(kind: PatchKind.view, position: Point2(x: 400, y: 300), layerID: page.id)]
+        graph.patches = [1: .init(builtin: 7000, prototype: "desktop.Screen", name: "Home", inputs: [], outputs: [
+            Port(id: 11, name: "Progress", tag: 1001),
+            Port(id: 12, name: "Presented", tag: 1002),
+        ])]
+        graph.patchOrder = [1]
+        graph.attachNavigation(to: screen)
+        let show = try #require(graph.generated.first { $0.kind == PatchKind.navigate })
+        #expect(show.inputs["style"] == .text(Navigation.Style.replace.rawValue))
+        #expect(graph.generated.allSatisfy { $0.kind != "multiply" })
+        let progress = try #require(graph.routedOutputs[1]?[11])
+        let presented = try #require(graph.routedOutputs[1]?[12])
+        let document = Document(screen: screen, graph: Graph(nodes: Array(graph.nodes.values) + graph.generated))
+        let runtime = Runtime(document: document)
+        runtime.tick(dt: 1.0 / 60)
+        #expect(runtime.outputValue(progress)?.numberValue == 1)
+        #expect(runtime.outputValue(presented)?.boolValue == true)
     }
 
     @Test func iosScreenEdgeSwipeIsNotAnUnsupportedLayerProperty() throws {
