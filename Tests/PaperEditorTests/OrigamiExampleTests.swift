@@ -78,7 +78,7 @@ struct OrigamiExampleTests {
                 reaches(origin, PortRef(node: output.node, port: key), depth: depth + 1)
             }
             switch nodes[output.node] {
-            case "pulse", "origamiCornerRadii": return through("value")
+            case "origamiPulse", "origamiCornerRadii": return through("value")
             case "split3D": return through("vector")
             case "splitPoint": return through("point")
             case "makePoint": return through("x") && through("y")
@@ -110,6 +110,18 @@ struct OrigamiExampleTests {
     func viewportUsesDeviceOrientationNotEditorRotation(_ name: String, width: Double, height: Double) throws {
         let runtime = try open(name)
         #expect(runtime.resolved.size == Size2(width: width, height: height))
+    }
+
+    @Test func loopSwitchSelectsInitiallyTrueRowsAfterReopening() throws {
+        let file = try examples().appendingPathComponent("Loop_Switch.origami")
+        let document = try OrigamiImport.load(Data(contentsOf: file)).package.document
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: document.encoded()))
+        let tick = try #require(document.graph.nodes.first { $0.kind == "value" && $0.name == "Tick" })
+        let selected = PortRef(node: tick.id, port: "value")
+        for _ in 0..<2 {
+            runtime.tick(dt: 1 / 60)
+            #expect(runtime.outputValues(selected) == [false, true, false, true, false, false].map(Value.bool))
+        }
     }
 
     @Test func radiusBindingsKeepTheirFourComponentsAfterReopening() throws {

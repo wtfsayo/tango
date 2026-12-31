@@ -277,7 +277,7 @@ nonisolated struct OrigamiGraph {
                 if let edge = risingEdges[output] {
                     output = edge
                 } else {
-                    let pulse = PatchNode(kind: "pulse", position: Point2(x: origin.x - 288, y: origin.y))
+                    let pulse = PatchNode(kind: "origamiPulse", position: Point2(x: origin.x - 288, y: origin.y))
                     generated.append(pulse)
                     cables.append(Connection(from: output, to: PortRef(node: pulse.id, port: "value")))
                     let edge = PortRef(node: pulse.id, port: "turnedOn")
