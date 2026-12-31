@@ -4,6 +4,12 @@ import simd
 
 extension StandardPatches {
     public static let origamiSpatial: [PatchDefinition] = [
+        PatchDefinition(kind: "origamiLayerInfo", name: "Origami Layer Info", category: .input,
+            summary: "Reports an imported layer's previous layout: whether it was there, its position, size and anchor.",
+            outputs: [PortSpec("enabled", "Enabled", .bool),
+                      PortSpec("position", "Position", .point),
+                      PortSpec("size", "Size", .size),
+                      PortSpec("anchor", "Anchor", .point)]),
         PatchDefinition(kind: "origamiConvertPosition", name: "Convert Position", category: .math,
             summary: "Convert a position between two view coordinate systems.",
             inputs: [PortSpec("from", "From Parent", .text),

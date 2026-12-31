@@ -53,7 +53,8 @@ extension ResolvedLayer {
         kind == .screen || isPage ? "Fixed" : value(property).textValue
     }
 
-    private var takesPartInLayout: Bool { !isPage && !value(.absolute).boolValue }
+    var takesPartInLayout: Bool { !isPage && !value(.absolute).boolValue }
+    var arrangesChildren: Bool { arrangement != nil || isGrid || wraps }
 
     /// The order an imported stack or wrap lays its arranged children out in, or nil
     /// when they keep their own order. Origami stores children back to front (the last
@@ -116,7 +117,7 @@ extension ResolvedLayer {
     mutating func reanchorFreeChildren(in size: Size2) { anchorFreeChildren(in: size) }
 
     private mutating func anchorFreeChildren(in size: Size2) {
-        let arranged = arrangement != nil || isGrid || wraps
+        let arranged = arrangesChildren
         for index in children.indices {
             let child = children[index]
             let free = !child.isPage && (!arranged || !child.takesPartInLayout)

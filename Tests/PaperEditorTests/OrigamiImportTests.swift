@@ -1,11 +1,37 @@
 import Foundation
 import Testing
-import PaperModel
+@testable import PaperModel
 import PaperEngine
 @testable import PaperEditor
 
 @MainActor
 @Suite struct OrigamiImportTests {
+    private func popSwitchGraph(
+        gesture: Double, start: Double, end: Double, enable: Value = .bool(true),
+        layer: Layer? = nil, screen: Layer
+    ) -> (graph: OrigamiGraph, cables: [Connection]) {
+        var graph = OrigamiGraph(data: Data(), assets: [:])
+        graph.patches = [1: .init(builtin: 0, prototype: "origami.PopSwitch", name: "Pop Switch", inputs: [
+            .init(id: 11, name: "Layer"),
+            .init(id: 12, name: "Gesture", defaultValue: .number(gesture)),
+            .init(id: 13, name: "Start Value", defaultValue: .number(start)),
+            .init(id: 14, name: "End Value", defaultValue: .number(end)),
+            .init(id: 18, name: "Enable", defaultValue: enable),
+        ], outputs: [
+            .init(id: 15, name: "Value"), .init(id: 16, name: "Progress"), .init(id: 17, name: "On / Off"),
+        ])]
+        graph.patchOrder = [1]
+        graph.nodes[1] = PatchNode(kind: "origamiPopSwitch", position: .zero,
+            inputs: ["start": .number(start), "end": .number(end), "enabled": enable])
+        if let layer {
+            graph.targets[11] = 99
+            graph.layers[99] = layer
+        }
+        var cables: [Connection] = []
+        graph.attachInputs(to: screen, cables: &cables)
+        return (graph, cables)
+    }
+
     @Test func phoneStartsInAnAllowedOrientationWithoutChangingCustomScreens() {
         var graph = OrigamiGraph(data: Data(), assets: [:])
         let portrait = Size2(width: 375, height: 667), landscape = Size2(width: 667, height: 375)
@@ -98,6 +124,176 @@ import PaperEngine
         #expect(runtime.resolved.find(layer.id)?.opacity == 0.5)
         runtime.tick(dt: 1.0 / 60)
         #expect(!runtime.needsAnotherFrame)
+    }
+
+    @Test func importedPopSwitchPinchScaleStartsImmediatelyAndUsesFullScale() throws {
+        let page = Layer.newPage(name: "Page")
+        let screen = Layer(name: "Screen", kind: .screen, children: [page])
+        // Enable off and Layer unwired must not gate a pinch.
+        let (graph, cables) = popSwitchGraph(gesture: 3, start: 1, end: 2, enable: .bool(false), screen: screen)
+        let input = try #require(graph.generated.first { $0.kind == "origamiTwoFinger" })
+        #expect(input.layerID == screen.id)
+        #expect(graph.generated.allSatisfy { $0.kind != PatchKind.pinch })
+        #expect(graph.nodes[1]?.inputs["enabled"] == .bool(false))
+        #expect(graph.nodes[1]?.inputs["twoFinger"] == .bool(true))
+        let pop = try #require(graph.nodes[1])
+        #expect(cables.contains { $0.from == .init(node: input.id, port: "active") && $0.to == .init(node: pop.id, port: "hold") })
+        #expect(cables.contains { $0.from == .init(node: input.id, port: "scale") && $0.to == .init(node: pop.id, port: "drag") })
+        let document = Document(screen: screen, graph: Graph(nodes: Array(graph.nodes.values) + graph.generated, connections: cables))
+        let runtime = Runtime(document: document)
+        let frame = 1.0 / 60
+        runtime.tick(dt: frame)
+        runtime.send(.touchBegan(id: 0, Point2(x: 145, y: 400)))
+        runtime.send(.touchBegan(id: 1, Point2(x: 245, y: 400)))
+        runtime.tick(dt: frame)
+        #expect(runtime.outputValue(.init(node: input.id, port: "active"))?.boolValue == true)
+        // Two points of spread is a full 1.02 scale, not native pinch's slop-adjusted value.
+        runtime.send(.touchChanged(id: 0, Point2(x: 144, y: 400)))
+        runtime.send(.touchChanged(id: 1, Point2(x: 246, y: 400)))
+        runtime.tick(dt: frame)
+        #expect(abs(runtime.outputValue(.init(node: input.id, port: "scale"))!.numberValue - 1.02) < 1e-9)
+        #expect(abs(runtime.outputValue(.init(node: pop.id, port: "value"))!.numberValue - 1.02) < 1e-9)
+        runtime.send(.touchEnded(id: 1, Point2(x: 246, y: 400)))
+        runtime.send(.touchEnded(id: 0, Point2(x: 144, y: 400)))
+        runtime.tick(dt: frame)
+        #expect(runtime.outputValue(.init(node: input.id, port: "active"))?.boolValue == false)
+
+        // The Mac trackpad's pinch drives the same input with no fingers.
+        let trackpad = Runtime(document: document)
+        trackpad.tick(dt: frame)
+        trackpad.send(.pinchBegan(Point2(x: 195, y: 400)))
+        trackpad.tick(dt: frame)
+        trackpad.send(.pinchChanged(scale: 1.25, rotation: 0))
+        trackpad.tick(dt: frame)
+        #expect(abs(trackpad.outputValue(.init(node: pop.id, port: "value"))!.numberValue - 1.25) < 1e-9)
+    }
+
+    @Test func importedPopSwitchPinchRotateFollowsPureRotationWithoutSlop() throws {
+        let page = Layer.newPage(name: "Page")
+        let screen = Layer(name: "Screen", kind: .screen, children: [page])
+        let (graph, cables) = popSwitchGraph(gesture: 4, start: 0, end: 90, enable: .bool(false), screen: screen)
+        let pop = try #require(graph.nodes[1])
+        let document = Document(screen: screen, graph: Graph(nodes: Array(graph.nodes.values) + graph.generated, connections: cables))
+        let runtime = Runtime(document: document)
+        let frame = 1.0 / 60
+        runtime.tick(dt: frame)
+        runtime.send(.touchBegan(id: 0, Point2(x: 145, y: 400)))
+        runtime.send(.touchBegan(id: 1, Point2(x: 245, y: 400)))
+        runtime.tick(dt: frame)
+        let angle = 2.0 * Double.pi / 180
+        let arm = Point2(x: cos(angle) * 50, y: sin(angle) * 50)
+        runtime.send(.touchChanged(id: 0, Point2(x: 195, y: 400) - arm))
+        runtime.send(.touchChanged(id: 1, Point2(x: 195, y: 400) + arm))
+        runtime.tick(dt: frame)
+        #expect(abs(runtime.outputValue(.init(node: pop.id, port: "value"))!.numberValue - 2) < 1e-6)
+    }
+
+    @Test func importedPopSwitchPinchPanUsesTwoFingerOffset() throws {
+        for (gesture, offset) in [(5.0, Point2(x: 12, y: 0)), (6.0, Point2(x: 0, y: 7))] {
+            let page = Layer.newPage(name: "Page")
+            let screen = Layer(name: "Screen", kind: .screen, children: [page])
+            let (graph, cables) = popSwitchGraph(gesture: gesture, start: 0, end: 100, enable: .bool(false), screen: screen)
+            let pop = try #require(graph.nodes[1])
+            let document = Document(screen: screen, graph: Graph(nodes: Array(graph.nodes.values) + graph.generated, connections: cables))
+            let runtime = Runtime(document: document)
+            let frame = 1.0 / 60
+            runtime.tick(dt: frame)
+            runtime.send(.touchBegan(id: 0, Point2(x: 145, y: 400)))
+            runtime.send(.touchBegan(id: 1, Point2(x: 245, y: 400)))
+            runtime.tick(dt: frame)
+            runtime.send(.touchChanged(id: 0, Point2(x: 145, y: 400) + offset))
+            runtime.send(.touchChanged(id: 1, Point2(x: 245, y: 400) + offset))
+            runtime.tick(dt: frame)
+            let want = gesture == 5 ? offset.x : offset.y
+            #expect(abs(runtime.outputValue(.init(node: pop.id, port: "value"))!.numberValue - want) < 1e-9)
+        }
+    }
+
+    @Test func importedPopSwitchesShareOneTwoFingerInputAndClampTheirGesture() throws {
+        let page = Layer.newPage(name: "Page")
+        let screen = Layer(name: "Screen", kind: .screen, children: [page])
+        var graph = OrigamiGraph(data: Data(), assets: [:])
+        for (id, gesture) in [(UInt64(1), 3.0), (UInt64(2), 9.0), (UInt64(3), 0.0)] {
+            graph.patches[id] = .init(builtin: 0, prototype: "origami.PopSwitch", name: "Pop Switch", inputs: [
+                .init(id: 100 * id + 1, name: "Gesture", defaultValue: .number(gesture)),
+                .init(id: 100 * id + 2, name: "Layer"),
+            ], outputs: [.init(id: 100 * id + 3, name: "Value")])
+            graph.patchOrder.append(id)
+            graph.nodes[id] = PatchNode(kind: "origamiPopSwitch", position: .zero, inputs: ["start": .number(0), "end": .number(100)])
+        }
+        var cables: [Connection] = []
+        graph.attachInputs(to: screen, cables: &cables)
+        let inputs = graph.generated.filter { $0.kind == "origamiTwoFinger" }
+        #expect(inputs.count == 1)
+        let shared = try #require(inputs.first)
+        #expect(cables.contains { $0.from == .init(node: shared.id, port: "scale") && $0.to == .init(node: graph.nodes[1]!.id, port: "drag") })
+        // Gesture 9 behaves like 6 (Pinch Y); Gesture 0 wires no gesture at all.
+        #expect(cables.contains { $0.from == .init(node: shared.id, port: "y") && $0.to == .init(node: graph.nodes[2]!.id, port: "drag") })
+        #expect(!cables.contains { $0.to.node == graph.nodes[3]!.id })
+        #expect(!graph.warnings.contains { $0.contains("Gesture") })
+    }
+
+    @Test func importedPopSwitchSwipeStaysGatedByEnable() throws {
+        let card = Layer(name: "Card", kind: .view, properties: [
+            .position: .point(Point2(x: 45, y: 300)), .size: .size(Size2(width: 300, height: 200)),
+        ])
+        let screen = Layer(name: "Screen", kind: .screen, children: [card])
+        let frame = 1.0 / 60
+        func drag(_ runtime: Runtime) {
+            runtime.send(.touchBegan(id: 0, Point2(x: 100, y: 350)))
+            runtime.tick(dt: frame)
+            runtime.send(.touchChanged(id: 0, Point2(x: 60, y: 350)))
+            runtime.tick(dt: frame)
+        }
+        for enabled in [true, false] {
+            let (graph, cables) = popSwitchGraph(gesture: 1, start: 0, end: -100, enable: .bool(enabled), layer: card, screen: screen)
+            #expect(graph.nodes[1]?.inputs["enabled"] == .bool(enabled))
+            let pop = try #require(graph.nodes[1])
+            let document = Document(screen: screen, graph: Graph(nodes: Array(graph.nodes.values) + graph.generated, connections: cables))
+            let runtime = Runtime(document: document)
+            runtime.tick(dt: frame)
+            drag(runtime)
+            let value = runtime.outputValue(.init(node: pop.id, port: "value"))!.numberValue
+            #expect(enabled ? value < 0 : value == 0)
+        }
+    }
+
+    @Test func importedSwipeSwitchesOnOneLayerKeepIndependentEnableValues() throws {
+        let card = Layer(name: "Card", kind: .view, properties: [
+            .position: .point(Point2(x: 45, y: 300)), .size: .size(Size2(width: 300, height: 200)),
+        ])
+        let screen = Layer(name: "Screen", kind: .screen, children: [card])
+        var graph = OrigamiGraph(data: Data(), assets: [:])
+        for (id, enabled) in [(UInt64(1), true), (UInt64(2), false)] {
+            graph.patches[id] = .init(builtin: 0, prototype: "origami.PopSwitch", name: "Pop Switch", inputs: [
+                .init(id: 100 * id + 1, name: "Layer"),
+                .init(id: 100 * id + 2, name: "Gesture", defaultValue: .number(1)),
+                .init(id: 100 * id + 3, name: "Start Value", defaultValue: .number(0)),
+                .init(id: 100 * id + 4, name: "End Value", defaultValue: .number(-100)),
+                .init(id: 100 * id + 5, name: "Enable", defaultValue: .bool(enabled)),
+            ], outputs: [.init(id: 100 * id + 6, name: "Value")])
+            graph.patchOrder.append(id)
+            graph.targets[100 * id + 1] = 99
+            graph.nodes[id] = PatchNode(kind: "origamiPopSwitch", position: .zero,
+                inputs: ["start": .number(0), "end": .number(-100), "enabled": .bool(enabled)])
+        }
+        graph.layers[99] = card
+        var cables: [Connection] = []
+        graph.attachInputs(to: screen, cables: &cables)
+        // The layer still shares one Interaction; each Pop Switch keeps its own Enable.
+        #expect(graph.generated.filter { $0.kind == PatchKind.interaction }.count == 1)
+        let pop1 = try #require(graph.nodes[1])
+        let pop2 = try #require(graph.nodes[2])
+        let document = Document(screen: screen, graph: Graph(nodes: Array(graph.nodes.values) + graph.generated, connections: cables))
+        let runtime = Runtime(document: document)
+        let frame = 1.0 / 60
+        runtime.tick(dt: frame)
+        runtime.send(.touchBegan(id: 0, Point2(x: 100, y: 350)))
+        runtime.tick(dt: frame)
+        runtime.send(.touchChanged(id: 0, Point2(x: 60, y: 350)))
+        runtime.tick(dt: frame)
+        #expect(runtime.outputValue(.init(node: pop1.id, port: "value"))!.numberValue < 0)
+        #expect(runtime.outputValue(.init(node: pop2.id, port: "value"))!.numberValue == 0)
     }
 
     @Test func scrollGeometryStaysLocalWhenSettingsAreSharedOrIndirect() throws {
@@ -328,6 +524,32 @@ import PaperEngine
         #expect(document.graph.connections.contains {
             $0.from == PortRef(node: outer.id, port: "value") && $0.to == PortRef(node: view.id, port: "heightMode")
         })
+    }
+
+    @Test func builtin7500MapsForceAndImportedInteractionBehavior() throws {
+        typealias Port = OrigamiGraph.SourcePort
+        let screen = Layer(name: "Screen", kind: .screen)
+        var graph = OrigamiGraph(data: Data(), assets: [:])
+        graph.patches = [10: .init(builtin: 7500, prototype: "builtin.layer.interaction", name: "Interaction", inputs: [
+            Port(id: 100, name: "Layer"),
+            Port(id: 101, name: "Enable", defaultValue: .bool(true)),
+        ], outputs: [
+            Port(id: 200, name: "Down"), Port(id: 201, name: "Tap"),
+            Port(id: 202, name: "Position"), Port(id: 203, name: "Force"),
+        ])]
+        graph.patchOrder = [10]
+        graph.targets = [100: 0]
+        try graph.createNodes()
+        var cables: [Connection] = []
+        graph.attachInputs(to: screen, cables: &cables)
+        let node = try #require(graph.nodes[10])
+        #expect(node.kind == PatchKind.interaction)
+        #expect(node.origamiInteraction == true)
+        #expect(node.observesDescendantTouches == true)
+        #expect(graph.ports[10]?[203] == "force")
+        let ports = PatchRegistry.standard.ports(for: node)
+        #expect(ports.output("force")?.type == .number)
+        #expect(PatchRegistry.standard.ports(for: PatchNode(kind: PatchKind.interaction)).output("force") == nil)
     }
 
     @Test func rejectsTruncatedAndInvalidGraphs() {

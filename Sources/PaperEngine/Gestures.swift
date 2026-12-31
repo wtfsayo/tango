@@ -20,6 +20,9 @@ extension PatchNode {
 public enum GestureMetrics {
     /// How far a touch may move and still count as a tap; a pan or native scroll begins beyond it.
     public static let tapSlop: Double = 10
+    /// Origami's Interaction (builtin 7500) counts a press as a tap when it stayed within
+    /// this many points of where it began, however long it was held.
+    public static let origamiTapSlop: Double = 4
     /// Two taps within this many seconds are a double tap.
     public static let doubleTapInterval: Double = 0.3
     /// Holding still this long is a long press, and no longer a tap.
@@ -51,8 +54,8 @@ public enum GestureMetrics {
 ///    the content could mean is left to the content.
 /// 6. A value never jumps when a gesture begins: it is measured from where it began.
 /// 7. A scroll view takes one finger: two on a view that listens for two take it away.
-/// 8. A raw touch (`Kind.touch`) is no recognizer. It never stops another, and only a
-///    scroll view or the host cancels it.
+/// 8. A raw touch (`Kind.touch`, or `Kind.origamiTouch` for an imported Interaction) is no
+///    recognizer. It never stops another, and only a scroll view or the host cancels it.
 /// 9. With `handoff`, a scroll view at its end hands the touch to a scroll view or a Pan
 ///    around it (`Candidate.enclosing`), and a Pan hands it to a scroll view around it:
 ///    outward only, never to one inside or beside it.
@@ -67,6 +70,9 @@ public struct GestureArena: Sendable {
     public enum Kind: Sendable, Equatable {
         /// The first finger on a view, followed from down to up: what an Interaction reports.
         case touch
+        /// The first finger on a view as Origami's Interaction (builtin 7500) reports it:
+        /// a 4 pt tap limit with no hold limit.
+        case origamiTouch
         case tap(taps: Int, fingers: Int)
         case longPress(duration: Double, fingers: Int)
         /// `maxFingers` 0 is any number.
@@ -76,6 +82,9 @@ public struct GestureArena: Sendable {
         case swipe(fingers: Int)
         /// A scroll view. One that is `moving` when the finger lands is caught at once.
         case scroll(horizontal: Bool, moving: Bool)
+
+        /// A raw touch that follows the first finger on a view.
+        var isRawTouch: Bool { self == .touch || self == .origamiTouch }
     }
 
     public struct Coordination: Sendable, Equatable {
@@ -405,7 +414,8 @@ public struct GestureArena: Sendable {
                 }
                 recognizer.lastScale = recognizer.reading.scale
                 recognizer.lastRotation = recognizer.reading.rotation
-            case .touch where recognizer.state == .active:
+            case .touch where recognizer.state == .active,
+                 .origamiTouch where recognizer.state == .active:
                 if let id = recognizer.touches.first, let touch = touches[id] {
                     recognizer.reading.velocity = touch.velocity
                 }
@@ -574,7 +584,7 @@ public struct GestureArena: Sendable {
             guard var recognizer = recognizers[key], recognizer.touches.contains(where: ids.contains) else { continue }
             let leftSlop = left(recognizer)
             switch recognizer.kind {
-            case .touch:
+            case .touch, .origamiTouch:
                 guard recognizer.state == .active, let id = recognizer.touches.first, ids.contains(id),
                       let touch = touches[id] else { continue }
                 recognizer.reading.translation = finite(touch.current - touch.start)
@@ -750,14 +760,17 @@ public struct GestureArena: Sendable {
             let previousState = recognizer.state
             let left = recognizer.touches.filter { $0 != id }
             switch recognizer.kind {
-            case .touch:
+            case .touch, .origamiTouch:
                 guard recognizer.touches.first == id, recognizer.state == .active else { break }
                 recognizer.state = .ended
                 recognizer.reading.isActive = false
                 recognizer.reading.translation = finite(point - touch.start)
                 recognizer.reading.position = point
                 recognizer.reading.velocity = touch.velocity
-                if touch.isTap {
+                let tapped = recognizer.kind == .origamiTouch
+                    ? !touch.wasTaken && touch.travelled <= GestureMetrics.origamiTapSlop
+                    : touch.isTap
+                if tapped {
                     recognizer.reading.tapped = true
                     if let last = lastTaps[key], now - last <= GestureMetrics.doubleTapInterval {
                         recognizer.reading.doubleTapped = true
@@ -902,7 +915,7 @@ public struct GestureArena: Sendable {
             let key = Key(owner: candidate.owner, hit: candidate.hit)
             // Touches that could have meant something else on this view no longer do.
             for other in order where other != key {
-                guard let rival = recognizers[other], rival.key.hit == key.hit, rival.kind != .touch,
+                guard let rival = recognizers[other], rival.key.hit == key.hit, !rival.kind.isRawTouch,
                       rival.state == .possible, !candidates.contains(where: { $0.owner == other.owner && $0.hit == other.hit })
                 else { continue }
                 recognizers[other]?.state = .failed
@@ -949,7 +962,7 @@ public struct GestureArena: Sendable {
     private mutating func add(_ id: Int, to recognizer: inout Recognizer, at now: Double) {
         guard let touch = touches[id] else { return }
         switch recognizer.kind {
-        case .touch:
+        case .touch, .origamiTouch:
             // The first finger only.
             guard recognizer.touches.isEmpty else { return }
             recognizer.state = .active
@@ -1151,7 +1164,7 @@ public struct GestureArena: Sendable {
     /// Whether a gesture already under way on its touches keeps this one from beginning.
     private func isBlocked(_ recognizer: Recognizer) -> Bool {
         recognizers.values.contains { other in
-            other.key != recognizer.key && other.kind != .touch && other.state == .active && !other.indirect
+            other.key != recognizer.key && !other.kind.isRawTouch && other.state == .active && !other.indirect
                 && shares(other, recognizer) && !goTogether(other, recognizer)
         }
     }
@@ -1161,7 +1174,7 @@ public struct GestureArena: Sendable {
     private mutating func failOthers(than key: Key) {
         guard let winner = recognizers[key] else { return }
         for other in order where other != key {
-            guard let rival = recognizers[other], rival.kind != .touch, rival.state == .possible,
+            guard let rival = recognizers[other], !rival.kind.isRawTouch, rival.state == .possible,
                   shares(rival, winner), !goTogether(rival, winner) else { continue }
             if winner.caught, rival.isContinuous || rival.isScroll { continue }
             if winner.coordination.handoff {
@@ -1243,7 +1256,7 @@ public struct GestureArena: Sendable {
             // What is inside a scroll view loses its touch once the view scrolls.
             for id in recognizer.touches { touches[id]?.wasTaken = true }
             for other in order where other != key {
-                guard var inside = recognizers[other], inside.kind == .touch, inside.state == .active,
+                guard var inside = recognizers[other], inside.kind.isRawTouch, inside.state == .active,
                       shares(inside, recognizer) else { continue }
                 emit(.cancelled, inside)
                 inside.state = .ended
@@ -1324,7 +1337,7 @@ public struct GestureArena: Sendable {
             let contentWantsIt = recognizers.values.contains { other in
                 guard other.touches.contains(touch.id) else { return false }
                 switch other.kind {
-                case .touch, .pan, .swipe, .pinch, .rotation: return other.state == .active || other.state == .possible
+                case .touch, .origamiTouch, .pan, .swipe, .pinch, .rotation: return other.state == .active || other.state == .possible
                 case .longPress: return other.state == .active
                 case .tap, .scroll: return false
                 }

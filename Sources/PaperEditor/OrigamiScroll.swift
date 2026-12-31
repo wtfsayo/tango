@@ -59,7 +59,6 @@ nonisolated extension OrigamiGraph {
                 for output in source.outputs where output.name == "Position" {
                     routedOutputs[id, default: [:]][output.id] = .init(node: drag.id, port: "position")
                 }
-                cables.append(Connection(from: .init(node: drag.id, port: "enabled"), to: .init(node: node.id, port: "enabled")))
                 for (from, to) in [("down", "down"), ("drag", "translation"), ("velocity", "velocity")] {
                     cables.append(Connection(from: .init(node: node.id, port: from), to: .init(node: drag.id, port: to)))
                 }

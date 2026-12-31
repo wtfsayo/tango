@@ -15,6 +15,11 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
     public let isMaskGroup: Bool
     /// Whether the layer's 3D transform follows Origami's renderer (see `Layer.origamiTransform`).
     public let origamiTransform: Bool
+    /// Whether rounded corners follow continuous curves: Origami's Smooth Corners setting
+    /// when a document sets it, and Tango's own continuous corners otherwise.
+    public let continuousCorners: Bool
+    /// Whether the layer is an Origami Rectangle, whose fill is drawn as a corner path.
+    public let origamiRectangle: Bool
     public var overrides: [LayerProperty: Value]
     private let stored: [LayerProperty: Value]
     public var children: [ResolvedLayer]
@@ -146,6 +151,8 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         isPage = layer.isPage
         isMaskGroup = layer.maskGroup == true
         origamiTransform = layer.origamiTransform == true
+        continuousCorners = layer.smoothCorners ?? true
+        origamiRectangle = layer.origamiRectangle == true
         stored = layer.properties
         shader = layer.shader.map { ResolvedShader(source: $0.source, values: $0.inputs) }
         custom = layer.custom.map { ResolvedCustom(kind: $0.kind, values: $0.inputs) }
@@ -174,6 +181,8 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         isPage = layer.isPage
         isMaskGroup = layer.maskGroup == true
         origamiTransform = layer.origamiTransform == true
+        continuousCorners = layer.smoothCorners ?? true
+        origamiRectangle = layer.origamiRectangle == true
         stored = layer.properties
         shader = layer.shader.map { ResolvedShader(source: $0.source, values: $0.inputs) }
         custom = layer.custom.map { ResolvedCustom(kind: $0.kind, values: $0.inputs) }

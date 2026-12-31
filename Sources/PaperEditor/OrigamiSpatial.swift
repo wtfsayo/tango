@@ -86,18 +86,6 @@ nonisolated extension OrigamiGraph {
                     }
                 }
             }
-            if source.builtin == 7100,
-               let port = source.outputs.first(where: { $0.name == "Position" }),
-               connections.contains(where: { $0.0 == id && $0.1 == port.id }),
-               let input = source.inputs.first(where: { $0.name == "Layer" }),
-               let target = targets[input.id], let view = nodes[target] {
-                let join = PatchNode(kind: "makePoint", position: .init(x: view.position.x + 300, y: view.position.y))
-                generated.append(join)
-                for (axis, output) in [("x", "frameX"), ("y", "frameY")] {
-                    cables.append(Connection(from: .init(node: view.id, port: output), to: .init(node: join.id, port: axis)))
-                }
-                routedOutputs[id, default: [:]][port.id] = .init(node: join.id, port: "point")
-            }
         }
     }
 }

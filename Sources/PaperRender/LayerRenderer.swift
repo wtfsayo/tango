@@ -5,6 +5,8 @@ import Metal
 import PaperEngine
 import PaperModel
 import QuartzCore
+import struct SwiftUI.RoundedRectangle
+import struct SwiftUI.UnevenRoundedRectangle
 
 #if canImport(AppKit)
 import AppKit
@@ -58,6 +60,16 @@ public final class LayerRenderer {
     /// For a view that clips its content and also casts a shadow: the layer inside it that
     /// does the clipping. Clipping the view's own layer would cut the shadow off too.
     private var clippers: [Key: CALayer] = [:]
+    /// For a layer whose corners round only some corners: the shape that clips it.
+    /// Offscreen `CALayer.render(in:)` ignores maskedCorners, so partial masks are drawn
+    /// as a path or a mask layer instead.
+    private var cornerMasks: [Key: CAShapeLayer] = [:]
+    /// When a mask group and partial corners both clip a view, the group's mask sits in a
+    /// layer the corner shape masks, so both apply.
+    private var maskContainers: [Key: CALayer] = [:]
+    /// The inside border of a view whose partial corner mask is drawn with a path, since
+    /// the layer's own border cannot follow that path.
+    private var borders: [Key: CAShapeLayer] = [:]
     /// For a shader view: the pictures it is drawn through. The views inside it are not on
     /// screen themselves; they are drawn into a picture the shader reads.
     private var surfaces: [Key: ShaderSurface] = [:]
@@ -320,6 +332,13 @@ public final class LayerRenderer {
             layers[key] = nil
             kinds[key] = nil
             clippers[key] = nil
+            cornerMasks[key]?.removeFromSuperlayer()
+            cornerMasks[key] = nil
+            maskContainers[key]?.sublayers?.forEach { $0.removeFromSuperlayer() }
+            maskContainers[key]?.mask = nil
+            maskContainers[key] = nil
+            borders[key]?.removeFromSuperlayer()
+            borders[key] = nil
             surfaces[key] = nil
             drawings[key] = nil
             scenes[key] = nil
@@ -684,6 +703,10 @@ public final class LayerRenderer {
         back.sublayers?.last?.frame = back.bounds
         back.sublayers?.last?.backgroundColor = fill
         layer.backgroundColor = nil
+        let shapeCorners = roundedCorners(of: node)
+        if (shapeCorners.isPartial || node.origamiRectangle), !node.hasValue(.shapePath) {
+            (layer as? CAShapeLayer)?.fillColor = nil
+        }
         pendingBackdrops.append((layer, back, radius, order))
         return back
     }
@@ -754,6 +777,105 @@ public final class LayerRenderer {
         }
     }
 
+    /// Rounded corners as the model stores them: one radius, which corners are rounded,
+    /// and whether the curves are continuous.
+    private struct Corners {
+        let radius: CGFloat
+        let mask: CACornerMask
+        let continuous: Bool
+
+        var isPartial: Bool { radius > 0 && mask.rawValue != 15 }
+
+        func path(in bounds: CGRect, inset: CGFloat = 0) -> CGPath {
+            let box = inset > 0 ? bounds.insetBy(dx: inset, dy: inset) : bounds
+            let cornerRadius = inset > 0 ? max(radius - inset, 0) : radius
+            guard box.width > 0, box.height > 0 else { return CGMutablePath() }
+            let topLeft = mask.contains(.layerMinXMinYCorner) ? cornerRadius : 0
+            let topRight = mask.contains(.layerMaxXMinYCorner) ? cornerRadius : 0
+            let bottomLeft = mask.contains(.layerMinXMaxYCorner) ? cornerRadius : 0
+            let bottomRight = mask.contains(.layerMaxXMaxYCorner) ? cornerRadius : 0
+            if continuous {
+                if topLeft == topRight, topRight == bottomLeft, bottomLeft == bottomRight {
+                    return RoundedRectangle(cornerRadius: topLeft, style: .continuous).path(in: box).cgPath
+                }
+                return UnevenRoundedRectangle(
+                    topLeadingRadius: topLeft,
+                    bottomLeadingRadius: bottomLeft,
+                    bottomTrailingRadius: bottomRight,
+                    topTrailingRadius: topRight,
+                    style: .continuous
+                ).path(in: box).cgPath
+            }
+            // Circular corners use arcs, as Origami's ShapePathForRectangle draws them.
+            let path = CGMutablePath()
+            let minX = box.minX, maxX = box.maxX, minY = box.minY, maxY = box.maxY
+            path.move(to: CGPoint(x: minX + topLeft, y: minY))
+            path.addLine(to: CGPoint(x: maxX - topRight, y: minY))
+            if topRight > 0 {
+                path.addArc(center: CGPoint(x: maxX - topRight, y: minY + topRight), radius: topRight,
+                            startAngle: -.pi / 2, endAngle: 0, clockwise: false)
+            }
+            path.addLine(to: CGPoint(x: maxX, y: maxY - bottomRight))
+            if bottomRight > 0 {
+                path.addArc(center: CGPoint(x: maxX - bottomRight, y: maxY - bottomRight), radius: bottomRight,
+                            startAngle: 0, endAngle: .pi / 2, clockwise: false)
+            }
+            path.addLine(to: CGPoint(x: minX + bottomLeft, y: maxY))
+            if bottomLeft > 0 {
+                path.addArc(center: CGPoint(x: minX + bottomLeft, y: maxY - bottomLeft), radius: bottomLeft,
+                            startAngle: .pi / 2, endAngle: .pi, clockwise: false)
+            }
+            path.addLine(to: CGPoint(x: minX, y: minY + topLeft))
+            if topLeft > 0 {
+                path.addArc(center: CGPoint(x: minX + topLeft, y: minY + topLeft), radius: topLeft,
+                            startAngle: .pi, endAngle: 3 * .pi / 2, clockwise: false)
+            }
+            path.closeSubpath()
+            return path
+        }
+    }
+
+    private func roundedCorners(of node: ResolvedLayer) -> Corners {
+        let width = max(finite(node.size.width), 0)
+        let height = max(finite(node.size.height), 0)
+        let radius = max(min(finite(node.value(.cornerRadius).numberValue), min(width, height) / 2), 0)
+        let mask = CACornerMask(rawValue: UInt(node.value(.cornerMask).numberValue.clampedFinite(0...15)))
+        return Corners(radius: radius, mask: mask, continuous: node.continuousCorners)
+    }
+
+    private func supportsCorners(_ kind: LayerKind) -> Bool {
+        switch kind {
+        case .screen, .camera, .video, .lottie, .view, .textField, .image: true
+        default: false
+        }
+    }
+
+    private func cornerMaskShape(for key: Key, path: CGPath, bounds: CGRect) -> CAShapeLayer {
+        let shape = cornerMasks[key] ?? {
+            let shape = CAShapeLayer()
+            shape.fillColor = ColorValue.black.cgColor
+            shape.strokeColor = nil
+            shape.masksToBounds = true
+            cornerMasks[key] = shape
+            return shape
+        }()
+        shape.frame = bounds
+        shape.path = path
+        return shape
+    }
+
+    private func applyCornerMask(to node: ResolvedLayer, key: Key, layer: CALayer) {
+        let corners = roundedCorners(of: node)
+        if corners.isPartial, supportsCorners(node.kind) {
+            let shape = cornerMaskShape(for: key, path: corners.path(in: layer.bounds), bounds: layer.bounds)
+            if layer.mask !== shape { layer.mask = shape }
+        } else if let shape = cornerMasks[key] {
+            if layer.mask === shape { layer.mask = nil }
+            shape.removeFromSuperlayer()
+            cornerMasks[key] = nil
+        }
+    }
+
     private func sync(_ node: ResolvedLayer, seen: inout Set<Key>) -> CALayer {
         let key = Key(id: node.id, instance: node.instance)
         seen.insert(key)
@@ -766,6 +888,13 @@ public final class LayerRenderer {
         } else {
             if kinds[key] != node.kind {
                 clippers[key] = nil
+                cornerMasks[key]?.removeFromSuperlayer()
+                cornerMasks[key] = nil
+                maskContainers[key]?.sublayers?.forEach { $0.removeFromSuperlayer() }
+                maskContainers[key]?.mask = nil
+                maskContainers[key] = nil
+                borders[key]?.removeFromSuperlayer()
+                borders[key] = nil
                 drawings[key] = nil
                 scenes[key] = nil
                 particles[key] = nil
@@ -779,6 +908,9 @@ public final class LayerRenderer {
 
         surfaces[key] = surface
         apply(node, to: layer)
+        if node.kind != .view {
+            applyCornerMask(to: node, key: key, layer: layer)
+        }
 
         if let surface, let shader = node.shader {
             // The view's fill and the views in it go into a picture; the layer on screen
@@ -798,6 +930,23 @@ public final class LayerRenderer {
             surface.display.bounds = layer.bounds
             surface.display.position = .zero
             surface.display.cornerRadius = layer.cornerRadius
+            surface.display.cornerCurve = layer.cornerCurve
+            let corners = roundedCorners(of: node)
+            if corners.isPartial {
+                if !node.hasValue(.shapePath) { (layer as? CAShapeLayer)?.fillColor = nil }
+                let shape = cornerMaskShape(for: key, path: corners.path(in: layer.bounds), bounds: layer.bounds)
+                if surface.display.mask !== shape { surface.display.mask = shape }
+            } else if let shape = cornerMasks[key] {
+                if surface.display.mask === shape { surface.display.mask = nil }
+                shape.removeFromSuperlayer()
+                cornerMasks[key] = nil
+            }
+            if let container = maskContainers[key] {
+                container.sublayers?.forEach { $0.removeFromSuperlayer() }
+                container.mask = nil
+                if layer.mask === container { layer.mask = nil }
+                maskContainers[key] = nil
+            }
             if layer.sublayers?.first !== surface.display || layer.sublayers?.count != 1 { layer.sublayers = [surface.display] }
             layer.backgroundColor = nil
             layer.masksToBounds = false
@@ -831,9 +980,53 @@ public final class LayerRenderer {
         if children.contains(where: { $0.zPosition != 0 }) {
             children.sort { $0.zPosition < $1.zPosition }
         }
-        if layer.mask !== mask {
-            mask?.removeFromSuperlayer()
-            layer.mask = mask
+        if node.kind == .view {
+            let corners = roundedCorners(of: node)
+            let customPath = node.hasValue(.shapePath)
+            let layerCornerMask = corners.isPartial && customPath
+                ? cornerMaskShape(for: key, path: corners.path(in: layer.bounds), bounds: layer.bounds)
+                : nil
+            let targetMask: CALayer?
+            if let layerCornerMask {
+                if let mask {
+                    let container = maskContainers[key] ?? {
+                        let container = CALayer()
+                        container.backgroundColor = nil
+                        maskContainers[key] = container
+                        return container
+                    }()
+                    container.frame = layer.bounds
+                    container.bounds = CGRect(origin: .zero, size: layer.bounds.size)
+                    container.mask = layerCornerMask
+                    if mask.superlayer !== container {
+                        mask.removeFromSuperlayer()
+                        container.sublayers = [mask]
+                    } else if container.sublayers?.first !== mask || container.sublayers?.count != 1 {
+                        container.sublayers = [mask]
+                    }
+                    targetMask = container
+                } else {
+                    if let container = maskContainers[key] {
+                        container.sublayers?.forEach { $0.removeFromSuperlayer() }
+                        container.mask = nil
+                        maskContainers[key] = nil
+                    }
+                    targetMask = layerCornerMask
+                }
+            } else {
+                if let container = maskContainers[key] {
+                    container.sublayers?.forEach { $0.removeFromSuperlayer() }
+                    container.mask = nil
+                    maskContainers[key] = nil
+                }
+                if let shape = cornerMasks[key], layer.mask === shape { layer.mask = nil }
+                targetMask = mask
+            }
+            if layer.mask !== targetMask {
+                if targetMask === mask { mask?.removeFromSuperlayer() }
+                else if let old = layer.mask, old === cornerMasks[key] || old === maskContainers[key] { old.removeFromSuperlayer() }
+                layer.mask = targetMask
+            }
         }
         if node.hasValue(.shimmer), case let .number(progress) = node.value(.shimmer), progress.isFinite, progress >= 0 {
             let width = layer.bounds.width
@@ -890,10 +1083,50 @@ public final class LayerRenderer {
         } else {
             backdrops[key] = nil
         }
+        if node.kind == .view {
+            let corners = roundedCorners(of: node)
+            let customPath = node.hasValue(.shapePath)
+            let strokeWidth = max(finite(node.value(.strokeWidth).numberValue), 0)
+            let drawsCornerPath = !customPath && (corners.isPartial || node.origamiRectangle)
+            if drawsCornerPath, strokeWidth > 0 {
+                let border = borders[key] ?? {
+                    let border = CAShapeLayer()
+                    border.fillColor = nil
+                    border.masksToBounds = false
+                    borders[key] = border
+                    return border
+                }()
+                border.frame = CGRect(origin: .zero, size: layer.bounds.size)
+                border.path = corners.path(in: layer.bounds, inset: strokeWidth / 2)
+                border.strokeColor = node.value(.strokeColor).colorValue.cgColor
+                border.lineWidth = strokeWidth
+                border.lineCap = .butt
+                border.lineJoin = .miter
+                border.strokeStart = finite(node.value(.strokeStart).numberValue).clampedFinite(0...1)
+                border.strokeEnd = finite(node.value(.strokeEnd).numberValue, or: 1).clampedFinite(0...1)
+                children.append(border)
+            } else if let border = borders[key] {
+                border.removeFromSuperlayer()
+                borders[key] = nil
+            }
+        }
         let host = contentHost(of: node, key: key, in: layer)
         let current = host.sublayers ?? []
         if current.count != children.count || !zip(current, children).allSatisfy({ $0 === $1 }) {
             host.sublayers = children
+        }
+        if let shape = cornerMasks[key] {
+            let used = layer.mask === shape || host.mask === shape
+                || (maskContainers[key]?.mask === shape && layer.mask === maskContainers[key])
+            if !used {
+                shape.removeFromSuperlayer()
+                cornerMasks[key] = nil
+            }
+        }
+        if let container = maskContainers[key], layer.mask !== container {
+            container.sublayers?.forEach { $0.removeFromSuperlayer() }
+            container.mask = nil
+            maskContainers[key] = nil
         }
         return layer
     }
@@ -925,8 +1158,12 @@ public final class LayerRenderer {
     /// when the view both clips and casts a shadow.
     private func contentHost(of node: ResolvedLayer, key: Key, in layer: CALayer) -> CALayer {
         let shadowRadius = finite(node.value(.shadowRadius).numberValue).clampedFinite(0...LayerRenderer.maxShadowRadius)
-        guard node.kind == .view, node.clips, shadowRadius > 0 else {
+        let corners = roundedCorners(of: node)
+        let customPath = node.hasValue(.shapePath)
+        let clipsCorners = !customPath && node.clips && (corners.isPartial || (node.origamiRectangle && corners.radius > 0))
+        guard node.kind == .view, (node.clips && shadowRadius > 0) || clipsCorners else {
             if let clipper = clippers.removeValue(forKey: key) {
+                if let shape = cornerMasks[key], clipper.mask === shape { clipper.mask = nil }
                 clipper.sublayers = nil
                 clipper.removeFromSuperlayer()
             }
@@ -935,13 +1172,20 @@ public final class LayerRenderer {
         let clipper = clippers[key] ?? CALayer()
         if clippers[key] == nil {
             clipper.masksToBounds = true
-            clipper.cornerCurve = .continuous
             clippers[key] = clipper
             layer.sublayers = [clipper]
         }
         clipper.frame = layer.bounds
-        clipper.cornerRadius = layer.cornerRadius
-        clipper.maskedCorners = layer.maskedCorners
+        clipper.cornerCurve = layer.cornerCurve
+        clipper.maskedCorners = CACornerMask(rawValue: 15)
+        if clipsCorners {
+            clipper.cornerRadius = 0
+            let shape = cornerMaskShape(for: key, path: corners.path(in: clipper.bounds), bounds: clipper.bounds)
+            if clipper.mask !== shape { clipper.mask = shape }
+        } else {
+            clipper.cornerRadius = layer.cornerRadius
+            if let shape = cornerMasks[key], clipper.mask === shape { clipper.mask = nil }
+        }
         return clipper
     }
 
@@ -1026,18 +1270,25 @@ public final class LayerRenderer {
         }
 
         let cornerRadius = max(min(finite(node.value(.cornerRadius).numberValue), min(width, height) / 2), 0)
+        let cornerMask = CACornerMask(rawValue: UInt(node.value(.cornerMask).numberValue.clampedFinite(0...15)))
+        let corners = Corners(radius: cornerRadius, mask: cornerMask, continuous: node.continuousCorners)
+        let partialCorners = corners.isPartial
+        let cornerCurve: CALayerCornerCurve = corners.continuous ? .continuous : .circular
+        let nativeRadius: CGFloat = partialCorners ? 0 : cornerRadius
 
         switch node.kind {
         case .screen:
             layer.backgroundColor = node.value(.fill).colorValue.cgColor
-            layer.cornerRadius = cornerRadius
-            layer.cornerCurve = .continuous
+            layer.cornerRadius = nativeRadius
+            layer.cornerCurve = cornerCurve
+            layer.maskedCorners = CACornerMask(rawValue: 15)
             layer.masksToBounds = true
 
         case .camera:
             layer.backgroundColor = ColorValue(white: 0.12).cgColor
-            layer.cornerRadius = cornerRadius
-            layer.cornerCurve = .continuous
+            layer.cornerRadius = nativeRadius
+            layer.cornerCurve = cornerCurve
+            layer.maskedCorners = CACornerMask(rawValue: 15)
             layer.masksToBounds = true
             if let live = cameraLayerProvider?() {
                 // The glyph shown until the camera came would stay under the picture.
@@ -1058,8 +1309,9 @@ public final class LayerRenderer {
         case .video, .lottie:
             // The picture is a sublayer, managed in `showVideo`; around it, the fill.
             layer.backgroundColor = node.value(.fill).colorValue.cgColor
-            layer.cornerRadius = cornerRadius
-            layer.cornerCurve = .continuous
+            layer.cornerRadius = nativeRadius
+            layer.cornerCurve = cornerCurve
+            layer.maskedCorners = CACornerMask(rawValue: 15)
             layer.masksToBounds = true
 
         case .component:
@@ -1080,29 +1332,47 @@ public final class LayerRenderer {
             guard let shape = layer as? CAShapeLayer else { break }
             let customPath = node.hasValue(.shapePath)
             let trimmed = node.value(.strokeStart).numberValue != 0 || node.value(.strokeEnd).numberValue != 1
-            layer.maskedCorners = CACornerMask(rawValue: UInt(node.value(.cornerMask).numberValue.clampedFinite(0...15)))
-            let path = customPath ? origamiShapePath(node.value(.shapePath), fitting: node.value(.fitShape).boolValue ? bounds : nil) : CGPath(
-                roundedRect: bounds, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil
-            )
-            shape.path = customPath || trimmed ? path : nil
-            shape.fillColor = customPath ? node.value(.fill).colorValue.cgColor : nil
-            shape.strokeColor = customPath || trimmed ? node.value(.strokeColor).colorValue.cgColor : nil
-            shape.lineWidth = max(finite(node.value(.strokeWidth).numberValue), 0)
-            shape.lineCap = customPath ? .round : .butt
+            let strokeWidth = max(finite(node.value(.strokeWidth).numberValue), 0)
+            let fill = node.value(.fill).colorValue.cgColor
+            let stroke = node.value(.strokeColor).colorValue.cgColor
+            let drawsCornerPath = !customPath && (partialCorners || node.origamiRectangle)
+            let path: CGPath
+            if customPath {
+                path = origamiShapePath(node.value(.shapePath), fitting: node.value(.fitShape).boolValue ? bounds : nil)
+            } else if drawsCornerPath || node.origamiTransform {
+                path = corners.path(in: bounds)
+            } else {
+                path = CGPath(roundedRect: bounds, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
+            }
+            shape.path = customPath || trimmed || drawsCornerPath ? path : nil
+            shape.lineWidth = strokeWidth
             shape.strokeStart = finite(node.value(.strokeStart).numberValue).clampedFinite(0...1)
             shape.strokeEnd = finite(node.value(.strokeEnd).numberValue, or: 1).clampedFinite(0...1)
-            layer.backgroundColor = customPath ? nil : node.value(.fill).colorValue.cgColor
-            layer.cornerRadius = cornerRadius
-            layer.cornerCurve = .continuous
-            layer.borderWidth = customPath || trimmed ? 0 : shape.lineWidth
-            layer.borderColor = node.value(.strokeColor).colorValue.cgColor
+            layer.cornerCurve = cornerCurve
+            layer.maskedCorners = CACornerMask(rawValue: 15)
+            layer.borderColor = stroke
+            if drawsCornerPath {
+                shape.fillColor = fill
+                shape.strokeColor = nil
+                shape.lineCap = .butt
+                layer.backgroundColor = nil
+                layer.cornerRadius = 0
+                layer.borderWidth = 0
+            } else {
+                shape.fillColor = customPath ? fill : nil
+                shape.strokeColor = customPath || trimmed ? stroke : nil
+                shape.lineCap = customPath ? .round : .butt
+                layer.backgroundColor = customPath ? nil : fill
+                layer.cornerRadius = partialCorners ? 0 : cornerRadius
+                layer.borderWidth = customPath || trimmed ? 0 : strokeWidth
+            }
             applyShadow(node, to: layer, path: path)
+            layer.masksToBounds = node.clips && layer.shadowOpacity == 0
             // Origami uses a border's path if present, otherwise the composite
             // alpha of a group, including the portions its children draw.
-            if node.origamiTransform, !customPath, shape.lineWidth == 0, !node.children.isEmpty {
+            if node.origamiTransform, !customPath, strokeWidth == 0, !node.children.isEmpty {
                 layer.shadowPath = nil
             }
-            layer.masksToBounds = node.clips && layer.shadowOpacity == 0
 
         case .ellipse:
             guard let shape = layer as? CAShapeLayer else { break }
@@ -1154,8 +1424,9 @@ public final class LayerRenderer {
 
         case .textField:
             layer.backgroundColor = node.value(.fill).colorValue.cgColor
-            layer.cornerRadius = cornerRadius
-            layer.cornerCurve = .continuous
+            layer.cornerRadius = nativeRadius
+            layer.cornerCurve = cornerCurve
+            layer.maskedCorners = CACornerMask(rawValue: 15)
             layer.borderWidth = max(finite(node.value(.strokeWidth).numberValue), 0)
             layer.borderColor = node.value(.strokeColor).colorValue.cgColor
             applyField(node, to: layer, width: width, height: height)
@@ -1169,8 +1440,9 @@ public final class LayerRenderer {
             let pending = name.hasPrefix("fetched:") || name.hasPrefix("ai:") || name.hasPrefix("capture:")
             layer.backgroundColor = layer.contents == nil && !pending ? ColorValue(white: 0.9).cgColor : nil
             layer.contentsGravity = node.value(.contentMode).textValue == "Fit" ? .resizeAspect : .resizeAspectFill
-            layer.cornerRadius = cornerRadius
-            layer.cornerCurve = .continuous
+            layer.cornerRadius = nativeRadius
+            layer.cornerCurve = cornerCurve
+            layer.maskedCorners = CACornerMask(rawValue: 15)
             layer.masksToBounds = true
         }
     }
@@ -1185,7 +1457,7 @@ public final class LayerRenderer {
         let scaleFactor = safeContentsScale
         entry.picture.frame = bounds
         entry.picture.cornerRadius = layer.cornerRadius
-        entry.picture.cornerCurve = .continuous
+        entry.picture.cornerCurve = layer.cornerCurve
         entry.picture.contentsGravity = node.value(.contentMode).textValue == "Fit" ? .resizeAspect : .resizeAspectFill
         if entry.glyph.contents == nil || entry.glyph.bounds.size != bounds.size || entry.glyph.contentsScale != scaleFactor {
             entry.glyph.contentsScale = scaleFactor

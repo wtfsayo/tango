@@ -220,6 +220,26 @@ import PaperModel
         #expect(!runtime.needsAnotherFrame)
     }
 
+    @Test func importedLayerInfoReportsDefaultsUntilTheFirstLayout() {
+        var (b, _, grower) = stackScene()
+        let size = b.add("layerSize", at: .zero)
+        b.document.graph.update(size) { $0.layerID = grower }
+        let info = b.add("origamiLayerInfo", at: .zero)
+        b.document.graph.update(info) { $0.layerID = grower }
+        let runtime = Runtime(document: b.document)
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(PortRef(node: info, port: "enabled")) == .bool(false))
+        #expect(runtime.outputValue(PortRef(node: info, port: "position")) == .point(.zero))
+        #expect(runtime.outputValue(PortRef(node: info, port: "size")) == .size(.zero))
+        #expect(runtime.outputValue(PortRef(node: info, port: "anchor")) == .point(.zero))
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(PortRef(node: size, port: "size")) == .size(Size2(width: 160, height: 20)))
+        #expect(runtime.outputValue(PortRef(node: info, port: "enabled")) == .bool(true))
+        #expect(runtime.outputValue(PortRef(node: info, port: "position")) == .point(Point2(x: 70, y: 0)))
+        #expect(runtime.outputValue(PortRef(node: info, port: "size")) == .size(Size2(width: 160, height: 20)))
+        #expect(runtime.outputValue(PortRef(node: info, port: "anchor")) == .point(.zero))
+    }
+
     @Test func aCableFromAFrameOutputSurvivesSettling() {
         var (b, _, grower) = stackScene()
         let view = b.view(grower)

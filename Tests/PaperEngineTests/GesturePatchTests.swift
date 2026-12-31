@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import PaperModel
+@testable import PaperModel
 @testable import PaperEngine
 @testable import PaperGallery
 
@@ -217,6 +217,32 @@ import PaperModel
         move(runtime, [0: (Point2(x: 145, y: 400), Point2(x: 100, y: 320)), 1: (Point2(x: 245, y: 700), Point2(x: 300, y: 780))])
         #expect(!out(runtime, nodes[0], "pinching").boolValue)
         #expect(out(runtime, nodes[0], "scale").numberValue == 1)
+    }
+
+    @Test func aPinchOnTheScreenHearsTwoFingersOnItsPage() {
+        let page = Layer.newPage(name: "Page")
+        let screen = Layer(name: "Screen", kind: .screen, children: [page])
+        let pinch = PatchNode(kind: PatchKind.pinch, position: .zero, layerID: screen.id)
+        let runtime = Runtime(document: Document(screen: screen, graph: Graph(nodes: [pinch])))
+        runtime.tick(dt: frame)
+        // A trackpad pinch over the page reaches the pinch on the screen around it.
+        runtime.send(.pinchBegan(Point2(x: 195, y: 400)))
+        runtime.send(.pinchChanged(scale: 1.5, rotation: 0))
+        runtime.tick(dt: frame)
+        #expect(out(runtime, pinch.id, "pinching").boolValue)
+        runtime.send(.pinchEnded)
+        runtime.tick(dt: frame)
+        // So do two physical fingers on the page.
+        runtime.send(.touchBegan(id: 0, Point2(x: 145, y: 400)))
+        runtime.send(.touchBegan(id: 1, Point2(x: 245, y: 400)))
+        runtime.tick(dt: frame)
+        move(runtime, [0: (Point2(x: 145, y: 400), Point2(x: 120, y: 400)), 1: (Point2(x: 245, y: 400), Point2(x: 270, y: 400))])
+        #expect(out(runtime, pinch.id, "pinching").boolValue)
+        #expect(out(runtime, pinch.id, "scale").numberValue > 1)
+        runtime.send(.touchEnded(id: 1, Point2(x: 270, y: 400)))
+        runtime.send(.touchEnded(id: 0, Point2(x: 120, y: 400)))
+        runtime.tick(dt: frame)
+        #expect(!out(runtime, pinch.id, "pinching").boolValue)
     }
 
     // MARK: Views in views, and scroll views
@@ -520,5 +546,111 @@ import PaperModel
         for id in 0..<3 { runtime.send(.touchCancelled(id: id)) }
         runtime.advance(seconds: 1)
         #expect(!runtime.needsAnotherFrame)
+    }
+
+    // MARK: Imported Origami Interaction (builtin 7500)
+
+    func importedCard(_ patches: [PatchNode], on layer: Layer? = nil) -> (Runtime, [NodeID]) {
+        let card = layer ?? Self.cardLayer
+        let nodes = patches.map { patch -> PatchNode in
+            var node = patch
+            node.layerID = card.id
+            node.observesDescendantTouches = true
+            node.origamiInteraction = true
+            return node
+        }
+        let runtime = Runtime(document: Document(
+            screen: Layer(name: "Screen", kind: .screen, children: [card]),
+            graph: Graph(nodes: nodes)))
+        runtime.tick(dt: frame)
+        runtime.tick(dt: frame)
+        return (runtime, nodes.map(\.id))
+    }
+
+    @Test func anImportedInteractionTapsWithinFourPointsAndNotBeyond() {
+        let (runtime, nodes) = importedCard([patch(PatchKind.interaction)])
+        let node = nodes[0]
+        func tapMoved(_ dx: Double) -> Bool {
+            runtime.send(.touchDown(Point2(x: 100, y: 350)))
+            runtime.tick(dt: frame)
+            runtime.send(.touchMoved(Point2(x: 100 + dx, y: 350)))
+            runtime.tick(dt: frame)
+            runtime.send(.touchUp(Point2(x: 100 + dx, y: 350)))
+            runtime.tick(dt: frame)
+            let tapped = out(runtime, node, "tap").pulseValue
+            runtime.advance(seconds: 0.4)
+            return tapped
+        }
+        #expect(tapMoved(4))
+        #expect(!tapMoved(4.01))
+        // Six points is past the imported limit, though within a native Interaction's 10.
+        #expect(!tapMoved(6))
+
+        // Moving past 4 and coming back does not restore the tap.
+        runtime.send(.touchDown(Point2(x: 100, y: 350)))
+        runtime.tick(dt: frame)
+        runtime.send(.touchMoved(Point2(x: 106, y: 350)))
+        runtime.tick(dt: frame)
+        runtime.send(.touchMoved(Point2(x: 100, y: 350)))
+        runtime.tick(dt: frame)
+        runtime.send(.touchUp(Point2(x: 100, y: 350)))
+        runtime.tick(dt: frame)
+        #expect(!out(runtime, node, "tap").pulseValue)
+    }
+
+    @Test func anImportedInteractionStillTapsAfterALongHold() {
+        let (runtime, nodes) = importedCard([patch(PatchKind.interaction)])
+        let node = nodes[0]
+        runtime.send(.touchDown(Point2(x: 100, y: 350)))
+        runtime.tick(dt: frame)
+        #expect(out(runtime, node, "down").boolValue)
+        #expect(out(runtime, node, "force").numberValue == 1)
+        runtime.advance(seconds: 0.8)
+        #expect(out(runtime, node, "down").boolValue)
+        #expect(out(runtime, node, "force").numberValue == 1)
+        runtime.send(.touchUp(Point2(x: 100, y: 350)))
+        runtime.tick(dt: frame)
+        #expect(out(runtime, node, "tap").pulseValue)
+        #expect(!out(runtime, node, "down").boolValue)
+        #expect(out(runtime, node, "force").numberValue == 0)
+        #expect(out(runtime, node, "position").pointValue == .zero)
+    }
+
+    @Test func anImportedInteractionReportsLayerCentreCoordinatesAndClearsThemOnRelease() {
+        var group = Layer(name: "Group", kind: .view, properties: [
+            .position: .point(Point2(x: 20, y: 30)), .size: .size(Size2(width: 400, height: 500)),
+        ])
+        let card = Layer(name: "Card", kind: .view, properties: [
+            .position: .point(Point2(x: 45, y: 300)), .size: .size(Size2(width: 300, height: 200)),
+        ])
+        group.children = [card]
+        var node = PatchNode(kind: PatchKind.interaction, position: .zero, layerID: card.id)
+        node.origamiInteraction = true
+        node.observesDescendantTouches = true
+        let runtime = Runtime(document: Document(
+            screen: Layer(name: "Screen", kind: .screen, children: [group]),
+            graph: Graph(nodes: [node])))
+        runtime.tick(dt: frame)
+        runtime.tick(dt: frame)
+        // Card origin is (65, 330); touch (100, 350) is (35, 20) inside it, or
+        // (-115, -80) from its centre (150, 100).
+        runtime.send(.touchDown(Point2(x: 100, y: 350)))
+        runtime.tick(dt: frame)
+        #expect(out(runtime, node.id, "down").boolValue)
+        #expect(out(runtime, node.id, "force").numberValue == 1)
+        #expect(out(runtime, node.id, "position").pointValue == Point2(x: -115, y: -80))
+        runtime.send(.touchMoved(Point2(x: 160, y: 420)))
+        runtime.tick(dt: frame)
+        #expect(out(runtime, node.id, "position").pointValue == Point2(x: -55, y: -10))
+        #expect(out(runtime, node.id, "force").numberValue == 1)
+        runtime.send(.touchUp(Point2(x: 160, y: 420)))
+        runtime.tick(dt: frame)
+        #expect(!out(runtime, node.id, "down").boolValue)
+        #expect(!out(runtime, node.id, "tap").pulseValue)
+        #expect(out(runtime, node.id, "position").pointValue == .zero)
+        #expect(out(runtime, node.id, "force").numberValue == 0)
+        runtime.tick(dt: frame)
+        #expect(out(runtime, node.id, "position").pointValue == .zero)
+        #expect(out(runtime, node.id, "force").numberValue == 0)
     }
 }

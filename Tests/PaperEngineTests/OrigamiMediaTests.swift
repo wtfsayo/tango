@@ -20,10 +20,123 @@ import PaperModel
         runtime.tick(dt: 0)
         let bands = runtime.outputValue(.init(node: meter, port: "bands"))!.arrayValue.map(\.numberValue)
         #expect(bands.count == 3)
-        #expect(abs(bands[0] - 0.2) < 0.00001)
-        #expect(abs(bands[1] - 0.5) < 0.00001)
-        #expect(abs(bands[2] - 0.9) < 0.00001)
+        // Origami's 0-250, 250-4000 and 4000-6000 Hz ranges floor to bin ranges
+        // [0, 0], [0, 1] and [1, 1] over six bins at a 22050 Hz sample rate.
+        #expect(abs(bands[0] - 0.1) < 0.00001)
+        #expect(abs(bands[1] - 0.1) < 0.00001)
+        #expect(abs(bands[2] - 0.3) < 0.00001)
         #expect(runtime.outputValue(.init(node: meter, port: "volume")) == .number(1))
+        #expect(runtime.outputValue(.init(node: meter, port: "peak")) == .number(1))
+    }
+
+    private func meterReading(
+        spectrum: [Double], level: Double, peak: Double,
+        resolution: Int, format: Int = 0, enable: Bool = true
+    ) -> (volume: Double, peak: Double, bands: [Double]) {
+        var graph = Graph()
+        let microphone = graph.add(PatchNode(kind: "microphone"))
+        let pack = graph.add(PatchNode(kind: "origamiMicrophone", inputs: ["enable": .bool(enable)]))
+        let meter = graph.add(PatchNode(kind: "origamiAudioMeter", inputs: [
+            "resolution": .number(Double(resolution)), "format": .number(Double(format)),
+        ]))
+        for port in ["spectrum", "level", "peak"] {
+            graph.connect(from: .init(node: microphone, port: port), to: .init(node: pack, port: port))
+        }
+        graph.connect(from: .init(node: pack, port: "metering"), to: .init(node: meter, port: "metering"))
+        let runtime = Runtime(document: Document(graph: graph))
+        runtime.setDevice("microphone.spectrum", .array(spectrum.map(Value.number)))
+        runtime.setDevice("microphone.level", .number(level))
+        runtime.setDevice("microphone.peak", .number(peak))
+        runtime.tick(dt: 0)
+        return (
+            runtime.outputValue(.init(node: meter, port: "volume"))!.numberValue,
+            runtime.outputValue(.init(node: meter, port: "peak"))!.numberValue,
+            runtime.outputValue(.init(node: meter, port: "bands"))!.arrayValue.map(\.numberValue)
+        )
+    }
+
+    @Test func meterConvertsLevelsAndBandsToDecibels() {
+        let reading = meterReading(
+            spectrum: [0.1, 0.3, 0.4, 0.6, 0.8, 1.0], level: 0.5, peak: 1, resolution: 3, format: 1
+        )
+        #expect(reading.volume == -25)
+        #expect(reading.peak == 0)
+        #expect(reading.bands.count == 3)
+        #expect(abs(reading.bands[0] + 20) < 0.00001)
+        #expect(abs(reading.bands[1] + 20) < 0.00001)
+        #expect(abs(reading.bands[2] + 10.457574844) < 0.00001)
+    }
+
+    @Test func meterGivesExtraLowResolutionBandsToHighFrequencies() {
+        let reading = meterReading(spectrum: [0.1, 0.3, 0.4, 0.6, 0.8, 1.0], level: 1, peak: 1, resolution: 4)
+        #expect(reading.bands.count == 4)
+        let expected = [0.1, 0.1, 0.3, 0.3]
+        for (band, value) in zip(reading.bands, expected) {
+            #expect(abs(band - value) < 0.00001)
+        }
+    }
+
+    @Test func meterAveragesSparseSpectrumInDecibels() {
+        var spectrum = [Double](repeating: 0, count: 12)
+        spectrum[1] = 0.5
+        let decibels = meterReading(spectrum: spectrum, level: 1, peak: 1, resolution: 3, format: 1)
+        #expect(decibels.bands.count == 3)
+        #expect(abs(decibels.bands[0] + 100) < 0.00001)
+        #expect(abs(decibels.bands[1] + 53.0102996826) < 0.00001)
+        #expect(abs(decibels.bands[2] + 100) < 0.00001)
+        let percent = meterReading(spectrum: spectrum, level: 1, peak: 1, resolution: 3)
+        #expect(abs(percent.bands[0] - 0.00001) < 0.0000001)
+        #expect(abs(percent.bands[1] - 0.0022360680159) < 0.00001)
+        #expect(abs(percent.bands[2] - 0.00001) < 0.0000001)
+    }
+
+    @Test func meterSplitsWideResolutionAcrossFullFrequencyRange() {
+        let spectrum = (1...12).map { Double($0) / 10 }
+        let reading = meterReading(spectrum: spectrum, level: 1, peak: 1, resolution: 12)
+        #expect(reading.bands.count == 12)
+        let expected = [0.1, 0.2, 0.3, 0.4, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1]
+        for (band, value) in zip(reading.bands, expected) {
+            #expect(abs(band - value) < 0.00001)
+        }
+    }
+
+    @Test func meterHandlesEmptyAndShortSpectra() {
+        let short = meterReading(spectrum: [0.5], level: 1, peak: 1, resolution: 3, format: 1)
+        #expect(short.bands.count == 3)
+        for band in short.bands {
+            #expect(abs(band + 6.0205998421) < 0.00001)
+        }
+        let emptyBins = meterReading(spectrum: [], level: 0.5, peak: 0.8, resolution: 4, format: 1)
+        #expect(emptyBins.volume == -25)
+        #expect(emptyBins.peak == -10)
+        #expect(emptyBins.bands == [0, 0, 0, 0])
+    }
+
+    @Test func meterKeepsZeroWhenNoDataIsAvailable() {
+        for format in [0, 1] {
+            let reading = meterReading(
+                spectrum: [], level: 0.5, peak: 0.8, resolution: 4, format: format, enable: false
+            )
+            #expect(reading.volume == 0)
+            #expect(reading.peak == 0)
+            #expect(reading.bands == [0, 0, 0, 0])
+        }
+    }
+
+    @Test func meterMapsSilentDataToDecibelFloor() {
+        let decibels = meterReading(spectrum: [0, 0, 0, 0, 0, 0], level: 0, peak: 0, resolution: 3, format: 1)
+        #expect(decibels.volume == -50)
+        #expect(decibels.peak == -50)
+        #expect(decibels.bands.count == 3)
+        for band in decibels.bands {
+            #expect(abs(band + 100) < 0.00001)
+        }
+        let percent = meterReading(spectrum: [0, 0, 0, 0, 0, 0], level: 0, peak: 0, resolution: 3)
+        #expect(abs(percent.volume - 0.00316227766017) < 0.00001)
+        #expect(abs(percent.peak - 0.00316227766017) < 0.00001)
+        for band in percent.bands {
+            #expect(abs(band - 0.00001) < 0.0000001)
+        }
     }
 
     @Test func videoScrubHoldsTheLastRequestedSeek() {

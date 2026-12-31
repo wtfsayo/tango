@@ -43,8 +43,11 @@ public struct PatchRegistry: Sendable {
 
     /// Definitions a person can insert from the Patch Library.
     /// The Scroll patch still runs in documents that have one, but a Scroll View replaced it.
+    /// Origami Layer Info is likewise only for imported documents.
     /// Nor is a patch whose extension is missing or switched off offered.
-    public var library: [PatchDefinition] { ordered.filter { $0.kind != "scroll" && $0.isAvailable } }
+    public var library: [PatchDefinition] {
+        ordered.filter { $0.kind != "scroll" && $0.kind != "origamiLayerInfo" && $0.isAvailable }
+    }
 
     /// Whether the ports of a patch are known. They are not for a patch from an extension
     /// that is neither installed nor carried by the document: nothing is known about it but
@@ -132,7 +135,13 @@ public struct PatchRegistry: Sendable {
             let choices = PatchKind.choices(node.inputs["options"]?.textValue ?? "A, B")
             inputs[index] = Port(id: value.id, name: value.name, type: value.type, defaultValue: value.defaultValue, options: choices)
         }
-        return NodePorts(inputs: inputs, outputs: definition.outputs.map(resolve))
+        var outputs = definition.outputs.map(resolve)
+        // Origami's Interaction (builtin 7500) has a Force output; Tango's native
+        // Interaction keeps its own port set.
+        if node.kind == PatchKind.interaction, node.origamiInteraction == true {
+            outputs.append(Port(id: "force", name: "Force", type: .number, defaultValue: .number(0)))
+        }
+        return NodePorts(inputs: inputs, outputs: outputs)
     }
 
     /// The inputs a scene gives its view's patch: its own, then each object's, named after

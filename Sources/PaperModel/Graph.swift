@@ -157,6 +157,10 @@ public struct PatchNode: Codable, Identifiable, Hashable, Sendable {
     public var layerID: LayerID?
     /// Origami also delivers a child's touch to interactions on its ancestor path.
     package var observesDescendantTouches: Bool?
+    /// An Interaction imported from Origami's builtin 7500: its tap uses Origami's 4 pt
+    /// travel limit with no hold limit, Position is measured from the layer's centre and
+    /// clears on release, and Force is reported.
+    package var origamiInteraction: Bool?
     /// In a version 2 document, the property a layer property patch drove.
     public var property: LayerProperty?
     /// How many inputs a patch with a variable number of them has (Loop Builder); nil uses

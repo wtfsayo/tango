@@ -188,6 +188,27 @@ struct OrigamiExampleTests {
         #expect(rowsAgain.allSatisfy { $0.size == Size2(width: 315, height: 126.75) })
     }
 
+    @Test func layerInfoReportsThePreviousLayoutOnTheRealExample() throws {
+        let file = try examples().appendingPathComponent("Interaction_Drag.origami")
+        let document = try OrigamiImport.load(Data(contentsOf: file)).package.document
+        let info = try #require(document.graph.nodes.first { $0.kind == "origamiLayerInfo" })
+        let runtime = Runtime(document: document)
+        func output(_ port: String) -> Value? {
+            runtime.outputValue(.init(node: info.id, port: port))
+        }
+        // Layers are always a frame behind: the first frame reports the defaults.
+        #expect(runtime.tick(dt: 1 / 60))
+        #expect(output("enabled") == .bool(false))
+        #expect(output("position") == .point(.zero))
+        #expect(output("size") == .size(.zero))
+        #expect(output("anchor") == .point(.zero))
+        runtime.tick(dt: 1 / 60)
+        #expect(output("enabled") == .bool(true))
+        #expect(output("position") == .point(Point2(x: 30, y: 30)))
+        #expect(output("size") == .size(Size2(width: 315, height: 607)))
+        #expect(output("anchor") == .point(.zero))
+    }
+
     @Test func fileImportDistinguishesPreviewProfilesAndRespectsOverrides() throws {
         for (name, expected) in [("Interaction_Drag", OrigamiImport.SourceProfile.sRGB),
                                  ("Interaction_Scroll", .sRGB), ("Navigation_Swipeable", .sRGB),

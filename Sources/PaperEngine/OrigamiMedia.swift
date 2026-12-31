@@ -1,6 +1,72 @@
 import Foundation
 import PaperModel
 
+/// Audio metering math adapted from Origami's `getAveragePowersFromFFT` and `AudioMeteringPatch`,
+/// copyright Meta Platforms, Inc. and affiliates and licensed under the Apache License 2.0
+/// (see LICENSE-Origami).
+/// Sources: xplat/diamond/utils/utils/audio.cpp and
+/// xplat/diamond/Engine/Engine/builtins/AudioMeteringPatch.cpp in
+/// https://github.com/facebookincubator/origami-oss.
+private enum OrigamiAudioMetering {
+    static let sampleRate: Float = 22050
+
+    /// Origami's `DEConvertDecibelsToLinearGain`.
+    static func linearGain(decibels: Float) -> Float {
+        guard decibels == 0 || decibels.isNormal else { return 0 }
+        return powf(10, decibels / 20)
+    }
+
+    /// Origami's `zeroValueIfNonsensical`.
+    static func zeroIfNonsensical(_ value: Float) -> Float {
+        value == 0 || value.isNormal ? value : 0
+    }
+
+    /// Origami's `_computeAveragePowersInFrequencyRange`.
+    private static func appendAveragePowers(
+        from lower: Float, to upper: Float, subdivisions: Int, of buffer: [Float], into averages: inout [Float]
+    ) {
+        guard !buffer.isEmpty, subdivisions > 0 else { return }
+        let sliceSize = (upper - lower) / Float(subdivisions)
+        for i in 0..<subdivisions {
+            // Bounds are percentages of the sample rate, floored into buffer indices.
+            let percentRange = (
+                (lower + Float(i) * sliceSize) / sampleRate,
+                (lower + Float(i + 1) * sliceSize) / sampleRate
+            )
+            let start = min(max(Int((percentRange.0 * Float(buffer.count)).rounded(.down)), 0), buffer.count - 1)
+            let end = min(max(Int((percentRange.1 * Float(buffer.count)).rounded(.down)), start), buffer.count)
+            var average: Float = 0
+            for sampleIndex in start..<end {
+                average += buffer[sampleIndex]
+            }
+            // Ranges can be too narrow for a bin; Origami uses the bin at the lower bound.
+            if end > start {
+                average /= Float(end - start)
+            } else {
+                average = buffer[start]
+            }
+            averages.append(average)
+        }
+    }
+
+    /// Origami's `getAveragePowersFromFFT`.
+    static func averagePowersFromFFT(_ fft: [Float], frequencyRangeCount: Int) -> [Float] {
+        var averages: [Float] = []
+        averages.reserveCapacity(max(0, frequencyRangeCount))
+        if frequencyRangeCount < 10 {
+            let subdivisions = Int((Float(frequencyRangeCount) / 3).rounded(.down))
+            appendAveragePowers(from: 0, to: 250, subdivisions: subdivisions, of: fft, into: &averages)
+            appendAveragePowers(from: 250, to: 4000, subdivisions: subdivisions, of: fft, into: &averages)
+            appendAveragePowers(
+                from: 4000, to: 6000, subdivisions: subdivisions + (frequencyRangeCount % 3), of: fft, into: &averages
+            )
+        } else {
+            appendAveragePowers(from: 20, to: 22000, subdivisions: frequencyRangeCount, of: fft, into: &averages)
+        }
+        return averages
+    }
+}
+
 extension StandardPatches {
     struct OrigamiSliderState: Sendable {
         var value: Double
@@ -122,29 +188,35 @@ extension StandardPatches {
                       PortSpec("bands", "Frequency Bands", .array)]
         ) { ctx in
             let data = ctx.inputs[0].arrayValue
-            let count = min(512, max(3, ctx.number(1).whole))
-            let decibels = ctx.number(2) == 1
-            func convert(_ amplitude: Double) -> Double {
-                decibels ? 20 * log10(max(amplitude, 0.00001)) : amplitude
+            let resolution = min(512, max(3, ctx.number(1).whole))
+            let outputAsPercent = ctx.number(2).whole != 1
+
+            // No metering from the microphone: Origami clears every output to zero.
+            guard data.count >= 2 else {
+                ctx.outputs[0] = .number(0)
+                ctx.outputs[1] = .number(0)
+                ctx.outputs[2] = .array(Array(repeating: .number(0), count: resolution))
+                return
             }
-            func linear(_ normalized: Double) -> Double {
-                normalized <= 0 ? 0 : pow(10, (normalized - 1) / 0.4)
+
+            func output(fromDecibels decibels: Float) -> Double {
+                let level = OrigamiAudioMetering.zeroIfNonsensical(decibels)
+                return Double(outputAsPercent ? OrigamiAudioMetering.linearGain(decibels: level) : level)
             }
-            ctx.outputs[0] = .number(data.count >= 2 ? convert(linear(data[0].numberValue)) : 0)
-            ctx.outputs[1] = .number(data.count >= 2 ? convert(linear(data[1].numberValue)) : 0)
-            let n = max(0, data.count - 2)
-            var bands: [Value] = []
-            bands.reserveCapacity(count)
-            for i in 0..<count {
-                let start = i * n / count, end = (i + 1) * n / count
-                var sum = 0.0
-                if end > start {
-                    for bin in start..<end { sum += data[bin + 2].numberValue }
-                }
-                let value = end > start ? sum / Double(end - start) : 0
-                bands.append(.number(n == 0 ? 0 : convert(value)))
+
+            // Tango reports level and peak normalized 0...1, corresponding to -50...0 dB.
+            ctx.outputs[0] = .number(output(fromDecibels: Float((data[0].numberValue - 1) * 50)))
+            ctx.outputs[1] = .number(output(fromDecibels: Float((data[1].numberValue - 1) * 50)))
+
+            // Tango spectrum bins are linear amplitude; Origami's FFT averaging works in dB.
+            let spectrum = data[2...].map { Float(20 * log10(max(0.00001, $0.numberValue))) }
+            let averages = OrigamiAudioMetering.averagePowersFromFFT(spectrum, frequencyRangeCount: resolution)
+            if averages.isEmpty {
+                // Microphone connected but no FFT data: Origami emits resolution zeros.
+                ctx.outputs[2] = .array(Array(repeating: .number(0), count: resolution))
+            } else {
+                ctx.outputs[2] = .array(averages.map { .number(output(fromDecibels: $0)) })
             }
-            ctx.outputs[2] = .array(bands)
         },
         PatchDefinition(
             kind: "origamiParticleSettings", name: "Particle System", category: .animation,

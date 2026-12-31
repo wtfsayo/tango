@@ -10,6 +10,23 @@ private struct RepeatingPulseWindow: Sendable {
     var lastPulseTime = 0.0
 }
 
+extension PatchDefinition {
+    package static func origamiRandom(unitSample: @escaping @Sendable () -> Double) -> PatchDefinition {
+        PatchDefinition(kind: "origamiRandom", name: "Random", category: .math,
+            summary: "Samples a random value in the given range when Randomize pulses.",
+            inputs: [PortSpec("randomize", "Randomize", .pulse), PortSpec("start", "Start Value", .number), PortSpec("end", "End Value", .number, .number(1))],
+            outputs: [PortSpec("value", "Value", .number)]
+        ) { ctx in
+            guard ctx.pulse(0) else { return }
+            let a = ctx.number(1), b = ctx.number(2)
+            let t = unitSample()
+            let distance = b - a
+            let value = distance.isFinite ? a + distance * t : a * (1 - t) + b * t
+            ctx.outputs[0] = .number(value.clampedFinite)
+        }
+    }
+}
+
 // Origami compatibility patches (product spec 7.2 and 7.9).
 extension StandardPatches {
     static let origamiSignals: [PatchDefinition] = [
@@ -100,6 +117,15 @@ extension StandardPatches {
         PatchDefinition(kind: "origamiSingleTouch", name: "Single Touch", category: .input,
             summary: "Reports the first active touch and its location.",
             outputs: [PortSpec("down", "Down", .bool), PortSpec("location", "Location", .point)]),
+        PatchDefinition(kind: "origamiTwoFinger", name: "Two Finger", category: .input,
+            summary: "Reports two fingers anywhere on the screen, or a trackpad pinch, from the moment they touch down.",
+            outputs: [
+                PortSpec("active", "Active", .bool),
+                PortSpec("scale", "Scale", .number, .number(1)),
+                PortSpec("rotation", "Rotation", .number),
+                PortSpec("x", "Pan X", .number),
+                PortSpec("y", "Pan Y", .number),
+            ]),
         PatchDefinition(kind: "origamiMouseCursor", name: "Mouse Cursor", category: .device,
             summary: "Sets the pointer cursor when Set pulses.",
             inputs: [PortSpec("cursor", "Cursor", .number, .number(2)), PortSpec("image", "Image", .text),
@@ -109,17 +135,7 @@ extension StandardPatches {
                 ctx.effects.append(.mouseCursor(index: ctx.number(0).whole, image: ctx.text(1), size: ctx.inputs[3].sizeValue))
             }
         },
-        PatchDefinition(kind: "origamiRandom", name: "Random", category: .math,
-            summary: "Samples a random value in the given range when Randomize pulses.",
-            inputs: [PortSpec("randomize", "Randomize", .pulse), PortSpec("start", "Start Value", .number), PortSpec("end", "End Value", .number, .number(1))],
-            outputs: [PortSpec("value", "Value", .number)]
-        ) { ctx in
-            if ctx.pulse(0) {
-                let a = ctx.number(1), b = ctx.number(2)
-                let t = Double.random(in: 0..<1)
-                ctx.outputs[0] = .number((a * (1 - t) + b * t).clampedFinite)
-            }
-        },
+        .origamiRandom { Double.random(in: 0..<1) },
         PatchDefinition(kind: "origamiRound", name: "Round", category: .math,
             summary: "Rounds a number to a chosen number of decimal places.",
             inputs: [PortSpec("value", "Value", .number), PortSpec("places", "Places", .number)],

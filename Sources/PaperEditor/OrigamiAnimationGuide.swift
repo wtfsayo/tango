@@ -15,7 +15,8 @@ extension PatchGuide {
                      "flip": "Switch to the other state.", "turnOn": "Select End Value.", "turnOff": "Select Start Value.",
                      "hold": "Follow the drag while on; releasing chooses a stop.", "drag": "Gesture value; its per-frame change moves Value.",
                      "bounciness": "How much the spring overshoots as Value settles.", "speed": "How quickly the spring settles.",
-                     "enabled": "When off, ignore dragging and let the spring settle."],
+                     "enabled": "When off, ignore dragging and let the spring settle.",
+                     "twoFinger": "When on, a screen-wide two-finger gesture drives Hold without Enable gating it."],
             outputs: ["value": "Current position, including overshoot.", "progress": "Zero at the start and one at the end, unclamped; zero when both stops are equal.",
                       "on": "Whether End Value is the selected stop."], tags: ["pop switch", "snap", "toggle", "swipe", "spring", "origami"]),
         "origamiClassicAnimation": PatchGuide(

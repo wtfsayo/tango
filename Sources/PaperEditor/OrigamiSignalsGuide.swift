@@ -17,6 +17,7 @@ extension PatchGuide {
         "origamiUnpackDPad": PatchGuide("Splits a directional pad into held directions.", inputs: ["dpad": "Horizontal and vertical axes."], outputs: ["up": "Positive Y.", "right": "Positive X.", "down": "Negative Y.", "left": "Negative X."], tags: ["gamepad", "controller"]),
         "origamiMouse": PatchGuide("Tracks the pointer across the screen.", outputs: ["position": "Pointer location in prototype points."], tags: ["mouse", "pointer"]),
         "origamiSingleTouch": PatchGuide("Tracks the first active touch.", outputs: ["down": "On while touching.", "location": "Touch location in prototype points."], tags: ["touch", "position"]),
+        "origamiTwoFinger": PatchGuide("Tracks two fingers anywhere on the screen, or a trackpad pinch, from the moment they touch down.", outputs: ["active": "On while two or more fingers are down or a trackpad pinch is under way.", "scale": "Distance between the fingers as a ratio of where it started.", "rotation": "Twist in degrees, clockwise positive.", "x": "Middle of the fingers moved horizontally, in points.", "y": "Middle of the fingers moved vertically, in points."], tags: ["pinch", "rotate", "pan", "two finger", "touch", "gesture", "origami"]),
         "origamiMouseCursor": PatchGuide("Sets the desktop pointer when Set pulses.", inputs: ["cursor": "0 hides, 1 uses an image, 2 restores the arrow.", "image": "Cursor image asset.", "set": "Apply the selection.", "size": "Display size of the custom cursor."], tags: ["mouse", "cursor"]),
     ]
 }

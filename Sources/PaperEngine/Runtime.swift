@@ -415,6 +415,8 @@ public final class Runtime {
     private var hasCustomViews = false
     /// Whether any view shows a scene.
     private var hasScenes = false
+    /// Whether the graph reads the screen-wide two-finger input.
+    private var usesTwoFinger = false
     public var sceneHeightField: ((String) -> SceneHeightField?)?
     /// Fitted model triangles arrive after the tick that requested the render.
     public var sceneModels: [String: SceneSpace.Model] = [:] {
@@ -436,7 +438,7 @@ public final class Runtime {
         /// component's own root has inside when both drive the same input.
         /// `scrolls` marks a scroll view, whose patch also runs the scrolling.
         case view(LayerID, instance: Bool, scrolls: Bool)
-        case interaction(LayerID, observesDescendants: Bool)
+        case interaction(LayerID, observesDescendants: Bool, origami: Bool)
         case scenePick(LayerID)
         case sceneRead(LayerID)
         case drag3D(LayerID)
@@ -452,6 +454,9 @@ public final class Runtime {
         /// Reads the laid-out size of a layer from the previous frame, as view patches read
         /// their frame outputs (`laidOut`).
         case layerSize(LayerID)
+        /// Reports an imported Origami layer's state from the last layout, or defaults on
+        /// the first frame, as Origami's Layer Info patch does.
+        case origamiLayerInfo(LayerID)
         /// Reads where a video's playhead was at the end of the previous frame.
         case videoTime(LayerID)
         /// Shows a screen (`navigation`); nil when what it is attached to is not one.
@@ -469,6 +474,7 @@ public final class Runtime {
         case keyboard
         case origamiMouse
         case origamiSingleTouch
+        case origamiTwoFinger
         case unknown
     }
 
@@ -520,6 +526,13 @@ public final class Runtime {
     /// Where layout put a view: its position in its parent and its size.
     private struct LaidOutFrame: Equatable {
         var x = 0.0, y = 0.0, width = 0.0, height = 0.0
+        /// Layer Info's position: the top-left a layout parent placed it at, or the
+        /// position input for a view the parent does not arrange.
+        var layerX = 0.0, layerY = 0.0
+        /// Layer Info's anchor: zero in a layout parent, the view's anchor otherwise.
+        var anchorX = 0.0, anchorY = 0.0
+        /// Whether the layer was in the last layout.
+        var enabled = false
     }
 
     /// The layers whose frame is read by a View Size patch or a view's frame outputs.
@@ -578,6 +591,29 @@ public final class Runtime {
     /// Tells gestures apart from the touches the host sends (`Gestures.swift`). Each patch
     /// that listens for one is a recognizer there, named by its place in `nodes`.
     private var arena = GestureArena()
+    /// Two fingers anywhere on the screen, or a trackpad pinch, for the Origami two-finger input.
+    private struct OrigamiTwoFingerState {
+        var physicalActive = false
+        var firstID: Int?
+        var secondID: Int?
+        var startSpread = 1.0
+        var startAngle = 0.0
+        var startCenter = Point2.zero
+        var scale = 1.0
+        var rotation = 0.0
+        var x = 0.0
+        var y = 0.0
+        var indirectActive = false
+        var indirectScale = 1.0
+        var indirectRotation = 0.0
+
+        var active: Bool { physicalActive || indirectActive }
+        var currentScale: Double { physicalActive ? scale : indirectActive ? indirectScale : scale }
+        var currentRotation: Double { physicalActive ? rotation : indirectActive ? indirectRotation : rotation }
+        var currentX: Double { physicalActive ? x : 0 }
+        var currentY: Double { physicalActive ? y : 0 }
+    }
+    private var twoFinger = OrigamiTwoFingerState()
     /// Receives actual gesture ownership changes. Owner and destination are patch IDs.
     public var gestureTrace: (@Sendable (GestureArena.TraceEvent) -> Void)? {
         get { arena.trace }
@@ -815,6 +851,7 @@ public final class Runtime {
         time = 0
         frameCount = 0
         arena.reset()
+        twoFinger = OrigamiTwoFingerState()
         keysDown = []
         keysPressed = []
         focus = nil
@@ -899,6 +936,7 @@ public final class Runtime {
         hasShaders = !shaders.isEmpty
         hasCustomViews = layersByID.values.contains { $0.custom != nil }
         hasScenes = layersByID.values.contains { $0.scene != nil }
+        usesTwoFinger = order.contains { byID[$0]?.kind == "origamiTwoFinger" }
         hasVideos = layersByID.values.contains { $0.kind.hasPlayhead }
         if !keepingState { navigation = Navigation() }
         navigation.settle(pages: expanded.screen.pages.map(\.id))
@@ -920,7 +958,9 @@ public final class Runtime {
                     scrolls: node.componentID == nil && layersByID[layer]?.arrangement == .scrollView
                 )
             } else if node.kind == PatchKind.interaction, let layer = node.layerID {
-                role = .interaction(layer, observesDescendants: node.observesDescendantTouches == true)
+                role = .interaction(
+                    layer, observesDescendants: node.observesDescendantTouches == true,
+                    origami: node.origamiInteraction == true)
             } else if node.kind == "scenePick", let layer = node.layerID {
                 role = .scenePick(layer)
             } else if node.kind == "drag3D", let layer = node.layerID {
@@ -931,6 +971,8 @@ public final class Runtime {
                 role = .scroll(layer)
             } else if node.kind == "layerSize", let layer = node.layerID {
                 role = .layerSize(layer)
+            } else if node.kind == "origamiLayerInfo", let layer = node.layerID {
+                role = .origamiLayerInfo(layer)
             } else if node.kind == PatchKind.videoTime, let layer = node.layerID {
                 role = .videoTime(layer)
             } else if node.kind == PatchKind.navigate {
@@ -971,9 +1013,11 @@ public final class Runtime {
                 role = .origamiMouse
             } else if node.kind == "origamiSingleTouch" {
                 role = .origamiSingleTouch
+            } else if node.kind == "origamiTwoFinger" {
+                role = .origamiTwoFinger
             } else if let definition = registry.definition(node.kind),
                       !SpatialPatches.readers.contains(where: { $0.kind == node.kind }),
-                      !["interaction", "scenePick", "drag3D", "scroll", "layerSize", PatchKind.videoTime, "networkRequest", "textInput", "swipe", "pinch", "hover",
+                      !["interaction", "scenePick", "drag3D", "scroll", "layerSize", "origamiLayerInfo", PatchKind.videoTime, "networkRequest", "textInput", "swipe", "pinch", "hover",
                         PatchKind.navigate, PatchKind.navigateBack, PatchKind.tap, PatchKind.longPress, PatchKind.pan, PatchKind.rotation].contains(node.kind),
                       StandardPatches.aiTasks[node.kind] == nil {
                 role = .patch(definition)
@@ -1035,7 +1079,7 @@ public final class Runtime {
         }
         instanceReaders = Set(nodes.compactMap { node -> LayerID? in
             switch node.role {
-            case let .interaction(id, _), let .scenePick(id), let .sceneRead(id), let .drag3D(id),
+            case let .interaction(id, _, _), let .scenePick(id), let .sceneRead(id), let .drag3D(id),
                  let .textInput(id), let .swipe(id), let .tap(id), let .longPress(id),
                  let .pan(id), let .pinch(id), let .rotation(id), let .hover(id),
                  // Each copy of a repeated scroll view scrolls by itself.
@@ -1046,7 +1090,7 @@ public final class Runtime {
         instanceCounts = instanceReaders.isEmpty ? [:] : resolved.instanceCounts()
         framedLayers = Set(nodes.compactMap { node -> LayerID? in
             switch node.role {
-            case let .layerSize(layer): layer
+            case let .layerSize(layer), let .origamiLayerInfo(layer): layer
             case let .view(layer, _, _) where node.frameSlot != nil: layer
             default: nil
             }
@@ -1240,8 +1284,8 @@ public final class Runtime {
                 targets.gestures[layer, default: []].append((index, kind))
             }
             switch node.role {
-            case let .interaction(layer, _):
-                if setting(index, 0)?.boolValue != false { listen(layer, .touch) }
+            case let .interaction(layer, _, origami):
+                if setting(index, 0)?.boolValue != false { listen(layer, origami ? .origamiTouch : .touch) }
             case let .scenePick(layer), let .drag3D(layer): listen(layer, .touch)
             case let .swipe(layer): listen(layer, .swipe(fingers: max(count(index, 0, 1), 1)))
             case let .tap(layer):
@@ -1333,8 +1377,14 @@ public final class Runtime {
         var hits = resolved.hits(at: point, options: .touch)
         // A screen is opaque to touches: what is behind it (another screen, or a tab bar
         // under a sheet) does not hear a finger on it, though the screen listens for nothing.
+        // The page's own containers are not behind it: a pinch on the root screen still
+        // hears touches on the page it holds.
         if let page = hits.firstIndex(where: { layersByID[$0.layer]?.isPage == true }) {
-            hits = Array(hits[...page])
+            let pageLayer = hits[page].layer
+            let containers = hits.dropFirst(page + 1).filter { hit in
+                hit.layer != pageLayer && layersByID[hit.layer]?.contains(pageLayer) == true
+            }
+            hits = Array(hits[...page]) + containers
         }
         // The first finger down, or the same finger come down again without lifting.
         if arena.fingersDown.allSatisfy({ $0.id == id }) {
@@ -1352,7 +1402,7 @@ public final class Runtime {
         } ?? false
         let touched = hits.first { hit in
             targets.gestures[hit.layer]?.contains { gesture in
-                if case .swipe = gesture.kind { true } else { gesture.kind == .touch }
+                if case .swipe = gesture.kind { true } else { gesture.kind.isRawTouch }
             } == true
         }
         var candidates: [GestureArena.Candidate] = []
@@ -1364,9 +1414,9 @@ public final class Runtime {
                     || (handsOff && hit.layer != $0.layer && layersByID[$0.layer]?.contains(hit.layer) == true)
             }
             for gesture in targets.gestures[hit.layer] ?? [] {
-                if gesture.kind == .touch {
+                if gesture.kind.isRawTouch {
                     if hit != touched {
-                        guard case .interaction(_, true) = nodes[gesture.owner].role, let touched,
+                        guard case .interaction(_, true, _) = nodes[gesture.owner].role, let touched,
                               hit.layer != touched.layer, layersByID[hit.layer]?.contains(touched.layer) == true,
                               instanceCounts[hit.layer] == 1 || hit.instance == touched.instance else { continue }
                     }
@@ -1550,10 +1600,18 @@ public final class Runtime {
                         .map { gestureCandidate($0.owner, hit, $0.kind) }
                 } ?? []
                 arena.indirectBegan(at: finite(point), candidates: candidates)
+                twoFinger.indirectActive = true
+                twoFinger.indirectScale = 1
+                twoFinger.indirectRotation = 0
             case let .pinchChanged(scale, rotation):
                 arena.indirectChanged(scale: scale, rotation: rotation)
+                if twoFinger.indirectActive {
+                    twoFinger.indirectScale = scale.clampedFinite
+                    twoFinger.indirectRotation = rotation.clampedFinite
+                }
             case .pinchEnded:
                 arena.indirectEnded()
+                twoFinger.indirectActive = false
             case let .hover(point):
                 hoverPoint = point.map(finite)
             }
@@ -1574,6 +1632,50 @@ public final class Runtime {
 
         arena.settle(canScroll: canScroll)
         arena.advance(time: time, dt: dt)
+        updateTwoFinger()
+    }
+
+    /// Two fingers anywhere on the screen: active from the moment both are down, with no
+    /// recognition threshold, so Pop Switch follows the first small move.
+    private func updateTwoFinger() {
+        guard usesTwoFinger else {
+            if twoFinger.active { twoFinger = OrigamiTwoFingerState() }
+            return
+        }
+        let fingers = arena.fingersDown.sorted {
+            $0.downTime == $1.downTime ? $0.id < $1.id : $0.downTime < $1.downTime
+        }
+        guard fingers.count >= 2 else {
+            twoFinger.physicalActive = false
+            twoFinger.firstID = nil
+            twoFinger.secondID = nil
+            return
+        }
+        let first = fingers[0], second = fingers[1]
+        let arm = second.current - first.current
+        let spread = max(arm.length, 1)
+        let angle = atan2(arm.y, arm.x)
+        let center = Point2(x: (first.current.x + second.current.x) * 0.5,
+                            y: (first.current.y + second.current.y) * 0.5)
+        if !twoFinger.physicalActive || twoFinger.firstID != first.id || twoFinger.secondID != second.id {
+            if !twoFinger.physicalActive {
+                twoFinger.scale = 1
+                twoFinger.rotation = 0
+                twoFinger.x = 0
+                twoFinger.y = 0
+            }
+            twoFinger.startSpread = spread
+            twoFinger.startAngle = angle
+            twoFinger.startCenter = center
+            twoFinger.firstID = first.id
+            twoFinger.secondID = second.id
+            twoFinger.physicalActive = true
+            return
+        }
+        twoFinger.scale = (spread / twoFinger.startSpread).clampedFinite
+        twoFinger.rotation = ((angle - twoFinger.startAngle) * 180 / .pi).clampedFinite
+        twoFinger.x = (center.x - twoFinger.startCenter.x).clampedFinite
+        twoFinger.y = (center.y - twoFinger.startCenter.y).clampedFinite
     }
 
     // MARK: Frame
@@ -1673,8 +1775,8 @@ public final class Runtime {
                     }
                 }
                 if let slot = node.frameSlot { outputs[index] = frameRows(at: index, slot: slot, of: layer) }
-            case let .interaction(layer, _):
-                evaluateInteraction(at: index, layer: layer, enabled: inputs[0])
+            case let .interaction(layer, _, origami):
+                evaluateInteraction(at: index, layer: layer, enabled: inputs[0], origami: origami)
             case let .scenePick(layer):
                 evaluatePick(at: index, layer: layer, targets: inputs.first ?? [])
             case let .sceneRead(layer):
@@ -1703,6 +1805,8 @@ public final class Runtime {
                 }
             case let .layerSize(layer):
                 outputs[index] = sizeRows(of: layer)
+            case let .origamiLayerInfo(layer):
+                outputs[index] = layerInfoRows(of: layer, firstFrame: frameCount == 1)
             case let .videoTime(layer):
                 outputs[index] = videoRows(of: layer, asking: frameCount)
             case let .navigate(layer):
@@ -1821,6 +1925,14 @@ public final class Runtime {
             case .origamiSingleTouch:
                 let touch = arena.fingersDown.first
                 outputs[index] = [[.bool(touch != nil), .point(touch?.current ?? .zero)]]
+            case .origamiTwoFinger:
+                outputs[index] = [[
+                    .bool(twoFinger.active),
+                    .number(twoFinger.currentScale.clampedFinite),
+                    .number(twoFinger.currentRotation.clampedFinite),
+                    .number(twoFinger.currentX.clampedFinite),
+                    .number(twoFinger.currentY.clampedFinite),
+                ]]
             case let .device(definition, keys):
                 if hardwareRequests.count < 16, let request = HardwareRequest.make(kind: node.kind, inputs: inputs) {
                     hardwareRequests[node.id] = request
@@ -2007,6 +2119,7 @@ public final class Runtime {
         }
 
         if arena.needsFrames { stillActive = true }
+        if usesTwoFinger, twoFinger.active { stillActive = true }
         if !keysPressed.isEmpty { stillActive = true }
         if !deviceEvents.isEmpty { stillActive = true }
 
@@ -2121,6 +2234,10 @@ public final class Runtime {
                 switch node.role {
                 case let .layerSize(layer):
                     if sizeRows(of: layer) != outputs[index] { stillActive = true }
+                case let .origamiLayerInfo(layer):
+                    if frameCount == 1 || layerInfoRows(of: layer, firstFrame: false) != outputs[index] {
+                        stillActive = true
+                    }
                 case let .view(layer, _, _):
                     if let slot = node.frameSlot, frameRows(at: index, slot: slot, of: layer) != outputs[index] { stillActive = true }
                 default:
@@ -2173,17 +2290,26 @@ public final class Runtime {
         var found: [LayerID: [(copy: Int, frame: LaidOutFrame)]] = [:]
         // Not a number would never equal last frame's and keep the prototype awake.
         func finite(_ value: Double) -> Double { value.isFinite ? value : 0 }
-        func walk(_ node: ResolvedLayer) {
+        func walk(_ node: ResolvedLayer, inLayout: Bool) {
             if framedLayers.contains(node.id) {
                 let position = node.position
                 let size = node.size
+                let layerPosition = inLayout ? node.origin : position
+                let layerAnchor = inLayout ? Point2.zero : node.anchor
                 found[node.id, default: []].append((node.instance, LaidOutFrame(
-                    x: finite(position.x), y: finite(position.y), width: finite(size.width), height: finite(size.height)
+                    x: finite(position.x), y: finite(position.y), width: finite(size.width), height: finite(size.height),
+                    layerX: finite(layerPosition.x), layerY: finite(layerPosition.y),
+                    anchorX: finite(layerAnchor.x), anchorY: finite(layerAnchor.y),
+                    enabled: true
                 )))
             }
-            node.children.forEach(walk)
+            guard !node.children.isEmpty else { return }
+            let arranges = node.arrangesChildren
+            for child in node.children {
+                walk(child, inLayout: arranges && child.takesPartInLayout)
+            }
         }
-        walk(tree)
+        walk(tree, inLayout: false)
         // Row k is copy k: a copy left out (`visible` off) gives a row of zeros, so the
         // rows after it stay with their own copies.
         return found.mapValues { copies in
@@ -2206,6 +2332,23 @@ public final class Runtime {
     private func sizeRows(of layer: LayerID) -> [[Value]] {
         laidOutFrames(of: layer).map { frame in
             [.size(Size2(width: frame.width, height: frame.height)), .number(frame.width), .number(frame.height)]
+        }
+    }
+
+    /// Output rows of an imported Origami Layer Info patch: one per repetition of the
+    /// layer. Layers are a frame behind, so the first frame reports the defaults.
+    private func layerInfoRows(of layer: LayerID, firstFrame: Bool) -> [[Value]] {
+        let frames = laidOutFrames(of: layer)
+        if firstFrame {
+            return frames.map { _ in
+                [.bool(false), .point(.zero), .size(.zero), .point(.zero)]
+            }
+        }
+        return frames.map { frame in
+            [.bool(frame.enabled),
+             .point(Point2(x: frame.layerX, y: frame.layerY)),
+             .size(Size2(width: frame.width, height: frame.height)),
+             .point(Point2(x: frame.anchorX, y: frame.anchorY))]
         }
     }
 
@@ -2609,14 +2752,16 @@ public final class Runtime {
         outputs[index] = rows
     }
 
-    private func evaluateInteraction(at index: Int, layer: LayerID, enabled: [Value]) {
-        // Outputs: down, tap, drag, position, velocity. One row per repetition of the layer.
+    private func evaluateInteraction(at index: Int, layer: LayerID, enabled: [Value], origami: Bool) {
+        // Outputs: down, tap, drag, position, velocity, double tap, long press; imported
+        // Origami Interactions also have force. One row per repetition of the layer.
         // A layer that an empty loop has removed still reports one (idle) touch state.
         // Otherwise its own empty outputs, wired back into its properties, would keep it
         // removed for good.
         let count = max(instanceCounts[layer] ?? 0, 1)
         var rows = outputs[index]
         let defaults = nodes[index].ports.outputs.map(\.defaultValue)
+        let forceSlot = origami ? nodes[index].ports.outputs.firstIndex { $0.id == "force" } : nil
         rows.removeLast(max(rows.count - count, 0))
         while rows.count < count { rows.append(defaults) }
         for row in 0..<count {
@@ -2628,17 +2773,52 @@ public final class Runtime {
             rows[row][1] = .pulse(reading?.tapped == true)
             rows[row][5] = .pulse(reading?.doubleTapped == true)
             rows[row][6] = .pulse(reading?.longPressed == true)
+            if let forceSlot { rows[row][forceSlot] = .number(0) }
             // With no finger on it, it keeps what the last one left.
             guard let reading else {
                 rows[row][0] = .bool(false)
+                if origami { rows[row][3] = .point(.zero) }
                 continue
             }
             rows[row][0] = .bool(reading.isActive)
             rows[row][2] = .point(reading.translation)
-            rows[row][3] = .point(reading.position)
+            if origami {
+                // Origami's Interaction measures Position from the layer's centre and
+                // clears it and Force whenever no press is down, including the release frame.
+                rows[row][3] = reading.isActive
+                    ? .point(origamiPosition(reading.position, layer: layer, instance: row)) : .point(.zero)
+                if let forceSlot { rows[row][forceSlot] = .number(reading.isActive ? 1 : 0) }
+            } else {
+                rows[row][3] = .point(reading.position)
+            }
             rows[row][4] = .point(reading.velocity)
         }
         outputs[index] = rows
+    }
+
+    /// A touch point in the coordinates Origami's Interaction reports: from the centre of
+    /// the layer's bounds, through the layer's transform in the last displayed tree.
+    private func origamiPosition(_ point: Point2, layer: LayerID, instance: Int) -> Point2 {
+        let hit = ResolvedLayer.Hit(layer: layer, instance: instance)
+        guard let (node, transform) = resolvedTransform(of: hit, in: resolved, transform: .identity),
+              abs(transform.a * transform.d - transform.b * transform.c) > 1e-12 else {
+            return Point2(x: point.x.clampedFinite, y: point.y.clampedFinite)
+        }
+        let local = CGPoint(x: point.x, y: point.y).applying(transform.inverted())
+        return Point2(
+            x: (local.x - node.size.width / 2).clampedFinite,
+            y: (local.y - node.size.height / 2).clampedFinite)
+    }
+
+    private func resolvedTransform(
+        of hit: ResolvedLayer.Hit, in node: ResolvedLayer, transform: CGAffineTransform
+    ) -> (ResolvedLayer, CGAffineTransform)? {
+        if node.id == hit.layer, node.instance == hit.instance { return (node, transform) }
+        for child in node.children {
+            let childTransform = child.transformToParent.concatenating(transform)
+            if let found = resolvedTransform(of: hit, in: child, transform: childTransform) { return found }
+        }
+        return nil
     }
 
     private struct NetworkState {

@@ -36,6 +36,7 @@ extension StandardPatches {
             PortSpec("bounciness", "Bounciness", .number, .number(1)),
             PortSpec("speed", "Speed", .number, .number(9)),
             PortSpec("enabled", "Enable", .bool, .bool(true)),
+            PortSpec("twoFinger", "Two Finger", .bool, .bool(false)),
         ],
         outputs: [
             PortSpec("value", "Value", .number),
@@ -54,6 +55,8 @@ extension StandardPatches {
         let bounciness = finite(ctx.number(7))
         let speed = finite(ctx.number(8))
         let enabled = ctx.bool(9)
+        // Existing direct evaluation calls may still supply only the original ten inputs.
+        let twoFinger = ctx.inputs.count > 10 ? ctx.bool(10) : false
         let dt = ctx.dt.isFinite ? ctx.dt : 0
 
         // 2 Page Paging compares the stops within Origami's tolerance.
@@ -66,7 +69,7 @@ extension StandardPatches {
         var state = ctx.state(as: OrigamiPopSwitchState.self)
             ?? OrigamiPopSwitchState(value: start, inputValue: start, prevDrag: drag)
 
-        let active = hold && enabled
+        let active = hold && (twoFinger || enabled)
         let sample = active && state.prevActive
         let release = state.prevSample && !sample
         let rawDelta = drag - state.prevDrag

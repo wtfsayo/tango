@@ -30,13 +30,65 @@ struct OrigamiScrollImportTests {
         runtime.tick(dt: 1 / 60)
         #expect(runtime.outputValue(.init(node: press.id, port: "down")) == .bool(true))
         runtime.send(.touchMoved(Point2(x: 188, y: 213)))
-        runtime.advance(seconds: 0.1)
+        runtime.tick(dt: 1 / 60)
         let travel = Point2(x: 30, y: -120)
         #expect(runtime.outputValue(.init(node: drag.id, port: "position")) == .point(travel))
         #expect(runtime.resolved.find(square)?.origin == start + travel)
         runtime.send(.touchUp(Point2(x: 188, y: 213)))
         runtime.tick(dt: 1 / 60)
         #expect(runtime.outputValue(.init(node: press.id, port: "down")) == .bool(false))
+    }
+
+    @Test func draggingAcrossTheFrameClipsAndHoldsOnRelease() throws {
+        let document = try PaperModel.Document.decode(from: load("Interaction_Drag").encoded())
+        let runtime = Runtime(document: document)
+        runtime.advance(seconds: 0.1)
+        let drag = try #require(nodes(document, "origamiDragPosition").first)
+        let touch = try #require(nodes(document, "interaction").first { $0.name == "Drag" })
+        let press = try #require(nodes(document, "interaction").first { $0.name == "Interaction" })
+        let square = try #require(press.layerID)
+        let start = try #require(runtime.resolved.find(square)).origin
+        runtime.send(.touchDown(Point2(x: 80, y: 300)))
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(.init(node: touch.id, port: "down")) == .bool(true))
+        for (x, moved) in [(110.0, 30.0), (150.0, 70.0), (200.0, 120.0), (250.0, 157.5), (290.0, 157.5)] {
+            runtime.send(.touchMoved(Point2(x: x, y: 300)))
+            runtime.tick(dt: 1 / 60)
+            let travel = Point2(x: moved, y: 0)
+            #expect(runtime.outputValue(.init(node: drag.id, port: "position")) == .point(travel), "move to \(x)")
+            #expect(runtime.resolved.find(square)?.origin == start + travel, "move to \(x)")
+        }
+        runtime.tick(dt: 1 / 30)
+        runtime.send(.touchUp(Point2(x: 290, y: 300)))
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(.init(node: touch.id, port: "down")) == .bool(false))
+        for dt in [1.0 / 60.0, 1.0 / 30.0, 1.0 / 60.0] {
+            runtime.tick(dt: dt)
+            #expect(runtime.outputValue(.init(node: drag.id, port: "position")) == .point(Point2(x: 157.5, y: 0)))
+            #expect(runtime.resolved.find(square)?.origin == start + Point2(x: 157.5, y: 0))
+        }
+    }
+
+    @Test func disablingTheImportedDragLeavesTheSquareStill() throws {
+        var document = try PaperModel.Document.decode(from: load("Interaction_Drag").encoded())
+        let touch = try #require(nodes(document, "interaction").first { $0.name == "Drag" })
+        let drag = try #require(nodes(document, "origamiDragPosition").first)
+        for id in [touch.id, drag.id] {
+            let index = try #require(document.graph.nodes.firstIndex { $0.id == id })
+            document.graph.nodes[index].inputs["enabled"] = .bool(false)
+        }
+        let runtime = Runtime(document: document)
+        runtime.advance(seconds: 0.1)
+        let press = try #require(nodes(document, "interaction").first { $0.name == "Interaction" })
+        let square = try #require(press.layerID)
+        let start = try #require(runtime.resolved.find(square)).origin
+        runtime.send(.touchDown(Point2(x: 80, y: 300)))
+        runtime.tick(dt: 1 / 60)
+        runtime.send(.touchMoved(Point2(x: 110, y: 300)))
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(.init(node: touch.id, port: "down")) == .bool(false))
+        #expect(runtime.outputValue(.init(node: drag.id, port: "position")) == .point(.zero))
+        #expect(runtime.resolved.find(square)?.origin == start)
     }
 
     @Test func aPagingScrollKeepsThePaddingOfTheLayerItScrollsAndItsPagePadding() throws {

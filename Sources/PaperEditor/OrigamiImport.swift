@@ -27,7 +27,10 @@ public nonisolated enum OrigamiImport {
         try load(data, sourceProfile: sourceProfile, preview: nil)
     }
 
-    static func load(_ data: Data, sourceProfile: SourceProfile, preview: URL?) throws -> (package: DocumentPackage, warnings: [String]) {
+    static func load(
+        _ data: Data, sourceProfile: SourceProfile, preview: URL?,
+        observer: ((OrigamiGraph) -> Void)? = nil
+    ) throws -> (package: DocumentPackage, warnings: [String]) {
         guard data.count <= OrigamiArchive.limit else { throw Error.invalidArchive }
         // FlatBuffer and ZIP offsets are relative to the start of the supplied slice.
         let data = data.startIndex == 0 ? data : Data(data)
@@ -55,7 +58,8 @@ public nonisolated enum OrigamiImport {
             }
         }
         var importer = OrigamiGraph(data: graph, assets: assets, sourceProfile: sourceProfile)
-        let document = try importer.load(preview: preview)
+        let document = try importer.load(preview: preview, retainSource: observer != nil)
+        observer?(importer)
         warnings.append(contentsOf: importer.warnings)
         return (DocumentPackage(document: document, assets: assets), warnings)
     }
@@ -66,6 +70,7 @@ nonisolated struct OrigamiGraph {
     var sourceProfile: OrigamiImport.SourceProfile
     var warnings: [String] = []
     var patches: [UInt64: SourcePatch] = [:]
+    var rootPatches: [UInt64: SourcePatch] = [:]
     var patchOrder: [UInt64] = []
     var values: [UInt64: Value] = [:]
     var valueTables: [UInt64: Int] = [:]
@@ -115,7 +120,7 @@ nonisolated struct OrigamiGraph {
         var isInterfaceOrientation: Bool { builtin == 5013 || prototype == "builtin.deviceOrientation" }
     }
 
-    mutating func load(preview: URL? = nil) throws -> PaperModel.Document {
+    mutating func load(preview: URL? = nil, retainSource: Bool = false) throws -> PaperModel.Document {
         guard buffer.data.count >= 8, buffer.data.dropFirst(4).prefix(4).elementsEqual([79, 82, 71, 77]) else { throw OrigamiImport.Error.invalidGraph }
         let root = Int(try buffer.uint(0, 4))
         guard root >= 8, let patch = try buffer.table(root, 4) else { throw OrigamiImport.Error.invalidGraph }
@@ -149,6 +154,8 @@ nonisolated struct OrigamiGraph {
             sourceProfile = .sRGB
         }
         try collect(patch, depth: 0, isRoot: true)
+        // Component expansion replaces instance ports. Only source-level diagnostics need the originals.
+        if retainSource { rootPatches = patches }
         try expandComponents(documentComponents, cached: cachedComponents)
         try createNodes()
         try prepareSpatial()
@@ -278,6 +285,11 @@ nonisolated struct OrigamiGraph {
                 continue
             }
             cables.append(Connection(from: output, to: target))
+            // Feeding Enable back from Drag Position would delay translation by one frame.
+            if patches[toPatch]?.prototype == "origami.Drag", target.port == "enabled",
+               let interaction = nodes[toPatch], interaction.kind == PatchKind.interaction {
+                cables.append(Connection(from: output, to: PortRef(node: interaction.id, port: "enabled")))
+            }
             if let others = routes[toPatch] {
                 guard cables.count + others.count <= 200_000 else { throw OrigamiImport.Error.invalidGraph }
                 for route in others { cables.append(Connection(from: output, to: PortRef(node: route, port: target.port))) }
@@ -422,7 +434,7 @@ nonisolated struct OrigamiGraph {
         var views: [LayerID: NodeID] = [:]
         for (id, layer) in layers { views[layer.id] = nodes[id]?.id }
         var drags: [LayerID: (touch: NodeID, split: NodeID)] = [:]
-        var pinches: [LayerID: NodeID] = [:]
+        var twoFinger: NodeID?
         for id in patchOrder {
             guard let source = patches[id], var node = nodes[id] else { continue }
             // A loop entering an instance repeats the whole subtree, even when
@@ -434,14 +446,39 @@ nonisolated struct OrigamiGraph {
                 continue
             }
             if node.kind == "origamiPopSwitch" {
-                guard let input = source.inputs.first(where: { $0.name == "Layer" }), let target = targets[input.id],
-                      let layer = layers[target]?.id else {
-                    warnings.append("“\(source.name)” has no gesture target. Only its wired controls were imported.")
-                    continue
-                }
-                let gesture = setting("Gesture", on: id)?.numberValue
+                let rawGesture = setting("Gesture", on: id)?.numberValue ?? 1
+                let gesture = Int((rawGesture.isFinite ? min(max(rawGesture, 0), 6) : 1).rounded(.towardZero))
                 let x = node.position.x, y = node.position.y
-                if gesture == 1 || gesture == 2 {
+                if gesture >= 3 {
+                    // Origami's Pop Switch reads two-finger gestures from the whole screen
+                    // (and the Mac trackpad), from the first touch down and without Enable
+                    // or Layer gating. One input serves every such switch on the screen.
+                    let input: NodeID
+                    if let existing = twoFinger {
+                        input = existing
+                    } else {
+                        let shared = PatchNode(kind: "origamiTwoFinger", position: .init(x: x - 312, y: y), layerID: screen.id)
+                        generated.append(shared)
+                        twoFinger = shared.id
+                        input = shared.id
+                    }
+                    cables.append(Connection(from: .init(node: input, port: "active"), to: .init(node: node.id, port: "hold")))
+                    let value: String
+                    switch gesture {
+                    case 3: value = "scale"
+                    case 4: value = "rotation"
+                    case 5: value = "x"
+                    default: value = "y"
+                    }
+                    cables.append(Connection(from: .init(node: input, port: value), to: .init(node: node.id, port: "drag")))
+                    node.inputs["twoFinger"] = .bool(true)
+                    nodes[id] = node
+                } else if gesture == 1 || gesture == 2 {
+                    guard let input = source.inputs.first(where: { $0.name == "Layer" }), let target = targets[input.id],
+                          let layer = layers[target]?.id else {
+                        warnings.append("“\(source.name)” has no gesture target. Only its wired controls were imported.")
+                        continue
+                    }
                     if drags[layer] == nil {
                         var touch = PatchNode(kind: PatchKind.interaction, position: .init(x: x - 624, y: y), layerID: layer)
                         touch.observesDescendantTouches = true
@@ -453,18 +490,6 @@ nonisolated struct OrigamiGraph {
                     let drag = drags[layer]!
                     cables.append(Connection(from: .init(node: drag.touch, port: "down"), to: .init(node: node.id, port: "hold")))
                     cables.append(Connection(from: .init(node: drag.split, port: gesture == 1 ? "x" : "y"), to: .init(node: node.id, port: "drag")))
-                } else if gesture == 3 || gesture == 4 {
-                    if pinches[layer] == nil {
-                        let pinch = PatchNode(kind: PatchKind.pinch, position: .init(x: x - 312, y: y), layerID: layer)
-                        generated.append(pinch)
-                        pinches[layer] = pinch.id
-                    }
-                    let pinch = pinches[layer]!
-                    cables.append(Connection(from: .init(node: pinch, port: "pinching"), to: .init(node: node.id, port: "hold")))
-                    cables.append(Connection(from: .init(node: pinch, port: gesture == 3 ? "scale" : "rotation"),
-                                             to: .init(node: node.id, port: "drag")))
-                } else {
-                    warnings.append("Gesture on “\(source.name)” was not imported.")
                 }
                 continue
             }
@@ -629,7 +654,7 @@ nonisolated struct OrigamiGraph {
             4021: "startPulse", 4027: "origamiSpringAnimation", 4028: "origamiSpringConverter", 4063: "origamiFluidSpring",
             4064: "origamiFluidSpringConverter",
             5009: "elapsedTime", 5014: "stopwatch", 7502: "scroll", 7120: "keyboardInfo", 7206: "textStyle", 7207: "textStyles", 8002: "edgeInsets",
-            5000: "time", 5004: "keyboard", 7100: "layerSize", 7101: "videoTime", 7201: "textLength", 7500: "interaction", 7501: "hover",
+            5000: "time", 5004: "keyboard", 7100: "origamiLayerInfo", 7101: "videoTime", 7201: "textLength", 7500: "interaction", 7501: "hover",
             8000: "makePoint", 8003: "splitPoint",
             10000: "loop", 10001: "loopRunningTotal", 10004: "loopOverArray",
             10005: "loopFilter", 10006: "loopAny", 10007: "loopToArray", 10008: "loopBuilder", 10009: "loopCount",
@@ -688,6 +713,7 @@ nonisolated struct OrigamiGraph {
                 // Origami gives every layer perspective from the screen width; Tango's own
                 // views keep their affine transform, so only imported ones ask for it.
                 layer.origamiTransform = true
+                if source.builtin == 7014 { layer.origamiRectangle = true }
                 // Origami's Visual Effect is a Material component with no position or size
                 // ports: it fills the bounds of the layer it is placed in and is absolute,
                 // so it stays out of a stack's layout. Layout sizes its Grow dimensions
@@ -701,6 +727,7 @@ nonisolated struct OrigamiGraph {
                     layer.set(.heightMode, .text("Grow"))
                 }
                 var applied = Set<LayerProperty>()
+                var smoothCorners = false
                 let trim = source.inputs.firstIndex { $0.name == "Start" }
                 let shadow = source.inputs.firstIndex { $0.name == "Offset" }.flatMap { offset -> Int? in
                     guard offset >= 3, source.inputs[offset - 3].name == "Color",
@@ -770,6 +797,12 @@ nonisolated struct OrigamiGraph {
                         }
                         continue
                     }
+                    // Origami's Smooth Corners (tag 40), named Smoothing in older documents.
+                    // Absent or false draws circular corners, which is the source default.
+                    if port.tag == 40 || (port.tag == 0 && (name == "smoothing" || name == "smooth corners")) {
+                        smoothCorners = (values[port.id] ?? port.defaultValue)?.coerced(to: .bool)?.boolValue ?? false
+                        continue
+                    }
                     guard let value = values[port.id] ?? port.defaultValue else {
                         if valueTables[port.id] != nil {
                             if source.builtin == 7005 {
@@ -809,21 +842,38 @@ nonisolated struct OrigamiGraph {
                         layer.set(.paddingLeft, .number(edges.alpha == -10000 ? layer.value(.paddingRight).numberValue : edges.alpha))
                         continue
                     }
-                    if name == "radius", case let .color(radii) = value, !applied.contains(.cornerRadius) {
-                        let left = radii.blue == -10000 ? radii.red : radii.blue
-                        let corners = [radii.red, radii.green == -10000 ? radii.red : radii.green,
-                                       left, radii.alpha == -10000 ? left : radii.alpha]
-                        let radius = corners.max() ?? 0
-                        layer.set(.cornerRadius, .number(radius))
-                        applied.insert(.cornerRadius)
-                        if radius > 0, corners.contains(0) {
-                            let mask = corners.indices.reduce(0) { corners[$1] > 0 ? $0 | (1 << $1) : $0 }
-                            layer.set(.cornerMask, .number(Double(mask)))
+                    // Origami's Radius (tag 24) is a VEC4 of TL, TR, BL, BR radii whose
+                    // -10000 components follow their dependency (TR and BL follow TL, BR
+                    // follows BL). Zero is a square corner, not an auto one. The shadow
+                    // blur's Radius (tag 163) is a different input with the same name.
+                    let isCornerRadius = port.tag == 24
+                        || (port.tag != 163 && (name == "corner radius" || (port.tag == 0 && name == "radius")))
+                    if isCornerRadius, !applied.contains(.cornerRadius) {
+                        switch value {
+                        case let .color(radii):
+                            let sentinel = -10000.0
+                            let topLeft = radii.red
+                            let topRight = radii.green == sentinel ? topLeft : radii.green
+                            let bottomLeft = radii.blue == sentinel ? topLeft : radii.blue
+                            let bottomRight = radii.alpha == sentinel ? bottomLeft : radii.alpha
+                            let corners = [topLeft, topRight, bottomLeft, bottomRight]
+                            let radius = corners.filter { $0 > 0 }.max() ?? 0
+                            layer.set(.cornerRadius, .number(radius))
+                            applied.insert(.cornerRadius)
+                            if radius > 0 {
+                                let mask = corners.indices.reduce(0) { corners[$1] > 0 ? $0 | (1 << $1) : $0 }
+                                if mask != 15 { layer.set(.cornerMask, .number(Double(mask))) }
+                                if corners.contains(where: { $0 > 0 && $0 != radius }) {
+                                    warnings.append("“\(layer.name)” uses several corner radii. Tango uses the largest radius for rounded corners.")
+                                }
+                            }
+                        case let .number(radius):
+                            layer.set(.cornerRadius, .number(radius > 0 ? radius : 0))
+                            applied.insert(.cornerRadius)
+                        default:
+                            break
                         }
-                        if corners.contains(where: { $0 > 0 && $0 != radius }) {
-                            warnings.append("“\(layer.name)” uses several corner radii. Tango uses the largest radius for rounded corners.")
-                        }
-                        continue
+                        if applied.contains(.cornerRadius) { continue }
                     }
                     if name == "layout", case let .bool(enabled) = value {
                         layer.set(.layout, .text(enabled ? "Stack" : "None"))
@@ -854,7 +904,8 @@ nonisolated struct OrigamiGraph {
                     case "rate" where kind == .video: property = .playbackRate
                     case "font name": property = .fontFamily
                     case "font size": property = .fontSize
-                    case "corner radius", "radius": property = .cornerRadius
+                    case "corner radius": property = .cornerRadius
+                    case "radius" where port.tag != 163: property = .cornerRadius
                     case "rotation": property = .rotation
                     case "scale" where source.builtin != 7005: property = .scale
                     case "clip content": property = .clips
@@ -867,6 +918,7 @@ nonisolated struct OrigamiGraph {
                         warnings.append("Property “\(port.name)” on “\(layer.name)” was not imported.")
                     }
                 }
+                layer.smoothCorners = smoothCorners
                 if source.builtin == 7004 {
                     layer.set(.widthMode, .text("Grow"))
                     layer.set(.heightMode, .text("Grow"))
@@ -906,6 +958,9 @@ nonisolated struct OrigamiGraph {
                     continue
                 }
                 var patch = PatchNode(kind: kind, name: source.name.isEmpty ? nil : source.name)
+                if kind == PatchKind.interaction, source.builtin == 7500, source.prototype != "origami.Drag" {
+                    patch.origamiInteraction = true
+                }
                 if source.builtin == 4018 {
                     patch.valueType = .number
                     warnings.append("“\(source.name)” uses the bound property directly. Check its blend and start value.")
@@ -961,7 +1016,8 @@ nonisolated struct OrigamiGraph {
                     case (PatchKind.view, "text") where port.tag == 15042: alias = "placeholder"
                     case (PatchKind.view, "fontname"): alias = "fontFamily"
                     case (PatchKind.view, "color"): alias = layers[id]?.kind == .text ? "textColor" : "fill"
-                    case (PatchKind.view, "radius"): alias = "cornerRadius"
+                    case (PatchKind.view, "radius") where port.tag == 163: alias = "shadowRadius"
+                    case (PatchKind.view, "radius"), (PatchKind.view, "cornerradius"): alias = "cornerRadius"
                     case (PatchKind.view, "enable"): alias = "visible"
                     case (PatchKind.view, "positiontype"): alias = "absolute"
                     case (PatchKind.view, "xoffset"): alias = "pageOffsetX"

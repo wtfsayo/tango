@@ -7,6 +7,13 @@ package enum PrototypeImport {
     package nonisolated static func load(
         _ url: URL, sourceProfile: OrigamiImport.SourceProfile? = nil
     ) throws -> (package: DocumentPackage, warnings: [String]) {
+        try load(url, sourceProfile: sourceProfile, observer: nil)
+    }
+
+    nonisolated static func load(
+        _ url: URL, sourceProfile: OrigamiImport.SourceProfile? = nil,
+        observer: ((OrigamiGraph) -> Void)?
+    ) throws -> (package: DocumentPackage, warnings: [String]) {
         let info = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard info.isRegularFile == true, let size = info.fileSize, size <= 256 * 1024 * 1024 else {
             throw CocoaError(.fileReadTooLarge, userInfo: [NSURLErrorKey: url])
@@ -14,10 +21,16 @@ package enum PrototypeImport {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         switch url.pathExtension.lowercased() {
         case "origami":
-            if let sourceProfile { return try OrigamiImport.load(data, sourceProfile: sourceProfile) }
+            if let sourceProfile {
+                return try OrigamiImport.load(
+                    data, sourceProfile: sourceProfile, preview: nil, observer: observer
+                )
+            }
             let base = url.deletingPathExtension()
             let preview = base.deletingLastPathComponent().appendingPathComponent(".\(base.lastPathComponent).png")
-            return try OrigamiImport.load(data, sourceProfile: .displayP3, preview: preview)
+            return try OrigamiImport.load(
+                data, sourceProfile: .displayP3, preview: preview, observer: observer
+            )
         case "json": return try FigmaImport.load(data)
         default: throw CocoaError(.fileReadUnsupportedScheme, userInfo: [NSURLErrorKey: url])
         }

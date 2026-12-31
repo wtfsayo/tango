@@ -1,0 +1,87 @@
+import CoreGraphics
+import Foundation
+import QuartzCore
+import Testing
+import PaperModel
+import PaperEngine
+@testable import PaperRender
+
+@Suite struct OrigamiCornerRenderingTests {
+    private func screen(_ child: Layer) -> Layer {
+        var root = Layer(kind: .screen, properties: [.fill: .color(ColorValue(red: 0, green: 0, blue: 1))], children: [child])
+        root.set(.size, .size(Size2(width: 80, height: 60)))
+        return root
+    }
+
+    private func pixel(_ image: CGImage, x: Int, y: Int) -> (red: UInt8, green: UInt8, blue: UInt8) {
+        let context = CGContext(
+            data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        )!
+        // LayerRenderer.snapshot renders into an unflipped bitmap context.
+        context.translateBy(x: CGFloat(-x), y: CGFloat(-y))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let data = context.data!.bindMemory(to: UInt8.self, capacity: 4)
+        return (data[2], data[1], data[0])
+    }
+
+    @Test func partialCornerMaskRoundsOnlyItsCorners() throws {
+        let card = Layer(name: "Card", kind: .view, properties: [
+            .size: .size(Size2(width: 80, height: 60)),
+            .fill: .color(ColorValue(white: 1)),
+            .cornerRadius: .number(20),
+            .cornerMask: .number(3),
+        ])
+        var imported = card
+        imported.origamiTransform = true
+        imported.smoothCorners = false
+        let renderer = LayerRenderer()
+        renderer.contentsScale = 1
+        let root = screen(imported)
+        renderer.render(ResolvedLayer(root))
+        let image = try #require(renderer.snapshot(layer: root.id))
+        // Top corners are rounded (background shows); the bottom corners stay square.
+        #expect(pixel(image, x: 1, y: 1).blue > 200 && pixel(image, x: 1, y: 1).red < 40)
+        #expect(pixel(image, x: 1, y: 58).red > 240 && pixel(image, x: 1, y: 58).green > 240)
+        #expect(pixel(image, x: 78, y: 58).red > 240 && pixel(image, x: 78, y: 58).green > 240)
+    }
+
+    @Test func partialCornerMaskClipsImagesToo() throws {
+        let image = Layer(name: "Picture", kind: .image, properties: [
+            .size: .size(Size2(width: 80, height: 60)),
+            .cornerRadius: .number(20),
+            .cornerMask: .number(3),
+        ])
+        var imported = image
+        imported.origamiTransform = true
+        imported.smoothCorners = false
+        let renderer = LayerRenderer()
+        renderer.contentsScale = 1
+        let root = screen(imported)
+        renderer.render(ResolvedLayer(root))
+        let picture = try #require(renderer.snapshot(layer: root.id))
+        #expect(pixel(picture, x: 1, y: 1).blue > 200 && pixel(picture, x: 1, y: 1).red < 40)
+        #expect(pixel(picture, x: 1, y: 58).red > 200 && pixel(picture, x: 1, y: 58).green > 200)
+    }
+
+    @Test func ordinaryTangoCornersStayContinuousAndImportedOnesGoCircular() {
+        let native = Layer(name: "Native", kind: .view, properties: [
+            .size: .size(Size2(width: 80, height: 60)),
+            .cornerRadius: .number(20),
+        ])
+        let renderer = LayerRenderer()
+        renderer.render(ResolvedLayer(screen(native)))
+        let nativeLayer = renderer.layer(for: native.id)
+        #expect(nativeLayer?.cornerRadius == 20)
+        #expect(nativeLayer?.cornerCurve == .continuous)
+
+        var imported = native
+        imported.id = UUID()
+        imported.smoothCorners = false
+        renderer.render(ResolvedLayer(screen(imported)))
+        let importedLayer = renderer.layer(for: imported.id)
+        #expect(importedLayer?.cornerRadius == 20)
+        #expect(importedLayer?.cornerCurve == .circular)
+    }
+}

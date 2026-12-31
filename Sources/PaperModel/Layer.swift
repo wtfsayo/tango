@@ -680,6 +680,13 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     /// then Z translation) instead of Tango's affine approximation. Absent on native
     /// documents, which keep Tango's own transform.
     public var origamiTransform: Bool?
+    /// Set on layers imported from Origami: whether rounded corners follow continuous
+    /// curves. Absent on native Tango views, which keep their continuous corners; `false`
+    /// draws circular arcs, as an Origami layer without Smooth Corners does.
+    public var smoothCorners: Bool?
+    /// Set on layers imported from Origami's Rectangle: its fill is a rounded-rectangle
+    /// path, so equal corners rasterize as a path rather than a layer's native corner mask.
+    public var origamiRectangle: Bool?
     /// Where this view came from when the screen was sketched from code: a note an agent
     /// writes, such as `ProfileHeader.swift:42`, and reads back when it carries changes home.
     public var source: String?
@@ -688,7 +695,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     /// which is right for a stack, a grid and a component's root.
     public static let viewFill = ColorValue(white: 0.85)
 
-    private enum CodingKeys: String, CodingKey { case id, name, kind, properties, children, component, shader, custom, scene, page, maskGroup, source, origamiTransform }
+    private enum CodingKeys: String, CodingKey { case id, name, kind, properties, children, component, shader, custom, scene, page, maskGroup, source, origamiTransform, smoothCorners, origamiRectangle }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -704,6 +711,8 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         page = try container.decodeIfPresent(Bool.self, forKey: .page)
         maskGroup = try container.decodeIfPresent(Bool.self, forKey: .maskGroup)
         origamiTransform = try container.decodeIfPresent(Bool.self, forKey: .origamiTransform)
+        smoothCorners = try container.decodeIfPresent(Bool.self, forKey: .smoothCorners)
+        origamiRectangle = try container.decodeIfPresent(Bool.self, forKey: .origamiRectangle)
         source = try container.decodeIfPresent(String.self, forKey: .source)
         // A version 2 rectangle was gray unless told otherwise.
         if try container.decode(String.self, forKey: .kind) == "rectangle", properties[.fill] == nil {
