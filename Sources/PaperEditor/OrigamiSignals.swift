@@ -6,6 +6,7 @@ nonisolated extension OrigamiGraph {
     func handlesSignals(_ source: SourcePatch) -> Bool {
         [1010, 1012, 1018, 4016, 4017, 4023, 5001, 5012, 5015].contains(source.builtin)
             || isDPadUnpack(source) || isSingleTouch(source)
+            || source.prototype == "origami.DoubleTap" || source.prototype == "origami.LongPress"
     }
 
     private func isDPadUnpack(_ source: SourcePatch) -> Bool {
@@ -31,6 +32,8 @@ nonisolated extension OrigamiGraph {
             case 5001: kind = "origamiMouse"
             case 5012: kind = "gameController"
             case 5015: kind = "origamiMouseCursor"
+            case 0 where source.prototype == "origami.DoubleTap": kind = "origamiDoubleTap"
+            case 0 where source.prototype == "origami.LongPress": kind = "origamiLongPress"
             default: kind = isSingleTouch(source) ? "origamiSingleTouch" : "origamiUnpackDPad"
             }
             var node = PatchNode(kind: kind, position: source.position ?? .zero, name: source.name.isEmpty ? nil : source.name)
@@ -43,6 +46,8 @@ nonisolated extension OrigamiGraph {
             let inputNames: [String]
             let outputNames: [String]
             switch kind {
+            case "origamiDoubleTap": inputNames = ["tap", "delay"]; outputNames = ["doubleTap", "singleTap"]
+            case "origamiLongPress": inputNames = ["down", "delay"]; outputNames = ["held"]
             case "origamiRound": inputNames = ["value", "places"]; outputNames = ["rounded", "down", "up"]
             case "origamiArctangent": inputNames = ["y", "x"]; outputNames = ["angle"]
             case "origamiReverseProgress": inputNames = ["progress"]; outputNames = ["progress"]

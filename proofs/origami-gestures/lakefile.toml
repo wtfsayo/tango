@@ -1,0 +1,5 @@
+name = "gestures"
+defaultTargets = ["gestures"]
+[[lean_exe]]
+name = "gestures"
+root = "Main"

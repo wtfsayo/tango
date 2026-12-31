@@ -45,6 +45,137 @@ import PaperEngine
         #expect(!runtime.needsAnotherFrame)
     }
 
+    @Test func scrollGeometryStaysLocalWhenSettingsAreSharedOrIndirect() throws {
+        typealias Port = OrigamiGraph.SourcePort
+        func content(_ name: String, anchor: Point2, padding: (Double, Double, Double, Double) = (0, 0, 0, 0)) -> Layer {
+            Layer(name: name, kind: .view, properties: [
+                .anchor: .point(anchor),
+                .paddingTop: .number(padding.0), .paddingRight: .number(padding.1),
+                .paddingBottom: .number(padding.2), .paddingLeft: .number(padding.3),
+            ])
+        }
+        let contentA = content("A", anchor: Point2(x: 0.25, y: 0.5), padding: (20, 0, 20, 0))
+        let contentB = content("B", anchor: .zero)
+        let contentC = content("C", anchor: Point2(x: 0.5, y: 0.25), padding: (5, 10, 5, 10))
+        let contentD = content("D", anchor: Point2(x: 0, y: 0.5), padding: (8, 0, 8, 0))
+        var views: [Layer] = []
+        for child in [contentA, contentB, contentC, contentD] {
+            var view = Layer(name: child.name + " view", kind: .view)
+            view.children = [child]
+            views.append(view)
+        }
+        var graph = OrigamiGraph(data: Data(), assets: [:])
+        graph.layers = [1: contentA, 2: views[0], 3: contentB, 4: views[1], 5: contentC, 6: views[2], 7: contentD, 8: views[3]]
+        for (id, layer) in graph.layers { graph.nodes[id] = PatchNode.view(of: layer.id) }
+        func scrollSource(_ id: UInt64, _ base: UInt64, _ x: Double, _ y: Double) -> OrigamiGraph.SourcePatch {
+            .init(builtin: 7502, prototype: "builtin.layer.scroll", name: "Scroll \(id)", inputs: [
+                Port(id: base, name: "Content Layer"),
+                Port(id: base + 1, name: "Settings"),
+                Port(id: base + 2, name: "Scroll X", defaultValue: .number(x)),
+                Port(id: base + 3, name: "Scroll Y", defaultValue: .number(y)),
+            ], outputs: [
+                Port(id: base + 4, name: "X"), Port(id: base + 5, name: "Y"),
+                Port(id: base + 6, name: "Page X"), Port(id: base + 7, name: "Page Y"),
+            ])
+        }
+        graph.patches = [
+            10: scrollSource(10, 100, 1, 2), 11: scrollSource(11, 110, 1, 2),
+            12: scrollSource(12, 120, 2, 1), 13: scrollSource(13, 130, 0, 2),
+        ]
+        graph.patchOrder = [10, 11, 12, 13]
+        for id in [UInt64(10), 11, 12, 13] { graph.nodes[id] = PatchNode(kind: "scroll") }
+        graph.nodes[20] = PatchNode(kind: "origamiScrollSettings", inputs: [
+            "contentPadding": .size(Size2(width: 99, height: 99)),
+        ])
+        graph.nodes[21] = PatchNode(kind: "value", inputs: ["value": .text("indirect")])
+        graph.nodes[22] = PatchNode(kind: "origamiScrollSettings")
+        graph.targets = [100: 1, 110: 3, 120: 5, 130: 7]
+        graph.connections = [
+            (20, 200, 10, 101), (20, 200, 11, 111),
+            (21, 210, 12, 121), (22, 220, 13, 131),
+        ]
+        let screen = Layer(kind: .screen, children: views)
+        var cables: [Connection] = []
+        graph.attachInputs(to: screen, cables: &cables)
+        try graph.connectScroll(screen: screen, cables: &cables)
+
+        #expect(graph.connections.count == 4)
+        #expect(graph.nodes[20]?.inputs["contentPadding"] == .size(Size2(width: 99, height: 99)))
+        #expect(graph.nodes[21]?.inputs["value"] == .text("indirect"))
+        let expected: [(UInt64, Size2, Point2)] = [
+            (10, Size2(width: 0, height: 40), Point2(x: 0.25, y: 0.5)),
+            (11, .zero, .zero),
+            (12, Size2(width: 20, height: 0), Point2(x: 0.5, y: 0.25)),
+        ]
+        for (id, padding, anchor) in expected {
+            let node = try #require(graph.nodes[id])
+            #expect(node.inputs["contentPadding"] == .size(padding), "scroll \(id) padding")
+            #expect(node.inputs["contentAnchor"] == .point(anchor), "scroll \(id) anchor")
+            #expect(node.inputs["localGeometry"] == .bool(true), "scroll \(id) local")
+        }
+        let exclusive = try #require(graph.nodes[13])
+        #expect(exclusive.inputs["localGeometry"] == nil)
+        #expect(graph.nodes[22]?.inputs["contentPadding"] == .size(Size2(width: 0, height: 16)))
+        #expect(graph.nodes[22]?.inputs["contentAnchor"] == .point(Point2(x: 0, y: 0.5)))
+        #expect(graph.ports[10]?[104] == "offsetX" && graph.ports[10]?[105] == "offsetY")
+        #expect(graph.ports[10]?[106] == "pageX" && graph.ports[10]?[107] == "pageY")
+        let viewport = try #require(graph.nodes[2])
+        let contentNode = try #require(graph.nodes[1])
+        let scroll = try #require(graph.nodes[10])
+        for (from, fromPort, toPort) in [
+            (viewport.id, "frameWidth", "viewportWidth"), (viewport.id, "frameHeight", "viewportHeight"),
+            (contentNode.id, "frameWidth", "contentWidth"), (contentNode.id, "frameHeight", "contentHeight"),
+        ] {
+            #expect(cables.contains { $0.from == PortRef(node: from, port: fromPort) && $0.to == PortRef(node: scroll.id, port: toPort) })
+        }
+    }
+
+    @Test func importedScreenCarriesEdgeSwipeToNavigate() throws {
+        typealias Port = OrigamiGraph.SourcePort
+        func makeGraph(edgeSwipe: Bool?, live: Bool) -> (OrigamiGraph, Layer, Layer) {
+            let detail = Layer.newPage(name: "Detail")
+            let screen = Layer(kind: .screen, children: [detail])
+            var graph = OrigamiGraph(data: Data(), assets: [:])
+            graph.layers = [1: detail]
+            graph.nodes = [1: PatchNode(kind: "view", position: Point2(x: 200, y: 200), layerID: detail.id)]
+            graph.patches = [1: .init(builtin: 7000, prototype: "ios.Screen", name: "Detail", inputs: [
+                Port(id: 11, name: "Present"),
+                Port(id: 12, name: "Edge Swipe", defaultValue: .bool(true)),
+            ], outputs: [])]
+            graph.patchOrder = [1]
+            if let edgeSwipe { graph.values[12] = .bool(edgeSwipe) }
+            graph.connections = [(2, 21, 1, 11)] + (live ? [(2, 22, 1, 12)] : [])
+            return (graph, screen, detail)
+        }
+
+        // Edge Swipe on is carried as an input, and off locks the swipe.
+        let cases: [(Bool?, Bool)] = [(nil, true), (true, true), (false, false)]
+        for (enabled, expected) in cases {
+            var (graph, screen, detail) = makeGraph(edgeSwipe: enabled, live: false)
+            graph.attachNavigation(to: screen)
+            let show = try #require(graph.generated.first { $0.kind == PatchKind.navigate })
+            #expect(show.layerID == detail.id)
+            #expect(show.inputs["style"] == .text("Push"))
+            #expect(show.inputs["origamiTiming"] == .bool(true))
+            #expect(show.inputs["edgeSwipe"] == .bool(expected))
+        }
+
+        // A wired Edge Swipe port stays live on the Navigate patch.
+        var (live, screen, _) = makeGraph(edgeSwipe: true, live: true)
+        live.attachNavigation(to: screen)
+        let show = try #require(live.generated.first { $0.kind == PatchKind.navigate })
+        #expect(show.inputs["edgeSwipe"] == nil)
+        #expect(live.routedInputs[1]?[12] == PortRef(node: show.id, port: "edgeSwipe"))
+    }
+
+    @Test func iosScreenEdgeSwipeIsNotAnUnsupportedLayerProperty() throws {
+        for enabled in [true, false] {
+            let result = try OrigamiImport.load(OrigamiFixture.pageWithEdgeSwipe(enabled))
+            #expect(result.package.document.screen.pages.count == 1)
+            #expect(!result.warnings.contains { $0.contains("Edge Swipe") })
+        }
+    }
+
     @Test func extraOperandsAffectTheImportedResult() throws {
         let result = try OrigamiImport.load(OrigamiFixture.graph(operandCount: 3))
         let layer = try #require(result.package.document.screen.children.first)
@@ -81,6 +212,67 @@ import PaperEngine
         #expect(result.package.document.screen.children.first?.name == "Imported card")
         #expect(result.package.document.graph.connections.isEmpty)
         #expect(result.warnings.contains { $0.contains("number to color") })
+    }
+
+    @Test func optionPickerPreservesSizeModesThroughBinding() throws {
+        let grow = try OrigamiImport.load(OrigamiFixture.dimensionModeGraph(option: 0)).package.document
+        let growLayer = try #require(grow.screen.children.first)
+        #expect(growLayer.value(.widthMode) == .text("Grow"))
+        #expect(growLayer.value(.heightMode) == .text("Grow"))
+
+        let fixed = try OrigamiImport.load(OrigamiFixture.dimensionModeGraph(option: 1)).package.document
+        let fixedLayer = try #require(fixed.screen.children.first)
+        #expect(fixedLayer.value(.widthMode) == .text("Fixed"))
+        #expect(fixedLayer.value(.heightMode) == .text("Fixed"))
+
+        let dynamic = try OrigamiImport.load(OrigamiFixture.dimensionModeGraph(option: 0, dynamicOption: true)).package.document
+        let dynamicLayer = try #require(dynamic.screen.children.first)
+        #expect(dynamicLayer.value(.widthMode) == .text("Grow"))
+        #expect(dynamicLayer.value(.heightMode) == .text("Grow"))
+        let view = try #require(dynamic.graph.viewNode(layer: dynamicLayer.id))
+        let modeNodes = dynamic.graph.nodes.filter { $0.kind == "origamiOptionPicker" && $0.valueType == .text }
+        #expect(modeNodes.count == 1)
+        let modes = try #require(modeNodes.first)
+        #expect(modes.inputs["value0"] == .text("Grow"))
+        #expect(modes.inputs["value1"] == .text("Fixed"))
+        #expect(dynamic.graph.connections.contains {
+            $0.from == PortRef(node: modes.id, port: "value") && $0.to == PortRef(node: view.id, port: "widthMode")
+        })
+        #expect(dynamic.graph.connections.contains {
+            $0.from == PortRef(node: modes.id, port: "value") && $0.to == PortRef(node: view.id, port: "heightMode")
+        })
+        let runtime = Runtime(document: dynamic)
+        runtime.tick(dt: 1.0 / 60)
+        #expect(runtime.resolved.find(dynamicLayer.id)?.value(.widthMode) == .text("Grow"))
+        #expect(runtime.resolved.find(dynamicLayer.id)?.value(.heightMode) == .text("Grow"))
+    }
+
+    @Test func sharedNestedOptionPickersKeepOneCompanionPerSelector() throws {
+        let document = try OrigamiImport.load(OrigamiFixture.dimensionModeGraph(nested: true)).package.document
+        let layer = try #require(document.screen.children.first)
+        #expect(layer.value(.widthMode) == .text("Grow"))
+        #expect(layer.value(.heightMode) == .text("Grow"))
+        let modeNodes = document.graph.nodes.filter { $0.kind == "origamiOptionPicker" && $0.valueType == .text }
+        #expect(modeNodes.count == 2)
+        let inner = try #require(modeNodes.first { $0.inputCount == 2 })
+        let outer = try #require(modeNodes.first { $0.inputCount == 3 })
+        #expect(inner.inputs["value0"] == .text("Grow"))
+        #expect(inner.inputs["value1"] == .text("Fixed"))
+        #expect(outer.inputs["value0"] == nil)
+        #expect(outer.inputs["value1"] == nil)
+        #expect(outer.inputs["value2"] == .text("Grow"))
+        let outerInputs = document.graph.connections.filter {
+            $0.to.node == outer.id && ($0.to.port == "value0" || $0.to.port == "value1")
+        }
+        #expect(outerInputs.count == 2)
+        #expect(outerInputs.allSatisfy { $0.from == PortRef(node: inner.id, port: "value") })
+        let view = try #require(document.graph.viewNode(layer: layer.id))
+        #expect(document.graph.connections.contains {
+            $0.from == PortRef(node: outer.id, port: "value") && $0.to == PortRef(node: view.id, port: "widthMode")
+        })
+        #expect(document.graph.connections.contains {
+            $0.from == PortRef(node: outer.id, port: "value") && $0.to == PortRef(node: view.id, port: "heightMode")
+        })
     }
 
     @Test func rejectsTruncatedAndInvalidGraphs() {
@@ -186,6 +378,236 @@ private enum OrigamiFixture {
         return archive
     }
 
+    static func dimensionTable(_ b: inout Builder, mode: UInt64, value: Double) -> Int {
+        let t = b.table(2, [0, 1])
+        b.number(b.slot(t, 0), mode, 1)
+        b.number(b.slot(t, 1), value.bitPattern, 8)
+        return t
+    }
+
+    static func sizeTable(_ b: inout Builder, widthMode: UInt64, width: Double, heightMode: UInt64, height: Double) -> Int {
+        let value = b.table(13, [0, 12])
+        b.number(b.slot(value, 0), 17, 1)
+        let dimensions = b.table(2, [0, 1])
+        b.link(b.slot(value, 12), dimensions)
+        let x = dimensionTable(&b, mode: widthMode, value: width)
+        let y = dimensionTable(&b, mode: heightMode, value: height)
+        b.link(b.slot(dimensions, 0), x)
+        b.link(b.slot(dimensions, 1), y)
+        return value
+    }
+
+    static func typeInfo(_ b: inout Builder, type: UInt64, subtype: UInt64 = 0) -> Int {
+        let t = b.table(2, [0, 1])
+        b.number(b.slot(t, 0), type, 1)
+        b.number(b.slot(t, 1), subtype, 1)
+        return t
+    }
+
+    static func numberValue(_ b: inout Builder, _ value: Double) -> Int {
+        let t = b.table(2, [0, 1])
+        b.number(b.slot(t, 0), 0, 1)
+        b.number(b.slot(t, 1), value.bitPattern, 8)
+        return t
+    }
+
+    static func optionPort(_ b: inout Builder, id: UInt64, option: Double) -> Int {
+        let port = b.table(5, [0, 2, 3, 4])
+        b.number(b.slot(port, 0), id, 8)
+        let name = b.string("Option")
+        b.link(b.slot(port, 2), name)
+        let info = typeInfo(&b, type: 6)
+        b.link(b.slot(port, 3), info)
+        let value = numberValue(&b, option)
+        b.link(b.slot(port, 4), value)
+        return port
+    }
+
+    static func sizePort(
+        _ b: inout Builder, id: UInt64, name: String,
+        widthMode: UInt64, width: Double, heightMode: UInt64, height: Double
+    ) -> Int {
+        let port = b.table(5, [0, 2, 3, 4])
+        b.number(b.slot(port, 0), id, 8)
+        let portName = b.string(name)
+        b.link(b.slot(port, 2), portName)
+        let info = typeInfo(&b, type: 17)
+        b.link(b.slot(port, 3), info)
+        let value = sizeTable(&b, widthMode: widthMode, width: width, heightMode: heightMode, height: height)
+        b.link(b.slot(port, 4), value)
+        return port
+    }
+
+    static func sizeOutputPort(_ b: inout Builder, id: UInt64, name: String) -> Int {
+        let port = b.table(4, [0, 2, 3])
+        b.number(b.slot(port, 0), id, 8)
+        let portName = b.string(name)
+        b.link(b.slot(port, 2), portName)
+        let info = typeInfo(&b, type: 17)
+        b.link(b.slot(port, 3), info)
+        return port
+    }
+
+    static func cable(_ b: inout Builder, vector: Int, index: Int, from: (UInt64, UInt64), to: (UInt64, UInt64)) {
+        let t = b.table(4, [0, 1, 2, 3])
+        b.link(vector + 4 + index * 4, t)
+        b.number(b.slot(t, 0), from.0, 8)
+        b.number(b.slot(t, 1), from.1, 8)
+        b.number(b.slot(t, 2), to.0, 8)
+        b.number(b.slot(t, 3), to.1, 8)
+    }
+
+    static func dimensionModeGraph(option: Double = 0, dynamicOption: Bool = false, nested: Bool = false) -> Data {
+        var b = Builder()
+        let root = b.table(5, [4])
+        b.number(0, UInt64(root), 4)
+        let patch = b.table(11, [3, 9, 10])
+        b.link(b.slot(root, 4), patch)
+        let patches = b.vector(nested ? 5 : (dynamicOption ? 4 : 3))
+        b.link(b.slot(patch, 9), patches)
+        let hierarchy = b.table(3, [1])
+        b.link(b.slot(patch, 3), hierarchy)
+        let children = b.vector(1)
+        b.link(b.slot(hierarchy, 1), children)
+        let layerHierarchy = b.table(3, [0])
+        b.link(children + 4, layerHierarchy)
+        b.number(b.slot(layerHierarchy, 0), 42, 8)
+
+        let layer = b.table(11, [0, 1, 4, 5])
+        b.link(patches + 4, layer)
+        b.number(b.slot(layer, 0), 42, 8)
+        b.number(b.slot(layer, 1), 7000, 2)
+        let layerName = b.string("Imported card")
+        b.link(b.slot(layer, 4), layerName)
+        let layerInputs = b.vector(1)
+        b.link(b.slot(layer, 5), layerInputs)
+        let layerSize = sizePort(&b, id: 99, name: "Size", widthMode: 0, width: 300, heightMode: 0, height: 300)
+        b.link(layerInputs + 4, layerSize)
+
+        let binding = b.table(11, [0, 1, 2, 4, 5, 6])
+        b.link(patches + 8, binding)
+        b.number(b.slot(binding, 0), 43, 8)
+        b.number(b.slot(binding, 1), 4001, 2)
+        let bindingProto = b.string("builtin.layer.binding")
+        b.link(b.slot(binding, 2), bindingProto)
+        let bindingName = b.string("Size")
+        b.link(b.slot(binding, 4), bindingName)
+        let bindingInputs = b.vector(1)
+        b.link(b.slot(binding, 5), bindingInputs)
+        let bindingInput = sizePort(&b, id: 100, name: "Size", widthMode: 0, width: 300, heightMode: 0, height: 300)
+        b.link(bindingInputs + 4, bindingInput)
+        let bindingOutputs = b.vector(1)
+        b.link(b.slot(binding, 6), bindingOutputs)
+        let bindingOutput = sizeOutputPort(&b, id: 101, name: "Size")
+        b.link(bindingOutputs + 4, bindingOutput)
+
+        let picker = b.table(11, [0, 1, 2, 4, 5, 6])
+        b.link(patches + 12, picker)
+        b.number(b.slot(picker, 0), 44, 8)
+        b.number(b.slot(picker, 1), 4000, 2)
+        let pickerProto = b.string("builtin.multiplexer")
+        b.link(b.slot(picker, 2), pickerProto)
+        let pickerName = b.string("Option Picker")
+        b.link(b.slot(picker, 4), pickerName)
+        let pickerInputs = b.vector(3)
+        b.link(b.slot(picker, 5), pickerInputs)
+        let pickerOption = optionPort(&b, id: 102, option: option)
+        b.link(pickerInputs + 4, pickerOption)
+        let pickerValue0 = sizePort(&b, id: 103, name: "", widthMode: 2, width: 150, heightMode: 2, height: 150)
+        b.link(pickerInputs + 8, pickerValue0)
+        let pickerValue1 = sizePort(&b, id: 104, name: "", widthMode: 0, width: 40, heightMode: 0, height: 20)
+        b.link(pickerInputs + 12, pickerValue1)
+        let pickerOutputs = b.vector(1)
+        b.link(b.slot(picker, 6), pickerOutputs)
+        let pickerOutput = sizeOutputPort(&b, id: 105, name: "")
+        b.link(pickerOutputs + 4, pickerOutput)
+
+        var bindingSourcePort: UInt64 = 105
+        var counterPatch: UInt64 = 45
+        var counterPatchIndex = 3
+        if nested {
+            let outer = b.table(11, [0, 1, 2, 4, 5, 6])
+            b.link(patches + 16, outer)
+            b.number(b.slot(outer, 0), 45, 8)
+            b.number(b.slot(outer, 1), 4000, 2)
+            let outerProto = b.string("builtin.multiplexer")
+            b.link(b.slot(outer, 2), outerProto)
+            let outerName = b.string("Outer Option Picker")
+            b.link(b.slot(outer, 4), outerName)
+            let outerInputs = b.vector(4)
+            b.link(b.slot(outer, 5), outerInputs)
+            let outerOption = optionPort(&b, id: 112, option: 0)
+            b.link(outerInputs + 4, outerOption)
+            let outerValue0 = sizePort(&b, id: 113, name: "", widthMode: 0, width: 40, heightMode: 0, height: 20)
+            b.link(outerInputs + 8, outerValue0)
+            let outerValue1 = sizePort(&b, id: 114, name: "", widthMode: 0, width: 40, heightMode: 0, height: 20)
+            b.link(outerInputs + 12, outerValue1)
+            let outerValue2 = sizePort(&b, id: 115, name: "", widthMode: 2, width: 150, heightMode: 2, height: 150)
+            b.link(outerInputs + 16, outerValue2)
+            let outerOutputs = b.vector(1)
+            b.link(b.slot(outer, 6), outerOutputs)
+            let outerOutput = sizeOutputPort(&b, id: 116, name: "")
+            b.link(outerOutputs + 4, outerOutput)
+            bindingSourcePort = 116
+            counterPatch = 46
+            counterPatchIndex = 4
+        }
+
+        var counterOutputPort: UInt64 = 0
+        if dynamicOption || nested {
+            let counter = b.table(11, [0, 1, 2, 4, 5, 6])
+            b.link(patches + 4 + counterPatchIndex * 4, counter)
+            b.number(b.slot(counter, 0), counterPatch, 8)
+            b.number(b.slot(counter, 1), 4007, 2)
+            let counterProto = b.string("builtin.counter")
+            b.link(b.slot(counter, 2), counterProto)
+            let counterName = b.string("Counter")
+            b.link(b.slot(counter, 4), counterName)
+            let counterInputs = b.vector(1)
+            b.link(b.slot(counter, 5), counterInputs)
+            let increase = b.table(5, [0, 2])
+            b.link(counterInputs + 4, increase)
+            b.number(b.slot(increase, 0), 110, 8)
+            let increaseName = b.string("Increase")
+            b.link(b.slot(increase, 2), increaseName)
+            let counterOutputs = b.vector(1)
+            b.link(b.slot(counter, 6), counterOutputs)
+            let counterOutput = b.table(4, [0, 2, 3])
+            b.link(counterOutputs + 4, counterOutput)
+            counterOutputPort = 117
+            b.number(b.slot(counterOutput, 0), counterOutputPort, 8)
+            let counterOutputName = b.string("")
+            b.link(b.slot(counterOutput, 2), counterOutputName)
+            let counterInfo = typeInfo(&b, type: 6)
+            b.link(b.slot(counterOutput, 3), counterInfo)
+        }
+
+        let cables = b.vector(nested ? 6 : (dynamicOption ? 3 : 2))
+        b.link(b.slot(patch, 10), cables)
+        var cableIndex = 0
+        if nested {
+            cable(&b, vector: cables, index: cableIndex, from: (44, 105), to: (45, 113))
+            cableIndex += 1
+            cable(&b, vector: cables, index: cableIndex, from: (44, 105), to: (45, 114))
+            cableIndex += 1
+            cable(&b, vector: cables, index: cableIndex, from: (45, bindingSourcePort), to: (43, 100))
+            cableIndex += 1
+        } else {
+            cable(&b, vector: cables, index: cableIndex, from: (44, bindingSourcePort), to: (43, 100))
+            cableIndex += 1
+        }
+        cable(&b, vector: cables, index: cableIndex, from: (43, 101), to: (42, 99))
+        cableIndex += 1
+        if dynamicOption || nested {
+            cable(&b, vector: cables, index: cableIndex, from: (counterPatch, counterOutputPort), to: (44, 102))
+            cableIndex += 1
+            if nested {
+                cable(&b, vector: cables, index: cableIndex, from: (counterPatch, counterOutputPort), to: (45, 112))
+            }
+        }
+        return b.data
+    }
+
     static func pagesWithSharedControl() -> Data {
         var b = Builder()
         let root = b.table(5, [4])
@@ -210,6 +632,54 @@ private enum OrigamiFixture {
             let kind = b.string(prototype)
             b.link(b.slot(layer, 2), kind)
         }
+        return b.data
+    }
+
+    static func pageWithEdgeSwipe(_ enabled: Bool) -> Data {
+        var b = Builder()
+        let root = b.table(5, [3, 4])
+        b.number(0, UInt64(root), 4)
+        let patch = b.table(11, [3, 9])
+        b.link(b.slot(root, 4), patch)
+        let patches = b.vector(1)
+        b.link(b.slot(patch, 9), patches)
+        let hierarchy = b.table(3, [1])
+        b.link(b.slot(patch, 3), hierarchy)
+        let children = b.vector(1)
+        b.link(b.slot(hierarchy, 1), children)
+        let layerHierarchy = b.table(3, [0])
+        b.link(children + 4, layerHierarchy)
+        b.number(b.slot(layerHierarchy, 0), 42, 8)
+        let layer = b.table(11, [0, 1, 2, 4, 5])
+        b.link(patches + 4, layer)
+        b.number(b.slot(layer, 0), 42, 8)
+        b.number(b.slot(layer, 1), 7000, 2)
+        let prototype = b.string("ios.Screen")
+        b.link(b.slot(layer, 2), prototype)
+        let name = b.string("Screen")
+        b.link(b.slot(layer, 4), name)
+        let inputs = b.vector(1)
+        b.link(b.slot(layer, 5), inputs)
+        let port = b.table(8, [0, 1, 2, 3])
+        b.link(inputs + 4, port)
+        b.number(b.slot(port, 0), 99, 8)
+        b.number(b.slot(port, 1), 104, 8)
+        let portName = b.string("Edge Swipe")
+        b.link(b.slot(port, 2), portName)
+        let info = b.table(2, [0, 1])
+        b.link(b.slot(port, 3), info)
+        b.number(b.slot(info, 0), 5, 1)
+        let map = b.table(1, [0])
+        b.link(b.slot(root, 3), map)
+        let entries = b.vector(1)
+        b.link(b.slot(map, 0), entries)
+        let entry = b.table(2, [0, 1])
+        b.link(entries + 4, entry)
+        b.number(b.slot(entry, 0), 99, 8)
+        let value = b.table(7, [0, 6])
+        b.link(b.slot(entry, 1), value)
+        b.number(b.slot(value, 0), 5, 1)
+        b.number(b.slot(value, 6), enabled ? 1 : 0, 1)
         return b.data
     }
 

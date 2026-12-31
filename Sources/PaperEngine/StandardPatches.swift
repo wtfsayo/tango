@@ -14,6 +14,7 @@ enum StandardPatches {
         let services = loops + data + [webSocket] + ai + media + device + HardwarePatches.all + controls + utility
         let interactions = motionPhysics + motionComposition + collectionOperators + particlePatches
         let imported = origamiPresentation + origamiSpatial + origamiScroll + origamiSignals + origamiShapes + origamiMedia
+            + origamiAnimation
         return core + services + [Script.definition] + components + spatial + interactions + imported
     }
 
@@ -103,6 +104,9 @@ enum StandardPatches {
                 PortSpec("enabled", "Enable", .bool, .bool(true)),
                 PortSpec("contentWidth", "Content Width", .number),
                 PortSpec("contentHeight", "Content Height", .number),
+                PortSpec("contentPadding", "Content Padding", .size),
+                PortSpec("contentAnchor", "Content Anchor", .point),
+                PortSpec("localGeometry", "Local Geometry", .bool, .bool(false)),
             ],
             outputs: [
                 PortSpec("offset", "Offset", .number),
@@ -110,6 +114,8 @@ enum StandardPatches {
                 PortSpec("dragging", "Dragging", .bool),
                 PortSpec("pageX", "Page X", .number),
                 PortSpec("pageY", "Page Y", .number),
+                PortSpec("offsetX", "Offset X", .number),
+                PortSpec("offsetY", "Offset Y", .number),
             ]
         ),
         // Text Input, the gestures (Tap, Long Press, Pan, Swipe, Pinch, Rotation) and Hover
@@ -268,11 +274,13 @@ enum StandardPatches {
             kind: PatchKind.navigate,
             name: "Navigate",
             category: .state,
-            summary: "Shows a screen. A pulse brings its screen in over the one showing: pushed in from the side, up from the bottom, faded in, or switched at once.",
+            summary: "Shows a screen. A pulse brings its screen in over the one showing: pushed in from the side, up from the bottom, faded in, or switched at once. A pushed screen can be swiped back from the left edge unless Edge Swipe is off.",
             inputs: [
                 PortSpec("go", "Go", .pulse),
                 PortSpec("style", "Style", .text, .text(Navigation.Style.push.rawValue), options: Navigation.Style.allCases.map(\.rawValue)),
                 PortSpec("response", "Response", .number, .number(Navigation.defaultResponse)),
+                PortSpec("origamiTiming", "Origami Timing", .bool),
+                PortSpec("edgeSwipe", "Edge Swipe", .bool, .bool(true)),
             ],
             outputs: [
                 PortSpec("progress", "Progress", .number),

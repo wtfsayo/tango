@@ -9,6 +9,26 @@ import Synchronization
 extension ResolvedLayer {
     private enum Axis { case horizontal, vertical }
 
+    /// Cross-axis lengths collected from a stack's or wrap line's children: a child
+    /// growing across an imported axis stretches instead of sizing the container, so
+    /// only the fixed children set it unless every child grows.
+    private struct CrossSizes {
+        private var fixed = 0.0
+        private var grow = 0.0
+        private var hasFixed = false
+
+        mutating func include(_ size: Double, grows: Bool) {
+            if grows {
+                grow = max(grow, size)
+            } else {
+                hasFixed = true
+                fixed = max(fixed, size)
+            }
+        }
+
+        var size: Double { hasFixed ? fixed : grow }
+    }
+
     private var arrangement: Axis? {
         switch value(.layout).textValue {
         case "Stack": value(.axis).textValue == "Horizontal" ? .horizontal : .vertical
@@ -35,10 +55,41 @@ extension ResolvedLayer {
 
     private var takesPartInLayout: Bool { !isPage && !value(.absolute).boolValue }
 
+    /// The order an imported stack or wrap lays its arranged children out in, or nil
+    /// when they keep their own order. Origami stores children back to front (the last
+    /// is painted on top) but hands them to Yoga in reverse, so an imported stack lays
+    /// its layers out from the last to the first. The copies a loop makes of one layer
+    /// stay in their own order (instance 0 first, as Origami's loop puts them in its
+    /// reversed list), and the children array itself is never reordered: paint order and
+    /// hits keep their order. Native views get nil and no list is made for them.
+    private var reversedLayoutFlow: [Int]? {
+        guard origamiTransform && (arrangement != nil || wraps) else { return nil }
+        var groups: [[Int]] = []
+        for index in children.indices where children[index].takesPartInLayout {
+            if let last = groups.last, children[last[0]].id == children[index].id {
+                groups[groups.count - 1].append(index)
+            } else {
+                groups.append([index])
+            }
+        }
+        return groups.reversed().flatMap { $0 }
+    }
+
     private func margin(_ axis: Axis) -> (start: Double, end: Double) {
         let edges = value(.margin).arrayValue
         guard edges.count == 4 else { return (0, 0) }
         return axis == .horizontal ? (edges[3].numberValue, edges[1].numberValue) : (edges[0].numberValue, edges[2].numberValue)
+    }
+
+    /// The main-axis basis of an imported child that grows along a stack's axis:
+    /// Origami sets its main length to zero and lets Yoga grow it from there, but
+    /// Yoga keeps a node's padding inside its box, so padding that applies to a
+    /// layout-enabled child is its flex basis. Native layers and layers with no
+    /// arrangement have no such basis.
+    private func growBasis(of child: ResolvedLayer, along axis: Axis) -> Double {
+        guard origamiTransform, child.arrangement != nil || child.wraps || child.isGrid else { return 0 }
+        let padding = child.padding(axis)
+        return padding.start + padding.end
     }
 
     /// A screen fills the device whatever the root does with its other children. Where it
@@ -65,7 +116,7 @@ extension ResolvedLayer {
     mutating func reanchorFreeChildren(in size: Size2) { anchorFreeChildren(in: size) }
 
     private mutating func anchorFreeChildren(in size: Size2) {
-        let arranged = arrangement != nil || isGrid
+        let arranged = arrangement != nil || isGrid || wraps
         for index in children.indices {
             let child = children[index]
             let free = !child.isPage && (!arranged || !child.takesPartInLayout)
@@ -119,15 +170,32 @@ extension ResolvedLayer {
                 weight: value(.fontWeight).numberValue,
                 family: value(.fontFamily).textValue,
                 italic: value(.italic).boolValue,
+                styles: value(.textStyles).arrayValue,
                 // A single-line label never wraps; it is cut short with an ellipsis instead.
                 maxWidth: autoWidth || value(.singleLine).boolValue ? nil : width
             )
             if autoWidth { width = measured.width }
             if autoHeight { height = measured.height }
+        } else if value(.fitShape).boolValue {
+            let bounds = origamiShapePath(value(.shapePath)).boundingBoxOfPath
+            if autoWidth { width = bounds.width }
+            if autoHeight { height = bounds.height }
+        } else if wraps {
+            let axis = wrapAxis
+            let mainAuto = axis == .horizontal ? autoWidth : autoHeight
+            let mainLength = axis == .horizontal ? width : height
+            let plan = wrapPlan(axis: axis, mainLimit: mainAuto ? .greatestFiniteMagnitude : mainLength, known: known, at: slot)
+            if axis == .horizontal {
+                if autoWidth { width = plan.main }
+                if autoHeight { height = plan.cross }
+            } else {
+                if autoHeight { height = plan.main }
+                if autoWidth { width = plan.cross }
+            }
         } else if isGrid {
             if autoHeight {
                 var copy = self
-                height = copy.layoutGrid(width: width, place: false, known: known, at: slot)
+                height = copy.layoutGrid(width: width, height: height, place: false, known: known, at: slot)
             }
         } else if let axis = arrangement {
             let cross: Axis = axis == .horizontal ? .vertical : .horizontal
@@ -135,8 +203,9 @@ extension ResolvedLayer {
             let spacing = value(.spacing).numberValue
             var flowCount = 0
             var main = 0.0
-            var crossLength = 0.0
+            var crossSizes = CrossSizes()
             var childSlot = slot + 1
+            let crossMode: LayerProperty = cross == .horizontal ? .widthMode : .heightMode
             for child in children {
                 defer { if let known { childSlot += known[childSlot].count } }
                 guard child.takesPartInLayout else { continue }
@@ -144,16 +213,199 @@ extension ResolvedLayer {
                 let wanted = known?[childSlot].size ?? child.preferredSize()
                 let growsOnMain = child.mode(axis == .horizontal ? .widthMode : .heightMode) == "Grow"
                 let along = child.margin(axis), across = child.margin(cross)
-                main += along.start + along.end + (growsOnMain ? 0 : (axis == .horizontal ? wanted.width : wanted.height))
-                crossLength = max(crossLength, across.start + across.end + (axis == .horizontal ? wanted.height : wanted.width))
+                main += along.start + along.end + (growsOnMain
+                    ? growBasis(of: child, along: axis)
+                    : (axis == .horizontal ? wanted.width : wanted.height))
+                crossSizes.include(
+                    across.start + across.end + (axis == .horizontal ? wanted.height : wanted.width),
+                    grows: origamiTransform && child.mode(crossMode) == "Grow"
+                )
             }
             // Huge children or spacing overflow, and infinity less infinity is not a number.
             main = (main + spacing * Double(max(flowCount - 1, 0)) + mainPadding.start + mainPadding.end).clampedFinite
-            crossLength = (crossLength + crossPadding.start + crossPadding.end).clampedFinite
+            let crossLength = (crossSizes.size + crossPadding.start + crossPadding.end).clampedFinite
             if autoWidth { width = axis == .horizontal ? main : crossLength }
             if autoHeight { height = axis == .horizontal ? crossLength : main }
         }
         return Size2(width: width.clampedFinite, height: height.clampedFinite)
+    }
+
+    private var wraps: Bool { value(.layout).textValue == "Wrap" }
+    /// A wrap runs its children along the axis it names: across in rows, down in columns.
+    private var wrapAxis: Axis { value(.axis).textValue == "Vertical" ? .vertical : .horizontal }
+
+    private struct Line {
+        var range: Range<Int>
+        /// Indices in layout order when that is not the ascending range: an imported wrap
+        /// lays its layers out reversed, with each loop's copies still in their own order.
+        var order: [Int]? = nil
+        var main = 0.0
+        var cross = CrossSizes()
+        var growers = 0
+        var count = 0
+
+        var isEmpty: Bool { order?.isEmpty ?? range.isEmpty }
+
+        func forEachIndex(_ body: (Int) -> Void) {
+            if let order { order.forEach(body) } else { range.forEach(body) }
+        }
+    }
+
+    private struct WrapPlan {
+        var lines: [Line] = []
+        var main = 0.0
+        var cross = 0.0
+    }
+
+    /// How the children break into lines along `axis` in a main length of `mainLimit`.
+    private func wrapPlan(axis: Axis, mainLimit: Double, known: [Wanted]?, at slot: Int) -> WrapPlan {
+        let crossAxis: Axis = axis == .horizontal ? .vertical : .horizontal
+        let along = padding(axis), across = padding(crossAxis)
+        let room = max(0, mainLimit - along.start - along.end)
+        let gap = value(.spacing).numberValue
+        let mainMode: LayerProperty = axis == .horizontal ? .widthMode : .heightMode
+        let crossMode: LayerProperty = axis == .horizontal ? .heightMode : .widthMode
+        var plan = WrapPlan()
+        var next = slot + 1
+        var line = Line(range: 0..<0)
+        if let order = reversedLayoutFlow {
+            let slots = childSlots(known: known, at: slot) ?? []
+            line = Line(range: 0..<0, order: [])
+            for index in order {
+                let child = children[index]
+                let size = known.map { $0[slots[index]].size } ?? child.preferredSize()
+                let mainMargin = child.margin(axis), crossMargin = child.margin(crossAxis)
+                let grows = child.mode(mainMode) == "Grow"
+                let mainSize = axis == .horizontal ? size.width : size.height
+                let crossSize = axis == .horizontal ? size.height : size.width
+                let length = mainMargin.start + mainMargin.end + (grows ? 0 : mainSize)
+                if !line.isEmpty, line.main + gap + length > room {
+                    plan.lines.append(line)
+                    line = Line(range: 0..<0, order: [])
+                }
+                let first = line.isEmpty
+                line.main += (first ? 0 : gap) + length
+                line.range = first ? index..<(index + 1)
+                    : min(line.range.lowerBound, index)..<max(line.range.upperBound, index + 1)
+                line.order?.append(index)
+                line.count += 1
+                if grows { line.growers += 1 }
+                line.cross.include(
+                    crossMargin.start + crossSize + crossMargin.end,
+                    grows: origamiTransform && child.mode(crossMode) == "Grow"
+                )
+            }
+            if !line.isEmpty { plan.lines.append(line) }
+        } else {
+            for index in children.indices {
+                defer { if let known { next += known[next].count } }
+                let child = children[index]
+                guard child.takesPartInLayout else { continue }
+                let size = known?[next].size ?? child.preferredSize()
+                let mainMargin = child.margin(axis), crossMargin = child.margin(crossAxis)
+                let grows = child.mode(mainMode) == "Grow"
+                let mainSize = axis == .horizontal ? size.width : size.height
+                let crossSize = axis == .horizontal ? size.height : size.width
+                let length = mainMargin.start + mainMargin.end + (grows ? 0 : mainSize)
+                if !line.range.isEmpty, line.main + gap + length > room {
+                    plan.lines.append(line)
+                    line = Line(range: index..<index)
+                }
+                line.main += (line.range.isEmpty ? 0 : gap) + length
+                line.range = line.range.lowerBound..<(index + 1)
+                line.count += 1
+                if grows { line.growers += 1 }
+                line.cross.include(
+                    crossMargin.start + crossSize + crossMargin.end,
+                    grows: origamiTransform && child.mode(crossMode) == "Grow"
+                )
+            }
+            if !line.range.isEmpty { plan.lines.append(line) }
+        }
+        plan.main = ((plan.lines.lazy.map(\.main).max() ?? 0) + along.start + along.end).clampedFinite
+        plan.cross = (plan.lines.reduce(across.start + across.end) { $0 + $1.cross.size }
+            + gap * Double(max(0, plan.lines.count - 1))).clampedFinite
+        return plan
+    }
+
+    private mutating func layoutWrapped(axis: Axis, in size: Size2, known: [Wanted], at slot: Int, slots: [Int]) {
+        let crossAxis: Axis = axis == .horizontal ? .vertical : .horizontal
+        let mainLimit = axis == .horizontal ? size.width : size.height
+        let crossLimit = axis == .horizontal ? size.height : size.width
+        let along = padding(axis), across = padding(crossAxis)
+        let gap = value(.spacing).numberValue
+        let alignment = value(.alignment).textValue
+        let mainMode: LayerProperty = axis == .horizontal ? .widthMode : .heightMode
+        let crossMode: LayerProperty = axis == .horizontal ? .heightMode : .widthMode
+        var plan = wrapPlan(axis: axis, mainLimit: mainLimit, known: known, at: slot)
+
+        // Lay children out at their final main sizes first: a child that grows and fits
+        // its content can be taller (or wider) than it wanted before it was given its share.
+        for lineIndex in plan.lines.indices {
+            let line = plan.lines[lineIndex]
+            let free = (mainLimit - along.start - along.end - line.main).clampedFinite
+            let grow = line.growers > 0 ? max(0, free) / Double(line.growers) : 0
+            var cross = CrossSizes()
+            line.forEachIndex { index in
+                guard children[index].takesPartInLayout else { return }
+                let main = children[index].mode(mainMode) == "Grow" ? grow : nil
+                if axis == .horizontal {
+                    children[index].layout(width: main, height: nil, known: known, at: slots[index])
+                } else {
+                    children[index].layout(width: nil, height: main, known: known, at: slots[index])
+                }
+                let margin = children[index].margin(crossAxis)
+                let placed = axis == .horizontal ? children[index].size.height : children[index].size.width
+                cross.include(
+                    margin.start + placed + margin.end,
+                    grows: origamiTransform && children[index].mode(crossMode) == "Grow"
+                )
+            }
+            plan.lines[lineIndex].cross = cross
+        }
+
+        let totalCross = (plan.lines.reduce(across.start + across.end) { $0 + $1.cross.size } + gap * Double(max(0, plan.lines.count - 1))).clampedFinite
+        let extra = (crossLimit - totalCross).clampedFinite
+        var lineStart = across.start + (alignment == "End" ? extra : alignment == "Center" ? extra / 2 : 0)
+        for line in plan.lines {
+            let free = (mainLimit - along.start - along.end - line.main).clampedFinite
+            let grow = line.growers > 0 ? max(0, free) / Double(line.growers) : 0
+            let offset = distribution(free: line.growers == 0 ? free : 0, count: line.count)
+            var cursor = along.start + offset.start
+            line.forEachIndex { index in
+                guard children[index].takesPartInLayout else { return }
+                let mainMargin = children[index].margin(axis)
+                let crossMargin = children[index].margin(crossAxis)
+                let room = max(0, line.cross.size - crossMargin.start - crossMargin.end)
+                let main = children[index].mode(mainMode) == "Grow" ? grow : nil
+                if children[index].mode(crossMode) == "Grow" {
+                    if axis == .horizontal {
+                        children[index].layout(width: main, height: room, known: known, at: slots[index])
+                    } else {
+                        children[index].layout(width: room, height: main, known: known, at: slots[index])
+                    }
+                }
+                cursor += mainMargin.start
+                cursor += children[index].placeInStack(axis, cursor: cursor, cross: lineStart + crossMargin.start,
+                                                       room: room, alignment: alignment) + mainMargin.end + gap + offset.gap
+            }
+            lineStart += line.cross.size + gap
+        }
+        for index in children.indices where !children[index].takesPartInLayout {
+            layoutFreeChild(index, in: size, known: known, at: slots[index])
+        }
+    }
+
+    private func distribution(free: Double, count: Int) -> (start: Double, gap: Double) {
+        switch value(.distribution).textValue {
+        case "Center": return (free / 2, 0)
+        case "End": return (free, 0)
+        case "Space Between" where count > 1: return (0, max(0, free) / Double(count - 1))
+        case "Space Evenly" where count > 0:
+            let gap = max(0, free) / Double(count + 1)
+            return (gap, gap)
+        default: return (0, 0)
+        }
     }
 
     private var isGrid: Bool { value(.layout).textValue == "Grid" }
@@ -175,7 +427,7 @@ extension ResolvedLayer {
     /// Grid: children fill rows of equal-width cells, left to right, top to bottom. A row
     /// is as tall as its tallest child. Returns the height the rows need.
     @discardableResult
-    private mutating func layoutGrid(width: Double, place: Bool, known: [Wanted]?, at slot: Int) -> Double {
+    private mutating func layoutGrid(width: Double, height: Double, place: Bool, known: [Wanted]?, at slot: Int) -> Double {
         let verticalPadding = self.padding(.vertical)
         let padding = self.padding(.horizontal)
         let spacing = value(.spacing).numberValue
@@ -225,7 +477,7 @@ extension ResolvedLayer {
         }
         if place {
             for index in children.indices where !children[index].takesPartInLayout {
-                children[index].layout(width: nil, height: nil, known: memo(known, for: index), at: slots?[index] ?? 0)
+                layoutFreeChild(index, in: Size2(width: width, height: height), known: known, at: slots?[index] ?? 0)
             }
         }
         return ((row > 0 ? y - spacing : y) + verticalPadding.end).clampedFinite
@@ -235,6 +487,20 @@ extension ResolvedLayer {
     /// just given a place and a size, so what it wants is asked again.
     private func memo(_ known: [Wanted]?, for index: Int) -> [Wanted]? {
         children[index].isPage ? nil : known
+    }
+
+    /// Lays out a child outside its parent's arrangement. An imported absolute child
+    /// growing on an axis fills its parent's padding box on that axis, as Origami's
+    /// Yoga does for an absolute 100% size: the parent's padding is part of that box
+    /// and the child's own margins are cleared. Native layers keep their stored size.
+    private mutating func layoutFreeChild(
+        _ index: Int, in parent: Size2, known: [Wanted]?, at slot: Int, growWithMask: Bool = false
+    ) {
+        let child = children[index]
+        let fills = growWithMask || (child.origamiTransform && child.value(.absolute).boolValue)
+        let width = fills && child.mode(.widthMode) == "Grow" ? parent.width : nil
+        let height = fills && child.mode(.heightMode) == "Grow" ? parent.height : nil
+        children[index].layout(width: width, height: height, known: memo(known, for: index), at: slot)
     }
 
     /// Lays this layer and its children out. `known` holds the wanted sizes of its subtree
@@ -249,43 +515,58 @@ extension ResolvedLayer {
         }
         var size = width == nil ? known[slot].size : preferredSize(width: width, known: known, at: slot)
         if let height { size.height = height }
+        // A column wrap that fills a height it was given breaks into as many columns as
+        // that height needs, so its Auto width is only known once the height is.
+        if wraps, wrapAxis == .vertical, width == nil, mode(.widthMode) == "Auto",
+           height != nil || mode(.heightMode) == "Grow" {
+            size.width = wrapPlan(axis: .vertical, mainLimit: size.height, known: known, at: slot).cross
+        }
         size = Size2(width: size.width.clampedFinite, height: size.height.clampedFinite)
         if size != self.size { overrides[.size] = .size(size) }
         placePages(in: size)
         anchorFreeChildren(in: size)
 
         if isGrid {
-            layoutGrid(width: size.width, place: true, known: known, at: slot)
+            layoutGrid(width: size.width, height: size.height, place: true, known: known, at: slot)
             return
         }
 
         let slots = childSlots(known: known, at: slot) ?? []
+        if wraps {
+            layoutWrapped(axis: wrapAxis, in: size, known: known, at: slot, slots: slots)
+            return
+        }
         guard let axis = arrangement else {
             for index in children.indices {
-                let width = isMaskGroup && children[index].mode(.widthMode) == "Grow" ? size.width : nil
-                let height = isMaskGroup && children[index].mode(.heightMode) == "Grow" ? size.height : nil
-                children[index].layout(width: width, height: height, known: memo(known, for: index), at: slots[index])
+                layoutFreeChild(index, in: size, known: known, at: slots[index], growWithMask: isMaskGroup)
             }
             return
         }
 
         let plan = stackPlan(axis, size: size, slots: slots, known: known)
         var cursor = plan.start
-        for index in children.indices {
-            guard children[index].takesPartInLayout else {
-                children[index].layout(width: nil, height: nil, known: memo(known, for: index), at: slots[index])
-                continue
-            }
+        func place(_ index: Int) {
             let along = children[index].margin(axis)
             let across = children[index].margin(axis == .horizontal ? .vertical : .horizontal)
             let room = (plan.crossLength - across.start - across.end).clampedFinite
-            let main = children[index].mode(axis == .horizontal ? .widthMode : .heightMode) == "Grow" ? plan.grow : nil
-            let cross = children[index].mode(axis == .horizontal ? .heightMode : .widthMode) == "Grow" ? max(room, 0) : nil
+            let main = children[index].mode(axis == .horizontal ? .widthMode : .heightMode) == "Grow"
+                ? plan.grow + growBasis(of: children[index], along: axis) : nil
+            let crossMode = children[index].mode(axis == .horizontal ? .heightMode : .widthMode)
+            let constrained = axis == .vertical && children[index].wraps && crossMode == "Auto" && known[slots[index]].size.width > room
+            let cross = crossMode == "Grow" || constrained ? max(room, 0) : nil
             children[index].layout(width: axis == .horizontal ? main : cross, height: axis == .horizontal ? cross : main,
                                    known: known, at: slots[index])
             cursor += along.start
             cursor += children[index].placeInStack(axis, cursor: cursor, cross: plan.crossStart + across.start,
                                                    room: room, alignment: plan.alignment) + along.end + plan.spacing
+        }
+        if let order = reversedLayoutFlow {
+            for index in order { place(index) }
+        } else {
+            for index in children.indices where children[index].takesPartInLayout { place(index) }
+        }
+        for index in children.indices where !children[index].takesPartInLayout {
+            layoutFreeChild(index, in: size, known: known, at: slots[index])
         }
     }
 
@@ -313,9 +594,28 @@ extension ResolvedLayer {
             fixedTotal += margins.start + margins.end
             if children[index].mode(mainMode) == "Grow" {
                 growCount += 1
+                fixedTotal += growBasis(of: children[index], along: axis)
             } else {
+                let child = children[index]
                 let wanted = known[slots[index]].size
-                fixedTotal += axis == .horizontal ? wanted.width : wanted.height
+                if axis == .vertical, child.wraps, child.mode(.heightMode) == "Auto" {
+                    let horizontal = child.margin(.horizontal)
+                    let room = max(0, crossLength - horizontal.start - horizontal.end)
+                    let mode = child.mode(.widthMode)
+                    let width = mode == "Grow" ? room : mode == "Auto" ? min(wanted.width, room) : wanted.width
+                    fixedTotal += child.preferredSize(width: width, known: known, at: slots[index]).height
+                } else if axis == .vertical, origamiTransform, child.kind == .text,
+                          child.mode(.widthMode) == "Grow", child.mode(.heightMode) == "Auto" {
+                    // A Grow-width text is given the stack's inner width by `place`, so
+                    // its Auto height must be measured at that width, not its stored one.
+                    let horizontal = child.margin(.horizontal)
+                    let width = max(0, crossLength - horizontal.start - horizontal.end)
+                    fixedTotal += width != wanted.width
+                        ? child.preferredSize(width: width, known: known, at: slots[index]).height
+                        : wanted.height
+                } else {
+                    fixedTotal += axis == .horizontal ? wanted.width : wanted.height
+                }
             }
         }
         let free = (mainLength - mainPadding.start - mainPadding.end - spacing * Double(max(flowCount - 1, 0)) - fixedTotal).clampedFinite
@@ -324,15 +624,15 @@ extension ResolvedLayer {
         contentLength = (growCount > 0 ? max(mainLength, mainLength - free) : mainLength - free).clampedFinite
 
         // Space the children leave is handed out by the distribution. A child that grows
-        // takes it all, and content longer than the stack leaves none.
+        // takes it all. Origami's Yoga also centers or ends content longer than its stack:
+        // an imported stack starts it at the negative free space (half of it for Center,
+        // all for End), so a centered oversized child overflows both sides as in Origami.
+        // Native stacks and scroll containers keep starting their content at the padding.
         var cursor = mainPadding.start
-        if growCount == 0, free > 0 {
-            switch value(.distribution).textValue {
-            case "Center": cursor += free / 2
-            case "End": cursor += free
-            case "Space Between" where flowCount > 1: spacing += free / Double(flowCount - 1)
-            default: break
-            }
+        if growCount == 0, free > 0 || (free < 0 && origamiTransform && !value(.scrolls).boolValue) {
+            let offset = distribution(free: free, count: flowCount)
+            cursor += offset.start
+            spacing += offset.gap
         }
         if value(.scrolls).boolValue { cursor += value(.contentOffset).numberValue }
         return StackPlan(start: cursor, spacing: spacing, grow: growLength, crossStart: crossPadding.start,
@@ -388,6 +688,7 @@ public enum TextMeasurer {
         var weight: Double
         var family: String
         var italic: Bool
+        var styles: [Value]
         var maxWidth: Double?
         var fonts: Int
     }
@@ -404,14 +705,15 @@ public enum TextMeasurer {
     }
 
     public static func measure(
-        _ text: String, fontSize: Double, weight: Double, family: String = "", italic: Bool = false, maxWidth: Double?
+        _ text: String, fontSize: Double, weight: Double, family: String = "", italic: Bool = false,
+        styles: [Value] = [], maxWidth: Double?
     ) -> Size2 {
         let asked = Asked(
-            text: text, fontSize: fontSize, weight: weight, family: family, italic: italic, maxWidth: maxWidth,
+            text: text, fontSize: fontSize, weight: weight, family: family, italic: italic, styles: styles, maxWidth: maxWidth,
             fonts: FontBook.generation
         )
         if let known = measured.withLock({ $0[asked] }) { return known }
-        let size = set(text, fontSize: fontSize, weight: weight, family: family, italic: italic, maxWidth: maxWidth)
+        let size = set(asked)
         measured.withLock { cache in
             if cache.count >= mostKept { cache.removeAll(keepingCapacity: true) }
             cache[asked] = size
@@ -420,14 +722,13 @@ public enum TextMeasurer {
     }
 
     /// Sets the text with Core Text and reads its size: what `measure` remembers.
-    private static func set(
-        _ text: String, fontSize: Double, weight: Double, family: String, italic: Bool, maxWidth: Double?
-    ) -> Size2 {
-        let font = font(size: fontSize, weight: weight, family: family, italic: italic)
-        let attributed = NSAttributedString(
-            string: text.isEmpty ? " " : text,
-            attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font]
-        )
+    private static func set(_ asked: Asked) -> Size2 {
+        let font = font(size: asked.fontSize, weight: asked.weight, family: asked.family, italic: asked.italic)
+        let text = asked.text.isEmpty ? " " : asked.text
+        let maxWidth = asked.maxWidth
+        let attributed = asked.styles.isEmpty
+            ? NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
+            : styledText(text, styles: asked.styles, font: font)
         let framesetter = CTFramesetterCreateWithAttributedString(attributed)
         let limit = CGSize(width: maxWidth.map { max($0, 1) } ?? .greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
         let fitted = CTFramesetterSuggestFrameSizeWithConstraints(framesetter, CFRange(location: 0, length: 0), nil, limit, nil)

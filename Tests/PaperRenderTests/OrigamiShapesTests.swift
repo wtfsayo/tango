@@ -33,6 +33,22 @@ import PaperModel
         #expect(siblings.last === renderer.layer(for: front.id))
     }
 
+    @Test func fittedPathSharesIntrinsicBoundsWithLayout() throws {
+        let commands: [Value] = [
+            .object(["op": .text("ellipse"), "position": .point(.init(x: 40, y: 50)), "size": .point(.init(x: 30, y: 60))]),
+        ]
+        let view = Layer(kind: .view, properties: [
+            .shapePath: .array(commands), .fitShape: .bool(true), .heightMode: .text("Auto"),
+            .size: .size(.init(width: 120, height: 0)),
+        ])
+        let tree = ResolvedLayer(Layer(kind: .screen, children: [view])).laidOut()
+        #expect(tree.children[0].size.height == 60)
+        let renderer = LayerRenderer()
+        renderer.render(tree)
+        let shape = try #require(renderer.layer(for: view.id) as? CAShapeLayer)
+        #expect(shape.path?.boundingBoxOfPath == CGRect(x: 0, y: 0, width: 120, height: 60))
+    }
+
     @Test func pathAndTrimReachTheRenderedLayer() {
         let commands: [Value] = [
             .object(["op": .text("move"), "position": .point(Point2(x: 10, y: 20))]),

@@ -74,6 +74,8 @@ nonisolated extension OrigamiGraph {
                 }
                 for output in source.outputs {
                     switch output.name {
+                    case "X": ports[id, default: [:]][output.id] = "offsetX"
+                    case "Y": ports[id, default: [:]][output.id] = "offsetY"
                     case "Page X": ports[id, default: [:]][output.id] = "pageX"
                     case "Page Y": ports[id, default: [:]][output.id] = "pageY"
                     default: break

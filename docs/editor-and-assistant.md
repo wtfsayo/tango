@@ -666,9 +666,9 @@ Choose **File > Import from Origami or Figma…**, or run `swift run papertool i
 
 For Figma, load `Integrations/figma/manifest.json` as a development plugin and export a selection, or use a REST file or nodes response. Text and common layouts stay editable. Complex vectors use the plugin’s PNG previews.
 
-Origami’s mobile and desktop artboards become screens. Present and Dismiss use Tango’s screen stack. An embedded layer component becomes editable layers and patches for each instance. Its published inputs still drive that instance, including loops. Double Tap and Long Press use the Interaction patch’s own outputs. Tango may add patches to convert values, so cable counts can differ.
+Origami’s mobile and desktop artboards become screens. Present and Dismiss use Tango’s screen stack. An embedded layer component becomes editable layers and patches for each instance. Its published inputs still drive that instance, including loops. Tap Sequence distinguishes single and double taps after the last tap’s delay. Delayed Hold stays on until release. Both delays are editable. Tango may add patches to convert values, so cable counts can differ.
 
-Check the starting screen, gesture timing, scroll bounds and masks in the Viewer. A Pop Switch uses Tango’s spring timing. Maps use snapshots, particles use a 3D emitter, and a missing tap target can become a new button. Review the warnings for repairs, unsupported components and omitted connections. Camera, microphone and location inputs need permission in the Viewer or player.
+Check the starting screen, gesture timing, scroll bounds and masks in the Viewer. A Pop Switch drags and springs as Origami’s does. Maps use snapshots, particles use an editable 2D emitter with Origami’s birthrate, lifetime, velocity, angle, acceleration, colour fade and size change controls; its seeded random variation is a deterministic approximation, not Core Animation’s random sequence. A missing tap target can become a new button. Review the warnings for repairs, unsupported components and omitted connections. Camera, microphone and location inputs need permission in the Viewer or player.
 
 Claude Code, Codex or any MCP client can do what the built-in assistant does, on the documents open in the running app. Not in the product spec.
 

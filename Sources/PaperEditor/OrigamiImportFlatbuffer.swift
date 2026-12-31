@@ -1,5 +1,19 @@
+import CoreGraphics
 import Foundation
 import PaperModel
+
+nonisolated extension ColorValue {
+    private static let sourceSpace = CGColorSpace(name: CGColorSpace.displayP3)!
+    private static let targetSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+
+    var origamiSRGB: ColorValue {
+        guard red != green || green != blue,
+              let color = CGColor(colorSpace: Self.sourceSpace, components: [red, green, blue, alpha]),
+              let rgb = color.converted(to: Self.targetSpace, intent: .relativeColorimetric, options: nil)?.components
+        else { return self }
+        return ColorValue(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: alpha)
+    }
+}
 
 nonisolated struct OrigamiFlatbuffer {
     let data: Data
@@ -63,6 +77,15 @@ nonisolated struct OrigamiFlatbuffer {
         let value = Double(bitPattern: try uint(offset, 8))
         guard value.isFinite else { throw OrigamiImport.Error.invalidGraph }
         return value
+    }
+
+    func selectedDevice(_ patch: Int) throws -> String? {
+        guard let editor = try table(patch, 8) else { return nil }
+        for entry in try vector(editor, 1) where try string(entry, 0) == "selectedDevice" {
+            guard let value = try table(entry, 1), try scalar(value, 0, 1) == 6 else { return nil }
+            return try string(value, 5)
+        }
+        return nil
     }
 
     func editorPair(_ patch: Int, key: String) throws -> Point2? {

@@ -54,6 +54,32 @@ import PaperFixtures
         #expect(!navigation.placement(of: pages[0], in: size).visible)
     }
 
+    @Test func importedScreensUsePopIncludingTheFasterModalDismissal() throws {
+        for style in [Navigation.Style.push, .modal] {
+            var (navigation, pages) = three()
+            navigation.go(to: pages[1], style: style, origamiTiming: true)
+            var pop = try OrigamiAnimationTests.Driver("origamiPopAnimation")
+            pop.frame([.number(0), .number(0), .number(10)], dt: frame)
+            for _ in 0..<16 {
+                _ = navigation.step(dt: frame)
+                let reference = pop.frame([.number(1), .number(0), .number(10)], dt: frame)
+                #expect(navigation.move?.shown == reference.numberValue)
+            }
+            settled(&navigation)
+            navigation.back()
+            let speed = style == .modal ? 11.5 : 10.0
+            var returning = try OrigamiAnimationTests.Driver("origamiPopAnimation")
+            returning.frame([.number(1), .number(0), .number(speed)], dt: frame)
+            for _ in 0..<16 {
+                _ = navigation.step(dt: frame)
+                let reference = returning.frame([.number(0), .number(0), .number(speed)], dt: frame)
+                #expect(navigation.move?.shown == reference.numberValue)
+            }
+            settled(&navigation)
+            #expect(navigation.current == pages[0])
+        }
+    }
+
     @Test func goingBackReplaysTheArrivalInReverse() {
         var (navigation, pages) = three()
         navigation.go(to: pages[1], style: .modal)
@@ -181,6 +207,26 @@ import PaperFixtures
         #expect(navigation.move == nil)
     }
 
+    @Test func edgeSwipeCanBeTurnedOffAndChangedWhileShowing() {
+        var (navigation, pages) = three()
+        navigation.go(to: pages[1], style: .push, edgeSwipe: false)
+        settled(&navigation)
+        #expect(!navigation.canSwipeBack)
+        navigation.dragBack(0.6)
+        #expect(navigation.move == nil)
+        // A live Edge Swipe input can allow it again while the screen is showing.
+        navigation.setEdgeSwipe(true, for: pages[1])
+        #expect(navigation.canSwipeBack)
+        navigation.dragBack(0.6)
+        navigation.endDragBack(velocity: 0)
+        #expect(navigation.current == pages[0])
+        settled(&navigation)
+        // And a modal never swipes back, even with Edge Swipe on.
+        navigation.go(to: pages[2], style: .modal, edgeSwipe: true)
+        settled(&navigation)
+        #expect(!navigation.canSwipeBack)
+    }
+
     // MARK: In a prototype
 
     struct Flow {
@@ -192,7 +238,10 @@ import PaperFixtures
     }
 
     /// Two screens: a button on the first pushes the second, a button there goes back.
-    func flow(style: Navigation.Style = .push, extra: [PatchNode] = [], cables: [Connection] = []) -> Flow {
+    func flow(
+        style: Navigation.Style = .push, edgeSwipe: Bool? = nil, origamiTiming: Bool = false,
+        inactiveNavigate: Bool = false, extra: [PatchNode] = [], cables: [Connection] = []
+    ) -> Flow {
         let open = Layer(name: "Open", kind: .view, properties: [
             .position: .point(Point2(x: 100, y: 100)), .size: .size(Size2(width: 200, height: 60)),
         ])
@@ -205,9 +254,19 @@ import PaperFixtures
         detail.children = [close]
         let tapOpen = PatchNode(kind: PatchKind.tap, layerID: open.id)
         let tapClose = PatchNode(kind: PatchKind.tap, layerID: close.id)
-        let go = PatchNode(kind: PatchKind.navigate, inputs: ["style": .text(style.rawValue)], layerID: detail.id)
+        var navigateInputs: [String: Value] = ["style": .text(style.rawValue)]
+        if let edgeSwipe { navigateInputs["edgeSwipe"] = .bool(edgeSwipe) }
+        if origamiTiming { navigateInputs["origamiTiming"] = .bool(true) }
+        let go = PatchNode(kind: PatchKind.navigate, inputs: navigateInputs, layerID: detail.id)
         let back = PatchNode(kind: PatchKind.navigateBack)
-        var graph = Graph(nodes: [tapOpen, tapClose, go, back] + extra)
+        var nodes = [tapOpen, tapClose, go, back] + extra
+        if inactiveNavigate {
+            nodes.append(PatchNode(
+                kind: PatchKind.navigate,
+                inputs: ["style": .text(style.rawValue), "edgeSwipe": .bool(true)],
+                layerID: detail.id))
+        }
+        var graph = Graph(nodes: nodes)
         graph.connect(from: PortRef(node: tapOpen.id, port: "tapped"), to: PortRef(node: go.id, port: "go"))
         graph.connect(from: PortRef(node: tapClose.id, port: "tapped"), to: PortRef(node: back.id, port: "go"))
         for cable in cables { graph.connect(from: cable.from, to: cable.to) }
@@ -274,6 +333,130 @@ import PaperFixtures
         #expect(runtime.resolved.children.map(\.id) == [made.home.id])
         #expect(!out(runtime, made.back, "canGoBack").boolValue)
         #expect(out(runtime, made.go, "progress").numberValue == 0)
+    }
+
+    @Test func aNavigatePatchWithEdgeSwipeOffKeepsAPushedScreen() {
+        let made = flow(edgeSwipe: false)
+        let runtime = made.runtime
+        tap(runtime, 150, 120)
+        rest(runtime)
+        #expect(runtime.navigation.current == made.detail.id)
+        #expect(!runtime.navigation.canSwipeBack)
+        runtime.send(.touchBegan(id: 0, Point2(x: 6, y: 400)))
+        runtime.tick(dt: frame)
+        for x in stride(from: 40.0, through: 280, by: 40) {
+            runtime.send(.touchChanged(id: 0, Point2(x: x, y: 400)))
+            runtime.tick(dt: frame)
+        }
+        runtime.send(.touchEnded(id: 0, Point2(x: 280, y: 400)))
+        rest(runtime)
+        #expect(runtime.navigation.current == made.detail.id)
+        #expect(runtime.resolved.children.map(\.id) == [made.detail.id])
+    }
+
+    @Test func aLiveEdgeSwipeCableCanLockAndUnlockAPushedScreen() {
+        let open = Layer(name: "Open", kind: .view, properties: [
+            .position: .point(Point2(x: 100, y: 100)), .size: .size(Size2(width: 200, height: 60)),
+        ])
+        let toggle = Layer(name: "Toggle", kind: .view, properties: [
+            .position: .point(Point2(x: 100, y: 200)), .size: .size(Size2(width: 200, height: 60)),
+        ])
+        var home = Layer.newPage(name: "Home")
+        home.children = [open]
+        var detail = Layer.newPage(name: "Detail")
+        detail.children = [toggle]
+        let tapOpen = PatchNode(kind: PatchKind.tap, layerID: open.id)
+        let tapToggle = PatchNode(kind: PatchKind.tap, layerID: toggle.id)
+        let lock = PatchNode(kind: "switch", inputs: ["start": .bool(true)])
+        let go = PatchNode(kind: PatchKind.navigate, inputs: ["style": .text("Push")], layerID: detail.id)
+        var graph = Graph(nodes: [tapOpen, tapToggle, lock, go])
+        graph.connect(from: PortRef(node: tapOpen.id, port: "tapped"), to: PortRef(node: go.id, port: "go"))
+        graph.connect(from: PortRef(node: tapToggle.id, port: "tapped"), to: PortRef(node: lock.id, port: "flip"))
+        graph.connect(from: PortRef(node: lock.id, port: "on"), to: PortRef(node: go.id, port: "edgeSwipe"))
+        let screen = Layer(name: "Screen", kind: .screen, properties: [.size: .size(size)], children: [home, detail])
+        let runtime = Runtime(document: Document(screen: screen, graph: graph))
+        runtime.tick(dt: frame)
+        tap(runtime, 150, 120)
+        rest(runtime)
+        #expect(runtime.navigation.current == detail.id)
+        #expect(runtime.navigation.canSwipeBack)
+        // Flip Edge Swipe off while the pushed screen is showing.
+        tap(runtime, 150, 220)
+        runtime.tick(dt: frame)
+        rest(runtime)
+        #expect(!runtime.navigation.canSwipeBack)
+        runtime.send(.touchBegan(id: 0, Point2(x: 6, y: 400)))
+        runtime.tick(dt: frame)
+        runtime.send(.touchChanged(id: 0, Point2(x: 300, y: 400)))
+        runtime.tick(dt: frame)
+        runtime.send(.touchEnded(id: 0, Point2(x: 300, y: 400)))
+        rest(runtime)
+        #expect(runtime.navigation.current == detail.id)
+        // Flip it back on and the same swipe goes back.
+        tap(runtime, 150, 220)
+        runtime.tick(dt: frame)
+        rest(runtime)
+        #expect(runtime.navigation.canSwipeBack)
+        runtime.send(.touchBegan(id: 0, Point2(x: 6, y: 400)))
+        runtime.tick(dt: frame)
+        for x in stride(from: 40.0, through: 280, by: 40) {
+            runtime.send(.touchChanged(id: 0, Point2(x: x, y: 400)))
+            runtime.tick(dt: frame)
+        }
+        runtime.send(.touchEnded(id: 0, Point2(x: 280, y: 400)))
+        rest(runtime)
+        #expect(runtime.navigation.current == home.id)
+    }
+
+    @Test func importedPushUsesThirtyPointEdgeWhileNativeKeepsTwenty() {
+        func swipeFrom25(_ made: Flow) -> (dragging: Bool, current: LayerID?) {
+            let runtime = made.runtime
+            tap(runtime, 150, 120)
+            rest(runtime)
+            #expect(runtime.navigation.current == made.detail.id)
+            runtime.send(.touchBegan(id: 0, Point2(x: 25, y: 400)))
+            runtime.tick(dt: frame)
+            runtime.send(.touchChanged(id: 0, Point2(x: 80, y: 400)))
+            runtime.tick(dt: frame)
+            let dragging = runtime.navigation.move?.dragging == true
+            for x in stride(from: 120.0, through: 320, by: 40) {
+                runtime.send(.touchChanged(id: 0, Point2(x: x, y: 400)))
+                runtime.tick(dt: frame)
+            }
+            runtime.send(.touchEnded(id: 0, Point2(x: 320, y: 400)))
+            rest(runtime)
+            return (dragging, runtime.navigation.current)
+        }
+
+        // Tango's own push keeps its 20-point edge: x = 25 is outside it.
+        let native = flow(origamiTiming: false)
+        let nativeSwipe = swipeFrom25(native)
+        #expect(!nativeSwipe.dragging)
+        #expect(nativeSwipe.current == native.detail.id)
+
+        // Imported ios.Screen push uses Origami's 30-point edge: x = 25 is inside it.
+        let imported = flow(origamiTiming: true)
+        let importedSwipe = swipeFrom25(imported)
+        #expect(importedSwipe.dragging)
+        #expect(importedSwipe.current == imported.home.id)
+    }
+
+    @Test func anInactiveNavigatePatchForTheSameScreenDoesNotOverrideEdgeSwipe() {
+        let made = flow(edgeSwipe: false, inactiveNavigate: true)
+        let runtime = made.runtime
+        tap(runtime, 150, 120)
+        rest(runtime)
+        runtime.tick(dt: frame)
+        runtime.tick(dt: frame)
+        #expect(runtime.navigation.current == made.detail.id)
+        #expect(!runtime.navigation.canSwipeBack)
+        runtime.send(.touchBegan(id: 0, Point2(x: 6, y: 400)))
+        runtime.tick(dt: frame)
+        runtime.send(.touchChanged(id: 0, Point2(x: 300, y: 400)))
+        runtime.tick(dt: frame)
+        runtime.send(.touchEnded(id: 0, Point2(x: 300, y: 400)))
+        rest(runtime)
+        #expect(runtime.navigation.current == made.detail.id)
     }
 
     @Test func aFingerAtTheLeftEdgeSwipesAPushedScreenBack() {

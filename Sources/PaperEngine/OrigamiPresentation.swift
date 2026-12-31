@@ -1,6 +1,34 @@
 import Foundation
 import PaperModel
 
+private struct ShimmerAnimationState: Sendable {
+    var progress = 0.0
+    var actuallyShimmering = false
+    var lastShimmering = false
+    var lastAnd = false
+    var fadeValue = 0.0
+    var fadeVelocity = 0.0
+    var fadeInitialized = false
+}
+
+/// Origami's Material tint, alpha and blur radius per thickness, from ios.Material's
+/// light and dark tables. `absent` marks a materialTint saved without a material input.
+private enum MaterialTintPalette {
+    static let absent = -10000.0
+    static let light: [(gray: Double, alpha: Double, radius: Double)] = [
+        (0.890, 0.42, 30), (0.890, 0.65, 50), (0.929, 0.80, 50), (0.980, 0.93, 20), (0.976, 0.94, 50),
+    ]
+    static let dark: [(gray: Double, alpha: Double, radius: Double)] = [
+        (0.165, 0.45, 30), (0.067, 0.65, 50), (0.094, 0.70, 50), (0.082, 0.85, 20), (0.114, 0.94, 20),
+    ]
+
+    /// Truncated and clamped like Origami's `clamp(v, lo, hi)`.
+    static func index(_ value: Double, _ range: ClosedRange<Int>) -> Int {
+        let clamped = value.isFinite ? min(max(value, Double(range.lowerBound)), Double(range.upperBound)) : Double(range.lowerBound)
+        return Int(clamped)
+    }
+}
+
 extension StandardPatches {
     static let origamiPresentation: [PatchDefinition] = [
         PatchDefinition(kind: "splitInsets", name: "Split Insets", category: .math,
@@ -31,26 +59,94 @@ extension StandardPatches {
             summary: "Switches between vertical, horizontal and wrapping layouts.",
             inputs: [PortSpec("direction", "Direction", .number)],
             outputs: [PortSpec("layout", "Layout", .text), PortSpec("axis", "Axis", .text)]) { ctx in
-            ctx.outputs[0] = .text(ctx.number(0) == 2 ? "Grid" : "Stack")
-            ctx.outputs[1] = .text(ctx.number(0) == 1 ? "Horizontal" : "Vertical")
+            ctx.outputs[0] = .text(ctx.number(0) == 2 ? "Wrap" : "Stack")
+            ctx.outputs[1] = .text(ctx.number(0) == 0 ? "Vertical" : "Horizontal")
         },
         PatchDefinition(kind: "materialTint", name: "Material Tint", category: .math,
-            summary: "Tints a blurred background light or dark.",
-            inputs: [PortSpec("appearance", "Appearance", .number), PortSpec("fade", "Fade", .number, .number(0.5))],
-            outputs: [PortSpec("color", "Color", .color)]) { ctx in
-            ctx.outputs[0] = .color(ColorValue(white: ctx.number(0) == 2 ? 0 : 1, alpha: ctx.number(1).clampedFinite(0...1)))
+            summary: "Tints a material and sets its blur radius from appearance, fade and thickness.",
+            inputs: [PortSpec("appearance", "Appearance", .number), PortSpec("fade", "Fade", .number, .number(0.5)),
+                     PortSpec("material", "Material", .number, .number(MaterialTintPalette.absent))],
+            outputs: [PortSpec("color", "Color", .color), PortSpec("blur", "Blur", .number)]) { ctx in
+            let appearance = ctx.number(0)
+            let fade = ctx.number(1)
+            let material = ctx.number(2)
+            let absent = material == MaterialTintPalette.absent
+            let dark = MaterialTintPalette.index(appearance, 0...2) == 2
+            let thickness = absent ? 2 : MaterialTintPalette.index(material, 0...4)
+            let entry = (dark ? MaterialTintPalette.dark : MaterialTintPalette.light)[thickness]
+            if absent {
+                // Saved patches without a material input keep their white or black tint.
+                ctx.outputs[0] = .color(ColorValue(white: appearance == 2 ? 0 : 1, alpha: fade.clampedFinite(0...1)))
+            } else {
+                let alpha = (entry.alpha * fade.clampedFinite(0...1)).clampedFinite(0...1)
+                ctx.outputs[0] = .color(ColorValue(red: entry.gray, green: entry.gray, blue: entry.gray, alpha: alpha))
+            }
+            let scale = fade.isFinite ? fade : 0
+            ctx.outputs[1] = .number(min(max(entry.radius * scale, 0), 80))
         },
         PatchDefinition(kind: "shimmerProgress", name: "Shimmer", category: .animation,
-            summary: "Sweeps a highlight across a view when triggered.",
-            inputs: [PortSpec("trigger", "Shimmer", .pulse), PortSpec("speed", "Speed", .number, .number(400)),
-                     PortSpec("width", "Width", .number, .number(375)), PortSpec("length", "Length", .number, .number(0.5))],
-            outputs: [PortSpec("progress", "Progress", .number, .number(-1)), PortSpec("active", "Shimmering", .bool)]) { ctx in
-            if ctx.pulse(0) { ctx.state = ctx.time }
-            let distance = max(1, ctx.number(2)) * (1 + ctx.number(3).clampedFinite(0...1))
-            let progress = ctx.state(as: Double.self).map { (ctx.time - $0) * max(1, ctx.number(1)) / distance } ?? 1
-            ctx.outputs[0] = .number(progress < 1 ? progress : -1)
-            ctx.outputs[1] = .bool(progress < 1)
-            ctx.wantsNextFrame = progress < 1
+            summary: "Dims a black layer and sweeps a soft band across it, finishing the current sweep before stopping.",
+            inputs: [PortSpec("trigger", "Shimmer", .bool), PortSpec("speed", "Speed", .number, .number(400)),
+                     PortSpec("width", "Width", .number, .number(380)), PortSpec("length", "Length", .number, .number(0.5))],
+            outputs: [PortSpec("progress", "Progress", .number),
+                      PortSpec("active", "Shimmering", .bool),
+                      PortSpec("base", "Base Fill", .color, .color(.black)),
+                      PortSpec("slope", "Band Half Width", .number, .number(190))]) { ctx in
+            func clean(_ value: Double) -> Double { value.isFinite ? value : 0 }
+            let shimmering = ctx.bool(0)
+            let speed = ctx.number(1)
+            let width = ctx.number(2)
+            let length = ctx.number(3)
+            var state = ctx.state(as: ShimmerAnimationState.self) ?? ShimmerAnimationState()
+
+            // Shimmer Animation's feedback loop moves progress by one frame of the sweep
+            // and lets the current sweep wrap before a stop takes effect.
+            let duration = clean(speed == 0 ? 0 : width / speed)
+            let ratePerFrame = clean(clean(1.0 / 60.0) / duration)
+            let rate = state.actuallyShimmering ? ratePerFrame : 0
+            let next = clean(state.progress + rate)
+            let wrapped = next > 1
+            let progress = wrapped ? 0 : next
+            let turnOn = shimmering && !state.lastShimmering
+            let turnOff = wrapped && !shimmering && !state.lastAnd
+            var actuallyShimmering = state.actuallyShimmering
+            if turnOn { actuallyShimmering = true }
+            else if turnOff { actuallyShimmering = false }
+
+            // Pop Animation (bounciness 5, speed 10) drives Transition(1 → 0.5) for the base.
+            let target = actuallyShimmering ? 1.0 : 0.0
+            var fadeStable = true
+            if !state.fadeInitialized {
+                state.fadeValue = target
+                state.fadeVelocity = 0
+                state.fadeInitialized = true
+            } else {
+                let spring = OrigamiAnimation.popSpring(speed: 10, bounciness: 5)
+                OrigamiAnimation.popStep(value: &state.fadeValue, velocity: &state.fadeVelocity, target: target,
+                                         tension: spring.tension, friction: spring.friction, dt: ctx.dt)
+                if !state.fadeValue.isFinite || !state.fadeVelocity.isFinite {
+                    state.fadeValue = target
+                    state.fadeVelocity = 0
+                }
+                fadeStable = OrigamiAnimation.isStable(value: [state.fadeValue], target: [target], velocity: [state.fadeVelocity])
+                if fadeStable {
+                    state.fadeValue = target
+                    state.fadeVelocity = 0
+                }
+            }
+            let fadeProgress = OrigamiAnimation.valueEqual([state.fadeValue], [target]) ? target : state.fadeValue
+            let baseOpacity = 1 - 0.5 * fadeProgress
+
+            state.progress = progress
+            state.actuallyShimmering = actuallyShimmering
+            state.lastShimmering = shimmering
+            state.lastAnd = wrapped && !shimmering
+            ctx.outputs[0] = .number(progress)
+            ctx.outputs[1] = .bool(actuallyShimmering)
+            ctx.outputs[2] = .color(ColorValue(white: 0, alpha: baseOpacity))
+            ctx.outputs[3] = .number(clean(width * length))
+            ctx.state = state
+            ctx.wantsNextFrame = actuallyShimmering || !fadeStable
         },
         PatchDefinition(kind: "elapsedTime", name: "Elapsed Time", category: .data,
             summary: "Formats a video time as minutes and seconds.", inputs: [PortSpec("time", "Time", .number)],

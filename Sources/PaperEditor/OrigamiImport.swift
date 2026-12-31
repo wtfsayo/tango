@@ -74,8 +74,8 @@ nonisolated struct OrigamiGraph {
     var routes: [UInt64: [NodeID]] = [:]
     var routedOutputs: [UInt64: [UInt64: PortRef]] = [:]
     var routedInputs: [UInt64: [UInt64: PortRef]] = [:]
-    var exclusiveViews: [UInt64: UInt64] = [:]
     var componentChildren: [UInt64: (table: Int, ids: [UInt64: UInt64])] = [:]
+    var dimensionModes = OrigamiDimensionModes()
 
     init(data: Data, assets: [String: Data]) {
         buffer = OrigamiFlatbuffer(data: data)
@@ -133,7 +133,7 @@ nonisolated struct OrigamiGraph {
         try createNodes()
         try prepareSpatial()
         try prepareScroll()
-        for id in patchOrder where nodes[id]?.kind == "optionPicker" && nodes[id]?.valueType == .text {
+        for id in patchOrder where nodes[id]?.kind == "origamiOptionPicker" && nodes[id]?.valueType == .text {
             for (index, port) in (patches[id]?.inputs.dropFirst() ?? []).enumerated() where port.type == 13 {
                 if let target = targets[port.id], let layer = layers[target] {
                     nodes[id]?.inputs["value\(index)"] = .text(layer.id.uuidString)
@@ -188,6 +188,9 @@ nonisolated struct OrigamiGraph {
         if let size = try buffer.editorPair(patch, key: "selectedScreenSize"),
            (1...8192).contains(size.x), (1...8192).contains(size.y) {
             screen.set(.size, .size(Size2(width: size.x, height: size.y)))
+        } else if try buffer.selectedDevice(patch) == "iPhone6" {
+            // A zero selectedScreenSize asks the named device for its native viewport.
+            screen.set(.size, .size(Size2(width: 375, height: 667)))
         }
         let viewport = screen.value(.size)
         func sizeNestedScreens(_ layer: inout Layer, depth: Int) {
@@ -209,35 +212,15 @@ nonisolated struct OrigamiGraph {
         try connectShapes(screen: screen, cables: &cables)
         try connectSignals(screen: screen, cables: &cables)
         connectPresentation(cables: &cables)
-        for id in patchOrder {
-            guard let node = nodes[id], node.kind == "spring", let input = patches[id]?.inputs.first,
-                  let value = values[input.id] ?? input.defaultValue, value.type == .point || value.type == .size else { continue }
-            expandSpring(node, target: value, cables: &cables, source: id)
-        }
-        // Origami's timing components consume an Interaction output. Tango reports
-        // the same gestures directly on that Interaction.
-        var gestures: [UInt64: PortRef] = [:]
-        for (from, output, to, input) in connections {
-            guard let source = patches[to], let node = nodes[from], node.kind == PatchKind.interaction,
-                  let target = source.inputs.first, target.id == input else { continue }
-            switch (source.prototype, ports[from]?[output]) {
-            case ("origami.DoubleTap", "tap"): gestures[to] = PortRef(node: node.id, port: "doubleTap")
-            case ("origami.LongPress", "down"): gestures[to] = PortRef(node: node.id, port: "longPress")
-            default: continue
-            }
-            warnings.append("“\(source.name)” uses Tango’s gesture timing.")
-        }
+        connectDimensionModes(cables: &cables)
         let registry = PatchRegistry.standard
         var portTypes: [NodeID: NodePorts] = [:]
         for node in nodes.values { portTypes[node.id] = registry.ports(for: node) }
         for node in generated { portTypes[node.id] = registry.ports(for: node) }
         var risingEdges: [PortRef: PortRef] = [:]
         for (fromPatch, fromPort, toPatch, toPort) in connections {
-            if gestures[toPatch] != nil, patches[toPatch]?.inputs.first?.id == toPort { continue }
             let output: PortRef?
-            if let gesture = gestures[fromPatch], patches[fromPatch]?.outputs.first?.id == fromPort {
-                output = gesture
-            } else if let route = routedOutputs[fromPatch]?[fromPort] {
+            if let route = routedOutputs[fromPatch]?[fromPort] {
                 output = route
             } else if let from = nodes[fromPatch], let port = ports[fromPatch]?[fromPort] {
                 output = PortRef(node: from.id, port: port)
@@ -298,26 +281,17 @@ nonisolated struct OrigamiGraph {
     }
 
 
-    // A two-dimensional spring is two scalar springs running on the same clock.
-    mutating func expandSpring(_ spring: PatchNode, target: Value, cables: inout [Connection], source: UInt64) {
-        let point = spring.position
-        let split = PatchNode(kind: "splitPoint", position: Point2(x: point.x - 288, y: point.y), inputs: ["point": .point(target.pointValue)])
-        var vertical = spring
-        vertical.id = UUID()
-        vertical.position.y += 324
-        let join = PatchNode(kind: "makePoint", position: Point2(x: point.x + 300, y: point.y))
-        generated += [split, vertical, join]
-        for (axis, node) in [("x", spring), ("y", vertical)] {
-            cables.append(Connection(from: .init(node: split.id, port: axis), to: .init(node: node.id, port: "target")))
-            cables.append(Connection(from: .init(node: node.id, port: "value"), to: .init(node: join.id, port: axis)))
-        }
-        if let output = patches[source]?.outputs.first {
-            routedOutputs[source, default: [:]][output.id] = .init(node: join.id, port: "point")
-        }
-        for input in patches[source]?.inputs ?? [] where ports[source]?[input.id] == "target" {
-            routedInputs[source, default: [:]][input.id] = PortRef(node: split.id, port: "point")
-        }
-    }
+    /// Visual Effect inputs that connectPresentation wires to the materialTint patch rather
+    /// than to a layer property.
+    static let visualEffectInputNames: Set<String> = ["material", "fade", "appearance"]
+
+    /// Particle inputs whose values are passed to the generated particle settings patch
+    /// rather than to a layer property, so the generic layer-property warning stays quiet.
+    static let particleInputNames: Set<String> = [
+        "birthrate", "lifetime", "velocity", "velocity variance", "angle", "angle range",
+        "acceleration", "size range", "size delta", "color start", "color end",
+        "random seed", "scale", "blend mode", "effects",
+    ]
 
     func setting(_ name: String, on id: UInt64) -> Value? {
         guard let port = patches[id]?.inputs.first(where: { $0.name == name }) else { return nil }
@@ -336,8 +310,8 @@ nonisolated struct OrigamiGraph {
                   let origin = nodes[id]?.position, let used = connected[id] else { continue }
             let transition = setting("Transition", on: id)?.numberValue
             let style: Navigation.Style = transition == 1 ? .modal : transition == 2 ? .replace : .push
-            let show = PatchNode(kind: PatchKind.navigate, position: .init(x: origin.x - 336, y: origin.y),
-                                 inputs: ["style": .text(style.rawValue)], layerID: layer.id)
+            var show = PatchNode(kind: PatchKind.navigate, position: .init(x: origin.x - 336, y: origin.y),
+                                 inputs: ["style": .text(style.rawValue), "origamiTiming": .bool(true)], layerID: layer.id)
             let back = PatchNode(kind: PatchKind.navigateBack, position: .init(x: origin.x - 336, y: origin.y + 252))
             var usesShow = false, usesBack = false
             for port in source.inputs where port.name == "Present" || port.name == "Dismiss" {
@@ -351,10 +325,18 @@ nonisolated struct OrigamiGraph {
                 usesShow = true
                 routedOutputs[id, default: [:]][port.id] = .init(node: show.id, port: port.name == "Progress" ? "progress" : "showing")
             }
+            if let edge = source.inputs.first(where: { $0.name == "Edge Swipe" }) {
+                if used.contains(edge.id) {
+                    usesShow = true
+                    routedInputs[id, default: [:]][edge.id] = .init(node: show.id, port: "edgeSwipe")
+                } else {
+                    show.inputs["edgeSwipe"] = .bool(setting("Edge Swipe", on: id)?.boolValue ?? true)
+                }
+            }
             if usesShow { generated.append(show) }
             if usesBack { generated.append(back) }
             if usesShow || usesBack {
-                warnings.append("“\(layer.name)” uses Tango’s \(style.rawValue) transition. Dismiss goes back one screen.")
+                warnings.append("“\(layer.name)” uses the \(style.rawValue) transition. Dismiss goes back one screen.")
             }
         }
     }
@@ -397,15 +379,6 @@ nonisolated struct OrigamiGraph {
         let touchSurface = pages.count == 1 ? pages[0].id : screen.id
         var views: [LayerID: NodeID] = [:]
         for (id, layer) in layers { views[layer.id] = nodes[id]?.id }
-        // Absolute children don't participate in Tango's stack layout. Give a
-        // growing dimension the live extent of the parent instead of a stale zero.
-        for layer in layers.values where layer.value(.absolute).boolValue {
-            guard let parent = parents[layer.id], let container = views[parent], let child = views[layer.id] else { continue }
-            for (mode, output, input) in [(LayerProperty.widthMode, "frameWidth", "width"), (.heightMode, "frameHeight", "height")]
-                where layer.value(mode) == .text("Grow") {
-                cables.append(Connection(from: .init(node: container, port: output), to: .init(node: child, port: input)))
-            }
-        }
         var drags: [LayerID: (touch: NodeID, split: NodeID)] = [:]
         var pinches: [LayerID: NodeID] = [:]
         for id in patchOrder {
@@ -418,8 +391,7 @@ nonisolated struct OrigamiGraph {
                 nodes[id] = node
                 continue
             }
-            if node.kind == "springSwitch" {
-                warnings.append("“\(source.name)” uses Tango’s spring timing and release projection.")
+            if node.kind == "origamiPopSwitch" {
                 guard let input = source.inputs.first(where: { $0.name == "Layer" }), let target = targets[input.id],
                       let layer = layers[target]?.id else {
                     warnings.append("“\(source.name)” has no gesture target. Only its wired controls were imported.")
@@ -484,6 +456,47 @@ nonisolated struct OrigamiGraph {
                 }) {
                     cables.append(Connection(from: PortRef(node: viewport, port: axis), to: PortRef(node: node.id, port: "page")))
                 }
+                // Origami's Scroll reads the padding and anchor of the layer it scrolls:
+                // the padding counts the pages, the anchor shifts the position it reports.
+                // Tango's Scroll never sees that layer, so its settings carry them. When a
+                // Settings patch is shared or arrives through another patch, writing the
+                // layer's geometry there would lose the other scroll's; keep it on this
+                // Scroll instead and leave the authored settings and their route untouched.
+                if let content = layers[target] {
+                    // Only an axis that scrolls reads the anchor, and only a paging one the padding.
+                    let styleX = setting("Scroll X", on: id)?.numberValue ?? 1
+                    let styleY = setting("Scroll Y", on: id)?.numberValue ?? 1
+                    let origin = content.value(.anchor).pointValue
+                    let anchor = Point2(x: styleX > 0 ? origin.x : 0, y: styleY > 0 ? origin.y : 0)
+                    let padding = Size2(
+                        width: styleX == 2 ? content.value(.paddingLeft).numberValue + content.value(.paddingRight).numberValue : 0,
+                        height: styleY == 2 ? content.value(.paddingTop).numberValue + content.value(.paddingBottom).numberValue : 0)
+                    let settings = source.inputs.first { $0.name == "Settings" }
+                    let feeder = connections.first { $0.2 == id && $0.3 == settings?.id }
+                    if let feeder {
+                        let directSettings = nodes[feeder.0]?.kind == "origamiScrollSettings"
+                        let exclusive = directSettings && connections.allSatisfy { edge in
+                            edge.0 != feeder.0 || (edge.2 == id && edge.3 == settings?.id)
+                        }
+                        if exclusive {
+                            if anchor != .zero || padding != .zero {
+                                nodes[feeder.0]?.inputs["contentPadding"] = .size(padding)
+                                nodes[feeder.0]?.inputs["contentAnchor"] = .point(anchor)
+                            }
+                        } else {
+                            node.inputs["contentPadding"] = .size(padding)
+                            node.inputs["contentAnchor"] = .point(anchor)
+                            node.inputs["localGeometry"] = .bool(true)
+                        }
+                    } else if anchor != .zero || padding != .zero {
+                        let carrier = PatchNode(
+                            kind: "origamiScrollSettings", position: Point2(x: node.position.x - 324, y: node.position.y + 252),
+                            name: "Scroll Settings",
+                            inputs: ["contentPadding": .size(padding), "contentAnchor": .point(anchor)])
+                        generated.append(carrier)
+                        cables.append(Connection(from: PortRef(node: carrier.id, port: "settings"), to: PortRef(node: node.id, port: "settings")))
+                    }
+                }
                 warnings.append("Scroll on “\(layers[target]?.name ?? source.name)” uses the parent viewport. Check bounds, paging and jump settings.")
             }
             nodes[id] = node
@@ -500,9 +513,19 @@ nonisolated struct OrigamiGraph {
                     let table = try buffer.table(port, 4)
                     let value = try table.flatMap { try buffer.value($0) }
                     let info = try buffer.table(port, 3)
-                    return try SourcePort(id: buffer.scalar(port, 0, 8), name: buffer.string(port, 2) ?? "", defaultValue: value, defaultTable: table,
-                                          type: info.map { try buffer.scalar($0, 0, 1) }, subtype: info.map { try buffer.scalar($0, 1, 1) } ?? 0,
-                                          tag: buffer.scalar(port, 1, 8))
+                    let id = try buffer.scalar(port, 0, 8)
+                    let subtype = try info.map { try buffer.scalar($0, 1, 1) } ?? 0
+                    // A four-vector can also be margins, padding or radii. Only color ports use P3.
+                    if subtype == 4, case let .color(color)? = values[id] {
+                        values[id] = .color(color.origamiSRGB)
+                    }
+                    var result = try SourcePort(id: id, name: buffer.string(port, 2) ?? "", defaultValue: value, defaultTable: table,
+                                                type: info.map { try buffer.scalar($0, 0, 1) }, subtype: subtype,
+                                                tag: buffer.scalar(port, 1, 8))
+                    if subtype == 4, case let .color(color)? = value {
+                        result.defaultValue = .color(color.origamiSRGB)
+                    }
+                    return result
                 }
             }
             let source = try SourcePatch(builtin: buffer.scalar(table, 1, 2), prototype: buffer.string(table, 2) ?? "",
@@ -532,9 +555,11 @@ nonisolated struct OrigamiGraph {
             1007: "transition", 1008: "progress", 1009: "clamp", 1017: "abs",
             2000: "or", 2001: "and", 2002: "not", 3000: "equal", 3001: "greater", 3002: "less", 3003: "greaterEqual", 3004: "lessEqual",
             3005: "approximatelyEqual", 4018: "value",
-            4000: "optionPicker", 4001: "value", 4003: "origamiSwitch", 4004: "spring", 4005: "pulse", 4006: "origamiSample", 4007: "counter",
-            4009: "delay", 4012: "optionSwitch", 4013: "smoothValue", 4014: "easing", 4015: "repeatAnimation",
-            4008: "repeatingPulse", 4020: "optionRoute", 4021: "startPulse", 4027: "spring", 4063: "spring", 4064: "fluidSpring",
+            4000: "origamiOptionPicker", 4001: "value", 4003: "origamiSwitch", 4004: "origamiPopAnimation", 4005: "origamiPulse", 4006: "origamiSample", 4007: "counter",
+            4009: "origamiDelay", 4011: "origamiBouncyConverter", 4012: "optionSwitch", 4013: "origamiSmoothValue",
+            4014: "origamiClassicAnimation", 4015: "origamiRepeatingAnimation", 4008: "origamiRepeatingPulse", 4020: "optionRoute",
+            4021: "startPulse", 4027: "origamiSpringAnimation", 4028: "origamiSpringConverter", 4063: "origamiFluidSpring",
+            4064: "origamiFluidSpringConverter",
             5009: "elapsedTime", 5014: "stopwatch", 7502: "scroll", 7120: "keyboardInfo", 7206: "textStyle", 7207: "textStyles", 8002: "edgeInsets",
             5000: "time", 5004: "keyboard", 7100: "layerSize", 7101: "videoTime", 7201: "textLength", 7500: "interaction", 7501: "hover",
             8000: "makePoint", 8003: "splitPoint",
@@ -544,16 +569,8 @@ nonisolated struct OrigamiGraph {
             10104: "loopShuffle", 10105: "loopReverse", 10106: "loopDedupe",
         ]
         let components = ["origami.Drag": PatchKind.interaction, "origami.Velocity": "origamiDelta",
-                          "origami.PopSwitch": "springSwitch",
+                          "origami.PopSwitch": "origamiPopSwitch",
                           "origami.LoopSum": "loopSum", "origami.LoopOptionSwitch": "loopOptionSwitch"]
-        var optionSources: [UInt64: UInt64] = [:]
-        for (from, _, to, _) in connections where patches[from]?.builtin == 4020 && patches[to]?.builtin == 4001 {
-            optionSources[to] = from
-        }
-        for (from, _, to, input) in connections {
-            guard let group = optionSources[from], patches[to]?.inputs.contains(where: { $0.id == input && $0.name == "Enable" }) == true else { continue }
-            exclusiveViews[to] = group
-        }
         var sizeMath = Set<UInt64>()
         for (from, output, to, _) in connections {
             guard let sender = patches[from], let receiver = patches[to] else { continue }
@@ -571,7 +588,6 @@ nonisolated struct OrigamiGraph {
         var unplaced = 0
         for id in patchOrder {
             let source = patches[id]!
-            if source.prototype == "origami.DoubleTap" || source.prototype == "origami.LongPress" { continue }
             if handlesSpatial(source) || handlesScroll(source) || handlesMedia(source) || handlesShapes(source) || handlesSignals(source) { continue }
             if source.builtin == 1019, let position = source.position {
                 let size = source.inputs.first { $0.name == "Size" }.flatMap { (values[$0.id] ?? $0.defaultValue)?.pointValue }
@@ -597,6 +613,21 @@ nonisolated struct OrigamiGraph {
                 let name = source.name.isEmpty ? kind.displayName : source.name
                 let page = source.prototype == "ios.Screen" || source.prototype == "desktop.Screen"
                 var layer = page ? Layer.newPage(name: name) : Layer(name: name, kind: kind)
+                // Origami gives every layer perspective from the screen width; Tango's own
+                // views keep their affine transform, so only imported ones ask for it.
+                layer.origamiTransform = true
+                // Origami's Visual Effect is a Material component with no position or size
+                // ports: it fills the bounds of the layer it is placed in and is absolute,
+                // so it stays out of a stack's layout. Layout sizes its Grow dimensions
+                // from the parent's bounds.
+                let visualEffect = source.prototype == "ios.VisualEffect"
+                if visualEffect {
+                    layer.set(.absolute, .bool(true))
+                    layer.set(.position, .point(.zero))
+                    layer.set(.anchor, .point(.zero))
+                    layer.set(.widthMode, .text("Grow"))
+                    layer.set(.heightMode, .text("Grow"))
+                }
                 var applied = Set<LayerProperty>()
                 let trim = source.inputs.firstIndex { $0.name == "Start" }
                 let shadow = source.inputs.firstIndex { $0.name == "Offset" }.flatMap { offset -> Int? in
@@ -619,7 +650,15 @@ nonisolated struct OrigamiGraph {
                 }
                 for (index, port) in source.inputs.enumerated() {
                     let name = port.name.lowercased()
+                    // A Visual Effect's Material, Fade and Appearance inputs drive the
+                    // materialTint patch connectPresentation adds rather than a layer property.
+                    if visualEffect, Self.visualEffectInputNames.contains(name) { continue }
                     if let shadow, (shadow - 3...shadow).contains(index) { continue }
+                    if kind == .text || kind == .textField {
+                        // Typography controls and range tables are applied together below.
+                        if (180...186).contains(port.tag) || [188, 189, 191].contains(port.tag) { continue }
+                        if kind == .text && [6, 18, 20, 32].contains(port.tag) { continue }
+                    }
                     if name == "shape" && source.builtin == 7001 || ["stroke start", "stroke end", "stroke color", "stroke width"].contains(name)
                         || trim.map({ index == $0 - 2 && name == "color" || index == $0 - 1 && name == "width" || index == $0 || index == $0 + 1 && name == "end" }) == true { continue }
                     let raw = valueTables[port.id] ?? port.defaultTable
@@ -654,23 +693,29 @@ nonisolated struct OrigamiGraph {
                                 let amount = try buffer.field(spacing, 1).map { try buffer.double($0) } ?? 0
                                 layer.set(.spacing, .number(amount))
                             } else {
-                                layer.set(.distribution, .text("Space Between"))
-                                if mode != 1 { warnings.append("Space-around layout on “\(layer.name)” was approximated.") }
+                                layer.set(.distribution, .text(mode == 2 ? "Space Evenly" : "Space Between"))
                             }
                         }
                         continue
                     }
                     guard let value = values[port.id] ?? port.defaultValue else {
-                        if valueTables[port.id] != nil { warnings.append("Property “\(port.name)” on “\(layer.name)” has an unsupported value.") }
+                        if valueTables[port.id] != nil {
+                            if source.builtin == 7005 {
+                                warnings.append("“\(layer.name)” has an unsupported \(port.name) value for its particle emitter.")
+                            } else {
+                                warnings.append("Property “\(port.name)” on “\(layer.name)” has an unsupported value.")
+                            }
+                        }
                         continue
                     }
                     if page, name == "start state" || name == "transition" { continue }
+                    if page, source.prototype == "ios.Screen", name == "edge swipe", case .bool = value { continue }
                     if name == "position type", case let .number(mode) = value {
                         layer.set(.absolute, .bool(mode == 1))
                         continue
                     }
                     if name == "alignment", case let .point(alignment) = value {
-                        func position(_ value: Double) -> String { value < 0.25 ? "Start" : value > 0.75 ? "End" : "Center" }
+                        func position(_ value: Double) -> String { value < 1.0 / 3 ? "Start" : value > 2.0 / 3 ? "End" : "Center" }
                         let horizontal = layer.properties[.axis] == .text("Horizontal")
                         layer.set(.alignment, .text(position(horizontal ? alignment.y : alignment.x)))
                         layer.set(.distribution, .text(position(horizontal ? alignment.x : alignment.y)))
@@ -678,6 +723,11 @@ nonisolated struct OrigamiGraph {
                     }
                     if name == "margin", let edges = try arrayLiteral(port) {
                         layer.set(.margin, edges)
+                        continue
+                    }
+                    // Origami's Fill Style 1 fits the picture; 0 fills and crops it.
+                    if name == "fill style", kind == .image, case let .number(style) = value {
+                        layer.set(.contentMode, .text(style == 1 ? "Fit" : "Fill"))
                         continue
                     }
                     if name == "padding", case let .color(edges) = value {
@@ -688,10 +738,18 @@ nonisolated struct OrigamiGraph {
                         continue
                     }
                     if name == "radius", case let .color(radii) = value, !applied.contains(.cornerRadius) {
-                        layer.set(.cornerRadius, .number(radii.red))
+                        let left = radii.blue == -10000 ? radii.red : radii.blue
+                        let corners = [radii.red, radii.green == -10000 ? radii.red : radii.green,
+                                       left, radii.alpha == -10000 ? left : radii.alpha]
+                        let radius = corners.max() ?? 0
+                        layer.set(.cornerRadius, .number(radius))
                         applied.insert(.cornerRadius)
-                        if [radii.green, radii.blue, radii.alpha].contains(where: { $0 != -10000 && $0 != radii.red }) {
-                            warnings.append("“\(layer.name)” uses different corner radii. Tango uses the first one.")
+                        if radius > 0, corners.contains(0) {
+                            let mask = corners.indices.reduce(0) { corners[$1] > 0 ? $0 | (1 << $1) : $0 }
+                            layer.set(.cornerMask, .number(Double(mask)))
+                        }
+                        if corners.contains(where: { $0 > 0 && $0 != radius }) {
+                            warnings.append("“\(layer.name)” uses several corner radii. Tango uses the largest radius for rounded corners.")
                         }
                         continue
                     }
@@ -700,10 +758,9 @@ nonisolated struct OrigamiGraph {
                         continue
                     }
                     if name == "direction", case let .number(direction) = value {
-                        layer.set(.axis, .text(direction == 1 ? "Horizontal" : "Vertical"))
+                        layer.set(.axis, .text(direction == 0 ? "Vertical" : "Horizontal"))
                         if direction == 2, layer.value(.layout) == .text("Stack") {
-                            layer.set(.layout, .text("Grid"))
-                            warnings.append("Wrapping layout on “\(layer.name)” uses a grid. Check the column count and spacing.")
+                            layer.set(.layout, .text("Wrap"))
                         }
                         continue
                     }
@@ -713,9 +770,10 @@ nonisolated struct OrigamiGraph {
                     case "size": property = .size
                     case "anchor": property = .anchor
                     case "opacity": property = .opacity
-                    case "color" where kind == .textField: property = .textColor
+                    case "color" where kind == .textField: property = port.tag == 15037 ? .placeholderColor : .textColor
+                    case "cursor color" where kind == .textField: property = .cursorColor
                     case "color", "fill", "background", "background color": property = kind == .text ? .textColor : .fill
-                    case "text": property = kind == .textField && !applied.contains(.placeholder) ? .placeholder : .text
+                    case "text": property = kind == .textField && port.tag == 15042 ? .placeholder : .text
                     case "image": property = .image
                     case "video", "animation", "lottie": property = .video
                     case "volume" where kind == .video: property = .volume
@@ -726,14 +784,14 @@ nonisolated struct OrigamiGraph {
                     case "font size": property = .fontSize
                     case "corner radius", "radius": property = .cornerRadius
                     case "rotation": property = .rotation
-                    case "scale": property = .scale
+                    case "scale" where source.builtin != 7005: property = .scale
                     case "clip content": property = .clips
                     case "enable": property = .visible
                     default: property = nil
                     }
                     if let property, let converted = value.coerced(to: property.type), applied.insert(property).inserted {
                         layer.set(property, converted)
-                    } else if values[port.id] != nil {
+                    } else if values[port.id] != nil, !(source.builtin == 7005 && Self.particleInputNames.contains(name)) {
                         warnings.append("Property “\(port.name)” on “\(layer.name)” was not imported.")
                     }
                 }
@@ -741,8 +799,14 @@ nonisolated struct OrigamiGraph {
                     layer.set(.widthMode, .text("Grow"))
                     layer.set(.heightMode, .text("Grow"))
                 }
-                if source.prototype == "origami.Shimmer" { layer.set(.fill, .color(ColorValue(white: 1, alpha: 0.75))) }
-                if source.prototype == "ios.VisualEffect" { layer.set(.backgroundBlur, .number(24)) }
+                if source.prototype == "origami.Shimmer" {
+                    layer.set(.fill, .color(.black))
+                    layer.set(.clips, .bool(true))
+                    let size = source.inputs.first { $0.name == "Size" }.flatMap { (values[$0.id] ?? $0.defaultValue)?.pointValue } ?? Point2(x: 380, y: 667)
+                    let length = source.inputs.first { $0.name == "Length" }.flatMap { (values[$0.id] ?? $0.defaultValue)?.numberValue } ?? 0.5
+                    layer.set(.shimmerWidth, .number(size.x * length))
+                }
+                if kind == .text || kind == .textField { try applyText(source, to: &layer) }
                 if kind == .text, let symbol = Self.systemSymbols[layer.value(.text).textValue] {
                     let side = layer.value(.fontSize).numberValue
                     let color = layer.value(.textColor)
@@ -782,7 +846,7 @@ nonisolated struct OrigamiGraph {
                 } else if source.builtin == 4001, let port = source.inputs.first {
                     patch.valueType = port.signalType ?? first?.type
                 } else if definition.isGeneric {
-                    let index = ["optionPicker", "optionRoute", "transition"].contains(kind) ? 1 : 0
+                    let index = ["origamiOptionPicker", "optionRoute", "transition"].contains(kind) ? 1 : 0
                     if index < source.inputs.count {
                         let port = source.inputs[index]
                         if let type = port.signalType ?? (values[port.id] ?? port.defaultValue)?.type, definition.genericTypes.contains(type) {
@@ -798,12 +862,10 @@ nonisolated struct OrigamiGraph {
                 if kind == "scroll" {
                     let x = setting("Scroll X", on: id)?.numberValue ?? 0
                     let y = setting("Scroll Y", on: id)?.numberValue ?? 0
-                    if x > 0 && y > 0 { warnings.append("Two-axis scroll “\(source.name)” uses only its vertical axis.") }
+                    // Both axes move as they do in Origami (direction locking, bounce);
+                    // the legacy Axis and Offset follow the vertical axis when both are on.
                     patch.inputs["axis"] = .text(y > 0 ? "Vertical" : "Horizontal")
                     if (y > 0 ? y : x) == 2 { patch.inputs["page"] = .number(1) }
-                }
-                if ["easing", "spring", "smoothValue", "repeatAnimation"].contains(kind) {
-                    warnings.append("Check timing and curve settings on “\(source.name)”; animation models differ.")
                 }
                 node = patch
             }
@@ -822,6 +884,10 @@ nonisolated struct OrigamiGraph {
                     let alias: String?
                     switch (node.kind, normal) {
                     case (PatchKind.view, "background"), (PatchKind.view, "fill"): alias = "fill"
+                    case (PatchKind.view, "color") where layers[id]?.kind == .textField:
+                        alias = port.tag == 15037 ? "placeholderColor" : "textColor"
+                    case (PatchKind.view, "text") where port.tag == 15042: alias = "placeholder"
+                    case (PatchKind.view, "fontname"): alias = "fontFamily"
                     case (PatchKind.view, "color"): alias = layers[id]?.kind == .text ? "textColor" : "fill"
                     case (PatchKind.view, "radius"): alias = "cornerRadius"
                     case (PatchKind.view, "enable"): alias = "visible"
@@ -834,18 +900,18 @@ nonisolated struct OrigamiGraph {
                     case (PatchKind.view, "width"): alias = "strokeWidth"
                     case (PatchKind.view, "padding") where port.subtype == 12: continue
                     case (PatchKind.view, "clipcontent"): alias = "clips"
-                    case ("scroll", "x") where node.inputs["axis"] == .text("Horizontal"),
-                         ("scroll", "y") where node.inputs["axis"] == .text("Vertical"): alias = "offset"
+                    case ("scroll", "x"): alias = "offsetX"
+                    case ("scroll", "y"): alias = "offsetY"
                     case ("optionRoute", _) where !input: continue
-                    case ("repeatingPulse", "frequency"): alias = "interval"
+                    case ("origamiRepeatingPulse", "frequency"): alias = "interval"
                     case ("hover", "hover"): alias = "hovering"
                     case (PatchKind.interaction, "position") where source.prototype == "origami.Drag",
                          (PatchKind.interaction, "translation") where source.prototype == "origami.Drag": alias = "drag"
                     case ("progress", "startvalue"): alias = "start"
                     case ("progress", "endvalue"): alias = "end"
-                    case ("easing", "number"), ("spring", "number"): alias = "target"
-                    case ("spring", "progress"), ("easing", "progress"): alias = "value"
-                    case ("repeatAnimation", "enable"): alias = "running"
+                    case ("origamiPopAnimation", "progress"): alias = "value"
+                    case ("origamiSmoothValue", "hysterisis"), ("origamiSmoothValue", "hysteresis"): alias = "rising"
+                    case ("origamiSpringConverter", "bouciness"): alias = "bounciness"
                     case ("loopReorder", "input"): alias = "loop"
                     case ("loopReorder", "indexloop"): alias = "indices"
                     case ("loopAppend", "insertatend"): alias = "append"
@@ -909,7 +975,8 @@ nonisolated struct OrigamiGraph {
     mutating func hierarchyChildren(_ table: Int, depth: Int, ids: [UInt64: UInt64]? = nil, masked: Bool = false) throws -> [Layer] {
         guard depth <= 128, hierarchyIDs.count < 100_000, masked || ids != nil || hierarchyVisited.insert(table).inserted else { throw OrigamiImport.Error.invalidGraph }
         var result: [Layer] = []
-        // Origami lists the frontmost child first; Tango draws the last child on top.
+        // Origami lists children back to front, the same way Tango draws them (the last
+        // child on top), so the order is kept as written.
         let children = try buffer.vector(table, masked ? 2 : 1)
         func mapped(_ child: Int) throws -> UInt64 {
             let id = try buffer.scalar(child, 0, 8)
@@ -917,9 +984,7 @@ nonisolated struct OrigamiGraph {
             guard let mapped = ids[id] else { throw OrigamiImport.Error.invalidGraph }
             return mapped
         }
-        let alternatives = try children.compactMap { exclusiveViews[try mapped($0)] }
-        let sharedSlot = alternatives.count > 1 && alternatives.count == children.count && Set(alternatives).count == 1
-        for child in children.reversed() {
+        for child in children {
             let id = try mapped(child)
             if id != 0, !hierarchyIDs.insert(id).inserted { throw OrigamiImport.Error.invalidGraph }
             var nested = try hierarchyChildren(child, depth: depth + 1, ids: ids)
@@ -929,13 +994,6 @@ nonisolated struct OrigamiGraph {
                 content += try hierarchyChildren(instance.table, depth: depth + 1, ids: instance.ids, masked: true)
             }
             if var layer = layers[id] {
-                // A disabled Origami alternative takes no stack space. Hidden
-                // Tango children keep theirs, so put the alternatives in one slot.
-                if sharedSlot {
-                    layer.set(.absolute, .bool(true))
-                    layer.set(.anchor, .point(Point2(x: 0.5, y: 0.5)))
-                    layer.set(.position, .point(.zero))
-                }
                 if !content.isEmpty {
                     var group = Layer(name: "\(layer.name) mask", kind: .view)
                     group.maskGroup = true

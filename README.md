@@ -350,3 +350,5 @@ flowchart LR
 Issues and pull requests are welcome. Read [`CONTRIBUTING.md`](CONTRIBUTING.md) for setup and PR guidelines, and [`AGENTS.md`](AGENTS.md) for the technical guide for people and coding agents alike.
 
 [MIT](LICENSE) © 2026 Adam Presson · Patch auto-layout powered by [elkjs](https://github.com/kieler/elkjs) (EPL-2.0, bundled in `Sources/PaperEditor/Elk/` with [its license](Sources/PaperEditor/Elk/LICENSE-elkjs.md)).
+
+The imported animation and scrolling algorithms are Swift adaptations of [Origami](https://github.com/facebookincubator/origami-oss), copyright Meta Platforms, Inc. and affiliates, under the [Apache License 2.0](LICENSE-Origami).

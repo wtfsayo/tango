@@ -1,9 +1,47 @@
 import Foundation
 import PaperModel
 
+private struct TapWindow: Sendable {
+    let multiple: Bool
+    var released: Double?
+}
+
+private struct RepeatingPulseWindow: Sendable {
+    var lastPulseTime = 0.0
+}
+
 // Origami compatibility patches (product spec 7.2 and 7.9).
 extension StandardPatches {
     static let origamiSignals: [PatchDefinition] = [
+        PatchDefinition(kind: "origamiDoubleTap", name: "Tap Sequence", category: .input,
+            summary: "Reports one or more taps after the last tap’s delay expires.",
+            inputs: [PortSpec("tap", "Tap", .pulse), PortSpec("delay", "Delay", .number, .number(0.3))],
+            outputs: [PortSpec("doubleTap", "Double Tap", .pulse), PortSpec("singleTap", "Single Tap", .pulse)]
+        ) { ctx in
+            var state = ctx.state(as: TapWindow.self)
+            // Origami delays the falling edge of Tap, not the rising edge of the second tap.
+            if ctx.pulse(0) {
+                state = TapWindow(multiple: state != nil)
+            } else if state != nil, state?.released == nil {
+                state?.released = ctx.time
+            }
+            let expired = state?.released.map { $0 + max(0, ctx.number(1)) <= ctx.time } ?? false
+            ctx.outputs[0] = .pulse(expired && state?.multiple == true)
+            ctx.outputs[1] = .pulse(expired && state?.multiple == false)
+            ctx.state = expired ? nil : state
+            ctx.wantsNextFrame = ctx.state != nil
+        },
+        PatchDefinition(kind: "origamiLongPress", name: "Delayed Hold", category: .input,
+            summary: "Turns on after Down stays on for the delay. Releasing turns it off immediately.",
+            inputs: [PortSpec("down", "Down", .bool), PortSpec("delay", "Delay", .number, .number(0.5))],
+            outputs: [PortSpec("held", "Long Press", .bool)]
+        ) { ctx in
+            let start = ctx.state(as: Double.self) ?? ctx.time
+            let held = ctx.bool(0) && start + max(0, ctx.number(1)) <= ctx.time
+            ctx.state = ctx.bool(0) ? start : nil
+            ctx.outputs[0] = .bool(held)
+            ctx.wantsNextFrame = ctx.bool(0) && !held
+        },
         PatchDefinition(kind: "origamiSample", name: "Sample While On", category: .state,
             summary: "Tracks the input while Sample is on and holds the last value on release.",
             inputs: [.generic("value", "Value"), PortSpec("sample", "Sample", .bool), PortSpec("reset", "Reset", .pulse)],
@@ -30,6 +68,31 @@ extension StandardPatches {
             if ctx.pulse(0) { ctx.outputs[0] = .bool(!ctx.outputs[0].boolValue) }
             else if ctx.pulse(1) { ctx.outputs[0] = .bool(true) }
             else if ctx.pulse(2) { ctx.outputs[0] = .bool(false) }
+        },
+        PatchDefinition(kind: "origamiOptionPicker", name: "Option Picker", category: .state,
+            summary: "Chooses a value by option, keeping the selected loop’s length as Origami does.",
+            inputs: [PortSpec("option", "Option", .number), .generic("value", "Value")],
+            outputs: [.generic("value", "Value")],
+            genericTypes: anyValue + [.array],
+            variableInputs: VariableInputs(standard: 3, range: 1...24)
+        ).wholeLoop { ctx in
+            let options = ctx.inputs.first ?? []
+            let values = ctx.inputs.dropFirst()
+            guard !values.isEmpty else { ctx.outputs = []; return }
+            func selected(_ index: Int) -> [Value] {
+                let slot = min(max(index, 0), values.count - 1)
+                return values[values.startIndex + slot]
+            }
+            if options.count <= 1 {
+                let index = options.first.map { OrigamiAnimation.integer($0.numberValue) } ?? 0
+                ctx.outputs = selected(index).map { [$0] }
+                return
+            }
+            let fallback = Value.defaultValue(for: ctx.valueType)
+            ctx.outputs = options.enumerated().map { row, option in
+                let loop = selected(OrigamiAnimation.integer(option.numberValue))
+                return [loop.isEmpty ? fallback : loop[row % loop.count]]
+            }
         },
         PatchDefinition(kind: "origamiMouse", name: "Mouse", category: .input,
             summary: "Reports the current pointer position.",
@@ -77,6 +140,20 @@ extension StandardPatches {
             inputs: [PortSpec("y", "Y", .number), PortSpec("x", "X", .number, .number(1))],
             outputs: [PortSpec("angle", "Angle", .number)]
         ) { ctx in ctx.outputs[0] = .number(atan2(ctx.number(0), ctx.number(1)) * 180 / .pi) },
+        PatchDefinition(kind: "origamiPulse", name: "Pulse", category: .state,
+            summary: "Turns changes in state into events, including a first value that starts on as Origami does.",
+            inputs: [PortSpec("value", "On / Off", .bool)],
+            outputs: [
+                PortSpec("turnedOn", "Turned On", .pulse),
+                PortSpec("turnedOff", "Turned Off", .pulse),
+            ]
+        ) { ctx in
+            let previous = ctx.state(as: Bool.self) ?? false
+            let current = ctx.bool(0)
+            ctx.outputs[0] = .pulse(!previous && current)
+            ctx.outputs[1] = .pulse(previous && !current)
+            ctx.state = current
+        },
         PatchDefinition(kind: "origamiPulseOnChange", name: "Pulse on Change", category: .state,
             summary: "Pulses when its value changes after the first evaluation.",
             inputs: [.generic("value", "Value")], outputs: [PortSpec("changed", "Changed", .pulse)],
@@ -90,27 +167,30 @@ extension StandardPatches {
             inputs: [PortSpec("progress", "Progress", .number), PortSpec("curve", "Curve", .number)],
             outputs: [PortSpec("progress", "Progress", .number)]
         ) { ctx in
-            let p = ctx.number(0)
-            let mode = min(12, max(0, ctx.number(1).whole))
-            let expIn: (Double) -> Double = { (pow(2, 10 * ($0 - 1)) - 1 / 1024) / (1 - 1 / 1024) }
-            let expOut: (Double) -> Double = { (1 - pow(2, -10 * $0)) / (1 - 1 / 1024) }
-            let result: Double
-            switch mode {
-            case 1: result = p * p
-            case 2: result = p * (2 - p)
-            case 3: result = p < 0.5 ? 2 * p * p : 1 - 2 * (p - 1) * (p - 1)
-            case 4: result = p * p * p
-            case 5: result = 1 + pow(p - 1, 3)
-            case 6: result = p < 0.5 ? 4 * p * p * p : 1 + 4 * pow(p - 1, 3)
-            case 7: result = expIn(p)
-            case 8: result = expOut(p)
-            case 9: result = p < 0.5 ? expIn(2 * p) / 2 : (1 + expOut(2 * p - 1)) / 2
-            case 10: result = 1 - cos(p * .pi / 2)
-            case 11: result = sin(p * .pi / 2)
-            case 12: result = (1 - cos(p * .pi)) / 2
-            default: result = p
+            let mode = min(12, max(0, OrigamiAnimation.integer(ctx.number(1))))
+            ctx.outputs[0] = .number(OrigamiAnimation.ease(mode, 0, 1, ctx.number(0)).clampedFinite)
+        },
+        PatchDefinition(kind: "origamiRepeatingPulse", name: "Repeating Pulse", category: .state,
+            summary: "Pulses on the prototype clock with Origami’s tolerance, remembering its last pulse while off.",
+            inputs: [PortSpec("interval", "Frequency", .number, .number(1))],
+            outputs: [PortSpec("pulse", "Pulse", .pulse)]
+        ) { ctx in
+            let tolerance = 0.00001
+            let now = ctx.time
+            let frequency = ctx.number(0)
+            var state = ctx.state(as: RepeatingPulseWindow.self) ?? RepeatingPulseWindow()
+            let shouldPulse = frequency > 0
+                && (OrigamiAnimation.isZero(state.lastPulseTime) || state.lastPulseTime + frequency <= now + tolerance)
+            var needsTurnOff = false
+            if shouldPulse {
+                ctx.outputs[0] = .pulse(true)
+                needsTurnOff = true
+                state.lastPulseTime = now
+            } else {
+                ctx.outputs[0] = .pulse(false)
             }
-            ctx.outputs[0] = .number(result.clampedFinite)
+            ctx.state = state
+            ctx.wantsNextFrame = needsTurnOff || frequency > 0
         },
         PatchDefinition(kind: "origamiUnpackDPad", name: "Unpack D-Pad", category: .math,
             summary: "Splits a directional pad into four directions.",

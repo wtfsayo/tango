@@ -33,6 +33,8 @@ public final class LayerRenderer {
     }
 
     private var layers: [Key: CALayer] = [:]
+    /// Width of the screen being rendered: Origami's perspective divides by it.
+    private var screenWidth: CGFloat = 0
     /// Captures the first rendered instance of a view in its own coordinate space.
     public func snapshot(layer id: LayerID) -> CGImage? {
         guard let layer = layers[Key(id: id, instance: 0)] else { return nil }
@@ -45,8 +47,14 @@ public final class LayerRenderer {
                                       bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
         else { return nil }
         context.scaleBy(x: safeContentsScale, y: safeContentsScale)
-        layer.render(in: context)
+        PerspectiveSnapshot.render(layer, in: context, scale: safeContentsScale, colorSpace: CGColorSpaceCreateDeviceRGB())
         return context.makeImage()
+    }
+    /// Draws a layer tree into `context` as snapshots do, projecting imported perspective
+    /// transforms that `CALayer.render(in:)` would flatten. Affine-only trees take the
+    /// ordinary Core Animation path. The live layer tree is left as it was.
+    public func renderSnapshot(of layer: CALayer, in context: CGContext, scale: CGFloat, colorSpace: CGColorSpace) {
+        PerspectiveSnapshot.render(layer, in: context, scale: scale, colorSpace: colorSpace)
     }
     private var kinds: [Key: LayerKind] = [:]
     /// For a view that clips its content and also casts a shadow: the layer inside it that
@@ -63,6 +71,9 @@ public final class LayerRenderer {
     /// The scene views of the tree being rendered. They are drawn before anything that
     /// reads the picture of the tree: a shader view they are in, a blur over them.
     private var pendingScenes: [(surface: SceneSurface, scene: SceneUse, size: CGSize)] = []
+    /// For imported Origami particle layers: a picture of the particles under the view's children.
+    private var particles: [Key: OrigamiParticleSurface] = [:]
+    private var pendingParticles: [(surface: OrigamiParticleSurface, settings: OrigamiParticleSettings, time: Double, image: String, layer: CALayer)] = []
     /// For video views: the layer showing the picture, a glyph for when there is none,
     /// what the view plays and, in a Viewer that plays video, its player.
     private final class VideoEntry {
@@ -277,6 +288,7 @@ public final class LayerRenderer {
     }
 
     public func render(_ tree: ResolvedLayer) {
+        screenWidth = max(finite(tree.size.width), 0)
         needsRefinement = false
         sceneModels.removeAll(keepingCapacity: true)
         usedModels.removeAll(keepingCapacity: true)
@@ -313,10 +325,24 @@ public final class LayerRenderer {
             surfaces[key] = nil
             drawings[key] = nil
             scenes[key] = nil
+            particles[key] = nil
             backdrops[key] = nil
             videos.removeValue(forKey: key)?.player?.stop()
         }
         CATransaction.commit()
+        let stagedParticles = pendingParticles
+        pendingParticles = []
+        for item in stagedParticles {
+            let image = item.image.isEmpty ? nil : imageProvider?(item.image)
+            let root = rootLayer.bounds
+            let visible: CGRect?
+            if root.width > 0, root.height > 0, item.layer.superlayer != nil {
+                visible = item.layer.convert(root, from: rootLayer)
+            } else {
+                visible = nil
+            }
+            item.surface.draw(settings: item.settings, time: item.time, visible: visible, scale: safeContentsScale, image: image, imageName: item.image)
+        }
         let staged = pendingScenes
         pendingScenes = []
         let shaders = pendingShaders
@@ -744,6 +770,7 @@ public final class LayerRenderer {
                 clippers[key] = nil
                 drawings[key] = nil
                 scenes[key] = nil
+                particles[key] = nil
                 backdrops[key] = nil
                 videos.removeValue(forKey: key)?.player?.stop()
             }
@@ -810,14 +837,19 @@ public final class LayerRenderer {
             mask?.removeFromSuperlayer()
             layer.mask = mask
         }
-        if node.hasValue(.shimmer), case let .number(progress) = node.value(.shimmer), progress >= 0 {
-            let highlight = layer.sublayers?.last as? CAGradientLayer ?? CAGradientLayer()
-            highlight.frame = layer.bounds
-            highlight.colors = [ColorValue.clear.cgColor, ColorValue(white: 1, alpha: 0.75).cgColor, ColorValue.clear.cgColor]
-            let x = progress * 1.6 - 0.3
-            highlight.startPoint = CGPoint(x: x - 0.25, y: 0.45)
-            highlight.endPoint = CGPoint(x: x + 0.25, y: 0.55)
-            children.append(highlight)
+        if node.hasValue(.shimmer), case let .number(progress) = node.value(.shimmer), progress.isFinite, progress >= 0 {
+            let width = layer.bounds.width
+            let height = layer.bounds.height
+            let slope = max(node.hasValue(.shimmerWidth) ? CGFloat(finite(node.value(.shimmerWidth).numberValue)) : width * 0.5, 0)
+            let band = layer.sublayers?.last as? CAGradientLayer ?? CAGradientLayer()
+            band.frame = CGRect(x: finite(-2 * slope + (width + 4 * slope) * CGFloat(progress)), y: 0,
+                                width: 2 * slope, height: height)
+            band.colors = [ColorValue.clear.cgColor, ColorValue.black.cgColor, ColorValue.clear.cgColor]
+            band.locations = [NSNumber(value: 0.0), NSNumber(value: 0.5), NSNumber(value: 1.0)]
+            band.startPoint = CGPoint(x: 0, y: 0.5)
+            band.endPoint = CGPoint(x: 1, y: 0.5)
+            layer.masksToBounds = true
+            children.append(band)
         }
         // What an extension drew goes under the views inside the view.
         if let drawing = node.drawing {
@@ -826,16 +858,32 @@ public final class LayerRenderer {
             drawings[key] = nil
         }
         // A scene is drawn there too, over the view's fill.
-        if node.kind == .view, let scene = node.scene, let surface = scenes[key] ?? SceneRendering.shared.map(SceneSurface.init) {
-            scenes[key] = surface
-            surface.display.name = node.name
-            surface.display.frame = CGRect(origin: .zero, size: layer.bounds.size)
-            surface.display.cornerRadius = layer.cornerRadius
-            surface.display.cornerCurve = layer.cornerCurve
-            children.insert(surface.display, at: 0)
-            pendingScenes.append((surface, scene, layer.bounds.size))
+        if node.kind == .view, let scene = node.scene {
+            if let emitter = scene.origamiParticle {
+                scenes[key] = nil
+                let surface = particles[key] ?? OrigamiParticleSurface()
+                particles[key] = surface
+                surface.display.name = node.name
+                surface.display.cornerRadius = layer.cornerRadius
+                surface.display.cornerCurve = layer.cornerCurve
+                children.insert(surface.display, at: 0)
+                pendingParticles.append((surface, emitter.settings, emitter.time, node.value(.image).textValue, layer))
+            } else if let surface = scenes[key] ?? SceneRendering.shared.map(SceneSurface.init) {
+                particles[key] = nil
+                scenes[key] = surface
+                surface.display.name = node.name
+                surface.display.frame = CGRect(origin: .zero, size: layer.bounds.size)
+                surface.display.cornerRadius = layer.cornerRadius
+                surface.display.cornerCurve = layer.cornerCurve
+                children.insert(surface.display, at: 0)
+                pendingScenes.append((surface, scene, layer.bounds.size))
+            } else {
+                scenes[key] = nil
+                particles[key] = nil
+            }
         } else {
             scenes[key] = nil
+            particles[key] = nil
         }
         // And under that, what is behind the view, blurred, when it asks for it.
         let blur = node.kind == .view ? CGFloat(finite(node.value(.backgroundBlur).numberValue)) : 0
@@ -895,7 +943,59 @@ public final class LayerRenderer {
         }
         clipper.frame = layer.bounds
         clipper.cornerRadius = layer.cornerRadius
+        clipper.maskedCorners = layer.maskedCorners
         return clipper
+    }
+
+    /// The transform of a view. Native views keep Tango's affine approximation: rotation X
+    /// and Y fold the layer onto its own plane, a scaled Z axis is dropped because
+    /// CALayer.render(in:) ignores non-affine transforms, and zPosition is left to the layer.
+    /// Views imported from Origami ask for the transform Origami's renderer makes
+    /// (`transformFromRenderLayerProperties`): perspective from the screen width, rotation
+    /// X then Y then Z, then scale, then a Z translation.
+    private func transform(for node: ResolvedLayer) -> CATransform3D {
+        let scale = finite(node.scale, or: 1)
+        let x = finite(node.rotationX) * .pi / 180
+        let y = finite(node.rotationY) * .pi / 180
+        let z = finite(node.rotation) * .pi / 180
+        guard node.origamiTransform else {
+            let cx = cos(x), sx = sin(x), cy = cos(y), sy = sin(y), cz = cos(z), sz = sin(z)
+            var transform = CATransform3DIdentity
+            transform.m11 = scale * (cy * cz + sy * sx * sz)
+            transform.m12 = scale * cx * sz
+            transform.m13 = scale * (-sy * cz + cy * sx * sz)
+            transform.m21 = scale * (-cy * sz + sy * sx * cz)
+            transform.m22 = scale * cx * cz
+            transform.m23 = scale * (sy * sz + cy * sx * cz)
+            transform.m31 = scale * sy * cx
+            transform.m32 = -scale * sx
+            // CALayer.render(in:) ignores non-affine transforms, including a scaled Z axis.
+            transform.m33 = x == 0 && y == 0 ? 1 : scale * cy * cx
+            return transform
+        }
+        // An angle this small moves no pixel, but its cosine is not exactly 1, which alone
+        // makes the transform non-affine and so unrenderable by CALayer.render(in:). Origami
+        // gates rotations on machine epsilon; treat angles this small as zero so a layer at
+        // rest keeps the affine transform (Z rotation and scale still draw).
+        let rest = 1e-5
+        let rx = abs(x) < rest ? 0 : x
+        let ry = abs(y) < rest ? 0 : y
+        let rawZ = finite(node.positionZ)
+        let positionZ = abs(rawZ) < rest ? 0 : rawZ
+        var transform = CATransform3DIdentity
+        if rx == 0 && ry == 0 && positionZ == 0 {
+            if z != 0 { transform = CATransform3DRotate(transform, z, 0, 0, 1) }
+            if scale != 1 { transform = CATransform3DScale(transform, scale, scale, 1) }
+            return transform
+        }
+        // X or Y rotation and Z position bring perspective; Z rotation alone does not.
+        if screenWidth > 0 { transform.m34 = -1.0 / screenWidth }
+        if rx != 0 { transform = CATransform3DRotate(transform, rx, 1, 0, 0) }
+        if ry != 0 { transform = CATransform3DRotate(transform, ry, 0, 1, 0) }
+        if z != 0 { transform = CATransform3DRotate(transform, z, 0, 0, 1) }
+        if scale != 1 { transform = CATransform3DScale(transform, scale, scale, scale) }
+        if positionZ != 0 { transform = CATransform3DTranslate(transform, 0, 0, positionZ) }
+        return transform
     }
 
     private func apply(_ node: ResolvedLayer, to layer: CALayer) {
@@ -913,22 +1013,7 @@ public final class LayerRenderer {
         layer.anchorPointZ = finite(node.pivotZ)
         layer.position = CGPoint(x: finite(finite(origin.x) + width * px), y: finite(finite(origin.y) + height * py))
         layer.zPosition = finite(node.positionZ)
-        let scale = finite(node.scale, or: 1)
-        let x = finite(node.rotationX) * .pi / 180
-        let y = finite(node.rotationY) * .pi / 180
-        let z = finite(node.rotation) * .pi / 180
-        let cx = cos(x), sx = sin(x), cy = cos(y), sy = sin(y), cz = cos(z), sz = sin(z)
-        var transform = CATransform3DIdentity
-        transform.m11 = scale * (cy * cz + sy * sx * sz)
-        transform.m12 = scale * cx * sz
-        transform.m13 = scale * (-sy * cz + cy * sx * sz)
-        transform.m21 = scale * (-cy * sz + sy * sx * cz)
-        transform.m22 = scale * cx * cz
-        transform.m23 = scale * (sy * sz + cy * sx * cz)
-        transform.m31 = scale * sy * cx
-        transform.m32 = -scale * sx
-        transform.m33 = scale * cy * cx
-        layer.transform = transform
+        layer.transform = transform(for: node)
         layer.opacity = Float(min(max(finite(node.opacity, or: 1), 0), 1))
         if layer.contentsScale != scaleFactor {
             layer.contentsScale = scaleFactor
@@ -997,7 +1082,8 @@ public final class LayerRenderer {
             guard let shape = layer as? CAShapeLayer else { break }
             let customPath = node.hasValue(.shapePath)
             let trimmed = node.value(.strokeStart).numberValue != 0 || node.value(.strokeEnd).numberValue != 1
-            let path = customPath ? origamiShapePath(node.value(.shapePath)) : CGPath(
+            layer.maskedCorners = CACornerMask(rawValue: UInt(node.value(.cornerMask).numberValue.clampedFinite(0...15)))
+            let path = customPath ? origamiShapePath(node.value(.shapePath), fitting: node.value(.fitShape).boolValue ? bounds : nil) : CGPath(
                 roundedRect: bounds, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil
             )
             shape.path = customPath || trimmed ? path : nil
@@ -1047,6 +1133,21 @@ public final class LayerRenderer {
             case "Right": text.alignmentMode = .right
             default: text.alignmentMode = .left
             }
+            let vertical = node.value(.textVerticalAlignment).textValue
+            if vertical != "Top", height > 0 {
+                let measured = TextMeasurer.measure(
+                    string, fontSize: fontSize, weight: node.value(.fontWeight).numberValue,
+                    family: node.value(.fontFamily).textValue, italic: node.value(.italic).boolValue,
+                    styles: styles, maxWidth: singleLine ? nil : width
+                )
+                if measured.height > 0, measured.height < height {
+                    // CATextLayer draws at the top. Inset its drawing box without
+                    // moving the pivot about which the full view rotates and scales.
+                    let offset = (height - measured.height) * (vertical == "Middle" ? 0.5 : 1)
+                    text.bounds.size.height = measured.height
+                    text.anchorPoint.y = (height * py - offset) / measured.height
+                }
+            }
 
         case .textField:
             layer.backgroundColor = node.value(.fill).colorValue.cgColor
@@ -1064,7 +1165,7 @@ public final class LayerRenderer {
             // photo's color; a missing asset is still gray.
             let pending = name.hasPrefix("fetched:") || name.hasPrefix("ai:") || name.hasPrefix("capture:")
             layer.backgroundColor = layer.contents == nil && !pending ? ColorValue(white: 0.9).cgColor : nil
-            layer.contentsGravity = .resizeAspectFill
+            layer.contentsGravity = node.value(.contentMode).textValue == "Fit" ? .resizeAspect : .resizeAspectFill
             layer.cornerRadius = cornerRadius
             layer.cornerCurve = .continuous
             layer.masksToBounds = true
@@ -1215,7 +1316,8 @@ public final class LayerRenderer {
         }
         if node.isEditing, typedWidth > available - 2 { start = finite(available - typedWidth - 2) }
         if !node.isEditing { start = max(start, 0) }
-        let lineY = finite(((height - lineHeight) / 2).rounded())
+        let vertical = node.value(.textVerticalAlignment).textValue
+        let lineY = finite(((height - lineHeight) * (vertical == "Top" ? 0 : vertical == "Bottom" ? 1 : 0.5)).rounded())
 
         clip.bounds = CGRect(x: 0, y: 0, width: available, height: height)
         clip.position = CGPoint(x: padding, y: 0)
@@ -1223,9 +1325,13 @@ public final class LayerRenderer {
         text.string = shown
         text.font = font
         text.fontSize = fontSize
-        text.foregroundColor = (typed.isEmpty
-            ? ColorValue(red: color.red, green: color.green, blue: color.blue, alpha: color.alpha * 0.3)
-            : color).cgColor
+        if typed.isEmpty {
+            let placeholder = node.hasValue(.placeholderColor) ? finiteColor(node.value(.placeholderColor).colorValue)
+                : ColorValue(red: color.red, green: color.green, blue: color.blue, alpha: color.alpha * 0.3)
+            text.foregroundColor = placeholder.cgColor
+        } else {
+            text.foregroundColor = color.cgColor
+        }
         text.truncationMode = node.isEditing ? .none : .end
         let textBoundsWidth = node.isEditing
             ? finite(textWidth + 2)
@@ -1234,19 +1340,24 @@ public final class LayerRenderer {
         text.position = CGPoint(x: start, y: lineY)
 
         caret.isHidden = !node.isEditing
-        caret.backgroundColor = Self.caretColor.cgColor
-        caret.bounds = CGRect(x: 0, y: 0, width: 2, height: lineHeight)
+        let styledCursor = node.hasValue(.cursorColor)
+        let caretHeight = styledCursor ? fontSize * 1.3 : lineHeight
+        caret.backgroundColor = (styledCursor ? node.value(.cursorColor).colorValue : Self.caretColor).cgColor
+        caret.cornerRadius = styledCursor ? 1 : 0
+        caret.bounds = CGRect(x: 0, y: 0, width: 2, height: caretHeight)
         let caretStart = typed.isEmpty
             ? max(start, 0) + (node.value(.textAlignment).textValue == "Center" ? textWidth / 2 : 0)
             : finite(start + typedWidth)
-        caret.position = CGPoint(x: finite(padding + min(max(finite(caretStart), 0), available)), y: lineY)
+        caret.position = CGPoint(x: finite(padding + min(max(finite(caretStart), 0), available)),
+                                 y: lineY + (lineHeight - caretHeight) / 2)
         if node.isEditing {
-            if caret.animation(forKey: "blink") == nil {
+            let duration = styledCursor ? 1.0 : 1.1
+            if caret.animation(forKey: "blink")?.duration != duration {
                 let blink = CAKeyframeAnimation(keyPath: "opacity")
-                blink.values = [1, 1, 0, 0]
-                blink.keyTimes = [0, 0.55, 0.55, 1]
+                blink.values = styledCursor ? [0, 0, 1, 1] : [1, 1, 0, 0]
+                blink.keyTimes = styledCursor ? [0, 0.5, 0.5, 1] : [0, 0.55, 0.55, 1]
                 blink.calculationMode = .discrete
-                blink.duration = 1.1
+                blink.duration = duration
                 blink.repeatCount = .infinity
                 caret.add(blink, forKey: "blink")
             }
@@ -1256,36 +1367,21 @@ public final class LayerRenderer {
     }
 
     private func styledText(_ string: String, styles: [Value], font: CTFont, color: ColorValue) -> NSAttributedString {
-        var base: [NSAttributedString.Key: Any] = [.font: font]
+        var base: [NSAttributedString.Key: Any] = [:]
         base[.foregroundColor] = PlatformColor(cgColor: color.cgColor)
-        let result = NSMutableAttributedString(string: string, attributes: base)
-        for style in styles {
-            let fields = style.arrayValue
-            guard fields.count == 11 else { continue }
-            let start = max(0, fields[0].numberValue.whole)
-            guard start < result.length else { continue }
-            var range = NSRange(location: start, length: min(result.length - start, max(0, fields[1].numberValue.whole)))
-            let transform = fields[10].numberValue
-            if transform == 1 || transform == 2 {
-                let part = result.attributedSubstring(from: range).string
-                let replacement = transform == 1 ? part.uppercased() : part.lowercased()
-                result.replaceCharacters(in: range, with: replacement)
-                range.length = replacement.utf16.count
-            }
-            let family = fields[2].textValue
-            let face = FontBook.font(family: family.hasPrefix("System-") ? "" : family,
-                                     size: fields[3].numberValue.clampedFinite(FontBook.sizes),
-                                     weight: family.contains("Bold") ? 700 : 400, italic: family.contains("Italic"))
-            var attributes: [NSAttributedString.Key: Any] = [.font: face, .strokeWidth: fields[7].numberValue]
+        return TextMeasurer.styledText(string, styles: styles, font: font, base: base) { fields, attributes in
+            attributes[.strokeWidth] = fields[7].numberValue
             for (key, index) in [(NSAttributedString.Key.foregroundColor, 4), (.backgroundColor, 5), (.strokeColor, 6)] {
                 attributes[key] = PlatformColor(cgColor: fields[index].colorValue.cgColor)
             }
-            if fields[8].numberValue != -10000 { attributes[.kern] = fields[8].numberValue }
-            if fields[9].numberValue == 1 { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
-            if fields[9].numberValue == 2 { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-            result.addAttributes(attributes, range: range)
+            switch fields[9].numberValue {
+            case 1: attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
+            case 2: attributes[.underlineStyle] = NSUnderlineStyle.double.rawValue
+            case 3: attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+            case 4: attributes[.strikethroughStyle] = NSUnderlineStyle.double.rawValue
+            default: break
+            }
         }
-        return result
     }
 
     /// The font a text or a text field is set in: the same `FontBook` face layout measured.

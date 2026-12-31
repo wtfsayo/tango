@@ -606,8 +606,9 @@ public final class PrototypeHost {
     // MARK: Pictures
 
     /// The prototype as it is drawn now, `scale` pixels per point of `layer`, the right way
-    /// up. Made with `CALayer.render(in:)`, so it needs no window. It is sRGB, as the
-    /// document's colors, pictures and shader and scene surfaces are.
+    /// up. Made off screen with Core Animation, so it needs no window; imported perspective
+    /// transforms are projected with Core Image. It is sRGB, as the document's colors,
+    /// pictures and shader and scene surfaces are.
     public func picture(scale: CGFloat = 1) -> CGImage? {
         let width = (layer.bounds.width * scale).rounded(.down), height = (layer.bounds.height * scale).rounded(.down)
         guard width >= 1, height >= 1, width <= 8192, height <= 8192,
@@ -623,7 +624,7 @@ public final class PrototypeHost {
         context.scaleBy(x: scale, y: scale)
         // A frame a display link drew may still be on the GPU.
         renderer.finishGPUWork()
-        layer.render(in: context)
+        renderer.renderSnapshot(of: layer, in: context, scale: scale, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
         return context.makeImage()
     }
 }

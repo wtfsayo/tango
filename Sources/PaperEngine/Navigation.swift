@@ -31,6 +31,8 @@ public struct Navigation: Sendable, Equatable {
 
     /// How close to the left edge a finger must come down to swipe back, in points.
     public static let edgeWidth = 20.0
+    /// Origami's ios.Screen uses a 30-point edge zone for its Push edge swipe.
+    public static let origamiEdgeWidth = 30.0
 
     /// How far the screen underneath drifts during a push, as a share of the width.
     public static let parallax = 0.3
@@ -40,6 +42,13 @@ public struct Navigation: Sendable, Equatable {
     public struct Entry: Sendable, Equatable {
         public var page: LayerID
         public var style: Style
+        var origamiTiming = false
+        /// Whether a finger at the left edge can drag this screen back. On by default,
+        /// as in Tango and in Origami's Screen with Edge Swipe on.
+        var edgeSwipe = true
+        /// The Navigate patch that put this screen on the stack. A live Edge Swipe
+        /// update from another Navigate patch for the same screen does not apply.
+        var source: NodeID? = nil
     }
 
     /// One screen giving way to another. `over` is the one that travels (arriving, or
@@ -56,6 +65,7 @@ public struct Navigation: Sendable, Equatable {
         public var dragging = false
         /// Ends without saying so: a swipe back let go too early, sliding home again.
         public var quiet = false
+        var origamiTiming = false
     }
 
     /// What ended in the last step, for the patches to report on the next frame.
@@ -107,9 +117,25 @@ public struct Navigation: Sendable, Equatable {
     }
 
     /// Whether a finger at the left edge can drag the screen on top away: one that was
-    /// pushed, as on iPhone, with nothing else moving.
+    /// pushed with edge swipe allowed, as on iPhone, with nothing else moving.
     public var canSwipeBack: Bool {
-        stack.count > 1 && stack.last?.style == .push && (move == nil || move?.dragging == true)
+        stack.count > 1 && stack.last?.style == .push && stack.last?.edgeSwipe == true
+            && (move == nil || move?.dragging == true)
+    }
+
+    /// The left-edge zone for the screen on top: imported Origami screens use the
+    /// source 30 points, while Tango's own screens keep `edgeWidth`.
+    public var swipeBackWidth: Double {
+        stack.last?.origamiTiming == true ? Self.origamiEdgeWidth : Self.edgeWidth
+    }
+
+    /// Allows or forbids the edge swipe on a screen on the stack, as a live Edge Swipe
+    /// input can change while the screen is showing. When `source` is given, only the
+    /// entry put there by that Navigate patch is changed.
+    public mutating func setEdgeSwipe(_ enabled: Bool, for page: LayerID, from source: NodeID? = nil) {
+        for index in stack.indices where stack[index].page == page && stack[index].source == source {
+            stack[index].edgeSwipe = enabled
+        }
     }
 
     /// A finger dragging the screen on top back: `fraction` of the width it has travelled
@@ -124,7 +150,7 @@ public struct Navigation: Sendable, Equatable {
         } else {
             guard canSwipeBack else { return }
             move = Move(over: top, under: under, style: .push, back: false, shown: shown, velocity: 0,
-                        response: Navigation.defaultResponse, dragging: true)
+                        response: Navigation.defaultResponse, dragging: true, origamiTiming: stack.last?.origamiTiming == true)
         }
     }
 
@@ -144,19 +170,25 @@ public struct Navigation: Sendable, Equatable {
         move = held
     }
 
-    /// Shows a screen. Nothing happens if it is the one showing.
-    public mutating func go(to page: LayerID, style: Style, response: Double = Navigation.defaultResponse) {
+    /// Shows a screen. Nothing happens if it is the one showing. Edge swipe is allowed
+    /// by default; only a pushed screen can use it.
+    public mutating func go(
+        to page: LayerID, style: Style, response: Double = Navigation.defaultResponse,
+        origamiTiming: Bool = false, edgeSwipe: Bool = true, source: NodeID? = nil
+    ) {
         guard pages.contains(page), let from = current, from != page else { return }
         finish()
         guard style != .replace else {
-            stack = [Entry(page: page, style: .replace)]
+            stack = [Entry(page: page, style: .replace, edgeSwipe: edgeSwipe, source: source)]
             event = .arrived(page)
             fresh = true
             return
         }
         let safeResponse = response.isFinite ? max(response, 0.01) : Navigation.defaultResponse
-        stack.append(Entry(page: page, style: style))
-        move = Move(over: page, under: from, style: style, back: false, shown: 0, velocity: 0, response: safeResponse)
+        let pop = origamiTiming && (style == .push || style == .modal)
+        stack.append(Entry(page: page, style: style, origamiTiming: pop, edgeSwipe: edgeSwipe, source: source))
+        move = Move(over: page, under: from, style: style, back: false, shown: 0, velocity: 0,
+                    response: safeResponse, origamiTiming: pop)
     }
 
     /// Goes back to the screen before. One that is still arriving turns round where it is.
@@ -175,7 +207,8 @@ public struct Navigation: Sendable, Equatable {
         finish()
         let leaving = stack.removeLast()
         guard let to = current else { return }
-        move = Move(over: leaving.page, under: to, style: leaving.style, back: true, shown: 1, velocity: 0, response: safeResponse)
+        move = Move(over: leaving.page, under: to, style: leaving.style, back: true, shown: 1, velocity: 0,
+                    response: safeResponse, origamiTiming: leaving.origamiTiming)
     }
 
     /// Ends a move where it was going.
@@ -209,15 +242,26 @@ public struct Navigation: Sendable, Equatable {
             fresh = false
             return true
         }
-        let response = moving.response.isFinite ? max(moving.response, 0.01) : Navigation.defaultResponse
-        let next = Spring.step(
-            position: moving.shown, velocity: moving.velocity, target: target,
-            response: response, dampingRatio: 1, dt: dt
-        )
-        moving.shown = next.position.clampedFinite
-        moving.velocity = next.velocity.clampedFinite
+        let settled: Bool
+        if moving.origamiTiming {
+            let spring = moving.style == .modal && moving.back ? Self.dismissSpring : Self.screenSpring
+            OrigamiAnimation.popStep(value: &moving.shown, velocity: &moving.velocity, target: target,
+                                     tension: spring.tension, friction: spring.friction, dt: dt)
+            if abs(moving.shown - target) < OrigamiAnimation.valueTolerance { moving.shown = target }
+            settled = !moving.shown.isFinite || !moving.velocity.isFinite
+                || (moving.shown == target && abs(moving.velocity) < OrigamiAnimation.velocityTolerance)
+        } else {
+            let response = moving.response.isFinite ? max(moving.response, 0.01) : Navigation.defaultResponse
+            let next = Spring.step(
+                position: moving.shown, velocity: moving.velocity, target: target,
+                response: response, dampingRatio: 1, dt: dt
+            )
+            moving.shown = next.position.clampedFinite
+            moving.velocity = next.velocity.clampedFinite
+            settled = abs(moving.shown - target) < 0.001 && abs(moving.velocity) < 0.01
+        }
         move = moving
-        if abs(moving.shown - target) < 0.001, abs(moving.velocity) < 0.01 {
+        if settled {
             finish()
             fresh = false
         }
@@ -227,6 +271,10 @@ public struct Navigation: Sendable, Equatable {
     /// Set when a patch ended something during this frame (a Switch, or a move cut short
     /// by the next one), so the step that follows in the same frame keeps the event.
     private var fresh = false
+
+    // ios.Screen uses the faster Pop speed only when its modal is going away.
+    private static let screenSpring = OrigamiAnimation.popSpring(speed: 10, bounciness: 0)
+    private static let dismissSpring = OrigamiAnimation.popSpring(speed: 11.5, bounciness: 0)
 
     /// Where a screen is, on a device of a size.
     public func placement(of page: LayerID, in size: Size2) -> Placement {

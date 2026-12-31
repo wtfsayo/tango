@@ -94,6 +94,8 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     case strokeStart
     case strokeEnd
     case shapePath
+    case fitShape
+    case cornerMask
     case shadowColor
     case shadowRadius
     case shadowOffset
@@ -111,6 +113,9 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     case italic
     case textColor
     case textAlignment
+    case textVerticalAlignment
+    case placeholderColor
+    case cursorColor
     case singleLine
     /// What a text field shows while it is empty.
     case placeholder
@@ -151,7 +156,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     case paddingBottom
     case paddingLeft
     case paddingRight
-    case margin, textStyles, pageOffsetX, shimmer
+    case margin, textStyles, pageOffsetX, shimmer, shimmerWidth
     case alignment
     /// What a stack does with space its children leave along its axis.
     case distribution
@@ -199,6 +204,11 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .italic: "Italic"
         case .textColor: "Text Color"
         case .textAlignment: "Text Alignment"
+        case .textVerticalAlignment: "Vertical Alignment"
+        case .placeholderColor: "Placeholder Color"
+        case .cursorColor: "Cursor Color"
+        case .fitShape: "Fit Shape to Bounds"
+        case .cornerMask: "Rounded Corners"
         case .singleLine: "Single Line"
         case .placeholder: "Placeholder"
         case .image: "Image"
@@ -228,6 +238,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .textStyles: "Text Styles"
         case .pageOffsetX: "Screen X Offset"
         case .shimmer: "Shimmer Progress"
+        case .shimmerWidth: "Shimmer Band Width"
         case .alignment: "Alignment"
         case .distribution: "Distribution"
         case .columns: "Columns"
@@ -254,10 +265,11 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     /// The fixed choices of a text property, or empty when it is free text.
     public var options: [String] {
         switch self {
-        case .layout: ["None", "Stack", "Grid"]
+        case .layout: ["None", "Stack", "Grid", "Wrap"]
         case .axis: ["Vertical", "Horizontal"]
         case .alignment: ["Start", "Center", "End"]
-        case .distribution: ["Start", "Center", "End", "Space Between"]
+        case .distribution: ["Start", "Center", "End", "Space Between", "Space Evenly"]
+        case .textVerticalAlignment: ["Top", "Middle", "Bottom"]
         case .textAlignment: ["Left", "Center", "Right"]
         case .widthMode, .heightMode: ["Fixed", "Grow", "Auto"]
         case .contentMode: ["Fill", "Fit"]
@@ -269,7 +281,9 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         switch self {
         case .position, .anchor, .shadowOffset, .pivot: .point
         case .margin, .textStyles: .array
-        case .pageOffsetX, .shimmer: .number
+        case .pageOffsetX, .shimmer, .shimmerWidth, .cornerMask: .number
+        case .fitShape: .bool
+        case .textVerticalAlignment: .text
         case .size: .size
         case .shapePath: .array
         case .opacity, .scale, .rotation, .rotationX, .rotationY, .positionZ, .pivotZ, .cornerRadius, .strokeWidth, .strokeStart, .strokeEnd, .shadowRadius, .backgroundBlur, .fontSize, .fontWeight,
@@ -278,7 +292,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
              .scrollDeceleration, .scrollRubberBand, .scrollPageProjection, .scrollPagePadding,
              .scrollSnapResponse, .scrollSnapDamping, .scrollBoundaryResponse, .scrollBoundaryDamping,
              .scrollJumpOffset: .number
-        case .fill, .strokeColor, .shadowColor, .textColor: .color
+        case .fill, .strokeColor, .shadowColor, .textColor, .placeholderColor, .cursorColor: .color
         case .text, .placeholder, .image, .symbol, .fontFamily, .video, .contentMode, .textAlignment, .layout, .axis, .alignment, .distribution,
              .widthMode, .heightMode: .text
         case .clips, .enabled, .visible, .absolute, .singleLine, .italic, .scrolls, .playing, .loops, .muted, .scrollJumpAnimated: .bool
@@ -318,11 +332,16 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .strokeStart: return .number(0)
         case .strokeEnd: return .number(1)
         case .shapePath: return .array([])
+        case .fitShape: return .bool(false)
+        case .cornerMask: return .number(15)
         case .shadowColor: return .color(ColorValue(white: 0, alpha: 0.25))
         case .shadowRadius, .backgroundBlur: return .number(0)
         case .shadowOffset: return .point(Point2(x: 0, y: 2))
         case .text: return .text(kind == .textField ? "" : "Text")
         case .placeholder: return .text("Placeholder")
+        case .placeholderColor: return .color(ColorValue(white: 1, alpha: 0.3))
+        case .cursorColor: return .color(ColorValue(red: 0, green: 0.478, blue: 1))
+        case .textVerticalAlignment: return .text(kind == .textField ? "Middle" : "Top")
         case .fontSize: return .number(17)
         case .fontWeight: return .number(400)
         case .fontFamily: return .text("")
@@ -347,6 +366,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .margin, .textStyles: return .array([])
         case .pageOffsetX: return .number(0)
         case .shimmer: return .number(-1)
+        case .shimmerWidth: return .number(0)
         case .paddingHorizontal, .paddingVertical, .paddingTop, .paddingBottom, .paddingLeft, .paddingRight: return .number(0)
         case .alignment: return .text("Start")
         case .distribution: return .text("Start")
@@ -390,7 +410,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     /// The properties a type of view shows, in Inspector order. A stack, a grid and a
     /// scroll view are views with their own settings added.
     public static func properties(for type: ViewType) -> [LayerProperty] {
-        let look: [LayerProperty] = [.fill, .backgroundBlur, .cornerRadius, .strokeColor, .strokeWidth, .strokeStart, .strokeEnd, .shapePath, .shadowColor, .shadowRadius, .shadowOffset, .clips, .enabled]
+        let look: [LayerProperty] = [.fill, .backgroundBlur, .cornerRadius, .cornerMask, .strokeColor, .strokeWidth, .strokeStart, .strokeEnd, .shapePath, .fitShape, .shadowColor, .shadowRadius, .shadowOffset, .clips, .enabled]
         let child: [LayerProperty] = [.visible, .widthMode, .heightMode, .absolute]
         switch type {
         case .screen: return [.size, .fill, .cornerRadius, .layout]
@@ -420,12 +440,12 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .screen:
             return [.size, .fill, .cornerRadius] + container
         case .view:
-            return geometry + [.fill, .backgroundBlur, .cornerRadius, .strokeColor, .strokeWidth, .strokeStart, .strokeEnd, .shapePath] + shadow + [.clips, .enabled]
+            return geometry + [.fill, .backgroundBlur, .cornerRadius, .strokeColor, .strokeWidth, .strokeStart, .strokeEnd, .shapePath, .fitShape, .cornerMask] + shadow + [.clips, .enabled]
                 + container + [.scrolls] + scrollSettings + child
         case .ellipse:
             return geometry + [.fill, .strokeColor, .strokeWidth, .strokeStart, .strokeEnd] + shadow + [.enabled] + child
         case .text:
-            return geometry + [.text, .fontFamily, .fontSize, .fontWeight, .italic, .textColor, .textAlignment, .singleLine, .enabled] + child
+            return geometry + [.text, .fontFamily, .fontSize, .fontWeight, .italic, .textColor, .textAlignment, .textVerticalAlignment, .singleLine, .enabled] + child
         case .image:
             return geometry + [.image, .cornerRadius] + shadow + [.enabled] + child
         case .symbol:
@@ -439,7 +459,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
             return geometry + [.video, .contentMode, .playing, .loops, .time, .playbackRate,
                                .fill, .cornerRadius, .enabled] + child
         case .textField:
-            return geometry + [.text, .placeholder, .fontFamily, .fontSize, .fontWeight, .italic, .textColor, .textAlignment,
+            return geometry + [.text, .placeholder, .placeholderColor, .cursorColor, .fontFamily, .fontSize, .fontWeight, .italic, .textColor, .textAlignment, .textVerticalAlignment,
                                .fill, .cornerRadius, .strokeColor, .strokeWidth, .padding, .enabled] + child
         case .component:
             return LayerProperty.instanceOwned
@@ -655,6 +675,11 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     public var page: Bool?
     /// In a mask group the first child supplies alpha for the remaining children.
     public var maskGroup: Bool?
+    /// Set on layers imported from Origami: the renderer builds their transform the way
+    /// Origami's does (perspective from the screen width, rotation X then Y then Z, scale,
+    /// then Z translation) instead of Tango's affine approximation. Absent on native
+    /// documents, which keep Tango's own transform.
+    public var origamiTransform: Bool?
     /// Where this view came from when the screen was sketched from code: a note an agent
     /// writes, such as `ProfileHeader.swift:42`, and reads back when it carries changes home.
     public var source: String?
@@ -663,7 +688,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     /// which is right for a stack, a grid and a component's root.
     public static let viewFill = ColorValue(white: 0.85)
 
-    private enum CodingKeys: String, CodingKey { case id, name, kind, properties, children, component, shader, custom, scene, page, maskGroup, source }
+    private enum CodingKeys: String, CodingKey { case id, name, kind, properties, children, component, shader, custom, scene, page, maskGroup, source, origamiTransform }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -678,6 +703,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         scene = try container.decodeIfPresent(SceneUse.self, forKey: .scene)
         page = try container.decodeIfPresent(Bool.self, forKey: .page)
         maskGroup = try container.decodeIfPresent(Bool.self, forKey: .maskGroup)
+        origamiTransform = try container.decodeIfPresent(Bool.self, forKey: .origamiTransform)
         source = try container.decodeIfPresent(String.self, forKey: .source)
         // A version 2 rectangle was gray unless told otherwise.
         if try container.decode(String.self, forKey: .kind) == "rectangle", properties[.fill] == nil {
@@ -855,6 +881,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         switch value(.layout).textValue {
         case "Stack", "Horizontal", "Vertical": return value(.scrolls).boolValue ? .scrollView : .stack
         case "Grid": return .grid
+        case "Wrap": return .stack
         default: return .view
         }
     }

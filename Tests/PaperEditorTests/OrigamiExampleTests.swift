@@ -87,18 +87,9 @@ struct OrigamiExampleTests {
             }
         }
 
-        var gestures: [UInt64: PortRef] = [:]
-        for (from, output, to, _) in source.connections {
-            guard let kind = source.patches[to]?.prototype,
-                  kind == "origami.DoubleTap" || kind == "origami.LongPress" else { continue }
-            let interaction = try #require(port(from, output))
-            let gesture = PortRef(node: interaction.node, port: kind == "origami.DoubleTap" ? "doubleTap" : "longPress")
-            #expect(inputs.values.contains(gesture), "\(name): \(gesture)")
-            gestures[to] = gesture
-        }
         var destinations = Set<PortRef>()
-        for (from, output, to, input) in source.connections where gestures[to] == nil {
-            let start = try #require(gestures[from] ?? source.routedOutputs[from]?[output] ?? port(from, output), "\(name): \(output)")
+        for (from, output, to, input) in source.connections {
+            let start = try #require(source.routedOutputs[from]?[output] ?? port(from, output), "\(name): \(output)")
             let end = try #require(source.routedInputs[to]?[input] ?? port(to, input), "\(name): \(input)")
             #expect(destinations.insert(end).inserted && reaches(start, end), "\(name): \(output) → \(input)")
         }
@@ -112,6 +103,25 @@ struct OrigamiExampleTests {
         return runtime
     }
 
+    @Test(arguments: [
+        ("Component_Shimmer", 375.0, 667.0), ("Loop_Expand", 667.0, 375.0), ("Interaction_Hover", 1440.0, 900.0),
+    ])
+    func viewportUsesSelectedDeviceOnlyWhenSizeIsUnset(_ name: String, width: Double, height: Double) throws {
+        let runtime = try open(name)
+        #expect(runtime.resolved.size == Size2(width: width, height: height))
+    }
+
+    @Test func backgroundUsesTheDeviceGamutWithoutConvertingInsets() throws {
+        let runtime = try open("Animation_Delay")
+        let page = try #require(runtime.document.screen.pages.first)
+        let fill = page.value(.fill).colorValue
+        #expect(fill.red < 0.15)
+        #expect(fill.green > 0.8)
+        #expect(fill.blue > 0.7)
+        #expect(page.value(.paddingTop) == .number(50))
+        #expect(page.value(.paddingLeft) == .number(30))
+    }
+
     @Test(arguments: ["Layers_Layout", "Loop_Transform", "Animation_Time"])
     func screenInteractionsReachTheFrontPage(_ name: String) throws {
         let runtime = try open(name)
@@ -123,6 +133,58 @@ struct OrigamiExampleTests {
         runtime.send(.touchUp(point))
         runtime.tick(dt: 1 / 60)
         #expect(runtime.outputValue(.init(node: node.id, port: "tap")) == .pulse(true))
+    }
+
+    @Test func layersLayoutKeepsSizeModesThroughDirectionChanges() throws {
+        let runtime = try open("Layers_Layout")
+        func layout() throws -> ResolvedLayer {
+            let page = try #require(runtime.resolved.children.first)
+            return try #require(page.children.first { $0.name == "Layout" })
+        }
+        func cards() throws -> [ResolvedLayer] {
+            try layout().children.filter { $0.name == "Card" }
+        }
+        func tap() {
+            let point = Point2(x: 120, y: 180)
+            runtime.send(.touchDown(point))
+            runtime.tick(dt: 1.0 / 60)
+            runtime.send(.touchUp(point))
+            runtime.advance(seconds: 0.1)
+        }
+
+        #expect(try layout().origin == Point2(x: 30, y: 50))
+        let rows = try cards()
+        #expect(rows.count == 4)
+        #expect(rows.allSatisfy { $0.value(.widthMode) == .text("Grow") && $0.value(.heightMode) == .text("Grow") })
+        #expect(rows.allSatisfy { $0.size == Size2(width: 315, height: 126.75) })
+        #expect(Set(rows.map(\.origin)) == Set([
+            Point2(x: 0, y: 0), Point2(x: 0, y: 146.75),
+            Point2(x: 0, y: 293.5), Point2(x: 0, y: 440.25),
+        ]))
+
+        tap()
+        #expect(try layout().origin == Point2(x: 30, y: 50))
+        let columns = try cards()
+        #expect(columns.count == 2)
+        #expect(columns.allSatisfy { $0.value(.widthMode) == .text("Grow") && $0.value(.heightMode) == .text("Grow") })
+        #expect(columns.allSatisfy { $0.size == Size2(width: 147.5, height: 567) })
+        #expect(Set(columns.map(\.origin)) == Set([Point2(x: 0, y: 0), Point2(x: 167.5, y: 0)]))
+
+        tap()
+        #expect(try layout().origin == Point2(x: 30, y: 50))
+        let grid = try cards()
+        #expect(grid.count == 4)
+        #expect(grid.allSatisfy { $0.value(.widthMode) == .text("Fixed") && $0.value(.heightMode) == .text("Fixed") })
+        #expect(grid.allSatisfy { $0.size == Size2(width: 147.5, height: 273.5) })
+        #expect(Set(grid.map(\.origin)) == Set([
+            Point2(x: 0, y: 0), Point2(x: 167.5, y: 0),
+            Point2(x: 0, y: 293.5), Point2(x: 167.5, y: 293.5),
+        ]))
+
+        tap()
+        let rowsAgain = try cards()
+        #expect(rowsAgain.count == 4)
+        #expect(rowsAgain.allSatisfy { $0.size == Size2(width: 315, height: 126.75) })
     }
 
     @Test func aTapInsideScrollableContentStillExpandsTheCard() throws {
@@ -144,13 +206,15 @@ struct OrigamiExampleTests {
             runtime.send(.touchUp(point))
             runtime.advance(seconds: 0.1)
         }
-        tap(.init(x: 190, y: 374))
+        let field = try #require(runtime.document.graph.nodes.first { $0.kind == "textInput" })
+        let input = try #require(field.layerID)
+        tap(try #require(ViewerSnapshot.center(of: input, in: runtime.resolved)))
         #expect(runtime.isEditingText)
         runtime.send(.text("Hello"))
         runtime.tick(dt: 1 / 60)
-        let field = try #require(runtime.document.graph.nodes.first { $0.kind == "textInput" })
         #expect(runtime.outputValue(.init(node: field.id, port: "text")) == .text("Hello"))
-        tap(.init(x: 190, y: 750))
+        let button = try #require(runtime.document.graph.nodes.first { $0.kind == "interaction" }?.layerID)
+        tap(try #require(ViewerSnapshot.center(of: button, in: runtime.resolved)))
         #expect(!runtime.isEditingText)
     }
 
@@ -183,7 +247,26 @@ struct OrigamiExampleTests {
     @Test func loopSelectionTurnsOnTheTappedRowWhileClearingTheOthers() throws {
         let runtime = try open("Loop_Choose")
         let choice = try #require(runtime.document.graph.nodes.first { $0.kind == "origamiSwitch" })
-        let point = Point2(x: 120, y: 386)
+        let initial = runtime.outputValues(.init(node: choice.id, port: "on"))
+        try #require(initial.count == 5)
+        #expect(initial == [true, false, false, false, false].map(Value.bool))
+        var rows: [(layer: ResolvedLayer, center: Point2)] = []
+        func collect(_ layer: ResolvedLayer, _ parent: CGAffineTransform) {
+            let transform = layer.kind == .screen ? parent : layer.transformToParent.concatenating(parent)
+            if layer.name == "List Cell" {
+                let center = CGPoint(x: layer.size.width / 2, y: layer.size.height / 2).applying(transform)
+                rows.append((layer, Point2(x: center.x, y: center.y)))
+            }
+            for child in layer.children { collect(child, transform) }
+        }
+        collect(runtime.resolved, .identity)
+        rows.sort { $0.center.y < $1.center.y }
+        try #require(rows.count == 5)
+        #expect(rows.map { $0.layer.instance } == Array(0..<5))
+        #expect(rows.map { $0.layer.size.height } == Array(repeating: 70, count: 5))
+        let third = rows[2]
+        #expect(third.layer.instance == 2)
+        let point = third.center
         runtime.send(.touchDown(point))
         runtime.tick(dt: 1 / 60)
         runtime.send(.touchUp(point))
@@ -191,13 +274,188 @@ struct OrigamiExampleTests {
         #expect(runtime.outputValues(.init(node: choice.id, port: "on")) == [false, false, true, false, false].map(Value.bool))
     }
 
+    @Test func componentInstancesKeepTheirAuthoredSizeOverrides() throws {
+        func document(_ name: String) throws -> PaperModel.Document {
+            let file = try examples().appendingPathComponent(name + ".origami")
+            return try OrigamiImport.load(Data(contentsOf: file)).package.document
+        }
+        func resolved(_ root: ResolvedLayer) -> [ResolvedLayer] {
+            [root] + root.children.flatMap(resolved)
+        }
+        func sizePatches(_ document: PaperModel.Document, for layer: Layer) -> [Value] {
+            let inputs = document.graph.nodes.filter { $0.kind == "component.input" && $0.name == "Size" && $0.layerID == layer.id }
+            let ids = Set(inputs.map(\.id))
+            let targets = Set(document.graph.connections.filter { ids.contains($0.from.node) && $0.from.port == "value" }.map(\.to.node))
+            return document.graph.nodes.filter { targets.contains($0.id) }.compactMap { $0.inputs["value"] }
+        }
+        func globalOrigins(_ layers: [ResolvedLayer], in root: ResolvedLayer) -> [Point2] {
+            var offsets: [LayerID: Point2] = [:]
+            func walk(_ layer: ResolvedLayer, from parent: Point2) {
+                let point = Point2(x: parent.x + layer.origin.x, y: parent.y + layer.origin.y)
+                offsets[layer.id] = point
+                for child in layer.children { walk(child, from: point) }
+            }
+            walk(root, from: .zero)
+            return layers.compactMap { offsets[$0.id] }
+        }
+
+        // Loop_Index: the card component's body is authored at 300×300; every instance asks
+        // for 150×150, so both the stored value patches and the wrapped cards are 150 square.
+        let loop = try document("Loop_Index")
+        let layout = try #require(loop.screen.flattened.first { $0.name == "Layout" })
+        let cardLayer = try #require(layout.children.first { $0.name == "Card" })
+        #expect(cardLayer.value(.size) == .size(Size2(width: 150, height: 150)))
+        #expect(sizePatches(loop, for: cardLayer) == [.size(Size2(width: 150, height: 150))])
+        let loopRuntime = Runtime(document: loop)
+        // The first pulse selects the scalar option; the next selects the six-card loop.
+        loopRuntime.advance(seconds: 0.1)
+        loopRuntime.advance(seconds: 1.1)
+        let cards = resolved(loopRuntime.resolved).filter { $0.name == "Card" }
+        #expect(cards.count == 6)
+        #expect(cards.allSatisfy { $0.size == Size2(width: 150, height: 150) })
+        #expect(Set(cards.map(\.origin)) == Set([
+            Point2(x: 27.5, y: 78.5), Point2(x: 197.5, y: 78.5),
+            Point2(x: 27.5, y: 248.5), Point2(x: 197.5, y: 248.5),
+            Point2(x: 27.5, y: 418.5), Point2(x: 197.5, y: 418.5),
+        ]))
+
+        // Logic_Condition: the four option components are 100×100, not the body's 300×300.
+        let condition = try document("Logic_Condition")
+        let options = try #require(condition.screen.flattened.first { $0.name == "Controls" })
+        #expect(options.children.map(\.name).sorted() == ["Circle", "Heart", "Square", "Triangle"])
+        #expect(options.children.allSatisfy { $0.value(.size) == .size(Size2(width: 100, height: 100)) })
+        for option in options.children {
+            #expect(sizePatches(condition, for: option) == [.size(Size2(width: 100, height: 100))])
+        }
+        let conditionRuntime = Runtime(document: condition)
+        conditionRuntime.tick(dt: 1 / 60)
+        let placedOptions = try #require(conditionRuntime.resolved.find(options.id)).children
+        #expect(placedOptions.allSatisfy { $0.size == Size2(width: 100, height: 100) })
+        #expect(Set(globalOrigins(placedOptions, in: conditionRuntime.resolved)) == Set([
+            Point2(x: 77.5, y: 388.75), Point2(x: 197.5, y: 388.75),
+            Point2(x: 77.5, y: 508.75), Point2(x: 197.5, y: 508.75),
+        ]))
+
+        // Navigation_Grid: the four direction controls are 100×100 too, and wrap under the grid.
+        let navigation = try document("Navigation_Grid")
+        let controls = try #require(navigation.screen.flattened.first { $0.name == "Controls" })
+        #expect(controls.children.map(\.name).sorted() == ["Down", "Left", "Right", "Up"])
+        #expect(controls.children.allSatisfy { $0.value(.size) == .size(Size2(width: 100, height: 100)) })
+        for control in controls.children {
+            #expect(sizePatches(navigation, for: control) == [.size(Size2(width: 100, height: 100))])
+        }
+        let navigationRuntime = Runtime(document: navigation)
+        navigationRuntime.tick(dt: 1 / 60)
+        let grid = try #require(navigation.screen.flattened.first { $0.name == "Grid" })
+        let placedGrid = try #require(navigationRuntime.resolved.find(grid.id)).children
+        #expect(placedGrid.allSatisfy { $0.size == Size2(width: 140, height: 140) })
+        #expect(Set(globalOrigins(placedGrid, in: navigationRuntime.resolved)) == Set([
+            Point2(x: 37.5, y: 20), Point2(x: 197.5, y: 20),
+            Point2(x: 37.5, y: 180), Point2(x: 197.5, y: 180),
+        ]))
+        let placedControls = try #require(navigationRuntime.resolved.find(controls.id)).children
+        #expect(placedControls.allSatisfy { $0.size == Size2(width: 100, height: 100) })
+        #expect(Set(globalOrigins(placedControls, in: navigationRuntime.resolved)) == Set([
+            Point2(x: 77.5, y: 387.75), Point2(x: 197.5, y: 387.75),
+            Point2(x: 77.5, y: 507.75), Point2(x: 197.5, y: 507.75),
+        ]))
+    }
+
     @Test func aLoopOnAnIconRepeatsItsWholeCard() throws {
         let runtime = try open("Loop_Index")
+        // The first pulse selects the scalar option; the next selects the six-card loop.
+        runtime.advance(seconds: 1.1)
         let page = try #require(runtime.resolved.children.first)
         let layout = try #require(page.children.first)
         let cards = layout.children.filter { $0.name == "Card" }
         #expect(cards.map(\.instance) == Array(0..<6))
         #expect(Set(cards.map { $0.origin }).count == 6)
+    }
+
+    @Test func iconAlternativesFillTheirPaddedContentBoxWithoutTakingDisabledSlots() throws {
+        func resolved(_ root: ResolvedLayer) -> [ResolvedLayer] {
+            [root] + root.children.flatMap(resolved)
+        }
+        func contentSize(_ layer: ResolvedLayer) -> Size2 {
+            Size2(
+                width: layer.size.width - layer.value(.paddingLeft).numberValue - layer.value(.paddingRight).numberValue,
+                height: layer.size.height - layer.value(.paddingTop).numberValue - layer.value(.paddingBottom).numberValue
+            )
+        }
+        func contentOrigin(_ layer: ResolvedLayer) -> Point2 {
+            Point2(x: layer.value(.paddingLeft).numberValue, y: layer.value(.paddingTop).numberValue)
+        }
+        func firstImage(in layer: ResolvedLayer) -> ResolvedLayer? {
+            if layer.kind == .image { return layer }
+            for child in layer.children {
+                if let found = firstImage(in: child) { return found }
+            }
+            return nil
+        }
+
+        // Loop_Index: each 150×150 Card has 33 of padding, so its visible alternative
+        // fills the 84×84 content box instead of keeping the component's authored
+        // 100/115/300 sizes. Disabled alternatives leave no gap in the stack.
+        let loop = try open("Loop_Index")
+        loop.advance(seconds: 1.0)
+        let loopLayout = try #require(resolved(loop.resolved).first { $0.name == "Layout" })
+        let cards = loopLayout.children.filter { $0.name == "Card" }
+        #expect(cards.count == 6)
+        let cardLayer = try #require(loop.document.screen.flattened.first { $0.name == "Card" })
+        #expect(cardLayer.children.map(\.name) == [
+            "Wrong", "Correct", "Moon", "Octagon", "Heart", "Triangle", "Rectangle", "Oval",
+        ])
+        var visibleIcons = Set<String>()
+        for card in cards {
+            #expect(card.children.count == 1)
+            let icon = try #require(card.children.first)
+            visibleIcons.insert(icon.name)
+            let content = contentSize(card)
+            if icon.value(.widthMode) == .text("Grow") && icon.value(.heightMode) == .text("Grow") {
+                #expect(icon.size == content, "\(icon.name)")
+                #expect(icon.origin == contentOrigin(card), "\(icon.name)")
+            } else {
+                let expected = Point2(
+                    x: contentOrigin(card).x + (content.width - icon.size.width) / 2,
+                    y: contentOrigin(card).y + (content.height - icon.size.height) / 2
+                )
+                #expect(icon.origin == expected, "\(icon.name)")
+            }
+            if let image = firstImage(in: icon) {
+                #expect(image.value(.contentMode) == .text("Fit"), "\(icon.name)")
+            }
+        }
+        #expect(visibleIcons == ["Oval", "Rectangle", "Triangle", "Heart", "Octagon", "Moon"])
+
+        // Logic_Condition: the four 100×100 controls have 30 of padding, so their
+        // icons fill a 40×40 box; the two Symbol containers pad their icon to the
+        // available height and keep the image's fit content mode.
+        let condition = try open("Logic_Condition")
+        let options = try #require(resolved(condition.resolved).first { $0.name == "Controls" }).children
+        #expect(options.map(\.name).sorted() == ["Circle", "Heart", "Square", "Triangle"])
+        let expectedIcons = ["Circle": "Oval", "Heart": "Heart", "Square": "Rectangle", "Triangle": "Triangle"]
+        for option in options {
+            #expect(option.children.count == 1)
+            let icon = try #require(option.children.first)
+            #expect(icon.name == expectedIcons[option.name], "\(option.name)")
+            #expect(icon.size == contentSize(option), "\(option.name)")
+            #expect(icon.origin == contentOrigin(option), "\(option.name)")
+        }
+        let symbols = resolved(condition.resolved).filter { $0.name == "Symbol" }
+        #expect(symbols.count == 2)
+        for symbol in symbols {
+            #expect(symbol.children.count == 1)
+            let icon = try #require(symbol.children.first)
+            #expect(icon.size == contentSize(symbol), "\(icon.name)")
+            #expect(icon.origin == contentOrigin(symbol), "\(icon.name)")
+            let image = try #require(firstImage(in: icon))
+            #expect(image.value(.contentMode) == .text("Fit"), "\(icon.name)")
+        }
+
+        // A Fill Style 0 image keeps Fill (aspect fill), as photos do.
+        let hover = try open("Interaction_Hover")
+        let hoverImage = try #require(resolved(hover.resolved).compactMap(firstImage).first)
+        #expect(hoverImage.value(.contentMode) == .text("Fill"))
     }
 
     @Test func nestedSwitchesAreIndependentAndResetTogether() throws {

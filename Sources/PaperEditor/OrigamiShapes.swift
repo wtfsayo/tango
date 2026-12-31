@@ -16,6 +16,9 @@ nonisolated extension OrigamiGraph {
             if var layer = layers[id] {
                 if source.builtin == 7001 {
                     layer.set(.shapePath, .array([]))
+                    if source.inputs.contains(where: { $0.name == "Size" }) {
+                        layer.set(.fitShape, .bool(true))
+                    }
                     if let input = source.inputs.first(where: { $0.name == "Shape" }),
                        let table = valueTables[input.id] ?? input.defaultTable {
                         if try buffer.scalar(table, 0, 1) == 10, let path = try shapeValue(table) {

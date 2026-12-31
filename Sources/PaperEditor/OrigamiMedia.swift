@@ -11,36 +11,78 @@ nonisolated extension OrigamiGraph {
         for id in patchOrder {
             guard let source = patches[id] else { continue }
             if source.builtin == 7005, var layer = layers[id], var view = nodes[id] {
+                let particlePorts: [String: String] = [
+                    "Birthrate": "birthrate", "Lifetime": "lifetime",
+                    "Velocity": "velocity", "Velocity Variance": "velocityVariance",
+                    "Angle": "angle", "Angle Range": "angleRange",
+                    "Acceleration": "acceleration",
+                    "Size Range": "sizeRange", "Size Delta": "sizeDelta",
+                    "Color Start": "colorStart", "Color End": "colorEnd",
+                    "Random Seed": "randomSeed", "Scale": "scale",
+                ]
+                func number(_ name: String, _ fallback: Double) -> Double {
+                    setting(name, on: id)?.numberValue ?? fallback
+                }
+                let acceleration = setting("Acceleration", on: id)?.pointValue ?? Point2(x: 0, y: 100)
+                let settings = OrigamiParticleSettings(
+                    birthrate: number("Birthrate", 50), lifetime: number("Lifetime", 2),
+                    velocity: number("Velocity", 200), velocityVariance: number("Velocity Variance", 50),
+                    angle: number("Angle", 90), angleRange: number("Angle Range", 45),
+                    accelerationX: acceleration.x, accelerationY: acceleration.y,
+                    sizeRange: number("Size Range", 0.5), sizeDelta: number("Size Delta", -0.01),
+                    colorStart: setting("Color Start", on: id)?.colorValue ?? OrigamiParticleSettings.defaults.colorStart,
+                    colorEnd: setting("Color End", on: id)?.colorValue ?? OrigamiParticleSettings.defaults.colorEnd,
+                    randomSeed: number("Random Seed", 0), scale: number("Scale", 1)
+                )
                 var emitter = SceneObject(shape: .particles)
-                emitter.values["particle"] = .text("Sphere")
-                emitter.values["spreadX"] = .number(4)
-                emitter.values["spreadY"] = .number(4)
-                emitter.values["spreadZ"] = .number(0.1)
+                emitter.values[OrigamiParticleSettings.markerKey] = .text("1")
+                emitter.values["scatterMask"] = .text(settings.encoded)
                 if let color = setting("Color Start", on: id) { emitter.values["color"] = color }
-                if let image = setting("Image", on: id) { emitter.values["texture"] = image }
                 var scene = SceneUse(objects: [emitter])
                 scene.values["cameraOrthographic"] = .bool(true)
                 layer.scene = scene
                 layers[id] = layer
                 view.scene = [SceneEntry(id: emitter.id, name: emitter.name, shape: emitter.shape)]
                 nodes[id] = view
-                var count = PatchNode(kind: "multiply", position: .init(x: view.position.x - 300, y: view.position.y))
+                var controls = PatchNode(kind: "origamiParticleSettings",
+                                         position: .init(x: view.position.x - 300, y: view.position.y),
+                                         name: "Particle settings \(emitter.id)")
+                controls.inputs["birthrate"] = .number(settings.birthrate)
+                controls.inputs["lifetime"] = .number(settings.lifetime)
+                controls.inputs["velocity"] = .number(settings.velocity)
+                controls.inputs["velocityVariance"] = .number(settings.velocityVariance)
+                controls.inputs["angle"] = .number(settings.angle)
+                controls.inputs["angleRange"] = .number(settings.angleRange)
+                controls.inputs["acceleration"] = .point(Point2(x: settings.accelerationX, y: settings.accelerationY))
+                controls.inputs["sizeRange"] = .number(settings.sizeRange)
+                controls.inputs["sizeDelta"] = .number(settings.sizeDelta)
+                controls.inputs["colorStart"] = .color(settings.colorStart)
+                controls.inputs["colorEnd"] = .color(settings.colorEnd)
+                controls.inputs["randomSeed"] = .number(settings.randomSeed)
+                controls.inputs["scale"] = .number(settings.scale)
                 for input in source.inputs {
-                    let port: String?
-                    switch input.name {
-                    case "Birthrate": port = "a"
-                    case "Lifetime": port = "b"
-                    default: port = nil
-                    }
-                    if let port {
-                        routedInputs[id, default: [:]][input.id] = .init(node: count.id, port: port)
-                        if let value = values[input.id] ?? input.defaultValue { count.inputs[port] = value }
+                    if let port = particlePorts[input.name] {
+                        routedInputs[id, default: [:]][input.id] = .init(node: controls.id, port: port)
                     }
                 }
                 let clock = PatchNode(kind: "time", position: .init(x: view.position.x - 300, y: view.position.y + 180),
                                       name: "Particle clock \(emitter.id)")
-                generated += [count, clock]
-                warnings.append("“\(layer.name)” uses a 3D particle emitter; its movement and appearance differ from Origami.")
+                generated += [controls, clock]
+                let blendWired = source.inputs.first(where: { $0.name == "Blend Mode" }).map { port in
+                    connections.contains { $0.2 == id && $0.3 == port.id }
+                } ?? false
+                let blend = setting("Blend Mode", on: id)?.numberValue ?? 0
+                let blendMode = blend.isFinite ? Int(min(max(blend, -1_000_000), 1_000_000).rounded()) : 0
+                if blendWired || blendMode != 0 {
+                    warnings.append("“\(layer.name)” uses particle Blend Mode\(blendMode != 0 ? " \(blendMode)" : ""); only Normal is imported.")
+                }
+                let effectsWired = source.inputs.first(where: { $0.name == "Effects" }).map { port in
+                    connections.contains { $0.2 == id && $0.3 == port.id }
+                } ?? false
+                if effectsWired {
+                    warnings.append("“\(layer.name)” uses particle Effects, which are not imported.")
+                }
+                warnings.append("“\(layer.name)” uses an editable particle emitter; its random variation is a deterministic approximation of Origami's.")
             }
             if source.builtin == 7020, var layer = layers[id], let view = nodes[id] {
                 layer.kind = .image
@@ -209,11 +251,11 @@ nonisolated extension OrigamiGraph {
             default: break
             }
             if source.builtin == 7005, let emitter = layers[id]?.scene?.objects.first,
-               let birthrate = source.inputs.first(where: { $0.name == "Birthrate" }),
-               let count = routedInputs[id]?[birthrate.id]?.node,
                let clock = generated.first(where: { $0.kind == "time" && $0.name == "Particle clock \(emitter.id)" }) {
-                cables.append(Connection(from: .init(node: count, port: "result"),
-                                         to: .init(node: node.id, port: SceneUse.portID(object: emitter.id, "count"))))
+                if let controls = generated.first(where: { $0.kind == "origamiParticleSettings" && $0.name == "Particle settings \(emitter.id)" }) {
+                    cables.append(Connection(from: .init(node: controls.id, port: "settings"),
+                                             to: .init(node: node.id, port: SceneUse.portID(object: emitter.id, "scatterMask"))))
+                }
                 cables.append(Connection(from: .init(node: clock.id, port: "time"),
                                          to: .init(node: node.id, port: SceneUse.portID(object: emitter.id, "time"))))
             }

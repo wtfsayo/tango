@@ -1,12 +1,14 @@
 extension PatchGuide {
     static let origamiScroll: [String: PatchGuide] = [
-        "origamiScrollSettings": PatchGuide("Configures an imported scroll.", inputs: [
+        "origamiScrollSettings": PatchGuide("Configures an imported scroll: paging, content size, direction locking, deceleration and programmatic jumps.", inputs: [
             "contentSize": "Override the measured content size.", "directionLocking": "Constrain motion to the active axis.",
             "pageSize": "Width and height of a page.", "pagePadding": "Gap between pages on each axis.",
             "jumpStyleX": "How to reach the horizontal destination.", "jumpX": "Trigger the horizontal jump.", "jumpPositionX": "Horizontal destination.",
             "jumpStyleY": "How to reach the vertical destination.", "jumpY": "Trigger the vertical jump.", "jumpPositionY": "Vertical destination.",
             "deceleration": "How quickly a released scroll slows down.",
-        ], outputs: ["settings": "Connect to Scroll’s Settings input."], tags: ["scroll", "paging", "jump"]),
+            "contentPadding": "Padding around the scrolled content on the axes that page, used when calculating page bounds.",
+            "contentAnchor": "The scrolled layer’s anchor on each scrolling axis, used to convert the position the scroll reports.",
+        ], outputs: ["settings": "Connect to Scroll’s Settings input."], tags: ["scroll", "paging", "jump", "padding", "anchor"]),
         "origamiDragSettings": PatchGuide("Bundles clipping bounds and momentum for a drag.", inputs: [
             "clip": "Keep the position inside the bounds.", "min": "Smallest X and Y.", "max": "Largest X and Y.",
             "momentum": "Coast on release.", "friction": "How quickly the drag slows down.",

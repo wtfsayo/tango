@@ -6,11 +6,99 @@ private struct OrigamiScrollawayState: Sendable {
     var distance: Double = 0
 }
 
+/// Origami's Momentum Scrolling patch (`MomentumScrollingPatch.cpp`) for one axis, which
+/// `origami.Drag` runs its position through: it follows its input while a finger is down,
+/// reading the speed off the input, and coasts on friction (or springs to a boundary) after.
+private struct OrigamiMomentum: Sendable {
+    var tension = 0.0
+    var friction = 0.0
+    var inputSamples = 0
+    var firstFrame = true
+    var inputValue = 0.0
+    var value = 0.0
+    var velocity = 0.0
+    var bouncingStart = false
+    var bouncingEnd = true
+    var target = 0.0
+
+    var isDone: Bool {
+        let force = bouncingStart || bouncingEnd ? tension * (target - value) : 0
+        return abs(force) < 0.001 && abs(velocity) < 0.0001
+    }
+
+    /// Returns the output and whether it is still running. The rubber band spring is
+    /// 100 tension and 8 friction, as the component leaves them; `scrollFriction` is the
+    /// drag's own.
+    mutating func step(
+        sampling sample: Bool, input: Double, start: Double, end: Double, scrollFriction: Double, dt: Double
+    ) -> (value: Double, running: Bool) {
+        var currentVelocity = velocity
+        var currentValue = value
+        var samples = inputSamples
+        let input = input.isNaN ? 0 : input
+        if firstFrame {
+            // Its logical start is the end boundary: the drag puts that at its start position.
+            currentValue = end
+            currentVelocity = 0
+        } else if sample {
+            if samples > 0 {
+                let speed = (input - inputValue) / dt
+                if samples == 1 {
+                    currentVelocity = speed
+                } else {
+                    currentVelocity = 0.5 * currentVelocity + 0.5 * speed
+                }
+            } else {
+                // A tap stops it.
+                currentVelocity = 0
+            }
+            currentValue = input
+            samples += 1
+        } else {
+            let steps = 8
+            for _ in 0..<steps {
+                let force = self.bouncingStart || self.bouncingEnd ? self.tension * (self.target - currentValue) : 0
+                let acceleration = force - self.friction * currentVelocity
+                currentValue += dt / Double(steps) * currentVelocity
+                currentVelocity += acceleration * dt / Double(steps)
+            }
+            samples = 0
+        }
+        let atEnd = !sample && currentValue >= end
+        let atStart = !sample && !atEnd && currentValue <= start
+        let bouncing = atStart || atEnd
+        bouncingStart = atStart
+        bouncingEnd = atEnd
+        friction = bouncing ? 8 : scrollFriction
+        tension = bouncing ? 100 : 0
+        velocity = currentVelocity
+        value = currentValue
+        target = bouncing ? (atStart ? start : end) : 0
+        inputValue = input
+        inputSamples = samples
+        firstFrame = false
+        if !sample, isDone {
+            velocity = 0
+            // Quiesce on the boundary instead of close to it.
+            if atStart { value = start } else if atEnd { value = end }
+        }
+        return (currentValue, sample || !isDone)
+    }
+}
+
+/// `origami.Drag`: the position it keeps is the sum of the finger's per-frame movement on
+/// every frame the touch was down the frame before too, so a touch never jumps and a
+/// release never slides; it is clipped for display only, and with momentum it coasts.
 private struct OrigamiDragState: Sendable {
+    /// What Origami calls the stored position: not clipped, so a finger that goes past an
+    /// edge and back finds the layer where it left it.
     var position: Point2
     var lastTranslation = Point2.zero
     var wasDown = false
-    var velocity = Point2.zero
+    var x = OrigamiMomentum()
+    var y = OrigamiMomentum()
+    /// With momentum, a reset springs to Start and holds there until the next touch.
+    var resetting = true
 }
 
 extension StandardPatches {
@@ -51,36 +139,62 @@ extension StandardPatches {
             var state = ctx.state(as: OrigamiDragState.self) ?? OrigamiDragState(position: ctx.point(1))
             let options: [String: Value]
             if case let .object(value) = ctx.inputs[3] { options = value } else { options = [:] }
-            let down = ctx.bool(0) && ctx.bool(4)
+            let momentum = options["Momentum"]?.boolValue == true
+            let clips = options["Clip"]?.boolValue == true
+            let enabled = ctx.bool(0)
+            let down = enabled && ctx.bool(4)
             let translation = ctx.point(5)
-            if ctx.pulse(2) {
-                state.position = ctx.point(1)
-                state.velocity = .zero
-            } else if down {
-                if state.wasDown {
-                    state.position = state.position + (translation - state.lastTranslation)
-                }
-                state.velocity = ctx.point(6)
-            } else if ctx.bool(0), options["Momentum"]?.boolValue == true {
-                let dt = max(0, min(ctx.dt, 0.1))
-                state.position = state.position + state.velocity * dt
-                let friction = max(0, options["Rubber Band Friction"]?.numberValue ?? 8)
-                state.velocity = state.velocity * exp(-friction * dt)
-                ctx.wantsNextFrame = state.velocity.length > 0.1
-            } else {
-                state.velocity = .zero
-            }
-            if options["Clip"]?.boolValue == true {
+            let start = ctx.point(1)
+            let dt = max(1.0 / 1000, min(ctx.dt, 0.1))
+            let first = ctx.state == nil
+
+            func clipped(_ point: Point2) -> Point2 {
+                guard clips else { return point }
                 let minX = options["Min X"]?.numberValue ?? 0, maxX = options["Max X"]?.numberValue ?? 0
                 let minY = options["Min Y"]?.numberValue ?? 0, maxY = options["Max Y"]?.numberValue ?? 0
-                state.position.x = Swift.min(Swift.max(state.position.x, minX), maxX)
-                state.position.y = Swift.min(Swift.max(state.position.y, minY), maxY)
+                return Point2(x: Swift.min(Swift.max(point.x, minX), maxX), y: Swift.min(Swift.max(point.y, minY), maxY))
             }
+
+            let began = down && !state.wasDown
+            if began {
+                // A new touch starts from where the layer was seen, not from where it was dragged.
+                state.position = clipped(state.position)
+                state.resetting = false
+            }
+            var resetting = false
+            if ctx.pulse(2) || first {
+                resetting = true
+                state.resetting = true
+                if !momentum { state.position = start }
+            }
+            // The movement of the finger since the frame before, counted once it has been
+            // down for two frames.
+            var movement = Point2.zero
+            if down, state.wasDown { movement = translation - state.lastTranslation }
+            var running = false
+            var input = state.position + movement
+            if resetting, !momentum { input = start }
+            if momentum {
+                // Resetting makes the boundaries the start position, which it springs to.
+                let low = -99_999.0, high = 99_999.0
+                let sample = down || first
+                let friction = options["Rubber Band Friction"]?.numberValue ?? 8
+                let xs = state.x.step(
+                    sampling: sample, input: resetting && !down ? start.x : input.x,
+                    start: state.resetting ? start.x : low, end: state.resetting ? start.x : high, scrollFriction: friction, dt: dt)
+                let ys = state.y.step(
+                    sampling: sample, input: resetting && !down ? start.y : input.y,
+                    start: state.resetting ? start.y : low, end: state.resetting ? start.y : high, scrollFriction: friction, dt: dt)
+                input = Point2(x: xs.value, y: ys.value)
+                running = xs.running || ys.running
+            }
+            state.position = input
             state.lastTranslation = translation
             state.wasDown = down
+            ctx.wantsNextFrame = running && (momentum || down)
             ctx.state = state
-            ctx.outputs[0] = .point(state.position)
-            ctx.outputs[1] = .bool(ctx.bool(0))
+            ctx.outputs[0] = .point(clipped(state.position))
+            ctx.outputs[1] = .bool(enabled)
         },
         PatchDefinition(
             kind: "origamiScrollSettings", name: "Origami Scroll Settings", category: .input,
@@ -97,6 +211,8 @@ extension StandardPatches {
                 PortSpec("jumpY", "Jump to Y", .pulse),
                 PortSpec("jumpPositionY", "Jump Position Y", .number),
                 PortSpec("deceleration", "Deceleration Rate", .number),
+                PortSpec("contentPadding", "Content Padding", .size),
+                PortSpec("contentAnchor", "Content Anchor", .point),
             ],
             outputs: [PortSpec("settings", "Settings", .json)]
         ) { ctx in
@@ -107,6 +223,7 @@ extension StandardPatches {
                 "JumpStyleX": ctx.inputs[4], "JumpX": .bool(ctx.pulse(5)), "JumpPositionX": ctx.inputs[6],
                 "JumpStyleY": ctx.inputs[7], "JumpY": .bool(ctx.pulse(8)), "JumpPositionY": ctx.inputs[9],
                 "DecelerationRate": ctx.inputs[10],
+                "ContentPadding": ctx.inputs[11], "ContentAnchor": ctx.inputs[12],
             ])
         },
         PatchDefinition(

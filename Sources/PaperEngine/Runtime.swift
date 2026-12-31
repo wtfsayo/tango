@@ -563,6 +563,13 @@ public final class Runtime {
         var pageLength = 0.0
         /// The range the offset rests in, as of the last frame.
         var low = 0.0, high = 0.0
+        /// An imported Origami Scroll runs Origami's own physics instead of the above.
+        var origami: OrigamiScroll?
+        /// Both axes of an imported Origami Scroll, with the anchor taken out, for the
+        /// arena's questions about where it can still move.
+        var offsetX = 0.0, offsetY = 0.0
+        var velocityX = 0.0, velocityY = 0.0
+        var lowX = 0.0, highX = 0.0, lowY = 0.0, highY = 0.0
     }
 
     /// An opt-in observer of the exact input and frame sequence supplied by the host.
@@ -1235,8 +1242,9 @@ public final class Runtime {
             switch nodes[index].role {
             case .view(layer, _, true), .scroll(layer):
                 // A finger at rest on it leaves no speed; a flick, a bounce or a page settling does.
-                abs((states[index].first as? ScrollState)?.velocity ?? 0) > Runtime.caughtScrollSpeed
-            default: false
+                guard let state = states[index].first as? ScrollState else { return false }
+                return max(abs(state.velocity), abs(state.velocityX), abs(state.velocityY)) > Runtime.caughtScrollSpeed
+            default: return false
             }
         }
     }
@@ -1245,6 +1253,12 @@ public final class Runtime {
     /// move the content of the scroll view a patch runs before it reaches an end.
     private func canScroll(_ owner: Int, _ along: Double) -> Bool {
         guard states.indices.contains(owner), let state = states[owner].first as? ScrollState else { return true }
+        if state.origami != nil {
+            func can(_ offset: Double, _ low: Double, _ high: Double) -> Bool {
+                along > 0 ? offset < high - 0.5 : offset > low + 0.5
+            }
+            return can(state.offsetX, state.lowX, state.highX) || can(state.offsetY, state.lowY, state.highY)
+        }
         return along > 0 ? state.offset < state.high - 0.5 : state.offset > state.low + 0.5
     }
 
@@ -1368,7 +1382,7 @@ public final class Runtime {
         switch event {
         case let .touchBegan(id, point):
             guard edgeSwipe == nil, !showsEveryScreen, navigation.canSwipeBack, point.x.isFinite,
-                  point.x <= Navigation.edgeWidth, arena.fingersDown.isEmpty else { return false }
+                  point.x <= navigation.swipeBackWidth, arena.fingersDown.isEmpty else { return false }
             edgeSwipe = (id, point.x, point.x, time, 0)
             begunThisTick.insert(id)
             return true
@@ -1595,44 +1609,16 @@ public final class Runtime {
                 if single.count > 9, !single[9].boolValue {
                     if var state = states[index].first as? ScrollState {
                         state.velocity = 0
+                        state.velocityX = 0
+                        state.velocityY = 0
                         state.grab = nil
                         state.jumpTarget = nil
+                        state.origami?.disable()
                         states[index] = [state]
                     }
                     wantsFrame[index] = false
                 } else if single.count > 11, single[5].numberValue >= 0, single[6].numberValue >= 0 {
-                    let horizontal = single[6].numberValue <= 0 && single[5].numberValue > 0
-                    let mode = single[horizontal ? 5 : 6].numberValue
-                    let viewport = single[horizontal ? 7 : 8].numberValue
-                    let options: [String: Value]
-                    if case let .object(value) = single[4] { options = value } else { options = [:] }
-                    func dimension(_ key: String) -> Double {
-                        let value = options[key]?.sizeValue ?? .zero
-                        return horizontal ? value.width : value.height
-                    }
-                    let content = dimension("ContentSize")
-                    let measuredContent = single[horizontal ? 10 : 11].numberValue
-                    let low = min(0, viewport - (content > 0.01 ? content : measuredContent))
-                    let configuredPage = dimension("PageSize")
-                    let page = mode == 2 ? (configuredPage > 0 ? configuredPage : viewport) : 0
-                    let suffix = horizontal ? "X" : "Y"
-                    let jump = options["Jump" + suffix]?.boolValue ?? false
-                    let style = options["JumpStyle" + suffix]?.numberValue ?? 1
-                    evaluateScroll(at: index, layer: layer, inputs: [
-                        .text(horizontal ? "Horizontal" : "Vertical"), .number(low), single[2], .number(page),
-                        .number(options["DecelerationRate"]?.numberValue == 1 ? 0.99 : 0.998),
-                        .number(0.55), .number(0.18), .number(dimension("PagePadding")),
-                        .number(0.4), .number(1), .number(0.45), .number(1),
-                        options["JumpPosition" + suffix] ?? .number(0), .bool(style != 1), .pulse(jump), .bool(true),
-                    ], dt: dt)
-                    if var row = outputs[index].first, row.count >= 5 {
-                        let length = page > 0 ? page + dimension("PagePadding") : viewport
-                        let target = (states[index].first as? ScrollState)?.pageTarget ?? row[0].numberValue
-                        let pageIndex = length > 0 && (mode == 2 || jump) ? max(0, (-target / length).rounded()) : 0
-                        row[3] = .number(horizontal ? pageIndex : 0)
-                        row[4] = .number(horizontal ? 0 : pageIndex)
-                        outputs[index] = [row]
-                    }
+                    evaluateOrigamiScroll(at: index, layer: layer, single: single, dt: dt)
                 } else {
                     // Only the first four slots match Scroll View. The rest configure Origami, not physics.
                     evaluateScroll(at: index, layer: layer, inputs: single.prefix(4), dt: dt)
@@ -1642,11 +1628,17 @@ public final class Runtime {
             case let .videoTime(layer):
                 outputs[index] = videoRows(of: layer, asking: frameCount)
             case let .navigate(layer):
-                // Inputs: go, style, response. Outputs: progress, arrived, showing.
-                if let layer, inputs[0].contains(where: \.pulseValue) {
-                    let style = Navigation.Style.named(inputs[1].first?.textValue ?? "") ?? .push
-                    navigation.go(to: layer, style: style, response: inputs[2].first?.numberValue ?? Navigation.defaultResponse)
-                    stillActive = true
+                // Inputs: go, style, response, origamiTiming, edgeSwipe. Outputs: progress, arrived, showing.
+                let edgeSwipe = inputs.count > 4 ? (inputs[4].first?.boolValue ?? true) : true
+                if let layer {
+                    if inputs[0].contains(where: \.pulseValue) {
+                        let style = Navigation.Style.named(inputs[1].first?.textValue ?? "") ?? .push
+                        navigation.go(to: layer, style: style, response: inputs[2].first?.numberValue ?? Navigation.defaultResponse,
+                                      origamiTiming: inputs[3].first?.boolValue == true, edgeSwipe: edgeSwipe,
+                                      source: node.id)
+                        stillActive = true
+                    }
+                    navigation.setEdgeSwipe(edgeSwipe, for: layer, from: node.id)
                 }
                 outputs[index] = [[
                     .number(layer.map(navigation.presence) ?? 0),
@@ -2784,6 +2776,9 @@ public final class Runtime {
             }
         }
 
+        state.origami = nil
+        state.velocityX = horizontal ? state.velocity : 0
+        state.velocityY = horizontal ? 0 : state.velocity
         states[index] = [state]
         wantsFrame[index] = moving
         // Only the first three outputs are the scroll's: a scroll view's patch has its
@@ -2793,6 +2788,119 @@ public final class Runtime {
             .number(state.offset),
             .number(state.velocity),
             .bool(finger?.isActive == true),
+            horizontal ? .number(state.offset) : .number(0),
+            horizontal ? .number(0) : .number(state.offset),
+        ]
+        for (slot, value) in values.enumerated() where slot < row.count { row[slot] = value }
+        outputs[index] = [row]
+    }
+
+    /// A Scroll imported from Origami: `OrigamiScroll` moves the content the finger the
+    /// gesture arena gave it, from the viewport and content sizes the importer cabled in
+    /// and the settings Origami's Scroll Settings patch makes. It reports the legacy
+    /// Offset on the axis the importer chose, and both axes on Offset X and Offset Y.
+    private func evaluateOrigamiScroll(at index: Int, layer: LayerID, single: [Value], dt: Double) {
+        func style(_ value: Value) -> OrigamiScroll.Style {
+            OrigamiScroll.Style(rawValue: min(max(Int(value.numberValue.clampedFinite.rounded()), 0), 2)) ?? .off
+        }
+        func pair(_ x: Double, _ y: Double) -> SIMD2<Double> { SIMD2(x.clampedFinite, y.clampedFinite) }
+        let options: [String: Value]
+        if case let .object(value) = single[4] { options = value } else { options = [:] }
+        func size(_ key: String) -> SIMD2<Double> {
+            let value = options[key]?.sizeValue ?? .zero
+            return pair(value.width, value.height)
+        }
+        func number(_ key: String, _ fallback: Double = 0) -> Double { options[key]?.numberValue.clampedFinite ?? fallback }
+
+        var settings = OrigamiScroll.Settings()
+        settings.directionalLock = options["DirectionalLockEnabled"]?.boolValue ?? true
+        settings.fastDeceleration = options["DecelerationRate"]?.numberValue == 1
+        settings.animatedJumpX = number("JumpStyleX", 1) != 1
+        settings.animatedJumpY = number("JumpStyleY", 1) != 1
+        settings.jumpX = options["JumpX"]?.boolValue ?? false
+        settings.jumpY = options["JumpY"]?.boolValue ?? false
+        settings.jumpPosition = pair(number("JumpPositionX"), number("JumpPositionY"))
+        settings.pageSize = size("PageSize")
+        settings.pagePadding = size("PagePadding")
+        settings.contentSize = size("ContentSize")
+        var anchor = options["ContentAnchor"]?.pointValue ?? .zero
+        var edgePadding = size("ContentPadding")
+        // Per-layer geometry is kept on the Scroll itself when its Settings are shared or
+        // come through another patch; the settings object remains the authored fallback.
+        let localPadding = single.count > 12 ? single[12].sizeValue : .zero
+        let localAnchor = single.count > 13 ? single[13].pointValue : .zero
+        let local = single.count > 14 && single[14].boolValue
+        if local || localPadding != .zero {
+            edgePadding = pair(localPadding.width, localPadding.height)
+        }
+        if local || localAnchor != .zero {
+            anchor = localAnchor
+        }
+
+        let xStyle = style(single[5])
+        let yStyle = style(single[6])
+        let horizontal = single[6].numberValue <= 0 && single[5].numberValue > 0
+        let container = pair(single[7].numberValue, single[8].numberValue)
+        let layerSize = pair(single[10].numberValue, single[11].numberValue)
+
+        var state = states[index].first as? ScrollState ?? ScrollState()
+        var physics = state.origami ?? OrigamiScroll()
+
+        let finger = arena.reading(owner: scrollOwners[layer] ?? index, hit: ResolvedLayer.Hit(layer: layer, instance: 0))
+        var touch: SIMD2<Double>?
+        if let finger, finger.isActive {
+            let position = SIMD2(finger.position.x.clampedFinite, finger.position.y.clampedFinite)
+            touch = position
+            if !physics.hadTouch {
+                // The arena hands the scroll its finger once it has left the tap slop, and
+                // counts from there: Origami's touch began where the finger first came down.
+                let travel = SIMD2(finger.translation.x.clampedFinite, finger.translation.y.clampedFinite)
+                let origin = arena.fingersDown.first { $0.current == finger.position }
+                    .map { SIMD2($0.start.x.clampedFinite, $0.start.y.clampedFinite) }
+                physics.touchDown(at: position - travel, origin: origin ?? position - travel)
+            }
+        }
+
+        let output = physics.step(OrigamiScroll.Frame(
+            dt: dt, time: time, touch: touch,
+            xStyle: xStyle, yStyle: yStyle,
+            settings: settings,
+            layerSize: layerSize,
+            anchor: pair(anchor.x, anchor.y),
+            edgePadding: edgePadding,
+            container: container))
+
+        // Where each axis rests with the anchor taken out, for the arena's questions about
+        // it. Both axes are tracked so a two-axis scroll can still move along either one.
+        let content = SIMD2(
+            settings.contentSize.x > OrigamiScroll.tolerance ? settings.contentSize.x : layerSize.x,
+            settings.contentSize.y > OrigamiScroll.tolerance ? settings.contentSize.y : layerSize.y)
+        let anchorOffset = SIMD2(
+            content.x * anchor.x - container.x * anchor.x,
+            content.y * anchor.y - container.y * anchor.y)
+        let resting = output.position - anchorOffset
+        let axis = horizontal ? 0 : 1
+        state.origami = physics
+        state.offset = resting[axis]
+        state.velocity = output.velocity[axis]
+        state.low = min(0, container[axis] - content[axis])
+        state.high = 0
+        state.offsetX = xStyle == .off ? 0 : resting.x
+        state.offsetY = yStyle == .off ? 0 : resting.y
+        state.velocityX = xStyle == .off ? 0 : output.velocity.x
+        state.velocityY = yStyle == .off ? 0 : output.velocity.y
+        state.lowX = xStyle == .off ? 0 : min(0, container.x - content.x)
+        state.highX = 0
+        state.lowY = yStyle == .off ? 0 : min(0, container.y - content.y)
+        state.highY = 0
+        states[index] = [state]
+        wantsFrame[index] = output.needsFrame || touch != nil
+
+        var row = outputs[index].first ?? nodes[index].ports.outputs.map(\.defaultValue)
+        let values: [Value] = [
+            .number(output.position[axis]), .number(output.velocity[axis]), .bool(touch != nil),
+            .number(Double(output.page.x)), .number(Double(output.page.y)),
+            .number(output.position.x), .number(output.position.y),
         ]
         for (slot, value) in values.enumerated() where slot < row.count { row[slot] = value }
         outputs[index] = [row]

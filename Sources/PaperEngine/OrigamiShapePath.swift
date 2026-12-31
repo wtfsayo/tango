@@ -1,7 +1,7 @@
 import CoreGraphics
 import PaperModel
 
-func origamiShapePath(_ value: Value) -> CGPath {
+package func origamiShapePath(_ value: Value, fitting bounds: CGRect? = nil) -> CGPath {
     let path = CGMutablePath()
     guard case let .array(commands) = value else { return path }
     func point(_ value: Value?) -> CGPoint {
@@ -39,5 +39,10 @@ func origamiShapePath(_ value: Value) -> CGPath {
         default: break
         }
     }
-    return path
+    guard let bounds, !bounds.isEmpty else { return path }
+    let box = path.boundingBoxOfPath
+    guard !box.isEmpty else { return path }
+    var transform = CGAffineTransform(scaleX: bounds.width / box.width, y: bounds.height / box.height)
+        .translatedBy(x: -box.minX, y: -box.minY)
+    return path.copy(using: &transform) ?? path
 }

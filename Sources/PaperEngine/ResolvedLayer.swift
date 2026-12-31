@@ -13,6 +13,8 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
     /// Whether this is one of the prototype's screens: the root's layout makes it fill the device.
     public let isPage: Bool
     public let isMaskGroup: Bool
+    /// Whether the layer's 3D transform follows Origami's renderer (see `Layer.origamiTransform`).
+    public let origamiTransform: Bool
     public var overrides: [LayerProperty: Value]
     private let stored: [LayerProperty: Value]
     public var children: [ResolvedLayer]
@@ -135,6 +137,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         name = layer.name
         isPage = layer.isPage
         isMaskGroup = layer.maskGroup == true
+        origamiTransform = layer.origamiTransform == true
         stored = layer.properties
         shader = layer.shader.map { ResolvedShader(source: $0.source, values: $0.inputs) }
         custom = layer.custom.map { ResolvedCustom(kind: $0.kind, values: $0.inputs) }
@@ -162,6 +165,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         name = layer.name
         isPage = layer.isPage
         isMaskGroup = layer.maskGroup == true
+        origamiTransform = layer.origamiTransform == true
         stored = layer.properties
         shader = layer.shader.map { ResolvedShader(source: $0.source, values: $0.inputs) }
         custom = layer.custom.map { ResolvedCustom(kind: $0.kind, values: $0.inputs) }

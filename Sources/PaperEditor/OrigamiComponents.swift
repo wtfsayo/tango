@@ -143,10 +143,18 @@ nonisolated extension OrigamiGraph {
             }
             for (a, x, b, y) in inner.connections {
                 if a == owner, let outer = interface[x], let to = ids[b], let input = portIDs[y] {
+                    let value = values[outer.id] ?? outer.defaultValue
+                    let table = valueTables[outer.id] ?? outer.defaultTable
                     published[outer.id] = (to, input)
-                    values[input] = values[outer.id] ?? outer.defaultValue
-                    valueTables[input] = valueTables[outer.id] ?? outer.defaultTable
+                    values[input] = value
+                    valueTables[input] = table
                     targets[input] = targets[outer.id]
+                    // The instance's authored value is what the body layers should hold as
+                    // their own, not the component definition's default on the value patch.
+                    if let source = inner.patches[b], passesValue(source) {
+                        propagate(value, table: table, from: b, owner: owner, inner: inner,
+                                  ids: ids, portIDs: portIDs, target: targets[outer.id])
+                    }
                 } else if b == owner, let outer = interface[y], let from = ids[a], let output = portIDs[x] {
                     published[outer.id] = (from, output)
                 } else if let from = ids[a], let output = portIDs[x], let to = ids[b], let input = portIDs[y] {
@@ -160,6 +168,32 @@ nonisolated extension OrigamiGraph {
             let (a, x, b, y) = connections[i]
             let from = published[x] ?? (a, x), to = published[y] ?? (b, y)
             connections[i] = (from.0, from.1, to.0, to.1)
+        }
+    }
+
+    /// Whether a patch relays its input straight to its output, as the value patches a
+    /// component uses to carry a published input into its body do.
+    private func passesValue(_ patch: SourcePatch) -> Bool {
+        (patch.builtin == 4001 || patch.builtin == 4018) && patch.inputs.count == 1 && patch.outputs.count == 1
+    }
+
+    /// Carries a published input's authored value and typed table through the value patches
+    /// that relay it, so every layer and nested component it feeds starts with that value.
+    private mutating func propagate(
+        _ value: Value?, table: Int?, from source: UInt64, owner: UInt64,
+        inner: OrigamiGraph, ids: [UInt64: UInt64], portIDs: [UInt64: UInt64], target: UInt64?
+    ) {
+        var queue = [source]
+        var visited = Set<UInt64>()
+        while let patch = queue.popLast() {
+            guard visited.insert(patch).inserted else { continue }
+            for (a, _, b, y) in inner.connections where a == patch && b != owner {
+                guard ids[b] != nil, let input = portIDs[y] else { continue }
+                if let value { values[input] = value }
+                if let table { valueTables[input] = table }
+                if let target { targets[input] = target }
+                if let next = inner.patches[b], passesValue(next) { queue.append(b) }
+            }
         }
     }
 

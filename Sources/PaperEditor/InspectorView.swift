@@ -57,15 +57,16 @@ let inspectorSections: [(title: String, symbol: String, rows: [InspectorRow])] =
         .one("scrollJumpOffset"), .one("scrollJumpAnimated"), .one("scrollJump"),
     ]),
     ("Appearance", "paintpalette", [
-        .one("visible"), .one("opacity"), .one("fill"), .one("backgroundBlur"), .one("cornerRadius"),
+        .one("visible"), .one("opacity"), .one("fill"), .one("backgroundBlur"), .one("cornerRadius"), .one("cornerMask"),
         .group("Stroke", ["strokeColor", "strokeWidth"], ["", "W"]),
         .group("Trim", ["strokeStart", "strokeEnd"], ["Start", "End"]),
-        .one("shapePath"), .one("clips"),
+        .one("shapePath"), .one("fitShape"), .one("clips"),
     ]),
     ("Text", "textformat", [
         .one("text"), .one("placeholder"), .one("fontFamily"),
         .group("Size & Weight", ["fontSize", "fontWeight"], ["pt", "wt"]), .one("italic"),
-        .one("textColor"), .one("textAlignment"), .one("singleLine"), .one("padding"),
+        .one("textColor"), .one("placeholderColor"), .one("cursorColor"), .one("textAlignment"), .one("textVerticalAlignment"),
+        .one("singleLine"), .one("padding"),
     ]),
     ("Image", "photo", [.one("image")]),
     ("Video", "play.rectangle", [
@@ -83,7 +84,7 @@ func optionSymbols(for property: LayerProperty, in layer: Layer) -> [String: Str
     let vertical = layer.value(.axis).textValue != "Horizontal"
     switch property {
     case .layout:
-        return ["None": "rectangle.dashed", "Stack": "rectangle.split.1x2", "Grid": "square.grid.2x2"]
+        return ["None": "rectangle.dashed", "Stack": "rectangle.split.1x2", "Grid": "square.grid.2x2", "Wrap": "arrow.turn.down.left"]
     case .axis:
         return ["Vertical": "arrow.down", "Horizontal": "arrow.right"]
     case .alignment:
@@ -92,8 +93,8 @@ func optionSymbols(for property: LayerProperty, in layer: Layer) -> [String: Str
             : ["Start": "align.vertical.top", "Center": "align.vertical.center", "End": "align.vertical.bottom"]
     case .distribution:
         return vertical
-            ? ["Start": "align.vertical.top", "Center": "align.vertical.center", "End": "align.vertical.bottom", "Space Between": "distribute.vertical.center"]
-            : ["Start": "align.horizontal.left", "Center": "align.horizontal.center", "End": "align.horizontal.right", "Space Between": "distribute.horizontal.center"]
+            ? ["Start": "align.vertical.top", "Center": "align.vertical.center", "End": "align.vertical.bottom", "Space Between": "distribute.vertical.center", "Space Evenly": "distribute.vertical.space"]
+            : ["Start": "align.horizontal.left", "Center": "align.horizontal.center", "End": "align.horizontal.right", "Space Between": "distribute.horizontal.center", "Space Evenly": "distribute.horizontal.space"]
     case .contentMode:
         return ["Fill": "rectangle.fill", "Fit": "rectangle.center.inset.filled"]
     case .textAlignment:

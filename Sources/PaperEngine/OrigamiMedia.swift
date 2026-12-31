@@ -147,6 +147,38 @@ extension StandardPatches {
             ctx.outputs[2] = .array(bands)
         },
         PatchDefinition(
+            kind: "origamiParticleSettings", name: "Particle System", category: .animation,
+            summary: "Settings for an imported Origami particle emitter: birthrate, lifetime, velocity, angle, acceleration, colour fade and size change over each particle's life.",
+            inputs: [
+                PortSpec("birthrate", "Birthrate", .number, .number(50)),
+                PortSpec("lifetime", "Lifetime", .number, .number(2)),
+                PortSpec("velocity", "Velocity", .number, .number(200)),
+                PortSpec("velocityVariance", "Velocity Variance", .number, .number(50)),
+                PortSpec("angle", "Angle", .number, .number(90)),
+                PortSpec("angleRange", "Angle Range", .number, .number(45)),
+                PortSpec("acceleration", "Acceleration", .point, .point(Point2(x: 0, y: 100))),
+                PortSpec("sizeRange", "Size Range", .number, .number(0.5)),
+                PortSpec("sizeDelta", "Size Delta", .number, .number(-0.01)),
+                PortSpec("colorStart", "Color Start", .color, .color(ColorValue(red: 1, green: 1, blue: 1, alpha: 1))),
+                PortSpec("colorEnd", "Color End", .color, .color(ColorValue(red: 0, green: 0, blue: 0, alpha: -1))),
+                PortSpec("randomSeed", "Random Seed", .number, .number(0)),
+                PortSpec("scale", "Scale", .number, .number(1)),
+            ],
+            outputs: [PortSpec("settings", "Settings", .text)]
+        ) { ctx in
+            let acceleration = ctx.point(6)
+            let settings = OrigamiParticleSettings(
+                birthrate: ctx.number(0), lifetime: ctx.number(1),
+                velocity: ctx.number(2), velocityVariance: ctx.number(3),
+                angle: ctx.number(4), angleRange: ctx.number(5),
+                accelerationX: acceleration.x, accelerationY: acceleration.y,
+                sizeRange: ctx.number(7), sizeDelta: ctx.number(8),
+                colorStart: ctx.inputs[9].colorValue, colorEnd: ctx.inputs[10].colorValue,
+                randomSeed: ctx.number(11), scale: ctx.number(12)
+            )
+            ctx.outputs[0] = .text(settings.encoded)
+        },
+        PatchDefinition(
             kind: "origamiVideoScrub", name: "Video Scrub", category: .media,
             summary: "Seeks to the supplied time while scrubbing and holds the last seek afterward.",
             inputs: [PortSpec("scrub", "Scrub", .bool), PortSpec("time", "Scrub Time", .number)],

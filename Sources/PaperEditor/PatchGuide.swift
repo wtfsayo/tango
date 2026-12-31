@@ -188,7 +188,8 @@ public struct PatchGuide: Sendable {
         var all: [String: PatchGuide] = [:]
         for group in [input, spatial, dynamics, state, logic, math, animation, loops, data, sockets, media, device,
                       utility, interactionDesign, trackingGuides, hardwareGuides, particleGuides,
-                      origamiPresentation, origamiSpatial, origamiScroll, origamiSignals, origamiShapes, origamiMedia] {
+                      origamiPresentation, origamiSpatial, origamiScroll, origamiSignals, origamiShapes, origamiMedia,
+                      origamiAnimation] {
             all.merge(group) { first, _ in first }
         }
         return all
@@ -246,6 +247,37 @@ public struct PatchGuide: Sendable {
                 "ended": "Pulses when the video reaches its end, whether it then loops or stops.",
             ],
             tags: ["video", "playhead", "current time", "duration", "progress", "position", "movie", "ended", "finished", "avplayer", "seek"]
+        ),
+        "scroll": PatchGuide(
+            "The imported Scroll patch: moves the content layer inside its parent viewport with Origami’s physics. Each axis can be Off, Free or Paging, and a Settings object adds paging, content size, deceleration and jumps. Offset reports the legacy axis (vertical when both are on); Offset X and Offset Y report both axes.",
+            tip: "Wire Offset Y into the content layer’s Y and Offset X into its X for two-axis scrolling. Content Padding and Content Anchor keep per-layer geometry local when several scrolls share one Settings patch.",
+            inputs: [
+                "axis": "The axis the legacy Offset reports: Vertical or Horizontal.",
+                "min": "The smallest legacy offset; used when Scroll X and Y are not set.",
+                "max": "The largest legacy offset; used when Scroll X and Y are not set.",
+                "page": "Legacy page length; used when Scroll X and Y are not set.",
+                "settings": "Paging, content size, deceleration and jumps from Scroll Settings.",
+                "modeX": "Horizontal scrolling: 0 Off, 1 Free, 2 Paging.",
+                "modeY": "Vertical scrolling: 0 Off, 1 Free, 2 Paging.",
+                "viewportWidth": "Width of the parent viewport the content scrolls in.",
+                "viewportHeight": "Height of the parent viewport the content scrolls in.",
+                "enabled": "Off stops scrolling and clears any drag or momentum.",
+                "contentWidth": "Width of the content layer.",
+                "contentHeight": "Height of the content layer.",
+                "contentPadding": "Edge padding of the scrolled content on paging axes, when kept local to this Scroll.",
+                "contentAnchor": "Anchor of the scrolled content on scrolling axes, when kept local to this Scroll.",
+                "localGeometry": "Use Content Padding and Content Anchor on this Scroll instead of the values in Settings.",
+            ],
+            outputs: [
+                "offset": "Legacy offset on Axis, in points.",
+                "offsetX": "Horizontal content position, as Origami’s Scroll X output.",
+                "offsetY": "Vertical content position, as Origami’s Scroll Y output.",
+                "velocity": "Velocity on Axis, in points per second.",
+                "dragging": "On while a finger is on the content.",
+                "pageX": "Current horizontal page index.",
+                "pageY": "Current vertical page index.",
+            ],
+            tags: ["scroll", "paging", "momentum", "rubber band", "viewport", "two axis", "imported"]
         ),
         "textInput": PatchGuide(
             "Attach it to a Text Field to read what is typed into it and to control it from the graph. Text is everything typed so far; Changed pulses with every keystroke and Submitted when Return is pressed.",
@@ -396,19 +428,21 @@ public struct PatchGuide: Sendable {
 
     static let state: [String: PatchGuide] = [
         "navigate": PatchGuide(
-            "Attached to one of the prototype's screens, it shows that screen. A pulse into Go brings it in over the one showing, and the one it covered is remembered so Navigate Back can return to it. Only one screen is there at a time; while one gives way to another both are. Drawing an arrow from a view to a screen on the Canvas makes one of these with a Tap cabled into Go.",
+            "Attached to one of the prototype's screens, it shows that screen. A pulse into Go brings it in over the one showing, and the one it covered is remembered so Navigate Back can return to it. Only one screen is there at a time; while one gives way to another both are. Drawing an arrow from a view to a screen on the Canvas makes one of these with a Tap cabled into Go. A pushed screen can also be dragged back from the left edge unless Edge Swipe is off; a modal is never swiped away.",
             tip: "Cable a button's Tap into Go to open a detail screen, and the detail's back button into a Navigate Back.",
             inputs: [
                 "go": "A pulse shows this patch's screen. Nothing happens if it is already showing.",
                 "style": "How the screen arrives: Push from the right, Modal up from the bottom, Fade, Instant, which changes at once and leaves nothing to go back to (tabs), or Morph, in which a view with the same name on both screens moves and changes from one to the other while the rest crossfades.",
                 "response": "How long the move takes to settle, in seconds, as a Spring Animation's Response.",
+                "origamiTiming": "Use Origami’s screen springs instead of Response for Push and Modal, including the return trip.",
+                "edgeSwipe": "On by default. While on, a pushed screen can be dragged back from the left edge; off locks that swipe, as on a checkout step. A modal never swipes back.",
             ],
             outputs: [
                 "progress": "How much of the screen is in place: 0 while it is away, 1 while it shows, and in between as it arrives or leaves.",
                 "arrived": "Pulses when the screen has finished arriving.",
                 "showing": "On while this is the screen showing and nothing is moving.",
             ],
-            tags: ["screen", "flow", "push", "present", "modal", "sheet", "segue", "route", "navigation", "navigationstack", "navigate", "go to", "link", "transition", "tab", "page", "router", "fade", "cross dissolve", "smart animate", "magic move", "shared element", "hero", "morph", "matched geometry"]
+            tags: ["screen", "flow", "push", "present", "modal", "sheet", "segue", "route", "navigation", "navigationstack", "navigate", "go to", "link", "transition", "tab", "page", "router", "fade", "cross dissolve", "smart animate", "magic move", "shared element", "hero", "morph", "matched geometry", "swipe back", "edge swipe"]
         ),
         "navigateBack": PatchGuide(
             "Goes back to the screen that was showing before the one on top. The screen leaves the way it arrived, in reverse: a pushed one slides out to the right, a modal one drops away. A screen that is still arriving turns round where it is.",
