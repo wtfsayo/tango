@@ -418,7 +418,8 @@ extension StandardPatches {
                 sizeRange: ctx.number(7), sizeDelta: ctx.number(8),
                 colorStart: ctx.inputs[9].colorValue, colorEnd: ctx.inputs[10].colorValue,
                 randomSeed: ctx.number(11), scale: ctx.number(12)
-            )
+            ).emitting(after: ctx.state(as: OrigamiParticleSettings.self), at: ctx.frameCount == 1 ? 0 : ctx.time)
+            ctx.state = settings
             ctx.outputs[0] = .text(settings.encoded)
         },
         PatchDefinition(
