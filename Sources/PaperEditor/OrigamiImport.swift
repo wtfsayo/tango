@@ -1184,6 +1184,16 @@ nonisolated struct OrigamiGraph {
                     let id = try buffer.scalar(port, 0, 8)
                     let subtype = try info.map { try buffer.scalar($0, 1, 1) } ?? 0
                     let type = try info.map { try buffer.scalar($0, 0, 1) }
+                    if let type, [7, 8, 9, 27].contains(type) {
+                        // ToIDVisitor accepts integer IDs, not floats. A saved float zero on
+                        // a media port is an empty slot, not a file named "0".
+                        func resource(_ raw: Int) throws -> Value {
+                            guard try buffer.scalar(raw, 0, 1) == 6 else { return .text("") }
+                            return .text(try resourceNames[buffer.scalar(raw, 7, 8)] ?? "")
+                        }
+                        if case .number? = value, let table { value = try resource(table) }
+                        if case .number? = values[id], let raw = valueTables[id] { values[id] = try resource(raw) }
+                    }
                     // A Value patch reads its input through TypeInfo before publishing it.
                     // A spring driving opacity can overshoot; the binding cannot.
                     if builtin == 4001, index == 5, type == 0, let info {

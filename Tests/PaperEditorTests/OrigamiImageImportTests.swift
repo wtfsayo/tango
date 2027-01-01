@@ -280,6 +280,52 @@ import PaperEngine
         #expect(remote.warnings.isEmpty)
     }
 
+    @Test func mediaPortsDoNotTurnFloatDefaultsIntoFilenames() throws {
+        var b = OrigamiFixture.Builder()
+        let root = b.file()
+        let graph = b.table(10, [9])
+        b.link(b.slot(root, 4), graph)
+        let patches = b.vector(4)
+        b.link(b.slot(graph, 9), patches)
+        for (index, type) in [7, 8, 9, 27].enumerated() {
+            let patch = b.table(7, [0, 1, 5, 6])
+            b.link(patches + (index + 1) * 4, patch)
+            let id = UInt64(index + 1)
+            b.number(b.slot(patch, 0), id, 8)
+            b.number(b.slot(patch, 1), 4001, 2)
+            for field in [5, 6] {
+                let ports = b.vector(1)
+                b.link(b.slot(patch, field), ports)
+                let port = b.table(5, [0, 3, 4])
+                b.link(ports + 4, port)
+                b.number(b.slot(port, 0), id * 10 + UInt64(field), 8)
+                let info = OrigamiFixture.typeInfo(&b, type: UInt64(type))
+                b.link(b.slot(port, 3), info)
+                let value = OrigamiFixture.numberValue(&b, 0)
+                b.link(b.slot(port, 4), value)
+            }
+        }
+        let document = try OrigamiImport.load(b.data).package.document
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: document.encoded()))
+        runtime.tick(dt: 0)
+        let media = document.graph.nodes.filter { $0.kind == "value" }
+        #expect(media.count == 4)
+        for node in media {
+            #expect(runtime.outputValues(.init(node: node.id, port: "value")) == [.text("")])
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TANGO_ORIGAMI_EXAMPLES"] != nil))
+    func viewfinderStartsWithAnEmptyThumbnailAfterReopening() throws {
+        let path = try #require(ProcessInfo.processInfo.environment["TANGO_ORIGAMI_EXAMPLES"])
+        let url = URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent("Component_Viewfinder.origami")
+        let document = try OrigamiImport.load(Data(contentsOf: url)).package.document
+        let append = try #require(document.graph.nodes.first { $0.kind == "origamiLoopAppend" })
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: document.encoded()))
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValues(.init(node: append.id, port: "loop")) == [.text("")])
+    }
+
     // Point TANGO_ORIGAMI_EXAMPLES at Origami's WelcomeWindowExternal directory.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TANGO_ORIGAMI_EXAMPLES"] != nil))
     func hoverExampleRoutesEveryImageLayersMetadata() throws {
