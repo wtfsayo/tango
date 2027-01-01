@@ -1,6 +1,6 @@
 import Foundation
 
-/// A line a prototype's script said while it ran: something it logged, or what went wrong.
+/// A line from a prototype’s Log patch or script, including script errors.
 public struct ScriptLine: Sendable, Hashable {
     /// The extension whose patch or view said it; nil for a JavaScript patch of the document.
     public let extensionID: String?
@@ -12,6 +12,8 @@ public struct ScriptLine: Sendable, Hashable {
     /// The running copy, not the script text: multiple patches can run identical source.
     public let node: UUID?
     public let row: Int
+    /// Origami’s value type for a Log patch. Its scalar messages use row −1.
+    package var valueType: String?
 
     public init(extensionID: String?, item: String, message: String, isError: Bool, node: UUID? = nil, row: Int = 0) {
         self.extensionID = extensionID

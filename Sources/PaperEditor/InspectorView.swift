@@ -60,7 +60,8 @@ let inspectorSections: [(title: String, symbol: String, rows: [InspectorRow])] =
         .one("scrollJumpOffset"), .one("scrollJumpAnimated"), .one("scrollJump"),
     ]),
     ("Appearance", "paintpalette", [
-        .one("visible"), .one("opacity"), .one("blendMode"), .one("reflectiveTint"), .one("reflectiveProps"),
+        .one("visible"), .one("opacity"), .one("blendMode"), .one("reflectiveTint"),
+        .one("reflectiveSmoothness"), .one("reflectiveGaussianRadius"), .one("reflectiveProps"), .one("reflectiveOperation"),
         .one("fill"), .one("gradient"),
         .one("backgroundBlur"), .one("backgroundSaturation"), .one("backgroundBlurScale"), .one("effects"),
         .one("cornerRadius"), .one("smoothing"), .one("cornerMask"),
@@ -905,6 +906,18 @@ struct PropertyEditor: View {
                 ForEach(OrigamiBlendMode.allCases, id: \.self) { mode in Text(mode.name).tag(mode) }
             }
             .labelsHidden()
+        case .number where property == .reflectiveOperation:
+            // ReflectiveElementLayerPatch's enum options; another stored number stays as it is.
+            let choices = ["Union", "Subtract"]
+            let code = OrigamiAnimation.integer(value.numberValue)
+            Picker(property.displayName, selection: Binding(get: { code }, set: { set(.number(Double($0))) })) {
+                if !choices.indices.contains(code) { Text(String(code)).tag(code) }
+                ForEach(choices.indices, id: \.self) { Text(choices[$0]).tag($0) }
+            }
+            .labelsHidden()
+        case .number where property == .reflectiveSmoothness || property == .reflectiveGaussianRadius:
+            // Points, never below 0 (TypeInfo::MinimumValue(0)) and otherwise unbounded.
+            NumberField(label: nil, value: value.numberValue) { set(.number(max(0, $0))) }
         case .number where property == .lineCap || property == .lineJoin:
             let choices = property == .lineCap ? ["Butt", "Round", "Square"] : ["Miter", "Round", "Bevel"]
             let code = Int(ResolvedLayer.strokeCode(value))

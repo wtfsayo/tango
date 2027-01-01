@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import PaperModel
 import PaperEngine
+import PaperHost
 @testable import PaperEditor
 
 @Suite struct OrigamiImageImportTests {
@@ -117,10 +118,9 @@ import PaperEngine
     }
 
     private func outputs(_ graph: OrigamiGraph) throws -> [UInt64: Value] {
-        // Save and reopen the generated patches before running them.
-        let saved = try JSONEncoder().encode(Graph(nodes: graph.generated, connections: []))
-        let reopened = try JSONDecoder().decode(Graph.self, from: saved)
-        let runtime = Runtime(document: Document(graph: reopened))
+        let layer = try #require(graph.layers[Self.imageID])
+        let document = Document(screen: Layer(kind: .screen, children: [layer]), graph: Graph(nodes: graph.generated))
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: document.encoded()))
         runtime.tick(dt: 0)
         var result: [UInt64: Value] = [:]
         for (port, ref) in graph.routedOutputs[Self.imageID] ?? [:] {
@@ -177,6 +177,7 @@ import PaperEngine
     @Test func storedPictureReportsItsNaturalSizeScaleAndLoading() throws {
         let fixture = Fixture()
         var graph = imageGraph(fixture.data)
+        graph.resourceNames[11] = "11.png"
         graph.valueTables[91] = fixture.pictureValue
         try graph.prepareMedia(pictures: pictures(fixture.data))
         let values = try outputs(graph)
@@ -184,7 +185,6 @@ import PaperEngine
         #expect(values[94] == .number(2))
         #expect(values[95] == .bool(false))
         #expect(values[92] == nil)
-        #expect(graph.generated.allSatisfy { $0.kind == "value" })
     }
 
     @Test func missingOrNonImagePictureReportsZeroSizeAndScale() throws {
@@ -205,17 +205,28 @@ import PaperEngine
         #expect(values[94] == .number(0))
     }
 
-    @Test func pictureWithoutStoredSizeStaysUnrouted() throws {
+    @Test func missingPictureWarnsButKeepsItsOutputsForReplacement() throws {
         var fixture = Fixture()
         let unknown = fixture.value(referencing: 99)
         var graph = imageGraph(fixture.data)
         graph.valueTables[91] = unknown
         graph.connections = [(Self.imageID, 93, 1, 1)]
         try graph.prepareMedia(pictures: pictures(fixture.data))
-        #expect(graph.routedOutputs[Self.imageID]?[93] == nil)
-        #expect(graph.routedOutputs[Self.imageID]?[94] == nil)
-        #expect(graph.routedOutputs[Self.imageID]?[95] != nil)
-        #expect(graph.warnings.contains { $0.contains("without stored size information") })
+        let result = try outputs(graph)
+        #expect(result[93] == .size(.zero))
+        #expect(result[94] == .number(0))
+        #expect(result[95] == .bool(false))
+        #expect(graph.warnings.contains { $0.contains("missing picture") })
+        graph.layers[Self.imageID]?.set(.image, .text("replacement.png"))
+        let layer = try #require(graph.layers[Self.imageID])
+        let document = Document(screen: Layer(kind: .screen, children: [layer]), graph: Graph(nodes: graph.generated))
+        let package = DocumentPackage(document: document, assets: ["replacement.png": ImageImportTests.png(width: 17, height: 8)])
+        let host = PrototypeHost(package: try DocumentPackage(archive: package.archived()), sendsRequests: false)
+        defer { host.stop() }
+        host.tick(of: 0)
+        let routes = try #require(graph.routedOutputs[Self.imageID])
+        #expect(host.runtime.outputValue(routes[93]!) == .size(.init(width: 17, height: 8)))
+        #expect(host.runtime.outputValue(routes[94]!) == .number(1))
     }
 
     /// Component_Viewfinder: the Image loop grows as the Camera's pictures are appended, and
@@ -233,15 +244,18 @@ import PaperEngine
         #expect(routes[94] == PortRef(node: info.id, port: "scale"))
         #expect(routes[95] == PortRef(node: info.id, port: "loading"))
         #expect(graph.generated.count == 1)
-        let imageInput = try #require(graph.imageInfoInputs[Self.imageID])
+        let layer = try #require(graph.layers[Self.imageID])
+        let view = try #require(graph.nodes[Self.imageID])
+        let imageInput = PortRef(node: view.id, port: "image")
 
         var names = PatchNode(kind: "loopOverArray", position: .zero, valueType: .text)
         names.inputs["array"] = .array(["11.png", "", "13.mov", "capture:1", "0", "capture:2"].map(Value.text))
         let saved = try JSONEncoder().encode(Graph(
-            nodes: [names] + graph.generated,
+            nodes: [names, view] + graph.generated,
             connections: [Connection(from: PortRef(node: names.id, port: "value"), to: imageInput)]
         ))
-        let runtime = Runtime(document: Document(graph: try JSONDecoder().decode(Graph.self, from: saved)))
+        let runtime = Runtime(document: Document(screen: Layer(kind: .screen, children: [layer]),
+                                                 graph: try JSONDecoder().decode(Graph.self, from: saved)))
         runtime.pictureMetadata = { $0 == "capture:1" ? PictureMetadata(size: Size2(width: 640, height: 480), scale: 1) : nil }
         runtime.tick(dt: 0)
         #expect(runtime.outputValues(routes[93]!) == [
@@ -252,24 +266,158 @@ import PaperEngine
         #expect(runtime.outputValues(routes[95]!) == Array(repeating: .bool(false), count: 6))
     }
 
-    @Test func cabledPictureWithoutStoredSizesKeepsOnlyLoading() throws {
+    @Test func incompleteArchiveDoesNotDisableOtherRowsOrFreezeReplacedAssets() throws {
         let fixture = Fixture()
         var graph = imageGraph(fixture.data)
-        // Picture 12 is not in the archive: a value naming it reads as no picture.
-        graph.resourceNames = [11: "11.png"]
+        graph.resourceNames = [11: "11.png", 13: "13.mov", 40: "40.png"]
         graph.connections = [(1, 1, Self.imageID, 91), (Self.imageID, 94, 2, 2)]
-        try graph.prepareMedia(pictures: pictures(fixture.data))
-        #expect(graph.routedOutputs[Self.imageID]?[93] == nil)
-        #expect(graph.routedOutputs[Self.imageID]?[94] == nil)
-        #expect(try outputs(graph)[95] == .bool(false))
-        #expect(graph.warnings.contains { $0.contains("without stored size information") })
+        var resources = try pictures(fixture.data)
+        resources[11]?.size = .zero // The scale survived but neither dimension did.
+        try graph.prepareMedia(pictures: resources)
+        let layer = try #require(graph.layers[Self.imageID])
+        let view = try #require(graph.nodes[Self.imageID])
+        let names = PatchNode(kind: "loopOverArray", inputs: [
+            "array": .array(["11.png", "40.png", "", "13.mov", "missing.png"].map(Value.text))
+        ], valueType: .text)
+        var wired = Graph(nodes: [view, names] + graph.generated)
+        let input = PortRef(node: view.id, port: "image")
+        wired.connect(from: .init(node: names.id, port: "value"), to: input)
+        let document = Document(screen: Layer(kind: .screen, children: [layer]), graph: wired)
+        let first = ImageImportTests.png(width: 25, height: 19)
+        let second = ImageImportTests.png(width: 8, height: 11)
+        let package = DocumentPackage(document: document, assets: ["11.png": first, "40.png": second, "13.mov": first])
+        let host = PrototypeHost(package: try DocumentPackage(archive: package.archived()), sendsRequests: false)
+        defer { host.stop() }
+        let routes = try #require(graph.routedOutputs[Self.imageID])
+        let size = try #require(routes[93]), scale = try #require(routes[94]), loading = try #require(routes[95])
+        host.tick(of: 0)
+        #expect(host.runtime.outputValues(size) == [.size(.init(width: 25, height: 19)), .size(.init(width: 8, height: 11)),
+                                                     .size(.zero), .size(.zero), .size(.zero)])
+        #expect(host.runtime.outputValues(scale) == [2, 1, 0, 0, 0].map(Value.number))
+        #expect(host.runtime.outputValues(loading) == Array(repeating: .bool(false), count: 5))
 
-        var unsized = imageGraph()
-        unsized.resourceNames = [40: "40.png"]
-        unsized.connections = [(1, 1, Self.imageID, 91)]
-        try unsized.prepareMedia()
-        #expect(unsized.routedOutputs[Self.imageID]?[93] == nil)
-        #expect(unsized.routedOutputs[Self.imageID]?[95] != nil)
+        host.update(document: host.runtime.document, assets: ["11.png": second, "40.png": first])
+        host.tick(of: 0)
+        #expect(host.runtime.outputValues(size) == [.size(.init(width: 8, height: 11)), .size(.init(width: 25, height: 19)),
+                                                     .size(.zero), .size(.zero), .size(.zero)])
+        #expect(host.runtime.outputValues(scale) == [2, 1, 0, 0, 0].map(Value.number))
+
+        var edited = host.runtime.document
+        let decode = edited.graph.add(PatchNode(kind: "origamiBase64DecodeImage", inputs: ["text": .text(first.base64EncodedString())]))
+        edited.graph.connect(from: .init(node: decode, port: "data"), to: input)
+        host.update(document: try PaperModel.Document.decode(from: edited.encoded()))
+        host.tick(frames: 3, of: 1 / 60)
+        #expect(host.runtime.outputValues(size) == [.size(.init(width: 25, height: 19))])
+        #expect(host.runtime.outputValues(scale) == [.number(1)])
+        #expect(host.runtime.outputValues(loading) == [.bool(false)])
+        edited.graph.disconnect(input: input)
+        edited.screen.update(layer.id) { $0.set(.image, .text("11.png")) }
+        host.update(document: edited)
+        host.tick(of: 0)
+        #expect(host.runtime.outputValues(size) == [.size(.init(width: 8, height: 11))])
+        #expect(host.runtime.outputValues(scale) == [.number(2)])
+    }
+
+    @Test func aFrozenFrameReportsItsCaptureScaleAfterTheHostCreatesIt() throws {
+        var graph = imageGraph()
+        graph.connections = [(1, 1, Self.imageID, 91)]
+        try graph.prepareMedia()
+        let layer = try #require(graph.layers[Self.imageID])
+        let view = try #require(graph.nodes[Self.imageID])
+        let routes = try #require(graph.routedOutputs[Self.imageID])
+        var screen = Layer(kind: .screen, children: [layer])
+        screen.origamiImageScales = ["photo.png": 3]
+        var wired = Graph(nodes: [view] + graph.generated)
+        let sample = wired.add(PatchNode(kind: "origamiCameraSample", inputs: ["value": .text("photo.png"), "sample": .bool(true)]))
+        wired.connect(from: .init(node: sample, port: "value"), to: .init(node: view.id, port: "image"))
+        let package = DocumentPackage(document: Document(screen: screen, graph: wired),
+                                      assets: ["photo.png": ImageImportTests.png(width: 33, height: 12)])
+        let host = PrototypeHost(package: try DocumentPackage(archive: package.archived()), sendsRequests: false, startsAtOnce: false)
+        defer { host.stop() }
+        host.tick(of: 0)
+        #expect(host.runtime.needsAnotherFrame)
+        host.tick(of: 1 / 60)
+        #expect(host.runtime.outputValues(routes[93]!) == [.size(.init(width: 33, height: 12))])
+        #expect(host.runtime.outputValues(routes[94]!) == [.number(3)])
+        #expect(host.runtime.outputValues(routes[95]!) == [.bool(false)])
+    }
+
+    /// A Value carrying a picture without a ResourceInfoF declaration,
+    /// and three downstream Values reading the Image layer's outputs.
+    @Test func archivedImageCablesSurviveMissingDeclarationsAndReopen() throws {
+        var b = OrigamiFixture.Builder()
+        let root = b.file()
+        let graph = b.table(11, [9, 10])
+        b.link(b.slot(root, 4), graph)
+        let patches = b.vector(5)
+        b.link(b.slot(graph, 9), patches)
+        let connections = b.vector(4)
+        b.link(b.slot(graph, 10), connections)
+        func patch(_ id: UInt64, _ builtin: UInt64) -> Int {
+            let table = b.table(7, [0, 1, 5, 6])
+            b.link(patches + Int(id) * 4, table)
+            b.number(b.slot(table, 0), id, 8)
+            b.number(b.slot(table, 1), builtin, 2)
+            return table
+        }
+        func port(_ vector: Int, _ index: Int, _ id: UInt64, _ type: UInt64, tag: UInt64 = 0, literal: Bool = false) {
+            let port = b.table(5, literal ? [0, 1, 3, 4] : [0, 1, 3])
+            b.link(vector + 4 * (index + 1), port)
+            b.number(b.slot(port, 0), id, 8)
+            b.number(b.slot(port, 1), tag, 8)
+            let info = OrigamiFixture.typeInfo(&b, type: type, subtype: type == 1 ? 2 : 0)
+            b.link(b.slot(port, 3), info)
+            if literal {
+                let picture = b.table(8, [0, 7])
+                b.link(b.slot(port, 4), picture)
+                b.number(b.slot(picture, 0), 7, 1)
+                b.number(b.slot(picture, 7), 40, 8)
+            }
+        }
+        let image = patch(1, 7019)
+        let input = b.vector(1), outputs = b.vector(3)
+        b.link(b.slot(image, 5), input)
+        b.link(b.slot(image, 6), outputs)
+        port(input, 0, 10, 7, tag: 9)
+        port(outputs, 0, 11, 1, tag: 1004)
+        port(outputs, 1, 12, 0, tag: 1003)
+        port(outputs, 2, 13, 5, tag: 2001)
+        for (index, type) in [UInt64(7), 1, 0, 5].enumerated() {
+            let id = UInt64(index + 2)
+            let value = patch(id, 4001)
+            let source = b.vector(1), destination = b.vector(1)
+            b.link(b.slot(value, 5), source)
+            b.link(b.slot(value, 6), destination)
+            port(source, 0, id * 10, type, literal: index == 0)
+            port(destination, 0, id * 10 + 1, type)
+            let cable = b.table(4, [0, 1, 2, 3])
+            b.link(connections + 4 * (index + 1), cable)
+            let endpoints: [UInt64] = index == 0 ? [2, 21, 1, 10] : [1, 10 + UInt64(index), id, id * 10]
+            for (slot, endpoint) in endpoints.enumerated() { b.number(b.slot(cable, slot), endpoint, 8) }
+        }
+        let archive = OrigamiFixture.zip([
+            ("Image.diamond/graph", b.data),
+            ("Image.diamond/resources/40.preview.png", ImageImportTests.png(width: 1, height: 1)),
+            ("Image.diamond/resources/40.png", ImageImportTests.png(width: 13, height: 21)),
+        ])
+        var imported: OrigamiGraph?
+        let result = try OrigamiImport.load(archive, sourceProfile: .sRGB, preview: nil) { imported = $0 }
+        let package = try DocumentPackage(archive: result.package.archived())
+        let host = PrototypeHost(package: package, sendsRequests: false)
+        defer { host.stop() }
+        host.tick(of: 0)
+        let nodes = try #require(imported?.nodes)
+        func output(_ id: UInt64) throws -> Value? {
+            let node = try #require(nodes[id])
+            return host.runtime.outputValue(.init(node: node.id, port: "value"))
+        }
+        #expect(try output(3) == .size(.init(width: 13, height: 21)))
+        #expect(try output(4) == .number(1))
+        #expect(try output(5) == .bool(false))
+        let replacement = ImageImportTests.png(width: 23, height: 9)
+        host.update(document: package.document, assets: ["40.png": replacement])
+        host.tick(of: 0)
+        #expect(try output(3) == .size(.init(width: 23, height: 9)))
     }
 
     @Test func urlKeepsNothing() throws {
@@ -278,6 +426,10 @@ import PaperEngine
         #expect(remote.routedOutputs[Self.imageID] == nil)
         #expect(remote.generated.isEmpty)
         #expect(remote.warnings.isEmpty)
+        remote.connections = [(Self.imageID, 95, 1, 1)]
+        try remote.prepareMedia()
+        #expect(remote.routedOutputs[Self.imageID] == nil)
+        #expect(remote.warnings.contains { $0.contains("URL") && $0.contains("Loading") })
     }
 
     @Test func mediaPortsDoNotTurnFloatDefaultsIntoFilenames() throws {

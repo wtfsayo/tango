@@ -129,18 +129,18 @@ public final class PictureStore {
     /// Image layer's Natural Size and Scale: a photo the Camera took, a picture a Network
     /// Request fetched or an AI patch made, a library photo, a file of an extension. Its size
     /// is in pixels. Snapshots keep their capture scale; network pictures assume 1×.
-    /// Nil for document assets (Origami stored their sizes) and pictures not here yet.
-    public func metadata(named name: String, registry: PatchRegistry?) -> PictureMetadata? {
+    /// Document assets share the renderer's upright, byte-sensitive decode cache.
+    public func metadata(named name: String, assets: [String: Data] = [:], registry: PatchRegistry?) -> PictureMetadata? {
         let picture: CGImage?
         if name.hasPrefix("capture:") {
             picture = photos[name] ?? captured?(name)
         } else if name.hasPrefix("fetched:") || name.hasPrefix("ai:") {
             // Looked up without touching: asking for a size is not showing the picture.
             picture = keptPictures[name]?.picture
-        } else if name.hasPrefix("library:") || name.hasPrefix("ext:") || generated?.decoded[name] != nil {
+        } else if name.hasPrefix("library:") || name.hasPrefix("ext:") {
             picture = self.picture(named: name, assets: [:], registry: registry)
         } else {
-            picture = nil
+            picture = asset(named: name, in: assets)
         }
         guard let picture else { return nil }
         return PictureMetadata(size: Size2(width: Double(picture.width), height: Double(picture.height)),

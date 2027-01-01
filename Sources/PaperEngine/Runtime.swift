@@ -397,6 +397,15 @@ public final class Runtime {
     /// AI requests a patch still waits on. Reports about any other are ignored.
     var openAIRequests: [UUID: AIRequest.Task] = [:]
     var webSockets = WebSocketBook()
+    var origamiBluetooth = OrigamiBluetoothBook()
+    package let openURLs = OrigamiOpenURL.Session()
+
+    package func completeOpenURL(_ request: OrigamiOpenURL.Request, opened: Bool) {
+        if openURLs.complete(request, opened: opened) {
+            needsFrame = true
+            onWake?()
+        }
+    }
 
     /// Reports progress or the outcome of a request passed to `aiHandler`. The host
     /// should then tick the runtime again.
@@ -604,6 +613,8 @@ public final class Runtime {
         case network
         case webSocket
         case origamiWebSocket
+        case origamiOpenURL
+        case origamiBluetooth
         /// An AI patch: the host makes the call (`aiHandler`) and reports back.
         case ai(AIRequest.Task)
         /// Reads the input of the Broadcast patch with the same name (nil when there is none).
@@ -639,6 +650,7 @@ public final class Runtime {
         let kind: String
         let valueType: PortType
         let origamiArithmetic: OrigamiArithmetic?
+        let origamiLogType: OrigamiLogType?
         let role: Role
         let ports: NodePorts
         let sources: [Source]
@@ -667,13 +679,15 @@ public final class Runtime {
         let frameSlot: Int?
 
         init(
-            id: NodeID, kind: String, valueType: PortType, origamiArithmetic: OrigamiArithmetic?, role: Role, ports: NodePorts, sources: [Source],
+            id: NodeID, kind: String, valueType: PortType, origamiArithmetic: OrigamiArithmetic?, origamiLogType: OrigamiLogType?,
+            role: Role, ports: NodePorts, sources: [Source],
             pulseOutputs: [Int], script: String?, origamiScript: OrigamiScript?, repeatsLayer: LayerID?, frameSlot: Int?
         ) {
             self.id = id
             self.kind = kind
             self.valueType = valueType
             self.origamiArithmetic = origamiArithmetic
+            self.origamiLogType = origamiLogType
             self.role = role
             self.ports = ports
             self.sources = sources
@@ -681,7 +695,7 @@ public final class Runtime {
             self.pulseOutputs = pulseOutputs
             let triggerSource: Source? = switch kind {
             case "origamiDelayOne", "origamiWait", "restartPrototype": sources.first
-            case "origamiArrayAppend": sources.last
+            case "origamiArrayAppend", "origamiLog": sources.last
             default: nil
             }
             if case let .cable(node, output) = triggerSource { trigger = (node, output) }
@@ -881,6 +895,11 @@ public final class Runtime {
     }
     /// The patch that stands for each scroll view in the arena: the first that scrolls it.
     private var scrollOwners: [LayerID: Int] = [:]
+    /// The viewport of each layer an imported Origami Scroll is attached to: the view whose
+    /// size is cabled into its Viewport Width or Height, when that is another view. The Scroll
+    /// hears touches on its content but sits, among the views under a finger, where its
+    /// viewport is.
+    private var scrollViewports: [LayerID: LayerID] = [:]
     /// The scroll views of `resolved`, each copy of a repeated one at its instance (nil
     /// for a copy left out), found in one walk when first asked for: let go when
     /// `resolved` is laid out again or the scroll views change.
@@ -1058,6 +1077,7 @@ public final class Runtime {
     /// Switch stays on and a spring keeps moving while the graph is rewired.
     public func update(document: Document) {
         guard document != self.document else { return }
+        openURLs.cancel()
         // Changing the pose, camera or materials leaves the compiled graph intact.
         // Reuse only when the scene mirrors (IDs, shapes and names) still match.
         if !compilesWhole, hasScenes, updateSceneValues(document) {
@@ -1121,7 +1141,7 @@ public final class Runtime {
     /// a value passed along: a change to one of them is compiled whole.
     private static let shapedByValues: Set<String> = [
         PatchKind.view, PatchKind.componentInput, PatchKind.componentOutput, PatchKind.component,
-        PatchKind.layerProperty, "broadcast", "receive",
+        PatchKind.layerProperty, "broadcast", "receive", "origamiImageInfo",
     ]
 
     /// The patches of the screen's graph whose stored values are all that differs between
@@ -1167,6 +1187,7 @@ public final class Runtime {
             }
             nodes[place.compiled] = CompiledNode(
                 id: old.id, kind: old.kind, valueType: old.valueType, origamiArithmetic: old.origamiArithmetic,
+                origamiLogType: old.origamiLogType,
                 role: old.role, ports: old.ports, sources: sources,
                 pulseOutputs: old.pulseOutputs, script: old.script, origamiScript: old.origamiScript,
                 repeatsLayer: old.repeatsLayer, frameSlot: old.frameSlot
@@ -1180,6 +1201,7 @@ public final class Runtime {
     /// Replaces the patch definitions, as when an extension is installed, updated or
     /// switched off. A patch keeps its state unless its own script changed.
     public func update(registry: PatchRegistry) {
+        openURLs.cancel()
         self.registry = registry
         compile(keepingState: true)
         needsFrame = true
@@ -1187,6 +1209,7 @@ public final class Runtime {
 
     /// Starts the prototype over: clears all state and time.
     public func restart() {
+        openURLs.cancel()
         restartPending = false
         onRestart?()
         base64Resources.reset()
@@ -1229,6 +1252,7 @@ public final class Runtime {
         openAIRequests = [:]
         aiUpdates = [:]
         closeWebSockets()
+        origamiBluetooth.restart()
         if cameraQuality != nil || effects.contains(where: { if case .cameraQuality = $0 { true } else { false } }) {
             cameraQualityUnsent = true
         }
@@ -1271,8 +1295,13 @@ public final class Runtime {
         var incoming: [NodeID: [Connection]] = [:]
         // The views whose frame outputs a cable reads.
         var framesRead: Set<NodeID> = []
+        var imageSources: [LayerID: PortRef] = [:]
         for connection in graph.connections {
             incoming[connection.to.node, default: []].append(connection)
+            if connection.to.port == "image", let view = byID[connection.to.node], view.kind == PatchKind.view,
+               let layer = view.layerID, imageSources[layer] == nil {
+                imageSources[layer] = connection.from
+            }
             if ViewOutput.ids.contains(connection.from.port) { framesRead.insert(connection.from.node) }
         }
         // Origami's Text Input is one patch. Its Text cable stays on the editable view,
@@ -1284,6 +1313,15 @@ public final class Runtime {
             fieldViews[node.id] = view.id
             if let text = incoming[view.id]?.first(where: { $0.to.port == "text" }) {
                 incoming[node.id, default: []].append(.init(from: text.from, to: .init(node: node.id, port: "text")))
+            }
+        }
+        // Share the Image cable at compile time too. A second saved cable
+        // would keep measuring the old source after a rewire or disconnect.
+        if !imageSources.isEmpty {
+            for node in graph.nodes where node.kind == "origamiImageInfo" {
+                guard let layer = node.layerID, let image = imageSources[layer], node.inputs["image"] == nil,
+                      incoming[node.id]?.contains(where: { $0.to.port == "image" }) != true else { continue }
+                incoming[node.id, default: []].append(.init(from: image, to: .init(node: node.id, port: "image")))
             }
         }
         var order: [NodeID] = []
@@ -1449,8 +1487,12 @@ public final class Runtime {
                 role = .network
             } else if node.kind == StandardPatches.webSocket.kind {
                 role = .webSocket
+            } else if node.kind == OrigamiOpenURL.kind {
+                role = .origamiOpenURL
             } else if OrigamiWebSocket.kinds.contains(node.kind) {
                 role = .origamiWebSocket
+            } else if OrigamiBluetooth.kinds.contains(node.kind) {
+                role = .origamiBluetooth
             } else if let task = StandardPatches.aiTasks[node.kind] {
                 role = .ai(task)
             } else if let detector = OrigamiImageDetection.Kind(rawValue: node.kind) {
@@ -1507,6 +1549,10 @@ public final class Runtime {
                    Value.canConnect(from: sourcePorts.outputs[outputIndex].type, to: port.type) {
                     return .cable(node: sourceIndex, output: outputIndex)
                 }
+                if node.kind == "origamiImageInfo", port.id == "image", node.inputs["image"] == nil,
+                   let layer = node.layerID, let view = layersByID[layer] {
+                    return .literal(view.value(.image))
+                }
                 return .literal(registry.literal(for: port, of: node))
             }
 
@@ -1553,6 +1599,7 @@ public final class Runtime {
                 kind: node.kind,
                 valueType: registry.valueType(for: node),
                 origamiArithmetic: node.origamiArithmetic,
+                origamiLogType: node.origamiLogType,
                 role: role,
                 ports: ports,
                 sources: sources,
@@ -1630,6 +1677,7 @@ public final class Runtime {
         }
         laidOut = frames(in: resolved)
         scrollOwners = [:]
+        scrollViewports = [:]
         shownScrollViews = nil
         navigateNodes = [:]
         frameSources.removeAll(keepingCapacity: true)
@@ -1638,8 +1686,17 @@ public final class Runtime {
                 frameSources.append((index, slot, layer))
             }
             switch node.role {
-            case let .view(layer, _, true), let .scroll(layer):
+            case let .view(layer, _, true):
                 if scrollOwners[layer] == nil { scrollOwners[layer] = index }
+            case let .scroll(layer):
+                guard scrollOwners[layer] == nil else { break }
+                scrollOwners[layer] = index
+                for (slot, port) in node.ports.inputs.enumerated() where port.id == "viewportWidth" || port.id == "viewportHeight" {
+                    guard case let .cable(node: source, output: _) = node.sources[slot],
+                          case let .view(viewport, _, _) = nodes[source].role, viewport != layer else { continue }
+                    scrollViewports[layer] = viewport
+                    break
+                }
             case let .navigate(layer):
                 if let layer { navigateNodes[layer, default: []].append(index) }
             default: break
@@ -1777,6 +1834,13 @@ public final class Runtime {
 
     // MARK: Input
 
+    /// The Mac Viewer alone uses this for a native click or keystroke. Replays
+    /// and mirrored touches go through `send`, without a review opportunity.
+    package func sendFromViewer(_ event: InputEvent) {
+        openURLs.markInput(at: pendingEvents.count)
+        send(event)
+    }
+
     public func send(_ event: InputEvent) {
         interactionRecording?(event, nil)
         pendingEvents.append(event)
@@ -1824,15 +1888,16 @@ public final class Runtime {
     }
 
     // Scroll eligibility and direction belong to the copy under the finger, not the first loop row.
-    private func scrollTarget(_ hit: ResolvedLayer.Hit) -> (owner: Int, horizontal: Bool, threshold: Double?)? {
+    // An imported Origami Scroll also names its viewport, where it stands among the views under the finger.
+    private func scrollTarget(_ hit: ResolvedLayer.Hit) -> (owner: Int, horizontal: Bool, threshold: Double?, viewport: LayerID?)? {
         guard let owner = scrollOwners[hit.layer] else { return nil }
         if case .view = nodes[owner].role {
-            return (owner, shownScrollView(hit.layer, instance: hit.instance)?.value(.axis).textValue == "Horizontal", nil)
+            return (owner, shownScrollView(hit.layer, instance: hit.instance)?.value(.axis).textValue == "Horizontal", nil, nil)
         }
         func input(_ slot: Int) -> Value? { setting(owner, slot, instance: hit.instance) }
         guard input(9)?.boolValue != false else { return nil }
         let x = input(5)?.numberValue ?? -1, y = input(6)?.numberValue ?? -1
-        if x < 0 || y < 0 { return (owner, input(0)?.textValue == "Horizontal", nil) }
+        if x < 0 || y < 0 { return (owner, input(0)?.textValue == "Horizontal", nil, nil) }
         guard x > 0 || y > 0 else { return nil }
         let locked: Bool
         if case let .object(options)? = input(4) {
@@ -1840,7 +1905,7 @@ public final class Runtime {
         } else {
             locked = true
         }
-        return (owner, y <= 0 && x > 0, locked ? 8 : 0)
+        return (owner, y <= 0 && x > 0, locked ? 8 : 0, scrollViewports[hit.layer])
     }
 
     private func touchTargets() -> TouchTargets {
@@ -2038,11 +2103,14 @@ public final class Runtime {
         var candidates: [GestureArena.Candidate] = []
         var seen: Set<LayerID> = []
         var caught = false
-        for hit in hits {
-            let holdsTarget = target.map {
+        func holds(_ hit: ResolvedLayer.Hit) -> Bool? {
+            target.map {
                 hit == $0 || (hit.layer != $0.layer && layersByID[hit.layer]?.contains($0.layer) == true)
                     || (handsOff && hit.layer != $0.layer && layersByID[$0.layer]?.contains(hit.layer) == true)
             }
+        }
+        for hit in hits {
+            let holdsTarget = holds(hit)
             for gesture in listeners(hit) {
                 if gesture.kind.isRawTouch {
                     if hit != touched {
@@ -2057,7 +2125,11 @@ public final class Runtime {
                 } else if holdsTarget != true { continue }
                 candidates.append(gestureCandidate(gesture.owner, hit, gesture.kind))
             }
-            if let scroll = scrollTarget(hit), holdsTarget != false, seen.insert(hit.layer).inserted {
+            // An imported Scroll takes the touch on its content, but a view that listens on
+            // its viewport, or around it, keeps it as it keeps a scroll view it is in.
+            if let scroll = scrollTarget(hit),
+               holds(scroll.viewport.flatMap({ viewport in hits.first(where: { $0.layer == viewport }) }) ?? hit) != false,
+               seen.insert(hit.layer).inserted {
                 let moving = isScrolling(hit)
                 caught = caught || moving
                 var candidate = gestureCandidate(scroll.owner, hit, .scroll(horizontal: scroll.horizontal, moving: moving))
@@ -2301,6 +2373,7 @@ public final class Runtime {
             }
             index += 1
         }
+        openURLs.consumed(index)
         pendingEvents.removeFirst(index)
 
         // The touches Virtual Touch patches made last frame land now, after the host's, as
@@ -2857,8 +2930,14 @@ public final class Runtime {
                 if evaluateNetwork(at: index, inputs: single) { stillActive = true }
             case .webSocket:
                 if evaluateWebSocket(inputs, node.ports.inputs, rows: &outputs[index], states: &states[index]) { stillActive = true }
+            case .origamiOpenURL:
+                if openURLs.evaluate(inputs, rows: &outputs[index], states: &states[index]) { stillActive = true }
             case .origamiWebSocket:
                 if evaluateOrigamiWebSocket(node.kind, inputs, node.ports, rows: &outputs[index], states: &states[index]) {
+                    stillActive = true
+                }
+            case .origamiBluetooth:
+                if evaluateOrigamiBluetooth(node.kind, inputs, node.ports, rows: &outputs[index], states: &states[index]) {
                     stillActive = true
                 }
             case let .ai(task):
@@ -3305,6 +3384,7 @@ public final class Runtime {
         if !fieldsCleared.isEmpty { stillActive = true }
         // As does a field whose clear button was tapped.
         if !fieldsToClear.isEmpty || restartPending { stillActive = true }
+        openURLs.endFrame()
         needsFrame = stillActive
         return stillActive
     }
@@ -3986,6 +4066,7 @@ public final class Runtime {
                 dt: dt, time: time, valueType: valueType
             )
             context.origamiArithmetic = nodes[index].origamiArithmetic
+            context.origamiLogType = nodes[index].origamiLogType
             context.triggerForcedDirty = triggerForcedDirty
             // A patch that sees its whole loop makes its requests once, as row 0.
             let node = nodes[index].id

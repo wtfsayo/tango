@@ -27,6 +27,7 @@ public final class PrototypeHost {
     public let sockets = PrototypeSockets()
     public let hardware = PrototypeHardware()
     private let maps = OrigamiMapSnapshots()
+    private let mapViews = OrigamiMapViewPictures()
     private let imageScanner = OrigamiImageScanner()
     let speechPlayers = OrigamiSpeechPlayers()
     package internal(set) var sounds = SoundPlayers()
@@ -92,6 +93,9 @@ public final class PrototypeHost {
     public var onRecenterMotion: (() -> Void)?
     /// What the prototype asked the device to do this frame (a haptic, a sound).
     public var onEffect: ((DeviceEffect) -> Void)?
+    /// Only a live player can opt in for a frame. Device and characteristic consent
+    /// is checked separately by the hardware host.
+    package var allowsBluetoothWrites = false
     /// Takes AI patches' requests in place of the host, for one that runs more than Apple's
     /// on-device models (the Mac, with the person's keys). nil runs only those.
     public var handlesAI: ((AIRequest) -> Void)?
@@ -127,6 +131,7 @@ public final class PrototypeHost {
         confirmedPhotos.removeAll()
         if runtime.usesOrigamiPhotos { runtime.origamiPhotoLibrary = .unavailable }
         maps.cancel()
+        mapViews.cancel()
         for task in inFlight.values { task.cancel() }
         inFlight.removeAll()
         for lookup in lookups.values { lookup.cancel() }
@@ -205,6 +210,7 @@ public final class PrototypeHost {
             self.imageScanner.stop(runtime: self.runtime)
             self.silenceSounds()
             self.hardware.sync([:])
+            self.hardware.syncOrigamiBluetooth(.init(), allowsWrites: false)
             self.refreshPhotos()
         }
         runtime.onPickedPhotos = { [weak self] names in
@@ -217,6 +223,11 @@ public final class PrototypeHost {
         photoSource.wake = { [weak self] in
             self?.runtime.setNeedsFrame()
             self?.onWake?()
+        }
+        hardware.origamiBluetooth.report = { [weak self] report in
+            guard let self else { return }
+            self.runtime.update(origamiBluetooth: report)
+            self.onWake?()
         }
         hardware.report = { [weak self] key, value in
             guard let self else { return }
@@ -239,7 +250,9 @@ public final class PrototypeHost {
             pictures.picture(named: name, assets: self?.assets ?? [:], registry: self?.registry)
         }
         runtime.pictureMetadata = { [weak self, pictures] name in
-            pictures.metadata(named: name, registry: self?.registry)
+            guard var metadata = pictures.metadata(named: name, assets: self?.assets ?? [:], registry: self?.registry) else { return nil }
+            if let scale = self?.runtime.document.screen.origamiImageScales?[name] { metadata.scale = scale }
+            return metadata
         }
         renderer.imageScaleProvider = { [weak self] name in
             self?.runtime.pictureMetadata?(name)?.scale
@@ -507,6 +520,8 @@ public final class PrototypeHost {
         if let assets {
             ownAssets = assets
             FontBook.register(assets: assets)
+            // Replacing the bytes of an image need not change the graph at all.
+            runtime.setNeedsFrame()
         }
         // The extensions it carries changed: their patches' ports did too.
         if let registry, registry.extensions != self.registry.extensions {
@@ -604,6 +619,7 @@ public final class PrototypeHost {
         for _ in 0..<max(frames, 0) {
             runtime.tick(dt: dt)
             hardware.sync(runtime.hardwareRequests)
+            hardware.syncOrigamiBluetooth(runtime.takeOrigamiBluetooth(), allowsWrites: allowsBluetoothWrites)
             syncSounds()
             if playsSound && isOnScreen && !isStopped { speechPlayers.sync(runtime: runtime) }
         }
@@ -619,11 +635,22 @@ public final class PrototypeHost {
                 renderCurrent()
                 if let id = UUID(uuidString: layer), let image = renderer.snapshot(layer: id) {
                     pictures.keep(image, named: name, scale: Double(renderer.contentsScale))
+                    // Image Info read this name before the host captured its pixels.
+                    runtime.setNeedsFrame()
                 }
             case let .freezeImage(source, name):
                 if let image = pictures.picture(named: source, assets: assets, registry: registry) {
                     let scale = runtime.resolved.origamiImageScales?[source] ?? renderer.imageScaleProvider?(source) ?? 1
                     pictures.keep(image, named: name, scale: scale)
+                    runtime.setNeedsFrame()
+                }
+            case let .origamiMapView(request):
+                // A host that sends no requests (a snapshot, an offline preview) keeps a blank
+                // picture at once: the map stops loading and nothing reaches the network.
+                mapViews.request(request, fetches: allowsMapRequests) { [weak self] image in
+                    guard let self else { return }
+                    self.pictures.keep(image, named: request.name)
+                    self.onWake?()
                 }
             case let .mapSnapshot(id, name, center, span, size, showPOI):
                 if allowsMapRequests {

@@ -22,7 +22,7 @@ nonisolated extension OrigamiGraph {
             if source.builtin == 7105 {
                 var node = PatchNode(kind: "origamiResourceInfo", position: source.position ?? .zero,
                                      name: source.name.isEmpty ? nil : source.name)
-                node.inputs["pictures"] = .object(storedPictures(pictures, forLayer: false) ?? [:])
+                node.inputs["pictures"] = .object(storedPictures(pictures, forLayer: false))
                 if let input = source.inputs.first(where: { $0.tag == 100 || ($0.tag == 0 && $0.name == "Image") }) {
                     ports[id, default: [:]][input.id] = "image"
                     node.inputs["image"] = values[input.id] ?? input.defaultValue

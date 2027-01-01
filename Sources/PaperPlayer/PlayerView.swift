@@ -49,6 +49,16 @@ public final class PlayerView: UIView, UIKeyInput {
             alert.addAction(UIAlertAction(title: "Allow device input", style: .default) { _ in answer(true) })
             presenter.present(alert, animated: true)
         }
+        host.hardware.origamiBluetooth.requestWriteAuthorization = { [weak self] target, answer in
+            guard let self, self.isShowing, let presenter = self.window?.rootViewController,
+                  presenter.presentedViewController == nil else { answer(false); return }
+            let alert = UIAlertController(title: "Allow sending to this Bluetooth device?", message: target.message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Don’t allow", style: .cancel) { _ in answer(false) })
+            alert.addAction(UIAlertAction(title: "Allow sending", style: .default) { [weak self] _ in
+                answer(self?.isShowing == true)
+            })
+            presenter.present(alert, animated: true)
+        }
         let runtime = host.runtime
         // Photos the Camera patch took are kept by the host's pictures, not the camera: a
         // live prototype closed and opened again is a new view on the same host.
@@ -175,6 +185,7 @@ public final class PlayerView: UIView, UIKeyInput {
         host.isOnScreen = isShowing
         host.playsSound = isShowing
         host.hardware.isActive = isShowing
+        host.allowsBluetoothWrites = isShowing
         if isShowing {
             syncDevice()
             wake()

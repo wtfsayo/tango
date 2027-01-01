@@ -43,6 +43,8 @@ public enum DeviceEffect: Sendable, Equatable {
     case snapshot(layer: String, name: String)
     case freezeImage(source: String, name: String)
     case mapSnapshot(id: String, name: String, center: Point2, span: Point2, size: Size2, showPOI: Bool)
+    /// An imported Map View's picture of its map (`OrigamiMapViewRequest`).
+    case origamiMapView(OrigamiMapViewRequest)
 }
 
 /// The declared type of a port: fixed, or following the patch's chosen value type.
@@ -180,6 +182,7 @@ public struct LoopContext {
     /// The trigger received a fresh pulse even if coercion left the same Boolean level.
     var triggerForcedDirty = false
     var origamiArithmetic: OrigamiArithmetic?
+    var origamiLogType: OrigamiLogType?
     /// The patch being evaluated, for effects that belong to it and its rows.
     var node: NodeID?
     /// Things to ask the player to do, as an ordinary patch's (`EvalContext.effects`).

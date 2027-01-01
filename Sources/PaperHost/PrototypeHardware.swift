@@ -22,9 +22,14 @@ public final class PrototypeHardware: NSObject, @preconcurrency CBCentralManager
                 asking = false
                 authorization = nil
                 tearDown()
+                origamiBluetooth.deactivate()
             }
         }
     }
+    /// Imported Origami Bluetooth patches' channels. They run under the same answer and
+    /// visibility as the rest; their writes ask again, for each device and characteristic.
+    public let origamiBluetooth = OrigamiBluetoothHost()
+    private var bluetooth = OrigamiBluetoothSync()
     private var requested: [NodeID: HardwareRequest] = [:]
     private var running: [NodeID: HardwareRequest] = [:]
     private var central: CBCentralManager?
@@ -45,17 +50,33 @@ public final class PrototypeHardware: NSObject, @preconcurrency CBCentralManager
         let bounded = Dictionary(uniqueKeysWithValues: ids.compactMap { id in requests[id].map { (id, $0) } })
         guard bounded != requested else { return }
         requested = bounded
-        if bounded.isEmpty {
-            generation += 1
-            asking = false
-            authorization = nil
-        }
+        if bounded.isEmpty && bluetooth.isIdle { forgetAuthorization() }
         if isActive { apply() }
+    }
+
+    /// What the runtime's Origami Bluetooth patches asked for in the frame just run
+    /// (`Runtime.takeOrigamiBluetooth`). With `allowsWrites` off (a replay, an automated
+    /// run), writes are refused and nothing else changes.
+    public func syncOrigamiBluetooth(_ sync: OrigamiBluetoothSync, allowsWrites: Bool = true) {
+        bluetooth = sync
+        origamiBluetooth.allowsWrites = allowsWrites
+        if sync.isIdle && requested.isEmpty && (authorization != nil || asking) { forgetAuthorization() }
+        if isActive { apply() }
+        bluetooth.commands = []
+    }
+
+    /// Nothing asks for hardware any more: the next request asks the person again.
+    private func forgetAuthorization() {
+        generation += 1
+        asking = false
+        authorization = nil
+        origamiBluetooth.deactivate()
     }
 
     public func stop() {
         isActive = false
         requested.removeAll()
+        bluetooth = OrigamiBluetoothSync()
     }
 
     func updateOptions(_ id: NodeID, controller: ObjectIdentifier, pressed: Bool) {
@@ -89,8 +110,12 @@ public final class PrototypeHardware: NSObject, @preconcurrency CBCentralManager
     }
 
     private func apply() {
-        guard isActive, running != requested else { return }
-        if !requested.isEmpty, authorization == nil {
+        guard isActive else { return }
+        let wanted = !requested.isEmpty || !bluetooth.isIdle
+        if wanted, authorization == nil {
+            // Nothing runs, and no command is kept, until the person answers.
+            origamiBluetooth.run(bluetooth, allowed: nil)
+            bluetooth.commands = []
             guard !asking, let requestAuthorization else { return }
             asking = true
             let token = generation
@@ -102,6 +127,9 @@ public final class PrototypeHardware: NSObject, @preconcurrency CBCentralManager
             }
             return
         }
+        origamiBluetooth.run(bluetooth, allowed: wanted ? authorization : true)
+        bluetooth.commands = []
+        guard running != requested else { return }
         guard requested.isEmpty || authorization == true else { tearDown(); return }
         tearDown(keeping: requested)
         running = requested

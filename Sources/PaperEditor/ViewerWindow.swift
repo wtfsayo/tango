@@ -115,6 +115,7 @@ final class ViewerPanelController: NSObject, NSWindowDelegate {
         viewer.fillsWindow = true
         viewer.setActive(false)
         viewer.usesDevice = live
+        viewer.allowsExternalActions = live
         let mirror = live ? store.viewerDeck.mirror : TouchMirror()
         ownMirror = live ? nil : mirror
         deck = ViewerDeckView(documentViewer: viewer, documentStore: store, mirror: mirror)

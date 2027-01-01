@@ -201,6 +201,8 @@ public struct PatchNode: Codable, Identifiable, Hashable, Sendable {
     package var origamiDelayVectorWidth: UInt8?
     /// Imported arithmetic may evaluate in a different type than any individual socket displays.
     package var origamiArithmetic: OrigamiArithmetic?
+    /// Log prints different descriptions for types sharing a Tango port, such as Index and Number.
+    package var origamiLogType: OrigamiLogType?
     /// For a patch imported from inside Origami components whose published inputs each choose
     /// how a loop arriving there is handled: the copies of those components it is inside,
     /// outermost first. While a Component Input of one of them repeats it, the patches in it

@@ -1,7 +1,7 @@
 import Foundation
 import PaperModel
 import PaperGallery
-import PaperHost
+@testable import PaperHost
 @testable import PaperEngine
 @testable import PaperEditor
 
@@ -142,6 +142,71 @@ import PaperHost
         printTransferTraces()
         printSocketTraces()
         printStreamTraces()
+        printLinkTraces()
+        printRadioTraces()
+    }
+
+    @MainActor static func printRadioTraces() {
+        final class Radio: OrigamiBluetoothRadio {
+            var events: ((OrigamiBluetoothRadioEvent) -> Void)?
+            var status = OrigamiBluetooth.enabled
+            var isScanning = false
+            var peripherals: [OrigamiBluetoothPeripheral] = []
+            var sent = 0
+            func setScanning(_ on: Bool) { isScanning = on }
+            func connect(_ device: String) { events?(.connected(device)) }
+            func disconnect(_ device: String) { events?(.disconnected(device, error: "")) }
+            func subscribe(_ device: String, _ characteristic: String) {}
+            func has(_ device: String, _ characteristic: String) -> Bool { true }
+            func write(_ data: Data, _ device: String, _ characteristic: String) -> String? {
+                sent += 1
+                return nil
+            }
+            func stop() { events = nil }
+        }
+        for mask in 0..<16 {
+            let host = OrigamiBluetoothHost()
+            let radio = Radio()
+            host.makeRadio = { radio }
+            var reply: ((Bool) -> Void)?
+            host.requestWriteAuthorization = { _, answer in reply = answer }
+            func request(_ attempt: Int) {
+                host.run(.init(links: ["c": .init(device: "d", attempt: attempt)], commands: [
+                    .write(connection: "c", attempt: attempt, characteristic: "a", data: Data([1]))
+                ]), allowed: true)
+            }
+            request(1)
+            let answer = reply!
+            if mask & 1 != 0 { radio.status = 3; radio.events?(.changed) }
+            if mask & 2 != 0 { host.deactivate() }
+            if mask & 4 != 0 { radio.disconnect("d") }
+            answer(mask & 8 != 0)
+            radio.status = OrigamiBluetooth.enabled
+            radio.sent = 0
+            request(2)
+            print(radio.sent)
+        }
+    }
+
+    static func printLinkTraces() {
+        for mask in 0..<64 {
+            let session = OrigamiOpenURL.Session()
+            var rows: [[Value]] = []
+            var states: [(any Sendable)?] = []
+            let first = Value.text("https://example.org/a")
+            let addresses = [first, mask & 8 != 0 ? first : .text("https://example.org/b")]
+            if mask & 1 != 0 { session.markInput(at: 0) }
+            session.consumed(1)
+            _ = session.evaluate([[.pulse(mask & 2 != 0), .pulse(mask & 4 != 0)], addresses],
+                                 rows: &rows, states: &states)
+            session.endFrame()
+            let request = session.review
+            if mask & 16 != 0 { session.cancel() }
+            if let request { _ = session.complete(request, opened: mask & 32 != 0) }
+            _ = session.evaluate([[.pulse(false)], addresses], rows: &rows, states: &states)
+            session.endFrame()
+            print(rows[0][0].pulseValue ? 1 : 0)
+        }
     }
 
     @MainActor static func printStreamTraces() {

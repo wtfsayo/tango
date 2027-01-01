@@ -38,13 +38,17 @@ extension StandardPatches {
         if case let .object(table)? = inputs[1].first { stored = table } else { stored = [:] }
         return inputs[0].map { picture in
             let name = picture.textValue
-            var metadata: PictureMetadata?
-            let entry = stored[name]?.arrayValue
+            let row = stored[name]
+            let entry = row?.arrayValue
+            // Pixels can change under the same filename. Scale is an Origami
+            // resource property, not the display scale or the image's DPI.
+            var metadata = name.isEmpty || row == .bool(false) ? nil : host?(name)
             if let entry, entry.count >= 3 {
-                metadata = PictureMetadata(size: Size2(width: entry[0].numberValue, height: entry[1].numberValue),
-                                           scale: entry[2].numberValue)
-            } else if !name.isEmpty {
-                metadata = host?(name)
+                let width = entry[0].numberValue, height = entry[1].numberValue, scale = entry[2].numberValue
+                if metadata == nil, width > 0, height > 0 {
+                    metadata = PictureMetadata(size: Size2(width: width, height: height), scale: 0)
+                }
+                if scale.isFinite, scale > 0 { metadata?.scale = scale }
             }
             if forLayer { return [.size(metadata?.size ?? .zero), .number(metadata?.scale ?? 0), .bool(false)] }
             guard let metadata, metadata.scale > 0 else { return [.size(.zero), .number(1), .text("")] }

@@ -23,6 +23,7 @@ final class PrototypeLog {
         let isError: Bool
         let extensionID: String?
         let item: String
+        let valueType: String?
         /// At most `messageLimit` characters; `length` is the whole message's when it was cut.
         let message: String
         let length: Int?
@@ -57,7 +58,7 @@ final class PrototypeLog {
         if var latest = entries.last, latest.kind == .log, latest.isError == line.isError,
            latest.extensionID == line.extensionID, latest.item == line.item, latest.node == line.node, latest.row == line.row,
            latest.origin?.component == origin?.component, latest.origin?.patch == origin?.patch,
-           latest.message == message, latest.length == length {
+           latest.valueType == line.valueType, latest.message == message, latest.length == length {
             latest.last = lastSequence
             latest.documentRevision = documentRevision
             latest.frame = frame
@@ -67,7 +68,7 @@ final class PrototypeLog {
         }
         append(Entry(
             first: lastSequence, last: lastSequence, kind: .log, isError: line.isError, extensionID: line.extensionID,
-            item: line.item, message: message, length: length, node: line.node, row: line.row, origin: origin,
+            item: line.item, valueType: line.valueType, message: message, length: length, node: line.node, row: line.row, origin: origin,
             documentRevision: documentRevision, frame: frame, time: time
         ))
     }
@@ -80,7 +81,7 @@ final class PrototypeLog {
         restartSequence = lastSequence
         append(Entry(
             first: lastSequence, last: lastSequence, kind: .system, isError: false, extensionID: nil,
-            item: "", message: Self.restartMessage, length: nil, node: nil, row: 0, origin: nil,
+            item: "", valueType: nil, message: Self.restartMessage, length: nil, node: nil, row: 0, origin: nil,
             documentRevision: documentRevision, frame: 0, time: 0
         ))
     }
@@ -164,6 +165,7 @@ extension AgentServer {
             if entry.kind == .log {
                 row["level"] = entry.isError ? "error" : "info"
                 row["name"] = entry.item
+                row["valueType"] = entry.valueType
             }
             row["extension"] = entry.extensionID
             row["length"] = entry.length

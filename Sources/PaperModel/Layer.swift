@@ -97,6 +97,14 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     case gradient
     // DRReflectiveLayer keeps its tint separately from the plain layer's fill.
     case reflectiveTint, reflectiveProps
+    /// An imported Reflective Container's (`Layer.origamiReflective`) smooth-union blend
+    /// radius for its merged glass, in points, and the Gaussian softening of that field
+    /// (LayerPorts::ReflectiveContainerSmoothness 176 and GaussianRadius 178). Neither is
+    /// below 0. The open-source renderer keeps both without drawing glass.
+    case reflectiveSmoothness, reflectiveGaussianRadius
+    /// How an imported Reflective Element joins its container's merged glass, by number:
+    /// 0 Union, 1 Subtract (LayerPorts::ReflectiveElementOperation 179). Kept, not drawn.
+    case reflectiveOperation
     /// What an imported Origami Clone Layer (`Layer.origamiClone`) mirrors: the ID of a
     /// view as text, Origami's Layer port (LayerPorts::CloneSourceLayer, tag 175). Empty,
     /// the default, is None and shows nothing.
@@ -258,6 +266,9 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .gradient: "Gradient"
         case .reflectiveTint: "Tint Color"
         case .reflectiveProps: "Props"
+        case .reflectiveSmoothness: "Smoothness"
+        case .reflectiveGaussianRadius: "Gaussian Radius"
+        case .reflectiveOperation: "Operation"
         case .cloneLayer: "Layer"
         case .cornerRadius: "Corner Radius"
         case .strokeColor: "Stroke Color"
@@ -377,7 +388,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         switch self {
         case .position, .anchor, .shadowOffset, .pivot: .point
         case .margin, .textStyles, .cornerRadii, .effects, .cameraOrigin, .cameraRotation: .array
-        case .perspective: .number
+        case .perspective, .reflectiveSmoothness, .reflectiveGaussianRadius, .reflectiveOperation: .number
         case .gradient, .reflectiveProps: .json
         case .reflectiveTint: .color
         case .pageOffsetX, .shimmer, .shimmerWidth, .cornerMask, .shadowOpacity, .sublayerStacking: .number
@@ -433,6 +444,8 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
             }
         case .gradient, .reflectiveProps: return .object([:])
         case .reflectiveTint: return .color(ColorValue(white: 0.5, alpha: 0))
+        case .reflectiveSmoothness: return .number(40)
+        case .reflectiveGaussianRadius, .reflectiveOperation: return .number(0)
         case .cloneLayer: return .text("")
         case .cornerRadius: return .number(kind == .textField ? 10 : 0)
         case .strokeColor: return .color(.black)
@@ -534,6 +547,28 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         .shadowColor, .shadowOpacity, .shadowRadius, .shadowOffset, .enabled,
         .visible, .widthMode, .heightMode, .absolute,
     ]
+    /// What an imported Reflective Container or Reflective Element shows, in Inspector order:
+    /// Origami's ports for each (special_layer_patches.cpp, ReflectiveContainerLayerPatch and
+    /// ReflectiveElementLayerPatch). Neither has a fill or a stroke. The container has no
+    /// transform or corner radius, and its Background is the glass tint; the element has
+    /// Operation and the standard transform. Both arrange children and take shadows and
+    /// filters. Enable is `visible`, Position Type `absolute`, Stack `sublayerStacking`.
+    static func reflectiveSettings(_ role: Layer.ReflectiveRole, arrangement: ViewType) -> [LayerProperty] {
+        let children: [LayerProperty] = switch arrangement {
+        case .stack, .scrollView: stackSettings
+        case .grid: gridSettings
+        default: []
+        }
+        let shared: [LayerProperty] = [.blendMode, .effects, .shadowColor, .shadowOpacity, .shadowRadius, .shadowOffset, .clips, .enabled, .layout]
+            + children + [.sublayerStacking, .capBaseline, .visible, .widthMode, .heightMode, .absolute]
+        switch role {
+        case .container:
+            return [.position, .size, .positionZ, .anchor, .opacity,
+                    .reflectiveTint, .reflectiveSmoothness, .reflectiveGaussianRadius, .reflectiveProps] + shared
+        case .element:
+            return geometry + [.cornerRadius, .cornerMask, .reflectiveOperation] + shared
+        }
+    }
 
     /// The properties a type of view shows, in Inspector order. A stack, a grid and a
     /// scroll view are views with their own settings added.
@@ -843,6 +878,17 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     /// and children it shows a live mirror of the view its `cloneLayer` names, one copy per
     /// copy of that view.
     public var origamiClone: Bool?
+    /// What an imported Liquid Glass layer is in Origami's merged glass: a Reflective
+    /// Container (builtin 7027) or one of its Reflective Elements (builtin 7028).
+    public enum ReflectiveRole: String, Codable, Sendable {
+        case container, element
+    }
+    /// Set on a view imported from Origami's Reflective Container or Reflective Element. A
+    /// container draws only the children that are elements (RenderStateBuilder.cpp,
+    /// shouldSkipReflectiveContainerChild): any other child stays in the document but is not
+    /// drawn, laid out or touched. The open-source renderer draws neither as glass, so both
+    /// show as plain views holding their content.
+    public var origamiReflective: ReflectiveRole?
     /// Where this view came from when the screen was sketched from code: a note an agent
     /// writes, such as `ProfileHeader.swift:42`, and reads back when it carries changes home.
     public var source: String?
@@ -851,7 +897,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     /// which is right for a stack, a grid and a component's root.
     public static let viewFill = ColorValue(white: 0.85)
 
-    private enum CodingKeys: String, CodingKey { case id, name, kind, properties, children, component, shader, custom, scene, page, startsPresented, maskGroup, source, origamiTransform, origamiImageScales, origamiRectangle, screenContent, origamiRootChoices, origamiFallbackFace, origamiBorderPosition, origamiTextInput, origamiClone }
+    private enum CodingKeys: String, CodingKey { case id, name, kind, properties, children, component, shader, custom, scene, page, startsPresented, maskGroup, source, origamiTransform, origamiImageScales, origamiRectangle, screenContent, origamiRootChoices, origamiFallbackFace, origamiBorderPosition, origamiTextInput, origamiClone, origamiReflective }
     private enum LegacyKeys: String, CodingKey { case smoothCorners }
 
     public init(from decoder: Decoder) throws {
@@ -881,6 +927,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         origamiBorderPosition = try container.decodeIfPresent(BorderPosition.self, forKey: .origamiBorderPosition)
         origamiTextInput = try container.decodeIfPresent(Bool.self, forKey: .origamiTextInput)
         origamiClone = try container.decodeIfPresent(Bool.self, forKey: .origamiClone)
+        origamiReflective = try container.decodeIfPresent(ReflectiveRole.self, forKey: .origamiReflective)
         source = try container.decodeIfPresent(String.self, forKey: .source)
         // A version 2 rectangle was gray unless told otherwise.
         if try container.decode(String.self, forKey: .kind) == "rectangle", properties[.fill] == nil {
@@ -1032,6 +1079,13 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         return UUID(uuidString: value(.cloneLayer).textValue.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
+    /// Whether an imported Reflective Container draws this child: a Reflective Element, or a
+    /// mask group whose mask is one (what it masks goes with the mask, as Origami's masked
+    /// layers do).
+    public var joinsReflectiveContainer: Bool {
+        origamiReflective == .element || (maskGroup == true && children.first?.origamiReflective == .element)
+    }
+
     /// Whether this tree holds a Clone Layer, found without copying the tree.
     public var containsClone: Bool {
         isClone || children.contains(where: \.containsClone)
@@ -1126,6 +1180,9 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         if kind == .screen, !pages.isEmpty { return [.size, .fill] }
         // A Clone Layer has its own frame, stroke, shadow and filters, and the view it mirrors.
         if isClone { return LayerProperty.cloneSettings }
+        if kind == .view, let role = origamiReflective {
+            return LayerProperty.reflectiveSettings(role, arrangement: arrangement)
+        }
         // A screen, a shader view, a scene view and a view an extension draws can arrange what is in them too.
         guard kind == .screen || type == .shader || type == .custom || type == .scene else {
             var properties = LayerProperty.properties(for: type)

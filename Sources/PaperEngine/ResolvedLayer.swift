@@ -32,6 +32,9 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
     package let origamiBorderPosition: Layer.BorderPosition?
     /// Whether this is an imported Origami Clone Layer (`Layer.origamiClone`).
     public let isClone: Bool
+    /// What this is in Origami's merged glass, when it was imported as a Reflective Container
+    /// or Reflective Element (`Layer.origamiReflective`).
+    public let reflectiveRole: Layer.ReflectiveRole?
     /// What an imported Clone Layer shows this frame, once `linkingClones` has been over the
     /// tree: the laid-out view its Layer names, at the clone's top-left corner. Empty for None,
     /// itself, a chain of clones that comes back to it, and a view that is not there.
@@ -168,10 +171,12 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
             }
             start = end
         }
-        // An imported Screen's Stack set to Last On Top reverses the z-order it sends to
+        // An imported Screen's, 3D group's, Reflective Container's or Element's Stack (each has the
+        // Sublayer Stacking port) set to Last On Top reverses the z-order it sends to
         // the render state, loop copies included, and not the order layout reads
         // (EvalLayerEnumerator.cpp, setReverseSublayerZIndex).
-        if isScreenContent || isPerspectiveGroup, OrigamiAnimation.integer(value(.sublayerStacking).numberValue) != 0 {
+        if isScreenContent || isPerspectiveGroup || reflectiveRole != nil,
+           OrigamiAnimation.integer(value(.sublayerStacking).numberValue) != 0 {
             ordered.reverse()
         }
         return ordered
@@ -335,6 +340,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         origamiFallbackFace = layer.origamiFallbackFace
         origamiBorderPosition = layer.origamiBorderPosition
         isClone = layer.isClone
+        reflectiveRole = layer.kind == .view ? layer.origamiReflective : nil
         stored = layer.properties
         origamiTextInput = layer.origamiTextInput == true
         shader = layer.shader.map { ResolvedShader(source: $0.source, values: $0.inputs) }
@@ -346,11 +352,24 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
             children = []
         } else {
             children = layer.children.map { ResolvedLayer($0, overrides: overrides) }.filter(\.isThere)
-            if isScreenContent || isPerspectiveGroup { markCapBaselineChildren() }
+            keepReflectiveElements()
+            if isScreenContent || isPerspectiveGroup || reflectiveRole != nil { markCapBaselineChildren() }
         }
     }
 
-    /// Origami's Cap & Baseline on a Screen's Sublayer Container reaches the text layers it
+    /// A Reflective Container renders one merged glass from its Reflective Element children
+    /// and never builds any other child (RenderStateBuilder.cpp,
+    /// shouldSkipReflectiveContainerChild): such a child, and every copy of it, is left out
+    /// of drawing, layout and touches, and stays in the document.
+    private mutating func keepReflectiveElements() {
+        guard reflectiveRole == .container else { return }
+        children.removeAll { child in
+            !(child.reflectiveRole == .element || (child.isMaskGroup && child.children.first?.reflectiveRole == .element))
+        }
+    }
+
+    /// Origami's Cap & Baseline on a Screen's Sublayer Container, a 3D group or a Reflective
+    /// Container or Element (each has the port) reaches the text layers it
     /// holds while its Layout is on (`parentUsesCapHeightBaseline_` in
     /// render_layer_configurator.cpp); each measures that way only at Auto height.
     private mutating func markCapBaselineChildren() {
@@ -396,6 +415,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         origamiFallbackFace = layer.origamiFallbackFace
         origamiBorderPosition = layer.origamiBorderPosition
         isClone = layer.isClone
+        reflectiveRole = layer.kind == .view ? layer.origamiReflective : nil
         stored = layer.properties
         origamiTextInput = layer.origamiTextInput == true
         shader = layer.shader.map { ResolvedShader(source: $0.source, values: $0.inputs) }
@@ -417,7 +437,8 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         children = layer.children.flatMap { child in
             ResolvedLayer.instances(of: child, loops: loops, repeats: repeats, index: index, inherited: inside)
         }
-        if isScreenContent || isPerspectiveGroup { markCapBaselineChildren() }
+        keepReflectiveElements()
+        if isScreenContent || isPerspectiveGroup || reflectiveRole != nil { markCapBaselineChildren() }
     }
 
     private static func instances(
@@ -468,6 +489,13 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
             // ReflectiveConfiguratorHelper reads asMap(). Keep the original JSON on
             // the input, but only objects configure the layer (arrays inside are fine).
             if property == .reflectiveProps, origamiTransform { return .object(OrigamiJSON.object(own)) }
+            // Smoothness and Gaussian Radius have TypeInfo::MinimumValue(0), which
+            // castValueToType applies to every value, cabled ones included.
+            if property == .reflectiveSmoothness || property == .reflectiveGaussianRadius {
+                return .number(max(0, own.numberValue))
+            }
+            // Operation is an INTEGER port.
+            if property == .reflectiveOperation { return .number(Double(OrigamiAnimation.integer(own.numberValue))) }
             return own
         }
         if property == .lineCap, hasValue(.shapePath) { return .number(1) }

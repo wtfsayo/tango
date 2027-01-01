@@ -917,6 +917,60 @@ def printTraces : IO Unit := do
 
 end Stream
 
+namespace OpenLink
+
+-- One activation frame, two nonempty addresses, then the host's reply.
+-- The first row hears a successful reply only if its request won or tied.
+def firstResult (activated first second same cancelled opened : Bool) : Bool :=
+  let firstRequested := activated && first
+  let secondRequested := activated && second
+  let wins := if secondRequested then same else true
+  if cancelled then false else firstRequested && wins && opened
+
+theorem authorized (a f s m c o : Bool) :
+    firstResult a f s m c o = true ↔
+      a = true ∧ f = true ∧ (s = false ∨ m = true) ∧ c = false ∧ o = true := by
+  cases a <;> cases f <;> cases s <;> cases m <;> cases c <;> cases o <;> decide
+
+theorem reachable : firstResult true true true true false true = true := by decide
+
+#print axioms authorized
+#print axioms reachable
+
+def printTraces : IO Unit := do
+  for mask in [:64] do
+    IO.println (firstResult (mask.testBit 0) (mask.testBit 1) (mask.testBit 2)
+      (mask.testBit 3) (mask.testBit 4) (mask.testBit 5)).toNat
+
+end OpenLink
+
+namespace RadioConsent
+
+-- One write question, then a second connection to the same characteristic.
+-- A late answer must not become a grant on that connection.
+def granted (cancelOnLoss lost stopped disconnected approved : Bool) : Bool :=
+  let waiting := !(cancelOnLoss && lost)
+  let waiting := waiting && !stopped && !disconnected
+  if waiting then approved else false
+
+theorem staleBefore : granted false true false false true = true := by decide
+
+theorem currentOnly (l s d a : Bool) :
+    granted true l s d a = true ↔ l = false ∧ s = false ∧ d = false ∧ a = true := by
+  cases l <;> cases s <;> cases d <;> cases a <;> decide
+
+theorem reachable : granted true false false false true = true := by decide
+
+#print axioms staleBefore
+#print axioms currentOnly
+#print axioms reachable
+
+def printTraces : IO Unit := do
+  for mask in [:16] do
+    IO.println (granted true (mask.testBit 0) (mask.testBit 1) (mask.testBit 2) (mask.testBit 3)).toNat
+
+end RadioConsent
+
 def main : IO Unit := do
   for d in [:5] do
     for mask in [:256] do
@@ -968,3 +1022,5 @@ def main : IO Unit := do
   Transfer.printTraces
   Socket.printTraces
   Stream.printTraces
+  OpenLink.printTraces
+  RadioConsent.printTraces

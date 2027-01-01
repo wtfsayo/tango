@@ -118,7 +118,7 @@ final class DeviceServices: NSObject {
             default: cursor = nil
             }
             if let cursor { prototypeCursor = cursor; cursor.set() }
-        case .snapshot, .mapSnapshot, .freezeImage:
+        case .snapshot, .mapSnapshot, .origamiMapView, .freezeImage:
             break // Handled by PrototypeHost.
         }
     }

@@ -31,7 +31,7 @@ package enum OrigamiBase64Type: UInt64, CaseIterable, Sendable {
 
     /// The raw bytes variant is already represented as Base64 on a Tango cable.
     /// Validate it just like a Decode input and write standard, padded Base64.
-    private func decodedBytes(_ text: String) -> Data? {
+    func decodedBytes(_ text: String) -> Data? {
         let limit = self == .json ? Self.jsonLimit : Self.byteLimit
         let count = text.utf8.count
         guard count > 0, count <= ((limit + 2) / 3) * 4, count.isMultiple(of: 4) else { return nil }

@@ -410,11 +410,11 @@ nonisolated extension OrigamiGraph {
     }
 
     /// Origami's layer builtins, which Tango imports as views.
-    static func isLayer(_ builtin: UInt64) -> Bool { (7000..<7030).contains(builtin) }
+    static func isLayer(_ builtin: UInt64) -> Bool { (7000..<7030).contains(builtin) || builtin == view3DBuiltin }
 
     /// Patches one Tango patch replaces without reading their body.
     func importsNatively(_ patch: SourcePatch) -> Bool {
-        hasDedicatedImporter(patch) || patch.vectorBuiltin != nil || patch.scalarKind != nil
+        hasDedicatedImporter(patch) || patch.vectorBuiltin != nil || patch.scalarKind != nil || patch.isLog
             || patch.comparisonKind != nil || patch.typedArithmetic != nil || Self.componentKinds[patch.prototype] != nil
             || Self.isLayerEffectPatch(patch.builtin)
     }

@@ -111,8 +111,10 @@ struct OrigamiScrollImportTests {
         let carousel = try #require(nodes(document, "scroll").first { $0.inputs["axis"] == .text("Horizontal") })
         let runtime = Runtime(document: document)
         runtime.advance(seconds: 0.5)
-        let row = try #require(carousel.layerID.flatMap { runtime.resolved.find($0) })
-        let y = row.frame.midY
+        let content = try #require(carousel.layerID)
+        let row = try #require(document.screen.parent(of: content))
+        let y = try #require(runtime.resolved.find(row.id)).frame.midY
+        #expect(runtime.resolved.hitTest(Point2(x: 300, y: y)).contains(content))
         for page in 1...2 {
             runtime.send(.touchDown(Point2(x: 300, y: y)))
             runtime.tick(dt: 1 / 60)

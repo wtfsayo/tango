@@ -41,6 +41,14 @@ public final class ViewerView: NSView {
     }
     var hasPhotoSheet: Bool { photoSheet != nil }
     var onPhotoSheetChanged: (() -> Void)?
+    private let urlReview = ViewerURLReview()
+    // Only the document's live Viewer opts in, never a snapshot, variation or recording.
+    var allowsExternalActions = false
+    var canReviewExternalAction: Bool {
+        allowsExternalActions && usesDevice && isVisibleOnScreen && NSApp.isActive && store.runtime === runtime
+            && !isAgentWorking && !store.isExternallyActive && !isReplaying && !handlingMirroredInput
+            && recorder == nil && !hasPhotoSheet
+    }
     private var photoSheetRequest: UUID?
     private var photoSheetKeyMonitor: Any?
     var macPickerSource = MacPickerSource.shared
@@ -207,6 +215,24 @@ public final class ViewerView: NSView {
             alert.addButton(withTitle: "Don’t Allow")
             alert.beginSheetModal(for: window) { response in
                 answer(response == .alertFirstButtonReturn)
+            }
+        }
+        host.hardware.origamiBluetooth.requestWriteAuthorization = { [weak self] target, answer in
+            guard let self, self.canReviewExternalAction, let window = self.window, window.attachedSheet == nil else {
+                answer(false)
+                return
+            }
+            let alert = NSAlert()
+            alert.messageText = "Allow sending to this Bluetooth device?"
+            alert.informativeText = target.message
+            alert.addButton(withTitle: "Don’t Allow").keyEquivalent = "\r"
+            alert.addButton(withTitle: "Allow Sending").keyEquivalent = ""
+            alert.beginSheetModal(for: window) { [weak self, weak window] response in
+                guard let self, let window, self.window === window, self.canReviewExternalAction else {
+                    answer(false)
+                    return
+                }
+                answer(response == .alertSecondButtonReturn)
             }
         }
         host.runtime.previewPhotoSheet = { [weak self, weak host] request, dark in
@@ -402,7 +428,10 @@ public final class ViewerView: NSView {
     /// Whether this Viewer may use the Mac's camera, microphone and so on. Off for
     /// snapshots and tests, which must not prompt for access.
     public var usesDevice = false {
-        didSet { syncDevice() }
+        didSet {
+            if !usesDevice { urlReview.cancel(in: self) }
+            syncDevice()
+        }
     }
 
     /// Whether AI patches here may record from the microphone. Off for a prototype shown
@@ -432,6 +461,7 @@ public final class ViewerView: NSView {
 
     /// An extension was installed, updated or switched off: what patches do changed.
     func registryChanged() {
+        urlReview.cancel(in: self)
         host.update(registry: store.runtimeRegistry)
         syncDevice()
         wake()
@@ -443,6 +473,7 @@ public final class ViewerView: NSView {
         guard isActive != active else { return }
         isActive = active
         if !active {
+            urlReview.cancel(in: self)
             syncTrackpad(active: false)
             debuggerPanel?.close()
             closePhotoSheet()
@@ -469,6 +500,7 @@ public final class ViewerView: NSView {
     /// requests in flight, display link, active recording, event monitors and observers.
     /// The store's live values and replays pass to the Viewer opened before it, if any.
     public func stop() {
+        urlReview.cancel(in: self)
         debuggerPanel?.close()
         closePhotoSheet()
         mirror?.leave(self)
@@ -510,6 +542,7 @@ public final class ViewerView: NSView {
     public var isAgentWorking = false {
         didSet {
             guard isAgentWorking != oldValue else { return }
+            if isAgentWorking { urlReview.cancel(in: self) }
             workingOverlay.setWorking(isAgentWorking)
             if isAgentWorking { layoutWorkingOverlay() }
         }
@@ -540,6 +573,9 @@ public final class ViewerView: NSView {
     // MARK: Document updates
 
     public func update(document: PaperModel.Document, restartToken: Int) {
+        if self.restartToken != restartToken || lastDocumentRevision != store.documentRevision {
+            urlReview.cancel(in: self)
+        }
         if inspectionFrozen && (self.restartToken != restartToken || lastDocumentRevision != store.documentRevision) {
             debuggerPanel?.resume()
         }
@@ -752,6 +788,7 @@ public final class ViewerView: NSView {
             // In a window, seen or not, the prototype runs (see `syncVisibility`).
             wake()
         } else {
+            urlReview.cancel(in: self)
             stopDisplayLink()
             workingOverlay.setActive(false)
             // Keys go up whatever the move: the key-up may reach another window now.
@@ -793,6 +830,8 @@ public final class ViewerView: NSView {
     /// whether this Viewer is actually visible on screen.
     private func syncVisibility() {
         let shown = isVisibleOnScreen
+        // Opening a link can itself cover the Viewer. Keep an accepted reply.
+        if !shown, runtime.openURLs.review != nil { urlReview.cancel(in: self) }
         syncDevice()
         workingOverlay.setActive(shown)
         // Out of sight (covered, or the panel hidden because another app is in front) the
@@ -884,7 +923,10 @@ public final class ViewerView: NSView {
             if let ticks = playReplay(dt) {
                 host.step(frames: ticks, of: ViewerSnapshot.frameLength, waits: waits)
             } else {
+                host.allowsBluetoothWrites = canReviewExternalAction
                 host.step(dt: dt, waits: waits)
+                host.allowsBluetoothWrites = false
+                urlReview.presentIfNeeded(in: self)
             }
         }
         syncBrowserChrome()
@@ -1093,9 +1135,13 @@ public final class ViewerView: NSView {
 
     /// Something the person did to this prototype: it is told, and so are the others
     /// shown beside it.
-    private func sendInput(_ event: InputEvent) {
+    private func sendInput(_ event: InputEvent, from source: NSEvent? = nil) {
         handlingMirroredInput = false
-        runtime.send(event)
+        if let source, source === NSApp.currentEvent, source.window === window, canReviewExternalAction {
+            runtime.sendFromViewer(event)
+        } else {
+            runtime.send(event)
+        }
         mirror?.broadcast(event, from: self)
     }
 
@@ -1428,6 +1474,7 @@ public final class ViewerView: NSView {
     /// hidden copy (`ViewerSnapshot`), not that run itself. A replay asked for while one is
     /// playing waits for it.
     public func replay(_ steps: [ViewerSnapshot.Step], from start: LayerID? = nil) {
+        urlReview.cancel(in: self)
         debuggerPanel?.close()
         // The prototype is the person's first: not while they are touching it, and not in
         // a Viewer that is out of sight, where it would sit waiting to play later.
@@ -1647,6 +1694,7 @@ public final class ViewerView: NSView {
         recordsTouches = touches ?? Self.recordsTouchesByDefault
         lifted = nil
         let created = try PrototypeRecorder(size: bounds.size, url: url)
+        urlReview.cancel(in: self)
         recorder = created
         recordingStart = CACurrentMediaTime()
         recordedTime = 0
@@ -2202,7 +2250,7 @@ public final class ViewerView: NSView {
         showTouchCursor()
         let location = viewLocation(for: event)
         pointer = location
-        sendInput(.touchBegan(id: 0, artboardPoint(view: location)))
+        sendInput(.touchBegan(id: 0, artboardPoint(view: location)), from: event)
         if event.modifierFlags.contains(.option) {
             // Two fingers come down: the pointer's and its mirror image.
             secondFingerDown = true
@@ -2242,7 +2290,7 @@ public final class ViewerView: NSView {
             let twin = TwoFingerGesture.mirror(of: location, through: currentPivot)
             fingersLifted([location, twin])
             secondFingerDown = false
-            sendInput(.touchEnded(id: 0, artboardPoint(view: location)))
+            sendInput(.touchEnded(id: 0, artboardPoint(view: location)), from: event)
             sendInput(.touchEnded(id: 1, artboardPoint(view: twin)))
             holdButtons(heldMouseButtons.subtracting(.left), at: location)
             liftedButton()
@@ -2260,7 +2308,7 @@ public final class ViewerView: NSView {
         window?.invalidateCursorRects(for: self)
         pointer = location
         fingersLifted([location])
-        sendInput(.touchEnded(id: 0, artboardPoint(view: location)))
+        sendInput(.touchEnded(id: 0, artboardPoint(view: location)), from: event)
         holdButtons(heldMouseButtons.subtracting(.left), at: location)
         liftedButton()
         wake()
@@ -2357,7 +2405,7 @@ public final class ViewerView: NSView {
         }
         if !event.isARepeat, pressedKeys[event.keyCode] == nil {
             for key in keys where !pressedKeys.values.contains(where: { $0.contains(key) }) {
-                sendInput(.keyDown(key))
+                sendInput(.keyDown(key), from: event)
             }
             pressedKeys[event.keyCode] = keys
         }
@@ -2368,7 +2416,7 @@ public final class ViewerView: NSView {
         // Modifiers may have changed since the press.
         guard let keys = pressedKeys.removeValue(forKey: event.keyCode) else { return }
         for key in keys where !pressedKeys.values.contains(where: { $0.contains(key) }) {
-            sendInput(.keyUp(key))
+            sendInput(.keyUp(key), from: event)
         }
         wake()
     }

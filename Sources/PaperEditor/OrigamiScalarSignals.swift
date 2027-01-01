@@ -135,7 +135,7 @@ nonisolated extension OrigamiGraph {
                     warnings.append("A gradient on “\(port.name)” uses its first color in Tango.")
                 }
             case 16, 17, 19, 20:
-                if (type == 19 || type == 20) && (builtin == 4019 || builtin == 4024 || builtin == 4037) {
+                if (type == 19 || type == 20) && (builtin == 1020 || builtin == 4019 || builtin == 4024 || builtin == 4037) {
                     return try buffer.value(raw)
                 }
                 let size = type == 17 || type == 20

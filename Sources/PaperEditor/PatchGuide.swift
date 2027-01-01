@@ -198,9 +198,9 @@ public struct PatchGuide: Sendable {
         for group in [input, spatial, dynamics, state, logic, math, animation, loops, data, sockets, media, device,
                       utility, interactionDesign, trackingGuides, hardwareGuides, particleGuides,
                       origamiPresentation, origamiSpatial, origamiScroll, origamiSignals, origamiTouches, origamiVirtualTouch, origamiGesture,
-                      origamiShapes, origamiMedia, origamiDevice, origamiSoundPlayers,
+                      origamiShapes, origamiMedia, origamiMapView, origamiDevice, origamiSoundPlayers,
                       origamiAnimation, origamiColor, origamiGradient, origamiTextOperations, origamiTextSize, origamiStructure,
-                      origamiBase64, origamiNetworkRequest, origamiWebSocket, origamiSpeechSynthesis,
+                      origamiBase64, origamiNetworkRequest, origamiOpenURL, origamiWebSocket, origamiBluetooth, origamiSpeechSynthesis,
                       origamiQRDetection, origamiFaceDetection, origamiHandDetection, origamiSaliencyDetection, origamiPhotoLibrary,
                       origamiTextCasts, origamiVectors, origamiArithmetic, origamiComparisons, origamiTextInputInfo,
                       origamiLayerEffects] {
@@ -1463,6 +1463,12 @@ public struct PatchGuide: Sendable {
     ]
 
     static let utility: [String: PatchGuide] = [
+        "origamiLog": PatchGuide(
+            "Writes Value to this Viewer’s log on the first frame and when Value changes. Turning Enable back on doesn’t replay missed changes. If one value in a loop changes, Log writes all enabled rows. Shorter loops repeat, and new rows log when they appear.",
+            tip: "Cable a switch into Value and read the document’s logs with the MCP logs tool to see when it changes.",
+            inputs: ["enable": "Only write rows where this is on.", "value": "The value to watch. Right-click the patch to choose its type."],
+            tags: ["debug output log", "print", "debug", "console", "origami"]
+        ),
         "value": PatchGuide(
             "Holds one value and hands it to everything cabled to it, so a number or color used in many places is changed in one. Right-click to choose its type. It is how a design token lives in a graph.",
             tip: "One Value holding the brand color, cabled into every button's Fill.",

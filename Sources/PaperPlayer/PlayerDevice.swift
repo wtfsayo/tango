@@ -183,7 +183,7 @@ public final class PlayerDevice {
         // Only while the camera runs: off screen it does not.
         case .capturePhoto: if active.contains(.camera) { camera?.capture() }
         case let .cameraQuality(quality): camera?.quality(quality)
-        case .mouseCursor, .snapshot, .mapSnapshot, .freezeImage: break
+        case .mouseCursor, .snapshot, .mapSnapshot, .origamiMapView, .freezeImage: break
         }
     }
 

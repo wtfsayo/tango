@@ -53,8 +53,8 @@ public struct PatchRegistry: Sendable {
                 && $0.kind != "origamiHapticPlayer" && $0.kind != "origamiVibrate"
                 // Its sounds come only from the Origami file it was imported from.
                 && $0.kind != "origamiSoundKit"
-                // Origami tags Virtual Touch hidden (`kEditorDataLibraryInfoTagHidden`).
-                && $0.kind != StandardPatches.origamiVirtualTouch.kind && $0.isAvailable
+                // Origami tags both patches hidden (`kEditorDataLibraryInfoTagHidden`).
+                && $0.kind != StandardPatches.origamiVirtualTouch.kind && $0.kind != OrigamiOpenURL.kind && $0.isAvailable
         }
     }
 

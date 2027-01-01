@@ -108,7 +108,9 @@ public enum ComponentExpansion {
                 if node.isInstance, let layerID = node.layerID { instanceLayers[node.id] = map(layerID) }
                 var copy = node
                 copy.id = map(node.id)
-                if let component, node.kind == PatchKind.javascript { scriptOrigins[copy.id] = (component, node.id) }
+                if let component, node.kind == PatchKind.javascript || node.kind == "origamiLog" {
+                    scriptOrigins[copy.id] = (component, node.id)
+                }
                 copy.layerID = node.layerID.map(map)
                 if depth > 0 {
                     copy.remapGestureDependency { map($0) }
@@ -229,6 +231,7 @@ public enum ComponentExpansion {
             result.custom = body.custom
             result.scene = body.scene
             result.origamiClone = body.origamiClone
+            result.origamiReflective = body.origamiReflective
             for property in LayerProperty.instanceOwned {
                 result.properties[property] = layer.properties[property]
             }

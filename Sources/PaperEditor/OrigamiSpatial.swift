@@ -48,6 +48,7 @@ nonisolated extension OrigamiGraph {
             for port in source.inputs {
                 if source.builtin == 7025, port.isShaderSpecific { continue }
                 if source.builtin == 7024, Self.perspectiveProperty(port.tag) != nil { continue }
+                if source.builtin == Self.view3DBuiltin, port.isScene3DSpecific { continue }
                 let name = port.name.lowercased()
                 guard ["position", "rotation", "pivot"].contains(name),
                       let raw = valueTables[port.id] ?? port.defaultTable,
@@ -76,6 +77,7 @@ nonisolated extension OrigamiGraph {
                 for port in source.inputs where ["position", "rotation", "pivot"].contains(port.name.lowercased()) {
                     if source.builtin == 7025, port.isShaderSpecific { continue }
                     if source.builtin == 7024, Self.perspectiveProperty(port.tag) != nil { continue }
+                    if source.builtin == Self.view3DBuiltin, port.isScene3DSpecific { continue }
                     // Slider publishes Position as a Point, already mapped to the view.
                     if source.prototype == "ios.Slider", port.name == "Position", port.type == 1 { continue }
                     guard connections.contains(where: { $0.2 == id && $0.3 == port.id }) else { continue }

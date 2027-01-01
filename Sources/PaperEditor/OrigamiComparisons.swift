@@ -20,7 +20,7 @@ nonisolated extension OrigamiGraph {
         var node = PatchNode(kind: kind, name: source.name.isEmpty ? nil : source.name)
         var modes: [Value]?
         if kind == "origamiEqualsExactly", let first = source.inputs.first {
-            guard let type = comparisonType(first) else {
+            guard let type = variantPortType(first) else {
                 warnings.append("“\(source.name.isEmpty ? "Equals Exactly" : source.name)” compares a value type Tango can’t represent and was omitted.")
                 return
             }
@@ -62,8 +62,8 @@ nonisolated extension OrigamiGraph {
         ports[id] = mapped
     }
 
-    /// The Tango type an Equals Exactly of this Origami type compares.
-    private func comparisonType(_ port: SourcePort) -> PortType? {
+    /// The Tango port for an arbitrary Origami value (Equals Exactly and Log).
+    func variantPortType(_ port: SourcePort) -> PortType? {
         guard let type = port.type else { return (values[port.id] ?? port.defaultValue)?.type ?? .number }
         switch type {
         case 0, 6, 16: return .number

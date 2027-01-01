@@ -46,6 +46,67 @@ import PaperModel
         return (store, runtime)
     }
 
+    @Test func logPatchIsBoundToItsViewerAndDoesNotReplayDisabledChanges() throws {
+        let log = PatchNode(kind: "origamiLog", inputs: ["value": .bool(false)], valueType: .bool)
+        let (store, runtime) = running([log])
+        let otherLog = PatchNode(kind: "origamiLog", inputs: ["value": .text("other document")], valueType: .text)
+        let (other, otherRuntime) = running([otherLog])
+        let server = server(("Mine", store), ("Other", other))
+        runtime.requestHandler = { _ in Issue.record("Log must not request anything") }
+        func tick() {
+            runtime.update(document: store.runtimeDocument)
+            store.runningPrototype(runtime) { runtime.tick(dt: 0) }
+        }
+        tick()
+        tick()
+        other.runningPrototype(otherRuntime) { otherRuntime.tick(dt: 0) }
+        let replay = Runtime(document: store.runtimeDocument)
+        store.runningPrototype(replay) { replay.tick(dt: 0) }
+        let first = try logs(server, ["document": "Mine"])
+        let rows = entries(first.fields).filter { $0["kind"] as? String == "log" }
+        #expect(rows.count == 1)
+        let entry = try #require(rows.first)
+        #expect(entry["message"] as? String == "false" && entry["valueType"] as? String == "BOOLEAN")
+        #expect(entry["level"] as? String == "info" && entry["name"] as? String == "Log")
+        #expect(entry["patches"] as? [String] == [AssistantToolbox.short(log.id)])
+        #expect(entry["row"] as? Int == -1 && entry["count"] == nil)
+        #expect(!first.text.contains("other document"))
+        let theirs = try logs(server, ["document": "Other"])
+        #expect(entries(theirs.fields).compactMap { $0["message"] as? String } == [PrototypeLog.restartMessage, "other document"])
+
+        let cursor = try #require(first.fields["cursor"] as? Int)
+        store.setLiteral(.bool(false), node: log.id, port: "enable")
+        tick()
+        store.setLiteral(.bool(true), node: log.id, port: "value")
+        tick()
+        store.setLiteral(.bool(true), node: log.id, port: "enable")
+        tick()
+        #expect(entries(try logs(server, ["document": "Mine", "since": cursor]).fields).isEmpty)
+        store.setLiteral(.bool(false), node: log.id, port: "value")
+        tick()
+        store.setLiteral(.bool(true), node: log.id, port: "value")
+        tick()
+        let changed = entries(try logs(server, ["document": "Mine", "since": cursor]).fields)
+        #expect(changed.compactMap { $0["message"] as? String } == ["false", "true"])
+        #expect(!runtime.needsAnotherFrame)
+    }
+
+    @Test func logPatchNamesTheDefinitionAndEachRunningCopy() throws {
+        let log = PatchNode(kind: "origamiLog", inputs: ["value": .number(4)])
+        let tile = ComponentDefinition(name: "Tile", root: Layer(name: "Tile", kind: .view), graph: Graph(nodes: [log]))
+        let a = tile.instance(), b = tile.instance()
+        var document = PaperModel.Document(screen: Layer(name: "Screen", kind: .screen, children: [a, b]))
+        document.components = [tile]
+        let store = DocumentStore(package: DocumentPackage(document: document))
+        let runtime = Runtime(document: store.runtimeDocument, registry: store.runtimeRegistry)
+        store.runtime = runtime
+        store.runningPrototype(runtime) { runtime.tick(dt: 0) }
+        let rows = entries(try AgentServer.logs(store: store, input: [:])).filter { $0["name"] as? String == "Log" }
+        #expect(rows.count == 2)
+        #expect(rows.allSatisfy { $0["component"] as? String == tile.id.uuidString && $0["patches"] as? [String] == [AssistantToolbox.short(log.id)] })
+        #expect(Set(rows.compactMap { $0["running"] as? String }) == Set([a, b].map { ComponentExpansion.derive($0.id, log.id).uuidString }))
+    }
+
     @Test func aJavaScriptPatchErrorReachesOnlyTheDocumentWhoseViewerRunsIt() throws {
         let patch = PatchNode(kind: PatchKind.javascript, script: Self.failing)
         let (store, runtime) = running([patch])
