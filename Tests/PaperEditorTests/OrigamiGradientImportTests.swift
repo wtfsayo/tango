@@ -46,6 +46,26 @@ import PaperRender
                                        start: Point2(x: 0.5, y: 0.5), end: Point2(x: 1, y: 0.5), ratio: 0.25))
     }
 
+    @Test func colorFillClipsIndependentlyOfItsRoundedParent() throws {
+        var graph = OrigamiGraph(data: Data(), assets: [:], sourceProfile: .sRGB)
+        graph.patches[1] = .init(builtin: 7004, prototype: "builtin.layer.fill", name: "Tint", inputs: [
+            Port(id: 11, name: "Color", defaultValue: .color(Self.blue), type: 30),
+        ], outputs: [])
+        graph.patchOrder = [1]
+        try graph.createNodes()
+        let fill = try #require(graph.layers[1])
+        var parent = Layer(kind: .view, properties: [
+            .size: .size(.init(width: 100, height: 24)), .scale: .number(0.6),
+            .cornerRadius: .number(12), .clips: .bool(true),
+        ], children: [fill])
+        parent.origamiTransform = true
+        let runtime = Runtime(document: Document(screen: Layer(kind: .screen, children: [parent])))
+        runtime.tick(dt: 0)
+        let resolved = try #require(runtime.resolvedLayer(fill.id))
+        #expect(resolved.clips)
+        #expect(resolved.size == Size2(width: 100, height: 24))
+    }
+
     /// A whole file: the builder's three literal stops reach a rectangle's fill as a
     /// gradient, its first color reaches a Gradient Fill's End Color, and the Gradient Fill
     /// layer paints its own radial gradient over its parent, the same after reopening.
@@ -73,6 +93,7 @@ import PaperRender
         let backdrop = try #require(document.screen.children.first { $0.name == "Backdrop" })
         #expect(document.screen.children.map(\.name) == ["Backdrop", "Card"])
         #expect(backdrop.value(.absolute) == .bool(true))
+        #expect(backdrop.value(.clips) == .bool(true))
         #expect(backdrop.value(.widthMode) == .text("Grow") && backdrop.value(.heightMode) == .text("Grow"))
         // The view holds the layer's own gradient as a literal, yellow to blue.
         #expect(LayerGradient(backdrop.value(.gradient)) == LayerGradient.origamiFill(

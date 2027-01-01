@@ -123,6 +123,55 @@ enum OrigamiTestCompositor {
         #expect(bytes[edge + 2] == 103)
     }
 
+    @Test func repeatedRoundedShadowsKeepTheirInteriorColorAtAFractionalClip() throws {
+        // Only part of the second card is visible. Core Animation can share a shadow
+        // raster between the cards, depending on the path's control bounds.
+        let cards = [668.0, 344, 20].map { y in
+            var card = Layer(kind: .view, properties: [
+                .position: .point(.init(x: 20, y: y)), .size: .size(.init(width: 335, height: 300)),
+                .fill: .color(ColorValue(white: 1, alpha: 127.0 / 255)), .clips: .bool(true),
+                .cornerRadius: .number(20), .strokeWidth: .number(0.5),
+                .strokeColor: .color(ColorValue(white: 0, alpha: 0.05)),
+                .shadowRadius: .number(1), .shadowOffset: .point(.zero),
+                .shadowColor: .color(.black), .shadowOpacity: .number(0.1),
+            ])
+            card.origamiTransform = true
+            card.origamiBorderPosition = .center
+            card.smoothCorners = false
+            return card
+        }
+        let scroll = Layer(kind: .view, properties: [
+            .position: .point(.init(x: 0, y: -15)), .size: .size(.init(width: 375, height: 968)),
+            .fill: .color(.clear), .clips: .bool(true),
+        ], children: cards)
+        let clip = Layer(kind: .view, properties: [
+            .position: .point(.init(x: 0, y: 218.3125)), .size: .size(.init(width: 375, height: 604)),
+            .fill: .color(.clear), .clips: .bool(true),
+        ], children: [scroll])
+        let root = Layer(kind: .screen, properties: [
+            .size: .size(.init(width: 375, height: 667)),
+            .fill: .color(ColorValue(red: 105.0 / 255, green: 93.0 / 255, blue: 234.0 / 255)),
+        ], children: [clip])
+        let renderer = LayerRenderer()
+        renderer.contentsScale = 1
+        renderer.render(ResolvedLayer(root))
+        renderer.rootLayer.frame = CGRect(x: 0, y: 0, width: 375, height: 667)
+        func interior() throws -> ArraySlice<UInt8> {
+            let bytes = try OrigamiTestCompositor.composite(renderer.rootLayer, width: 375, height: 667)
+            let start = ((666 - 300) * 375 + 60) * 4
+            return bytes[start..<(start + 255 * 4)]
+        }
+        let actual = try interior()
+        // A native rounded rectangle casts the same interior shadow. Its stroke
+        // contour differs at the corners, so compare only the flat middle.
+        for card in cards {
+            let caster = try #require(renderer.layer(for: card.id))
+            caster.shadowPath = CGPath(roundedRect: caster.bounds, cornerWidth: 20, cornerHeight: 20, transform: nil)
+        }
+        let expected = try interior()
+        #expect(actual == expected)
+    }
+
     @Test func importedHardShadowKeepsColorAlphaSeparateAndStopsClippingWhenEnabled() throws {
         var card = Layer(kind: .view, properties: [
             .clips: .bool(true), .fill: .color(.white), .shadowOffset: .point(.init(x: 4, y: 2)),

@@ -1710,6 +1710,9 @@ nonisolated struct OrigamiGraph {
                 }
                 if source.builtin == 7004 || source.builtin == 7006 {
                     // A Color or Gradient Fill covers its parent, including padding, without taking a stack slot.
+                    // Neither exposes Clip Content, so both retain RenderLayer's own bounds clip.
+                    // A rounded parent alone leaves a fringe when the fill edge falls between pixels.
+                    layer.set(.clips, .bool(true))
                     layer.set(.absolute, .bool(true))
                     layer.set(.widthMode, .text("Grow"))
                     layer.set(.heightMode, .text("Grow"))

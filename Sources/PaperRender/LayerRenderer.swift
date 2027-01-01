@@ -983,8 +983,10 @@ public final class LayerRenderer {
             path.move(to: CGPoint(x: box.midX, y: minY))
             path.addLine(to: CGPoint(x: maxX - topRight, y: minY))
             if topRight > 0 {
+                // Keep ShapePathForRectangle's 270°…360° sweep. The equivalent negative
+                // angle changes the control bounds Core Animation uses to rasterize shadows.
                 path.addArc(center: CGPoint(x: maxX - topRight, y: minY + topRight), radius: topRight,
-                            startAngle: -.pi / 2, endAngle: 0, clockwise: false)
+                            startAngle: 3 * .pi / 2, endAngle: 2 * .pi, clockwise: false)
             }
             path.addLine(to: CGPoint(x: maxX, y: maxY - bottomRight))
             if bottomRight > 0 {
