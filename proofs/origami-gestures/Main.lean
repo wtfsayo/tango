@@ -971,6 +971,41 @@ def printTraces : IO Unit := do
 
 end RadioConsent
 
+namespace MapPin
+
+-- For one nonempty ID, invalid entries never reserve it. The index is the
+-- position among that ID's candidates, before geographic clipping.
+def firstValid : List Bool → Option Nat
+  | [] => none
+  | true :: _ => some 0
+  | false :: rest => (firstValid rest).map Nat.succ
+
+theorem earlierWins (prefixRows later : List Bool) (h : firstValid prefixRows ≠ none) :
+    firstValid (prefixRows ++ later) = firstValid prefixRows := by
+  induction prefixRows with
+  | nil => contradiction
+  | cons head rest ih =>
+    cases head
+    · simp only [List.cons_append, firstValid]
+      rw [ih (by intro e; simp [firstValid, e] at h)]
+    · rfl
+
+theorem skipped (n : Nat) (rest : List Bool) :
+    firstValid (List.replicate n false ++ true :: rest) = some n := by
+  induction n with
+  | zero => rfl
+  | succ n ih => simp [List.replicate_succ, firstValid, ih]
+
+#print axioms earlierWins
+#print axioms skipped
+
+def printTraces : IO Unit := do
+  for mask in [:256] do
+    let rows := (List.range 8).map fun i => mask.testBit i
+    IO.println ((firstValid rows).getD 8)
+
+end MapPin
+
 def main : IO Unit := do
   for d in [:5] do
     for mask in [:256] do
@@ -1024,3 +1059,4 @@ def main : IO Unit := do
   Stream.printTraces
   OpenLink.printTraces
   RadioConsent.printTraces
+  MapPin.printTraces

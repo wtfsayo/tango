@@ -233,6 +233,7 @@ nonisolated extension OrigamiGraph {
             func part(_ name: String, width: Double, height: Double, kind: LayerKind = .view) -> Layer {
                 var child = Layer(name: name, kind: kind)
                 child.origamiTransform = true
+                child.smoothCorners = false
                 child.set(.anchor, .point(.init(x: 0.5, y: 0.5)))
                 child.set(.size, .size(.init(width: width, height: height)))
                 return child
@@ -243,23 +244,31 @@ nonisolated extension OrigamiGraph {
             rail.set(.widthMode, .text("Grow"))
             rail.set(.heightMode, .text("Grow"))
             var track = part("Track", width: 0, height: height)
+            track.origamiRectangle = true
             track.set(.absolute, .bool(true))
             track.set(.widthMode, .text("Grow"))
             track.set(.cornerRadius, .number(99999))
             track.set(.fill, setting("Track Color", on: id) ?? .color(ColorValue(white: 0.75)))
             var fill = part("Fill", width: 0, height: height)
+            fill.origamiRectangle = true
             fill.set(.anchor, .point(.init(x: 0, y: 0.5)))
             fill.set(.cornerRadius, .number(99999))
             fill.set(.fill, setting("Track Tint", on: id) ?? .color(ColorValue(white: 1)))
             var target = part("Thumb Touch Target", width: 44, height: 44)
             var shadow = part("Thumb Shadow", width: diameter, height: diameter)
             var thumb = part("Thumb", width: diameter, height: diameter)
+            // ios.Slider centers the group's stroke but puts the rectangle's
+            // stroke outside. Each shadow follows its own stroke centerline.
+            shadow.origamiBorderPosition = .center
+            thumb.origamiRectangle = true
+            thumb.origamiBorderPosition = .outside
             thumb.set(.fill, setting("Thumb Color", on: id) ?? .color(ColorValue(white: 1)))
             func style(_ child: inout Layer, radius: Double, alpha: Double) {
                 child.set(.cornerRadius, .number(999999))
                 child.set(.strokeWidth, .number(0.5))
                 child.set(.strokeColor, .color(ColorValue(white: 0, alpha: 0.04)))
-                child.set(.shadowColor, .color(ColorValue(white: 0, alpha: alpha)))
+                child.set(.shadowColor, .color(.black))
+                child.set(.shadowOpacity, .number(alpha))
                 child.set(.shadowRadius, .number(radius))
                 child.set(.shadowOffset, .point(.init(x: 0, y: 3)))
             }

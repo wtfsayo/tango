@@ -113,6 +113,7 @@ nonisolated struct OrigamiGraph {
     /// the Push Background a material.Screen keeps behind it.
     var screenContainers: [UInt64: (pushBackground: Layer?, sublayer: Layer)] = [:]
     var screenContainerViews: [UInt64: (pushBackground: NodeID?, sublayer: NodeID)] = [:]
+    var nestedPushLayers: [LayerID: [Layer]] = [:]
     /// Each ios.VisualEffect's body layers, in its group back to front: the Blur Effect and
     /// the Color Fill that connectPresentation drives from its Material Tint.
     var visualEffectParts: [UInt64: (blur: LayerID, fill: LayerID)] = [:]
@@ -247,7 +248,7 @@ nonisolated struct OrigamiGraph {
         try prepareMedia(pictures: pictures)
         try prepareSoundPlayers()
         prepareSliders(cables: &cables)
-        prepareMapViews(cables: &cables)
+        try prepareMapViews(cables: &cables, pictures: pictures)
         try prepareShapes()
         try prepareSignals()
         prepareTouches()
@@ -308,17 +309,20 @@ nonisolated struct OrigamiGraph {
         if let size = try viewportSize(device: deviceKey, selected: buffer.editorPair(patch, key: "selectedScreenSize")) {
             screen.set(.size, .size(size))
         }
+        attachInputs(to: screen, cables: &cables)
+        attachNavigation(to: screen, cables: &cables)
         let viewport = screen.value(.size)
         func sizeNestedScreens(_ layer: inout Layer, depth: Int) {
             if depth > 1, layer.isPage {
                 layer.page = nil
                 layer.set(.size, viewport)
+                if let decorations = nestedPushLayers.removeValue(forKey: layer.id) {
+                    layer.children.insert(contentsOf: decorations, at: 0)
+                }
             }
             for index in layer.children.indices { sizeNestedScreens(&layer.children[index], depth: depth + 1) }
         }
         sizeNestedScreens(&screen, depth: 0)
-        attachInputs(to: screen, cables: &cables)
-        attachNavigation(to: screen, cables: &cables)
         try expandOperators(cables: &cables)
         try connectSpatial(screen: screen, cables: &cables)
         try connectScroll(screen: screen, cables: &cables)
@@ -692,7 +696,7 @@ nonisolated struct OrigamiGraph {
             let origin = node.position
             let used = connected[id] ?? []
             if !pages.contains(layer.id) {
-                guard source.prototype == "ios.Screen" else { continue }
+                guard ["ios.Screen", "desktop.Screen", "material.Screen"].contains(source.prototype) else { continue }
                 // Nested screens are ordinary views in their parent's layout, not entries
                 // on the device's navigation stack.
                 if nestedViewport == nil {
@@ -848,25 +852,148 @@ nonisolated struct OrigamiGraph {
             }
         }
         let start = setting("Start State", on: id)?.boolValue ?? false
+        let content = screenContainerViews[id]?.sublayer ?? view.id
+        cables.append(.init(from: .init(node: viewport, port: "size"), to: .init(node: view.id, port: LayerProperty.size.rawValue)))
+        if source.prototype != "ios.Screen" {
+            // Enable gates the group, never its presentation state.
+            if let enable = source.inputs.first(where: { $0.name == "Enable" }) {
+                routedInputs[id, default: [:]][enable.id] = .init(node: view.id, port: LayerProperty.visible.rawValue)
+            }
+        }
+        // Nested screens never enter Navigation, so the graph owns their Push layers.
+        func decoration(_ name: String, row: Int) -> (Layer, PortRef) {
+            var part = Layer(name: name, kind: .view)
+            part.origamiTransform = true
+            part.set(.absolute, .bool(true))
+            part.set(.clips, .bool(true))
+            part.set(.heightMode, .text("Grow"))
+            let node = PatchNode.view(of: part.id, position: .init(x: origin.x - 336, y: origin.y + Double(row) * 252))
+            generated.append(node)
+            return (part, .init(node: node.id, port: "opacity"))
+        }
+        func backdrop() -> (Layer, PortRef) {
+            let (layer, port) = decoration("Push Background", row: 4)
+            var part = layer
+            part.set(.widthMode, .text("Grow"))
+            part.set(.fill, .color(.black))
+            part.set(.opacity, .number(ImportedPush.backdropAlpha))
+            return (part, port)
+        }
         let showing, amount, drawn: PortRef
-        if source.inputs.contains(where: {
+        if source.prototype != "ios.Screen" || source.inputs.contains(where: {
             used.contains($0.id) && ["Present", "Dismiss", "Start State", "Transition"].contains($0.name)
         }) {
-            // ios.Screen: Flip samples Start State only on the first frame, before either pulse.
+            let present = patch("value", "Present", 9, 2, .pulse)
+            let dismiss = patch("value", "Dismiss", 9, 3, .pulse)
+            route("Present", present, "value")
+            route("Dismiss", dismiss, "value")
+
+            if source.prototype == "material.Screen" {
+                // The stock body selects between two oppositely wired switches, then
+                // reverses *after* animation for Start Presented. A live Start State
+                // can therefore change the in-flight values, not just the target.
+                let initial = patch("value", "Start State", 9, 1, .bool, inputs: ["value": .bool(start)])
+                route("Start State", initial, "value")
+                let regular = patch("origamiSwitch", "Present First", 8, 2, output: "on")
+                let inverted = patch("origamiSwitch", "Dismiss First", 8, 3, output: "on")
+                wire(present, regular, "turnOn")
+                wire(dismiss, regular, "turnOff")
+                wire(dismiss, inverted, "turnOn")
+                wire(present, inverted, "turnOff")
+                let state = patch("if", "State", 7, 2, .bool)
+                wire(initial, state, "condition")
+                wire(inverted, state, "then")
+                wire(regular, state, "else")
+                func progress(_ raw: PortRef, _ label: String, _ column: Int, _ row: Int, _ type: PortType = .number) -> PortRef {
+                    let reversed = patch("origamiReverseProgress", "Reverse \(label)", column + 1, row,
+                                         output: "progress")
+                    let selected = patch("if", label, column, row, type)
+                    wire(raw, reversed, "progress")
+                    wire(initial, selected, "condition")
+                    wire(reversed, selected, "then")
+                    wire(raw, selected, "else")
+                    return selected
+                }
+                showing = progress(state, "Presented", 5, 2, .bool)
+                let curve = patch("if", "Curve", 5, 0, .number, inputs: ["then": .number(8), "else": .number(7)])
+                let duration = patch("if", "Duration", 5, 1, .number, inputs: ["then": .number(0.4), "else": .number(0.25)])
+                wire(showing, curve, "condition")
+                wire(showing, duration, "condition")
+                let classic = patch("origamiClassicAnimation", "Modal", 4, 1, .number)
+                wire(state, classic, "value")
+                wire(curve, classic, "curve")
+                wire(duration, classic, "duration")
+                let modal = progress(classic, "Modal Progress", 2, 1)
+                let spring = patch("origamiPopAnimation", "Push", 6, 3, .number,
+                                   inputs: ["bounciness": .number(1), "speed": .number(20)])
+                let delay = patch("origamiDelay", "Push Delay", 5, 3, .number, inputs: ["duration": .number(0.1)])
+                wire(state, spring, "value")
+                wire(spring, delay, "value")
+                let push = progress(delay, "Push Progress", 3, 3)
+
+                let style = patch("value", "Transition", 6, -1, .number,
+                                  inputs: ["value": setting("Transition", on: id)?.coerced(to: .number) ?? .number(1)])
+                route("Transition", style, "value")
+                func picker(_ label: String, _ column: Int, _ row: Int, _ type: PortType = .number,
+                            inputs: [String: Value] = [:]) -> PortRef {
+                    let choice = patch("origamiOptionPicker", label, column, row, type, inputs: inputs)
+                    wire(style, choice, "option")
+                    return choice
+                }
+                amount = picker("Progress", 1, 2)
+                wire(modal, amount, "value0")
+                wire(push, amount, "value1")
+                wire(showing, amount, "value2")
+                let axis = picker("Travel", 3, -1, .point, inputs: ["value0": .point(.init(x: 0, y: 100)), "value2": .point(.zero)])
+                let span = patch("makePoint", "Push Start", 4, -1, output: "point")
+                wire(.init(node: viewport, port: "width"), span, "x")
+                wire(span, axis, "value1")
+                let position = patch("transition", "Position", 2, -1, .point, inputs: ["end": .point(.zero)])
+                wire(axis, position, "start")
+                wire(amount, position, "progress")
+                let opacity = picker("Opacity", 2, 0, inputs: ["value1": .number(1), "value2": .number(1)])
+                wire(modal, opacity, "value0")
+                cables.append(.init(from: position, to: .init(node: content, port: LayerProperty.position.rawValue)))
+                cables.append(.init(from: opacity, to: .init(node: content, port: LayerProperty.opacity.rawValue)))
+                cables.append(.init(from: amount, to: .init(node: content, port: LayerProperty.visible.rawValue)))
+
+                let dim = picker("Push Amount", 2, 3, inputs: ["value0": .number(0), "value2": .number(0)])
+                wire(push, dim, "value1")
+                let scale = patch("transition", "Previous Screen Scale", 1, 3, .number,
+                                  inputs: ["start": .number(1), "end": .number(0.85)])
+                wire(dim, scale, "progress")
+                if let background = screenContainerViews[id]?.pushBackground {
+                    let backdrop = patch("transition", "Push Background", 1, 4, .number,
+                                         inputs: ["start": .number(0), "end": .number(0.8)])
+                    wire(dim, backdrop, "progress")
+                    cables.append(.init(from: backdrop, to: .init(node: background, port: LayerProperty.opacity.rawValue)))
+                }
+                return ["showing": showing, "progress": amount, "previousScreenScale": scale]
+            }
+
+            // iOS and desktop: Flip samples Start State only on the first frame, before either pulse.
             let begins = patch("startPulse", "Start", 11, 1, output: "pulse")
             let initial = patch("and", "Start State", 10, 1, inputs: ["b": .bool(start)], output: "result")
             let flip = patch("origamiPulse", "Start Presented", 9, 1, output: "turnedOn")
-            let present = patch("value", "Present", 9, 2, .pulse)
-            let dismiss = patch("value", "Dismiss", 9, 3, .pulse)
             showing = patch("origamiSwitch", "Presented", 8, 1, output: "on")
             route("Start State", initial, "b")
-            route("Present", present, "value")
-            route("Dismiss", dismiss, "value")
             wire(begins, initial, "a")
             wire(initial, flip, "value")
             wire(flip, showing, "flip")
             wire(present, showing, "turnOn")
             wire(dismiss, showing, "turnOff")
+
+            if source.prototype == "desktop.Screen" {
+                // Desktop keeps its layout slot and clips the dismissed placeholder
+                // one device height below it instead of disabling the outer group.
+                amount = patch("value", "Progress", 7, 1, .number)
+                wire(showing, amount, "value")
+                let y = patch("if", "Position Y", 7, 2, .number, inputs: ["then": .number(0)])
+                wire(showing, y, "condition")
+                wire(.init(node: viewport, port: "height"), y, "else")
+                cables.append(.init(from: y, to: .init(node: content, port: "y")))
+                return ["showing": showing, "progress": amount]
+            }
 
             // Both springs run even when unselected. A live Transition selects their
             // current positions, not a fresh animation starting at the last output.
@@ -903,8 +1030,40 @@ nonisolated struct OrigamiGraph {
             let slide = patch("transition", "Position", 3, -2, .point, inputs: ["end": .point(.zero)])
             wire(axis, slide, "start")
             wire(amount, slide, "progress")
-            let content = screenContainerViews[id]?.sublayer ?? view.id
             cables.append(.init(from: slide, to: .init(node: content, port: LayerProperty.position.rawValue)))
+
+            let (background, dim) = backdrop()
+            let (edgeLayer, edge) = decoration("Push Gradient", row: 5)
+            var shadow = edgeLayer
+            shadow.set(.size, .size(.init(width: ImportedPush.edgeWidth, height: 0)))
+            shadow.set(.gradient, LayerGradient.origamiFill(
+                type: 0, start: .init(x: 1, y: 0.5), end: .init(x: 0, y: 0.5),
+                startColor: ColorValue(white: 0, alpha: ImportedPush.edgeAlpha), endColor: .clear
+            ).value)
+            nestedPushLayers[layer.id] = [background, shadow]
+            let easing = patch("origamiCurve", "Push Easing", 6, 4, inputs: ["curve": .number(2)], output: "progress")
+            wire(push, easing, "progress")
+            let dimming = patch("transition", "Dimming", 5, 4, .number, inputs: ["end": .number(ImportedPush.backdropAlpha)])
+            wire(easing, dimming, "progress")
+            let reverse = patch("origamiReverseProgress", "Reverse Shadow", 5, 5, output: "progress")
+            wire(easing, reverse, "progress")
+            let fade = patch("if", "Shadow", 4, 5, .number)
+            wire(showing, fade, "condition")
+            wire(reverse, fade, "then")
+            wire(easing, fade, "else")
+            for (index, pair) in [(dimming, dim), (fade, edge)].enumerated() {
+                let select = patch("origamiOptionPicker", "Push Opacity", 3, 4 + index, .number,
+                                   inputs: ["value1": .number(0), "value2": .number(0)])
+                wire(style, select, "option")
+                wire(pair.0, select, "value0")
+                wire(select, pair.1, "opacity")
+            }
+            let position = patch("splitPoint", "Content Offset", 3, 6, output: "x")
+            wire(slide, position, "point")
+            let left = patch("subtract", "Shadow Offset", 2, 6, .number,
+                             inputs: ["b": .number(ImportedPush.edgeWidth)], output: "result")
+            wire(position, left, "a")
+            wire(left, edge, "x")
 
             // The body's second switch latches on a presentation or dismissal,
             // then clears on the rising edge of Push Progress < 0.001, even for Modal.
@@ -931,6 +1090,9 @@ nonisolated struct OrigamiGraph {
             amount = patch("value", "Progress", 3, 1, .number)
             wire(showing, amount, "value")
             drawn = showing
+            if (setting("Transition", on: id)?.numberValue ?? 0) == 0 {
+                nestedPushLayers[layer.id] = [backdrop().0]
+            }
         }
 
         let width = patch("multiply", "Presented Width", 3, -1, .number, output: "result")
@@ -942,7 +1104,6 @@ nonisolated struct OrigamiGraph {
         wire(drawn, visible, "a")
         route("Enable", visible, "b")
         route("X Offset", .init(node: view.id, port: "x"), "x")
-        cables.append(.init(from: .init(node: viewport, port: "size"), to: .init(node: view.id, port: LayerProperty.size.rawValue)))
         cables.append(.init(from: visible, to: .init(node: view.id, port: LayerProperty.visible.rawValue)))
         return ["showing": showing, "progress": amount, "xOffset": offset]
     }

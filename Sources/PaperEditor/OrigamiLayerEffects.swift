@@ -72,8 +72,11 @@ nonisolated extension OrigamiGraph {
         return importedEffects(stored, owner: owner)
     }
 
-    /// A layer's Effects port: its stored chain, as the view's Effects. A layer Tango cannot
-    /// filter (a video, a Lottie animation) keeps none, and is named when it has some.
+    /// A layer's Effects port: its stored chain, as the view's Effects. Video, HLS and Lottie
+    /// layers keep theirs and are filtered frame by frame, as Origami's renderer wraps any
+    /// content layer with effects (`DRCARenderLayerHostPlan`). A kind Tango cannot filter
+    /// (`LayerProperty.properties(for:)` leaves Effects out: a screen, a camera, a component
+    /// instance) keeps none, and is named when it has some.
     mutating func applyLayerEffects(_ port: SourcePort, to layer: inout Layer, connected: Bool) throws {
         let stored = try (valueTables[port.id] ?? port.defaultTable).flatMap { try storedLayerEffects($0) } ?? []
         guard LayerProperty.properties(for: layer.kind).contains(.effects) else {

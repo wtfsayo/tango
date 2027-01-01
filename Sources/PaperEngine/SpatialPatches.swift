@@ -69,29 +69,40 @@ enum SpatialPatches {
             summary: "Play or scrub a model's rigid motion and blend toward a second pose.",
             inputs: [PortSpec("play", "Play", .bool, .bool(true)), number("duration", "Duration", 1),
                      number("speed", "Speed", 1), PortSpec("loop", "Loop", .bool), number("seek", "Seek"),
-                     PortSpec("reset", "Reset", .pulse), number("second", "Second Pose"), number("blend", "Pose Blend")],
+                     PortSpec("reset", "Reset", .pulse), number("second", "Second Pose"), number("blend", "Pose Blend"),
+                     PortSpec("scrub", "Scrub", .bool), number("scrubTime", "Scrub Time")],
             outputs: [number("progress", "Progress"), number("second", "Second Pose"), number("blend", "Pose Blend"),
                       PortSpec("finished", "Finished", .pulse)]) { ctx in
             let seek = ctx.number(4).clampedFinite(0...1), speed = ctx.number(2).clampedFinite(-1000...1000)
             var state = ctx.state(as: Playback.self) ?? Playback(progress: seek, lastSeek: seek)
-            let playing = ctx.bool(0) && speed != 0
+            let duration = ctx.number(1)
+            let scrubbing = ctx.bool(8)
+            let playing = !scrubbing && ctx.bool(0) && speed != 0
             let loop = ctx.bool(3)
             var finished = false
-            if ctx.pulse(5) || state.lastSeek != seek {
+            if !duration.isFinite || duration <= 0 {
+                state = Playback(progress: 0, lastSeek: seek)
+            } else if scrubbing {
+                // Scrub holds a time in seconds, even while paused or looping. Record
+                // Seek too, so releasing Scrub resumes here rather than jumping back.
+                let time = ctx.number(9)
+                state = Playback(progress: time.isFinite ? time.clampedFinite(0...duration) / duration : 0, lastSeek: seek)
+            } else if ctx.pulse(5) || state.lastSeek != seek {
                 state = Playback(progress: seek, lastSeek: seek)
             } else if playing {
                 let previous = state.progress
-                state.progress += ctx.dt.clampedFinite(0...60) * speed / ctx.number(1).clampedFinite(0.001...86400)
+                state.progress += ctx.dt.clampedFinite(0...60) * speed / duration
+                if !state.progress.isFinite { state.progress = 0 }
                 if speed > 0 ? state.progress >= 1 : state.progress <= 0 {
                     finished = speed > 0 ? previous < 1 : previous > 0
                     if loop {
                         state.progress -= state.progress.rounded(.down)
-                        if speed < 0 && state.progress == 0 { state.progress = 1 }
                     } else { state.progress = speed > 0 ? 1 : 0 }
                 }
             }
             ctx.state = state
-            ctx.wantsNextFrame = playing && (loop || (speed > 0 ? state.progress < 1 : state.progress > 0))
+            ctx.wantsNextFrame = playing && duration.isFinite && duration > 0
+                && (loop || (speed > 0 ? state.progress < 1 : state.progress > 0))
             ctx.outputs = [.number(state.progress), .number(ctx.number(6).clampedFinite(0...1)),
                            .number(ctx.number(7).clampedFinite(0...1)), .pulse(finished)]
         },

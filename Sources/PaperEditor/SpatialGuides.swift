@@ -15,6 +15,8 @@ extension PatchGuide {
                 inputs: ["play": "Pause without losing the pose.", "duration": "Seconds for a complete traversal.",
                          "speed": "Playback multiplier. Seek to 1 to start in reverse with a negative speed.",
                          "loop": "Wrap around at the end.", "seek": "Change to jump to a fraction from 0 to 1.",
+                         "scrub": "Hold the pose at Scrub Time. Turn off to resume from that pose if Play is on.",
+                         "scrubTime": "Seconds from the start, limited to Duration. Only used while Scrub is on.",
                          "reset": "Return to Seek.", "second": "Another position in the same timeline.", "blend": "Weight of Second Pose."],
                 outputs: ["progress": "Position on the file timeline.", "second": "Second position.", "blend": "Mix from the first pose to the second.",
                           "finished": "Fires once when playback reaches an end."], tags: scene + ["usd", "animation", "scrub"]),

@@ -684,7 +684,7 @@ import PaperModel
         #expect(tools.compactMap { $0["name"] as? String } == ["get_document", "edit_document", "view_prototype", "interact_prototype", "profile_scene", "capture_debug_view", "inspect_material", "compare_render_quality", "undo", "redo", "record_prototype"])
         let outsideOnly = Set(AgentServer.tools.compactMap { $0["name"] as? String }).subtracting(tools.compactMap { $0["name"] as? String })
         #expect(outsideOnly == [
-            "get_reference", "list_documents", "new_document", "create_variation", "apply_variation",
+            "get_reference", "list_documents", "new_document", "open_document", "save_copy", "create_variation", "apply_variation",
             "clear_variations", "set_window", "mark_baseline", "get_changes", "compare_prototype",
             "edit_transaction", "changes_since", "search_document", "asset_usage",
             "runtime_values", "render_tree", "runtime_diagnostics", "logs", "record_interaction",

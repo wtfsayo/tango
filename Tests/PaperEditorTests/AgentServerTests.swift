@@ -103,7 +103,7 @@ import PaperModel
         let list = try ask(server, "tools/list")
         let tools = try #require((list["result"] as? [String: Any])?["tools"] as? [[String: Any]])
         #expect(tools.compactMap { $0["name"] as? String } == [
-            "get_reference", "list_documents", "new_document", "get_document", "edit_document",
+            "get_reference", "list_documents", "new_document", "open_document", "save_copy", "get_document", "edit_document",
             "view_prototype", "interact_prototype",
             "profile_scene", "capture_debug_view", "inspect_material", "compare_render_quality",
             "create_variation", "apply_variation", "clear_variations",

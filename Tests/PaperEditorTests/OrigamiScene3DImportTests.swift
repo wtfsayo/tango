@@ -3,6 +3,7 @@ import Testing
 import simd
 import PaperModel
 import PaperEngine
+import PaperHost
 @testable import PaperEditor
 
 /// Origami's 3D Scene, 3D Model and 3D Group (view_3d_layer.cpp) imported as a Tango scene
@@ -230,6 +231,112 @@ import PaperEngine
         #expect(contents.value("opacity") == .number(0.25))
         let expected = Self.origamiNode(SIMD3(-7, 12, 4), SIMD3(25, -40, 15), SIMD3(repeating: 3)) * Self.cubeContents
         #expect(Self.close(try #require(SceneSpace(scene)[contents.id]).world * Self.cubeFit, expected))
+    }
+
+    @Test func cabledScrubMovesOnlyItsOwnMeshAfterReopening() throws {
+        let usd = Data("""
+        #usda 1.0
+        (
+            startTimeCode = 0
+            endTimeCode = 48
+            timeCodesPerSecond = 24
+            upAxis = "Y"
+        )
+        def Xform "Slide" {
+            double3 xformOp:translate.timeSamples = {
+                0: (0, 0, 0),
+                48: (16, 0, 0),
+            }
+            uniform token[] xformOpOrder = ["xformOp:translate"]
+            def Mesh "Triangle" {
+                int[] faceVertexCounts = [3]
+                int[] faceVertexIndices = [0, 1, 2]
+                point3f[] points = [(-1,-1,0), (1,-1,0), (0,1,0)]
+                uniform token subdivisionScheme = "none"
+            }
+        }
+        """.utf8)
+        var b = Builder()
+        var graph = OrigamiGraph(data: Data(), assets: ["5.usda": usd])
+        graph.resourceNames[5] = "5.usda"
+        graph.patches[Self.scene] = Self.scenePatch(&b, position: SIMD3(0, 0, 100), rotation: .zero)
+        let other: UInt64 = 7
+        for (id, x) in [(Self.model, -20.0), (other, 10.0)] {
+            let base = 10 * id
+            graph.patches[id] = .init(builtin: 14001, prototype: "builtin.layer.model3d", name: "Slider", inputs: [
+                Port(id: base, name: "Model", defaultTable: Self.modelValue(&b, 5), type: 29, tag: 15086),
+                Self.vectorPort(&b, base + 1, "Position", tag: 2, SIMD3(x, 0, 0)),
+                Port(id: base + 2, name: "Scrub", defaultValue: .bool(id == other), type: 5, tag: 142),
+                Port(id: base + 3, name: "Scrub Time", defaultValue: .number(1.5), type: 0, subtype: 7, tag: 143),
+                Port(id: base + 4, name: "Play", defaultValue: .bool(true), type: 5, tag: 141),
+                Port(id: base + 5, name: "Rate", defaultValue: .number(1), type: 0, subtype: 6, tag: 144),
+                Port(id: base + 6, name: "Loop", defaultValue: .bool(true), type: 5, tag: 145),
+            ], outputs: [])
+        }
+        graph.patchOrder = [Self.scene, Self.model, other]
+        graph.connections = (32...36).map { (UInt64($0), UInt64($0 + 100), Self.model, UInt64($0)) }
+        Self.sceneLayer(&graph)
+        let (view, cables) = try Self.imported(&graph, .node(Self.scene, [.node(Self.model, []), .node(other, [])]), &b)
+        let scrub = PatchNode(kind: "value", inputs: ["value": .bool(true)], valueType: .bool)
+        let time = PatchNode(kind: "value", inputs: ["value": .number(0.5)])
+        let play = PatchNode(kind: "value", inputs: ["value": .bool(false)], valueType: .bool)
+        let rate = PatchNode(kind: "value", inputs: ["value": .number(2)])
+        let loop = PatchNode(kind: "value", inputs: ["value": .bool(false)], valueType: .bool)
+        let controls = [scrub, time, play, rate, loop]
+        let inputs = try controls.enumerated().map { index, patch in
+            let target = try #require(graph.routedInputs[Self.model]?[32 + UInt64(index)])
+            return Connection(from: .init(node: patch.id, port: "value"), to: target)
+        }
+        var doc = try Self.document(graph, view: view, extra: controls, cables: cables + inputs)
+        func open() throws -> PrototypeHost {
+            let data = try DocumentPackage(document: doc, assets: graph.assets).archived()
+            return try PrototypeHost(package: DocumentPackage(archive: data), sendsRequests: false)
+        }
+        let host = try open()
+        func picked(_ x: Float, in host: PrototypeHost) throws -> String? {
+            let scene = try #require(host.runtime.resolved.find(view.id)?.scene)
+            let size = Size2(width: 300, height: 200)
+            let point = try #require(SceneMath.screenPoint(SIMD3(x, 0, 0), in: scene, size: size))
+            return SceneSpace(scene).pick(point, size: size, models: host.runtime.sceneModels)?.id
+        }
+        let first = try #require(graph.scene3D.placed[Self.model]?.model)
+        let second = try #require(graph.scene3D.placed[other]?.model)
+        #expect(try picked(-16, in: host) == first)
+        #expect(try picked(-20, in: host) == nil)
+        #expect(try picked(22, in: host) == second)
+        func edit(_ patch: PatchNode, _ value: Value, dt: Double = 0) {
+            doc.graph.update(patch.id) { $0.inputs["value"] = value }
+            host.runtime.update(document: doc)
+            host.runtime.tick(dt: dt)
+        }
+        edit(time, .number(1))
+        #expect(try picked(-12, in: host) == first)
+        let reopened = try open()
+        #expect(try picked(-12, in: reopened) == first)
+        edit(scrub, .bool(false))
+        edit(time, .number(0), dt: 0.125)
+        #expect(try picked(-12, in: host) == first)
+        edit(play, .bool(true), dt: 0.125)
+        #expect(try picked(-10, in: host) == first)
+        for _ in 0..<4 { host.runtime.tick(dt: 0.125) }
+        #expect(try picked(-4, in: host) == first)
+        #expect(try picked(22, in: host) == second)
+    }
+
+    @Test func staticModelDoesNotAcquireAClockFromScrubCables() throws {
+        var b = Builder()
+        var graph = OrigamiGraph(data: Data(), assets: ["5.obj": try Self.cube])
+        graph.resourceNames[5] = "5.obj"
+        graph.patches[Self.scene] = Self.scenePatch(&b, position: SIMD3(0, 0, 100), rotation: .zero)
+        graph.patches[Self.model] = Self.modelPatch(&b, position: .zero, rotation: .zero)
+        graph.patches[Self.model]?.inputs.append(Port(id: 40, name: "Scrub", type: 5, tag: 142))
+        graph.patchOrder = [Self.scene, Self.model]
+        graph.connections = [(8, 80, Self.model, 40)]
+        Self.sceneLayer(&graph)
+        let (view, cables) = try Self.imported(&graph, .node(Self.scene, [.node(Self.model, [])]), &b)
+        let runtime = Runtime(document: try Self.document(graph, view: view, extra: [], cables: cables))
+        #expect(runtime.settle(within: 0.2))
+        #expect(graph.warnings.contains { $0.contains("no playable rigid timeline") })
     }
 
     /// The free camera becomes an orbit camera standing at the same point, looking the same

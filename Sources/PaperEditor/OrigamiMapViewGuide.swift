@@ -37,5 +37,27 @@ extension PatchGuide {
             ],
             tags: ["map", "maps", "mapkit", "location", "latitude", "longitude", "region", "pan", "zoom", "satellite"]
         ),
+        "origamiMapPins": PatchGuide(
+            "The pins an imported Origami Map View shows over its map, one row per pin in view: it reads Annotations as Origami does and places each pin from the region the Map View reports, so the pins follow every pan and zoom, with or without a picture of the map. Its rows repeat the map’s Pin view.",
+            tip: "Annotations is an array of objects, each with a text id, number latitude and longitude, and optional text title and subtitle and an image. A Parse JSON patch can feed it. At most 100 pins are drawn at once, the first in Annotations that are in view.",
+            inputs: [
+                "annotations": "An array of pins. An entry that isn’t an object, has an empty or repeated id, a latitude or longitude that isn’t a finite number, a title or subtitle that isn’t text, or an image that is empty or isn’t text is skipped. Latitude is held to −90…90 and longitude to −180…180.",
+                "center": "The Map View’s Visible Map Center: latitude in X, longitude in Y.",
+                "span": "The Map View’s Visible Map Span, in degrees.",
+                "width": "The map’s width in points.", "height": "The map’s height in points.",
+                "pictures": "The pixel size and scale stored for each picture, to size a pin’s image. A picture with none is fitted in a 64-point square.",
+            ],
+            outputs: [
+                "pinX": "Where the pin sits in the map, from the left.", "pinY": "From the top.",
+                "pinWidth": "The pin’s width: the marker’s, or its picture’s, at most 64 points.",
+                "pinHeight": "The pin’s height.",
+                "image": "The pin’s picture, empty for a marker.",
+                "showsImage": "On for a pin with a picture, centered on its coordinate.",
+                "showsMarker": "On for a pin without one: Tango’s marker, its point on the coordinate.",
+                "id": "The pin’s id.", "title": "Its title, empty when it has none.", "subtitle": "Its subtitle, empty when it has none.",
+                "coordinate": "Its latitude in X and longitude in Y, as held.",
+            ],
+            tags: ["map", "maps", "pins", "annotations", "markers", "mapkit", "latitude", "longitude"]
+        ),
     ]
 }

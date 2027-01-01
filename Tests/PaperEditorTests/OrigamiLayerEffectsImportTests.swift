@@ -150,24 +150,50 @@ import PaperEngine
         #expect(tinted.green > tinted.red && tinted.green > tinted.blue, "\(tinted)")
     }
 
-    /// A video keeps no Effects, and says so; an empty stored chain says nothing.
-    @Test func aLayerTangoCannotFilterIsNamed() throws {
+    /// Video, HLS and Lottie layers keep a stored chain and take a cabled one, as Origami's
+    /// renderer wraps any content layer with effects (`DRCARenderLayerHostPlan`), and none of
+    /// them is named. A kind Tango cannot filter keeps none and is named; an empty stored
+    /// chain says nothing.
+    @Test func mediaLayersKeepTheirEffectsAndOnlyAKindTangoCannotFilterIsNamed() throws {
         var b = OrigamiFixture.Builder()
         let chain = Self.effectsValue(&b, [Self.invert])
+        let sepia = Self.effectsValue(&b, [Self.sepia, Self.meteor])
         let empty = Self.effectsValue(&b, [])
+        let effects = { (id: UInt64, table: Int?) in Port(id: id, name: "Effects", defaultTable: table, type: 26, tag: 39) }
         var graph = OrigamiGraph(data: b.data, assets: [:], sourceProfile: .sRGB)
         graph.patches = [
-            1: .init(builtin: 7007, prototype: "builtin.layer.video", name: "Clip",
-                     inputs: [Port(id: 11, name: "Effects", defaultTable: chain, type: 26, tag: 39)], outputs: []),
-            2: .init(builtin: 7000, prototype: "builtin.layer.layer", name: "Plain",
-                     inputs: [Port(id: 21, name: "Effects", defaultTable: empty, type: 26, tag: 39)], outputs: []),
+            1: .init(builtin: 7007, prototype: "builtin.layer.video", name: "Clip", inputs: [effects(11, chain)], outputs: []),
+            2: .init(builtin: 7000, prototype: "builtin.layer.layer", name: "Plain", inputs: [effects(21, empty)], outputs: []),
+            3: .init(builtin: 7021, prototype: "builtin.layer.lottie", name: "Spinner", inputs: [effects(31, sepia)], outputs: []),
+            4: .init(builtin: 7012, prototype: "builtin.layer.hls", name: "Broadcast", inputs: [effects(41, chain)], outputs: []),
+            5: .init(builtin: 4034, prototype: "builtin.invertLayerEffect", name: "Flip", inputs: [],
+                     outputs: [Port(id: 51, name: "Layer Effect", type: 26, tag: 1200)]),
         ]
-        graph.patchOrder = [1, 2]
+        graph.patchOrder = [1, 2, 3, 4, 5]
+        graph.connections = [(5, 51, 4, 41)]
         try graph.createNodes()
-        #expect(graph.layers[1]?.properties[.effects] == nil)
-        #expect(graph.warnings.contains { $0.hasPrefix("“Clip” filters its picture with Effects") })
+        let clip = try #require(graph.layers[1])
+        #expect(clip.kind == .video && LayerEffect.chain(clip.value(.effects)) == [Self.invert])
+        #expect(LayerEffect.drawn(clip.value(.effects), on: .video) == [Self.invert])
+        let spinner = try #require(graph.layers[3])
+        #expect(spinner.kind == .lottie && LayerEffect.chain(spinner.value(.effects)) == [Self.sepia, Self.meteor])
+        #expect(LayerEffect.drawn(spinner.value(.effects), on: .lottie) == [Self.sepia])
+        // A filter Tango does not draw is still named, on a Lottie layer as on any other.
+        #expect(graph.warnings.contains { $0.contains("Spinner") && $0.contains("DiamondMeteor") && $0.contains("does not draw") })
+        // The cabled stream stores none: its cable is mapped to its Effects.
+        let broadcast = try #require(graph.layers[4])
+        #expect(broadcast.kind == .video && broadcast.properties[.effects] == nil)
+        #expect(graph.ports[4]?[41] == LayerProperty.effects.rawValue)
+        #expect(!graph.warnings.contains { $0.contains("filters its picture with Effects") }, "\(graph.warnings)")
         #expect(graph.layers[2]?.properties[.effects] == nil)
         #expect(!graph.warnings.contains { $0.contains("Plain") }, "\(graph.warnings)")
+
+        // A live camera's picture cannot be filtered: it keeps no chain, and is named.
+        var camera = Layer(name: "Lens", kind: .camera)
+        try graph.applyLayerEffects(effects(61, chain), to: &camera, connected: false)
+        #expect(camera.properties[.effects] == nil)
+        #expect(graph.warnings.contains { $0 == "“Lens” filters its picture with Effects, which Tango does not apply to a camera; it is drawn without them." },
+                "\(graph.warnings)")
     }
 
     // MARK: A whole file

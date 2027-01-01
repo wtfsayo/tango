@@ -144,6 +144,15 @@ import PaperGallery
         printStreamTraces()
         printLinkTraces()
         printRadioTraces()
+        for mask in 0..<256 {
+            let candidates: [Value] = (0..<8).map { index in
+                .object(["id": .text("pin"), "latitude": .number(Double(index)),
+                         "longitude": mask & (1 << index) != 0 ? .number(0) : .bool(false)])
+            }
+            let pins = OrigamiMapAnnotation.parse(.array(candidates))
+            precondition(pins.count <= 1)
+            print(Int(pins.first?.latitude ?? 8))
+        }
     }
 
     @MainActor static func printRadioTraces() {

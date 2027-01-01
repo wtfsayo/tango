@@ -75,9 +75,13 @@ import PaperEngine
         card.children = [content]
         var home = Layer.newPage(name: "Home")
         home.children = [card]
-        let screen = Layer(kind: .screen, properties: [.size: .size(.init(width: 320, height: 640))], children: [home])
+        var screen = Layer(kind: .screen, properties: [.size: .size(.init(width: 320, height: 640))], children: [home])
         var cables: [Connection] = []
         source.attachNavigation(to: screen, cables: &cables)
+        let decorations = try #require(source.nestedPushLayers[card.id])
+        screen.update(card.id) { $0.children.insert(contentsOf: decorations, at: 0) }
+        let background = try #require(decorations.first)
+        let shadow = try #require(decorations.last)
         let start = PatchNode(kind: "value", inputs: ["value": .bool(true)], valueType: .bool)
         let present = PatchNode(kind: PatchKind.button)
         let dismiss = PatchNode(kind: PatchKind.button)
@@ -119,6 +123,8 @@ import PaperEngine
         #expect(leaving > 0 && leaving < 1)
         let modal = try #require(runtime.resolved.find(content.id))
         #expect(modal.origin.x == 0)
+        #expect(runtime.resolved.find(background.id)?.opacity == 0)
+        #expect(runtime.resolved.find(shadow.id)?.opacity == 0)
         #expect(abs(modal.origin.y - 640 * (1 - leaving)) < 0.001)
 
         // The modal spring finishes faster, but Push's threshold gates both.
@@ -138,6 +144,12 @@ import PaperEngine
         let push = try #require(runtime.resolved.find(content.id))
         #expect(push.origin.y == 0)
         #expect(abs(push.origin.x - 1.4 * 320 * (1 - arriving)) < 0.001)
+        let edge = try #require(runtime.resolved.find(shadow.id))
+        #expect(abs(edge.frame.maxX - push.origin.x) < 0.001)
+        let eased = arriving * (2 - arriving)
+        #expect(abs(edge.opacity - (1 - eased)) < 0.000001)
+        let dim = try #require(runtime.resolved.find(background.id))
+        #expect(abs(dim.opacity - 0.1 * eased) < 0.000001)
         #expect(runtime.resolved.find(card.id)?.origin == .zero)
         for _ in 0..<6 { _ = try frame() }
         runtime.press(control: dismiss.id)
@@ -145,6 +157,8 @@ import PaperEngine
         #expect(interrupted > 0 && interrupted < 1)
         let reversing = try #require(runtime.resolved.find(content.id))
         #expect(abs(reversing.origin.x - 320 * (1 - interrupted)) < 0.001)
+        let leavingEdge = try #require(runtime.resolved.find(shadow.id))
+        #expect(abs(leavingEdge.opacity - interrupted * (2 - interrupted)) < 0.000001)
         change(enable, .bool(false))
         runtime.press(control: present.id)
         let returning = try frame()
@@ -164,6 +178,159 @@ import PaperEngine
         #expect(runtime.resolved.find(card.id) != nil)
     }
 
+    @MainActor private struct Nested {
+        var document: PaperModel.Document
+        let runtime: Runtime
+        let home: LayerID
+        let previous = Layer(name: "Previous", kind: .view)
+        let group: LayerID
+        let content: LayerID
+        let background: LayerID?
+        let progress: PortRef
+        let presented: PortRef
+        let scale: PortRef?
+        let start = PatchNode(kind: "value", inputs: ["value": .number(1)], valueType: .number)
+        let present = PatchNode(kind: PatchKind.button)
+        let dismiss = PatchNode(kind: PatchKind.button)
+        let style = PatchNode(kind: "value", inputs: ["value": .number(1)], valueType: .number)
+        let enable = PatchNode(kind: "value", inputs: ["value": .bool(true)], valueType: .bool)
+
+        init(_ prototype: String) throws {
+            var source = OrigamiGraph(data: Data(), assets: [:])
+            var inputs: [OrigamiGraph.SourcePort] = [
+                .init(id: 11, name: "Start State", defaultValue: .number(0)),
+                .init(id: 12, name: "Present"), .init(id: 13, name: "Dismiss"),
+                .init(id: 14, name: "Enable", defaultValue: .bool(true)),
+            ]
+            var outputs: [OrigamiGraph.SourcePort] = [
+                .init(id: 21, name: "Progress", tag: 1001), .init(id: 22, name: "Presented", tag: 1002),
+            ]
+            var drivers = [start, present, dismiss, enable]
+            if prototype == "material.Screen" {
+                inputs.append(.init(id: 15, name: "Transition", defaultValue: .number(0)))
+                drivers.append(style)
+                outputs.append(.init(id: 23, name: "Previous Screen Scale", tag: 1003))
+            }
+            source.patches[1] = .init(builtin: 7000, prototype: prototype, name: "Card", inputs: inputs, outputs: outputs)
+            source.patchOrder = [1]
+            source.connections = inputs.map { (2, $0.id + 100, 1, $0.id) }
+            try source.createNodes()
+            var card = try #require(source.layers[1])
+            let chrome = try #require(source.screenContainers[1])
+            group = card.id
+            content = chrome.sublayer.id
+            background = chrome.pushBackground?.id
+            card.page = nil
+            card.children = [chrome.pushBackground, chrome.sublayer].compactMap { $0 }
+            var parent = Layer.newPage(name: "Home")
+            parent.children = [previous, card]
+            home = parent.id
+            let screen = Layer(kind: .screen, properties: [.size: .size(.init(width: 360, height: 640))], children: [parent])
+            var cables: [Connection] = []
+            source.attachNavigation(to: screen, cables: &cables)
+            for (driver, input) in zip(drivers, inputs) {
+                let target = try #require(source.routedInputs[1]?[input.id])
+                let port = driver.kind == PatchKind.button ? "pressed" : "value"
+                cables.append(.init(from: .init(node: driver.id, port: port), to: target))
+            }
+            progress = try #require(source.routedOutputs[1]?[21])
+            presented = try #require(source.routedOutputs[1]?[22])
+            scale = source.routedOutputs[1]?[23]
+            let previousView = PatchNode.view(of: previous.id)
+            if let scale {
+                cables.append(.init(from: scale, to: .init(node: previousView.id, port: LayerProperty.scale.rawValue)))
+            }
+            let graph = Graph(nodes: Array(source.nodes.values) + source.generated + drivers + [previousView], connections: cables)
+            let imported = PaperModel.Document(screen: screen, graph: graph)
+            document = try PaperModel.Document.decode(from: imported.encoded())
+            runtime = Runtime(document: document)
+        }
+
+        mutating func change(_ driver: PatchNode, _ value: Value) {
+            document.graph.update(driver.id) { $0.inputs["value"] = value }
+            runtime.update(document: document)
+        }
+
+        func frame(_ showing: Bool) throws -> Double {
+            runtime.tick(dt: 1 / 60)
+            #expect(runtime.navigation.stack.map(\.page) == [home])
+            #expect(runtime.outputValue(presented) == .bool(showing))
+            return try #require(runtime.outputValue(progress)?.numberValue)
+        }
+    }
+
+    @Test func desktopClipsDismissedContentWithoutRemovingItsLayoutSlot() throws {
+        var card = try Nested("desktop.Screen")
+        let runtime = card.runtime
+        runtime.press(control: card.dismiss.id)
+        #expect(try card.frame(true) == 1)
+        #expect(runtime.resolved.find(card.content)?.origin == .zero)
+        card.change(card.start, .number(0))
+        #expect(try card.frame(true) == 1)
+        runtime.press(control: card.dismiss.id)
+        #expect(try card.frame(false) == 0)
+        #expect(runtime.resolved.find(card.group)?.size == runtime.resolved.size)
+        #expect(runtime.resolved.find(card.content)?.origin == Point2(x: 0, y: 640))
+        card.change(card.enable, .bool(false))
+        runtime.press(control: card.present.id)
+        #expect(try card.frame(true) == 1)
+        #expect(runtime.resolved.find(card.group) == nil)
+        card.change(card.enable, .bool(true))
+        #expect(try card.frame(true) == 1)
+        #expect(runtime.resolved.find(card.content)?.origin == .zero)
+    }
+
+    @Test func materialSelectsRunningTransitionsAndReversesAfterDelay() throws {
+        var card = try Nested("material.Screen")
+        let runtime = card.runtime
+        let scale = try #require(card.scale)
+        let background = try #require(card.background)
+        #expect(try card.frame(true) == 1)
+        #expect(runtime.outputValue(scale) == .number(0.85))
+        #expect(runtime.resolved.find(background)?.opacity == 0.8)
+        card.change(card.start, .number(0))
+        #expect(try card.frame(false) == 0)
+        #expect(runtime.resolved.find(card.content) == nil)
+        card.change(card.start, .number(1))
+        #expect(try card.frame(true) == 1)
+
+        runtime.press(control: card.dismiss.id)
+        for _ in 0..<5 { #expect(try card.frame(false) == 1) }
+        for _ in 0..<3 { _ = try card.frame(false) }
+        let push = try card.frame(false)
+        #expect(push > 0 && push < 1)
+        let sliding = try #require(runtime.resolved.find(card.content))
+        #expect(abs(sliding.origin.x - 360 * (1 - push)) < 0.001)
+        #expect(sliding.origin.y == 0 && sliding.opacity == 1)
+        let previous = try #require(runtime.outputValue(scale)?.numberValue)
+        #expect(abs(previous - (1 - 0.15 * push)) < 0.0001)
+        #expect(runtime.resolved.find(card.previous.id)?.value(.scale) == .number(previous))
+        let dim = try #require(runtime.resolved.find(background)?.opacity)
+        #expect(abs(dim - 0.8 * push) < 0.0001)
+
+        card.change(card.style, .number(0))
+        let modal = try card.frame(false)
+        #expect(modal > 0 && modal < 1)
+        let fading = try #require(runtime.resolved.find(card.content))
+        #expect(fading.origin.x == 0 && abs(fading.origin.y - 100 * (1 - modal)) < 0.001)
+        #expect(abs(fading.opacity - modal) < 0.0001)
+        #expect(runtime.outputValue(scale) == .number(1))
+        #expect(runtime.resolved.find(background)?.opacity == 0)
+        card.change(card.style, .number(2))
+        #expect(try card.frame(false) == 0)
+        #expect(runtime.resolved.find(card.content) == nil)
+        runtime.press(control: card.present.id)
+        #expect(try card.frame(true) == 1)
+        #expect(runtime.resolved.find(card.content)?.origin == .zero)
+        card.change(card.start, .number(0))
+        card.change(card.enable, .bool(false))
+        #expect(try card.frame(true) == 1)
+        #expect(runtime.resolved.find(card.group) == nil)
+        card.change(card.enable, .bool(true))
+        #expect(try card.frame(true) == 1)
+        #expect(runtime.resolved.find(card.content)?.opacity == 1)
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TANGO_ORIGAMI_EXAMPLES"] != nil))
     func swipeableScreensKeepTheirFramesAndOutputRoutes() throws {
         let path = try #require(ProcessInfo.processInfo.environment["TANGO_ORIGAMI_EXAMPLES"])
@@ -181,6 +348,9 @@ import PaperEngine
             let frame = try #require(runtime.resolved.find(layer.id))
             #expect(frame.size == runtime.resolved.size)
             #expect(frame.origin == Point2(x: Double(index - 1) * 375, y: 24))
+            let backdrop = try #require(frame.children.first { $0.name == "Push Background" })
+            #expect(backdrop.opacity == 0.1)
+            #expect(backdrop.size == frame.size)
             for (name, expected) in ["Progress": Value.number(1), "Presented": .bool(true), "X Offset": .number(-112.5)] {
                 let port = try #require(source.patches[id]?.outputs.first { $0.name == name })
                 let route = try #require(source.routedOutputs[id]?[port.id])

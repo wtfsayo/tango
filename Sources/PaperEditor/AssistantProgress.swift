@@ -64,6 +64,7 @@ public enum AssistantProgress {
         case "disconnect": return "Removing a cable"
         case "set_properties", "change_view": return "Styling" + named("view")
         case "set_inputs": return "Setting inputs" + named("patch")
+        case "replace_patch": return "Replacing" + named("patch")
         case "set_component_inputs": return "Setting inputs" + named("view")
         case "set_shader": return "Writing a shader" + named("view")
         case "set_scene": return "Arranging a scene" + named("view")
@@ -77,6 +78,8 @@ public enum AssistantProgress {
         case "create_component": return "Creating component" + named("name")
         case "enter_component": return "Opening component" + named("component")
         case "exit_component": return "Exiting component"
+        case "fork_component": return "Forking component" + named("view")
+        case "relink_component": return "Relinking" + named("view")
         case "set_device": return "Sizing screen" + named("device")
         case "set_preview_screen": return "Previewing" + named("screen")
         case "publish_port": return "Publishing a port"

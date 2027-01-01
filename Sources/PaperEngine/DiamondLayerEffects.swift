@@ -3,7 +3,7 @@ import PaperModel
 extension LayerEffect {
     package struct Diamond: Sendable {
         package enum Drawing: Sendable {
-            case color, channels
+            case color, channels, curves
 
             package init?(_ filter: String) {
                 switch filter {
@@ -11,9 +11,21 @@ extension LayerEffect {
                     self = .color
                 case "DiamondChromaticAberration", "DiamondAlphaThreshold", "DiamondAlphaSmoothThreshold":
                     self = .channels
+                case "DiamondCurves":
+                    self = .curves
                 default: return nil
                 }
             }
+        }
+
+        /// A curve is one JSON array, not a loop. Validate channels independently and
+        /// leave the samples unchanged in the document and on cables.
+        package static func curveValues(_ value: Value?) -> [Value]? {
+            guard case let .array(items)? = value, items.allSatisfy({
+                if case let .number(n) = $0 { return n.isFinite }
+                return false
+            }) else { return nil }
+            return items
         }
 
         package var drawing: Drawing? { Drawing(filter) }
@@ -90,12 +102,18 @@ extension LayerEffect {
             return effect
         }
 
+        private var summary: String {
+            switch drawing {
+            case nil: "Builds Origami’s \(name) value. Tango keeps the settings but does not draw this filter."
+            case .curves: "Tango approximates Curves with evenly spaced samples from 0 to 1. Use [1, 0] to invert a channel or [] to leave it unchanged."
+            default: "Applies \(name) to a view when connected to Effects."
+            }
+        }
+
         var definition: PatchDefinition {
             PatchDefinition(
                 kind: patchKind, name: name, category: .utility,
-                summary: drawing == nil
-                    ? "Builds Origami’s \(name) value. Tango keeps the settings but does not draw this filter."
-                    : "Applies \(name) to a view when connected to Effects.",
+                summary: summary,
                 inputs: inputs.map(\.port), outputs: [PortSpec("effect", "Layer Effect", .array, .array([]))]
             ) { ctx in
                 // Only the four metadata-driven patches use initializeLayerEffectsForEvaluation.

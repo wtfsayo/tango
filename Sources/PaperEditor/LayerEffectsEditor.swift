@@ -29,8 +29,12 @@ enum LayerEffectsEdit: Equatable {
             chain.append(diamond.initialEffect)
         case let .parameter(index, id, new):
             guard chain.indices.contains(index), let diamond = chain[index].diamond,
-                  let input = diamond.inputs.first(where: { $0.port.id == id }),
-                  input.port.type == .fixed(new.type), new.isFinite else { return value }
+                  let input = diamond.inputs.first(where: { $0.port.id == id }) else { return value }
+            if input.port.type == .fixed(.json) {
+                guard LayerEffect.Diamond.curveValues(new) != nil else { return value }
+            } else {
+                guard input.port.type == .fixed(new.type), new.isFinite else { return value }
+            }
             diamond.set(new, for: input, on: &chain[index])
         case let .setting(index, setting):
             guard chain.indices.contains(index), let kind = chain[index].kind else { return value }
@@ -70,6 +74,7 @@ struct LayerEffectsEditor: View {
         if input.key.isEmpty { return .number(effect.amount) }
         let fallback = input.port.defaultValue ?? .number(0)
         guard let stored = effect.parameters[input.key] else { return fallback }
+        if input.port.type == .fixed(.json) { return stored }
         guard case let .object(fields) = stored else { return stored.type == fallback.type ? stored : fallback }
         guard case let .number(x) = fields["X"], case let .number(y) = fields["Y"] else { return fallback }
         if fallback.type == .point { return .point(.init(x: x, y: y)) }
@@ -114,10 +119,17 @@ struct LayerEffectsEditor: View {
                         let value = setting(input, on: effect)
                         HStack(spacing: 6) {
                             Text(input.port.name).foregroundStyle(.secondary)
-                            ValueEditor(value: value, type: value.type, options: [], name: input.port.name) { new, interactive in
-                                apply(.parameter(index, input.port.id, new), interactive: interactive)
+                            if input.port.type == .fixed(.json) {
+                                OrigamiJSONEditor(value: value, curve: true) {
+                                    apply(.parameter(index, input.port.id, $0))
+                                }
+                                .accessibilityLabel(input.port.name)
+                            } else {
+                                ValueEditor(value: value, type: value.type, options: [], name: input.port.name) { new, interactive in
+                                    apply(.parameter(index, input.port.id, new), interactive: interactive)
+                                }
+                                .accessibilityLabel(input.port.name)
                             }
-                            .accessibilityLabel(input.port.name)
                         }
                         .help(input.help)
                     }

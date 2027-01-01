@@ -28,6 +28,7 @@ extension LayerRenderer {
             player.picture = entry.picture
             player.glyph = entry.glyph
             player.onStreamChange = { [weak self] in self?.onStreamChange?() }
+            player.onFrame = { [weak entry] in entry?.effects?.redraw() }
             entry.glyph.isHidden = false
             entry.player = player
         }

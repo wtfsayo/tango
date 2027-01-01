@@ -95,6 +95,8 @@ public final class LayerRenderer {
         var player: VideoPlayer?
         var animation: LottieSurface?
         var inlineAnimation: OrigamiLottie?
+        /// While the view is drawn through its Effects: what filters its frames.
+        weak var effects: LayerEffectsHost?
 
         init() {
             picture.masksToBounds = true
@@ -141,7 +143,7 @@ public final class LayerRenderer {
             fill.name = "Gradient Fill"
             fill.masksToBounds = true
             fill.opacity = Float(fillOpacity)
-            gradient.colors = [ColorValue(white: 0, alpha: LayerRenderer.importedPushEdgeAlpha).cgColor, ColorValue.clear.cgColor]
+            gradient.colors = [ColorValue(white: 0, alpha: ImportedPush.edgeAlpha).cgColor, ColorValue.clear.cgColor]
             gradient.locations = [0, 1]
             gradient.startPoint = CGPoint(x: 1, y: 0.5)
             gradient.endPoint = CGPoint(x: 0, y: 0.5)
@@ -177,12 +179,6 @@ public final class LayerRenderer {
     /// For a view with a gradient of two stops or more: the layer that draws it in place of
     /// the fill (`OrigamiGradientLayer`).
     private var gradients: [Key: OrigamiGradientLayer] = [:]
-    /// Width of the edge shadow Origami's ios.Screen rides just left of its content.
-    static let importedPushEdgeWidth = 10.0
-    /// The Push Background's black at full Progress, and the edge shadow's black on its
-    /// right edge, as fractions of a point's alpha.
-    static let importedPushBackdropAlpha = 0.1
-    static let importedPushEdgeAlpha = 0.16563
     /// The blurring views of the tree being rendered, each with its place in `visits`.
     private var pendingBackdrops: [(view: CALayer, backdrop: CALayer, radius: CGFloat, saturation: CGFloat, sampling: CGFloat, order: Int)] = []
     /// How many views `sync` has visited in the tree being rendered: a view is visited
@@ -1110,6 +1106,14 @@ public final class LayerRenderer {
         let host = effectHosts[key] ?? LayerEffectsHost()
         effectHosts[key] = host
         host.host(layer, name: node.name)
+        // A Video or Lottie view's frame changes with its playhead; a player's frames are
+        // IOSurfaces, drawn into the filtered picture as the frame showing now.
+        videos[key]?.effects = host
+        if let entry = videos[key], let player = entry.player {
+            host.liveFrame = (picture: entry.picture, buffer: { [weak player] in player?.displayedBuffer })
+        } else {
+            host.liveFrame = nil
+        }
         pendingEffects.append((host, chain, visits))
         return host.wrapper
     }
@@ -1544,19 +1548,19 @@ public final class LayerRenderer {
         // Yoga rounds the gradient's own offset, not the already rounded placeholder's.
         let shadowX: Double
         if let offset = push.edge {
-            let x = finite(offset) - Self.importedPushEdgeWidth
+            let x = finite(offset) - ImportedPush.edgeWidth
             shadowX = finite(Double(Float(x)), or: x)
         } else {
-            shadowX = finite(edge) - Self.importedPushEdgeWidth
+            shadowX = finite(edge) - ImportedPush.edgeWidth
         }
         let width = max(finite(size.width), 0)
         let height = max(finite(size.height), 0)
         decoration.backdrop.zPosition = z
         decoration.shadow.zPosition = z
         decoration.backdrop.frame = CGRect(x: finite(backdropX), y: 0, width: width, height: height)
-        decoration.backdropOpacity = Self.importedPushBackdropAlpha * eased
+        decoration.backdropOpacity = ImportedPush.backdropAlpha * eased
         decoration.shadow.frame = CGRect(x: shadowX, y: 0,
-                                         width: Self.importedPushEdgeWidth, height: height)
+                                         width: ImportedPush.edgeWidth, height: height)
         decoration.fill.frame = decoration.shadow.bounds
         decoration.gradient.frame = decoration.fill.bounds
         decoration.shadowOpacity = push.presenting ? 1 - eased : eased
@@ -2069,6 +2073,7 @@ public final class LayerRenderer {
                 made.onDuration = { [weak self] in self?.onVideoDuration?(source, $0) }
                 made.onSize = { [weak self] in self?.onVideoSize?(source, $0) }
                 made.onFailure = { [weak self] in self?.onVideoFailure?(source) }
+                made.onFrame = { [weak entry] in entry?.effects?.redraw() }
                 entry.player = made
                 return made
             }()

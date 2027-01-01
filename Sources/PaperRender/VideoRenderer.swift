@@ -219,6 +219,9 @@ final class VideoPlayer {
     var onSize: ((Size2) -> Void)?
     /// Called if the video cannot be played.
     var onFailure: (() -> Void)?
+    /// Called when a frame is put on `picture` between renders: the first once loaded, or
+    /// the one after a seek. A view drawn through its Effects filters it again.
+    var onFrame: (() -> Void)?
 
     private let item: AVPlayerItem
     private let player: AVPlayer
@@ -438,10 +441,12 @@ final class VideoPlayer {
             return
         }
         tries += 1
-        if pullFrame() || tries >= 30 {
+        let shown = pullFrame()
+        if shown || tries >= 30 {
             poll?.invalidate()
             poll = nil
         }
+        if shown { onFrame?() }
     }
 
     var displayedBuffer: CVPixelBuffer? { held.first }
@@ -482,6 +487,7 @@ final class VideoPlayer {
         onDuration = nil
         onSize = nil
         onFailure = nil
+        onFrame = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
     }

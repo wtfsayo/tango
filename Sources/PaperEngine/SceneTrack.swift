@@ -6,6 +6,13 @@ import simd
 public struct SceneTrack: Sendable {
     private let frames: [simd_float4x4]
 
+    /// Both import and rendering inspect the same poses. Limit the file to
+    /// 60k poses and each track to 30 samples per second for 60 seconds.
+    package static func intervals(duration: Double, meshCount: Int) -> Int {
+        guard duration.isFinite, duration > 0, meshCount > 0 else { return 0 }
+        return min(1800, max(0, 60000 / meshCount - 1), max(1, (min(duration, 60) * 30).rounded(.up).whole))
+    }
+
     public init(_ frames: [simd_float4x4]) {
         self.frames = frames
     }

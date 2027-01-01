@@ -110,11 +110,8 @@ final class SceneModels {
         var read: [(mesh: SceneMesh, transform: simd_float4x4, material: MDLMaterial?, frames: [simd_float4x4], key: ObjectIdentifier)] = []
         var triangles = 0
         var points = 0
-        // Limit the whole file to 60k poses and each track to 30 samples per
-        // second for 60 seconds. Longer clips use a coarser uniform spacing.
         let duration = asset.endTime - asset.startTime
-        let intervals = duration > 0 && duration.isFinite
-            ? min(1800, max(0, 60000 / meshes.count - 1), max(1, (duration * 30).rounded(.up).whole)) : 0
+        let intervals = SceneTrack.intervals(duration: duration, meshCount: meshes.count)
         for mesh in meshes {
             let named = (mesh.vertexDescriptor.attributes as? [MDLVertexAttribute])?.map(\.name) ?? []
             if !named.contains(MDLVertexAttributeNormal) {

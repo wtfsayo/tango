@@ -617,10 +617,10 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
             return geometry + [.cornerRadius, .smoothing, .enabled] + child
         case .video:
             return geometry + [.video, .contentMode, .playing, .loops, .time, .playbackRate, .muted, .volume,
-                               .fill, .cornerRadius, .smoothing, .enabled] + child
+                               .fill, .effects, .cornerRadius, .smoothing, .enabled] + child
         case .lottie:
             return geometry + [.video, .contentMode, .playing, .loops, .time, .playbackRate,
-                               .fill, .cornerRadius, .smoothing, .enabled] + child
+                               .fill, .effects, .cornerRadius, .smoothing, .enabled] + child
         case .textField:
             return geometry + [.text, .placeholder, .placeholderColor, .cursorColor, .fontFamily, .fontSize, .fontWeight, .italic, .textColor, .textAlignment, .textVerticalAlignment,
                                .fill, .effects, .cornerRadius, .smoothing, .strokeColor, .strokeWidth, .padding, .enabled] + child

@@ -17,6 +17,8 @@ public final class AgentServer {
 
     public let documents: OpenDocuments
     public let variations: AgentVariationStore
+    var filePanels = AgentFilePanels()
+    private var handlingFile = false
     /// Hook for opening a new document window; overridden in headless unit tests.
     public var openDocument: ((String?, DeviceTemplate?, GalleryItem?) throws -> (id: String, name: String, device: String))?
     /// Called when a tool call begins (`name`) and finishes (`nil`), for live UI indicators.
@@ -80,6 +82,19 @@ public final class AgentServer {
               let id = message["id"], !(id is NSNull), let params = message["params"] as? [String: Any],
               let name = params["name"] as? String else { return answer(any) }
         let args = params["arguments"] as? [String: Any] ?? [:]
+        if name == "open_document" || name == "save_copy" {
+            beginCall(name)
+            defer { endCall() }
+            do {
+                let request = try fileRequest(name, params["arguments"])
+                defer { handlingFile = false }
+                let job = request.job
+                let staged = try await Task.detached(priority: .userInitiated) { try job.stage() }.value
+                return Self.success(id: id, try finishFile(request, staged))
+            } catch {
+                return Self.success(id: id, fileFailure(error))
+            }
+        }
         // A transaction's operations are edit_document's, and prepare the same scene files.
         let planned = name == "edit_transaction" ? "edit_document" : name
         guard let plan = ScenePreparation.Plan.work(planned, args), invalidCall(name, args) == nil,
@@ -153,9 +168,17 @@ public final class AgentServer {
                 return Self.failure(id: id, code: -32602, message: "Unknown tool \(params["name"] ?? "")")
             }
             beginCall(name)
-            let result = call(name, params["arguments"] as? [String: Any] ?? [:])
-            endCall()
-            return Self.success(id: id, result)
+            defer { endCall() }
+            if name == "open_document" || name == "save_copy" {
+                do {
+                    let request = try fileRequest(name, params["arguments"])
+                    defer { handlingFile = false }
+                    return Self.success(id: id, try finishFile(request, request.job.stage()))
+                } catch {
+                    return Self.success(id: id, fileFailure(error))
+                }
+            }
+            return Self.success(id: id, call(name, params["arguments"] as? [String: Any] ?? [:]))
         case "resources/list":
             return Self.success(id: id, ["resources": Self.resources])
         case "resources/read":
@@ -493,6 +516,39 @@ public final class AgentServer {
         return (AssistantToolbox.json(state), !problems.isEmpty)
     }
 
+    private func fileRequest(_ name: String, _ raw: Any?) throws -> AgentFileRequest {
+        guard let args = (raw ?? [String: Any]()) as? [String: Any], invalidCall(name, args) == nil else {
+            throw AssistantToolbox.Problem("Invalid arguments. Only the person using Tango can choose files.")
+        }
+        guard !handlingFile else { throw AssistantToolbox.Problem("Another file request is in progress.") }
+        handlingFile = true
+        do {
+            return try AgentFileRequest(name, args, documents: documents, panels: filePanels)
+        } catch {
+            handlingFile = false
+            throw error
+        }
+    }
+
+    private func finishFile(_ request: AgentFileRequest, _ staged: AgentFileStage) throws -> [String: Any] {
+        defer { staged.remove() }
+        try Task.checkCancellation()
+        if let target = request.target {
+            try target.check(documents)
+            try staged.publish(at: request.job.url)
+            return reply(AssistantToolbox.json(["saved": true, "id": target.id, "documentRevision": target.revision]))
+        }
+        let opened = try duplicate(staged.package, displayName: "Untitled", size: staged.size)
+        return reply(AssistantToolbox.json(["id": opened.id, "device": opened.device, "untitled": true,
+                                           "warningCount": staged.warningCount]))
+    }
+
+    private func fileFailure(_ error: Error) -> [String: Any] {
+        // Never forward file errors, which routinely contain full paths.
+        let message = (error as? AssistantToolbox.Problem)?.message
+        return reply(message ?? "Tango couldn’t open or save the copy. Check the file and choose a new destination for saving.", isError: true)
+    }
+
     /// Opens a fresh untitled document (or a gallery example) in the running Mac app.
     private func defaultOpenDocument(
         name: String?, device: DeviceTemplate?, example: GalleryItem?
@@ -508,7 +564,6 @@ public final class AgentServer {
             package = DocumentPackage(document: doc)
             displayName = name ?? "Untitled"
         }
-        let existingIDs = Set(documents.all.map(\.entry.id))
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("TangoNew-\(UUID().uuidString.prefix(8))")
         let safe = displayName.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
         let url = folder.appendingPathComponent("\(safe).\(DocumentPackage.fileExtension)")
@@ -516,19 +571,18 @@ public final class AgentServer {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try package.write(to: url)
 
-        PaperDocument.beginCaptureLoaded()
-        defer { _ = PaperDocument.endCaptureLoaded() }
-        _ = try NSDocumentController.shared.duplicateDocument(withContentsOf: url, copying: false, displayName: displayName)
-        let opened = PaperDocument.endCaptureLoaded()
+        return try duplicate(url, displayName: displayName, size: package.document.screen.value(.size).sizeValue)
+    }
 
-        let size = package.document.screen.value(.size).sizeValue
+    private func duplicate(_ url: URL, displayName: String, size: Size2) throws -> (id: String, name: String, device: String) {
+        let existingIDs = Set(documents.all.map(\.entry.id))
+        let opened = try filePanels.duplicate(url, displayName)
         let deviceName = DeviceTemplate.matching(size)?.name ?? "\(Value.format(size.width)) × \(Value.format(size.height))"
 
         // Register the newly decoded document's store immediately so the returned id always
         // points to the new document, never a pre-existing front window waiting on SwiftUI's
         // next onAppear tick.
-        if let opened {
-            let store = opened.store
+        if let store = opened {
             documents.open(store, name: displayName)
             documents.bringToFront(store)
             if let entry = documents.all.first(where: { $0.store === store })?.entry {
@@ -599,7 +653,9 @@ public final class AgentServer {
     static let instructions = """
     tango is a macOS app for designing interactive mobile prototypes: views on a \
     screen, each one a patch in a graph, and more patches that give them behavior. These tools read and change the \
-    document open in the app (or create one with `new_document`); the person sees every edit live and can undo it. Call \
+    document open in the app (or create one with `new_document`); the person sees every edit live and can undo it. \
+    Only the person chooses files: `open_document` opens an untitled copy, and `save_copy` needs the open document ID \
+    and its current documentRevision. Neither takes a path. Call \
     `get_reference` once before your first edit (it returns the concise core guide + a topic index; pass `topics` such as \
     `["patches","components"]` or `["shaders"]` or `["sketch"]` when needed). Then `get_document`, which returns the \
     document's `documentRevision` and `scopeGuard`. Pass both with the operations to `edit_transaction` to apply \
@@ -989,6 +1045,11 @@ public final class AgentServer {
             ],
             forDocument: false
         ),
+        tool("open_document", "Ask the person to choose one local .tango, .tangoz or .origami file. Open an independent untitled copy and return its id and import warning count. Never pass a path.",
+             forDocument: false),
+        tool("save_copy", "Ask the person to save the whole open document as a new local .tango package. Never replaces a file or changes the original. No paths or variations.",
+             ["document": ["type": "string", "description": "Exact open document ID from list_documents."],
+              "documentRevision": revisionInput], required: ["document", "documentRevision"], forDocument: false),
         tool(
             "get_document",
             "Read a prototype as JSON with short ids: its tree of views with the ports each publishes, the patches and which view each is attached to or kept inside, the cables, what is selected and which view the person has stepped into. A shader view comes with its Metal code, its inputs and, when the code does not compile, the error. Large scenes return an outline. Pass scene for focused inspection. Keep documentRevision and scopeGuard for edit_transaction.",

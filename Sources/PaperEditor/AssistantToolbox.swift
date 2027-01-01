@@ -805,7 +805,9 @@ public struct AssistantToolbox {
             // Code cabled into a shader view declares inputs of its own; settleArrivingShaderCode
             // already returns immediately in O(cables) when no shader code port is cabled, so
             // running it after every op catches script/type/component/template/duplicate edits too.
-            store.settleArrivingShaderCode()
+            // Replacement settles in isolation first: losing even a downstream
+            // shader input must reject the step before the revision advances.
+            if operation["op"] as? String != "replace_patch" { store.settleArrivingShaderCode() }
         } catch let problem as Problem {
             store.restore(before)
             live.batch.screen = screen
@@ -1673,6 +1675,12 @@ public struct AssistantToolbox {
             guard try node(id).kind == PatchKind.javascript else { throw Problem("Only a javascript patch has a script.") }
             try setScript(try text(operation, "script"), of: id)
 
+        case "replace_patch":
+            guard operation.keys.allSatisfy({ $0 == "op" || $0 == "patch" || $0 == "kind" }) else {
+                throw Problem("replace_patch takes only patch and kind. Change inputs or type in a separate step.")
+            }
+            try replacePatch(node(nodeID(operation["patch"], batch)), with: text(operation, "kind"))
+
         case "rename_patch":
             store.renamePatch(try nodeID(operation["patch"], batch), to: try givenName(operation))
 
@@ -1897,6 +1905,27 @@ public struct AssistantToolbox {
             guard store.scope != nil else { throw Problem("Not currently editing inside a component.") }
             store.exitComponent(restoring: false)
 
+        case "fork_component":
+            let id = try componentInstance(operation["view"], batch)
+            let fork: ComponentID
+            do {
+                fork = try store.forkComponent(of: id, named: operation["name"] as? String)
+            } catch let error as DocumentStore.ComponentLinkError {
+                throw Problem(error.message)
+            }
+            if let ref, let definition = store.fullDocument.component(fork) { batch.created["\(ref)_component"] = definition.name }
+            focus(on: id, batch)
+
+        case "relink_component":
+            let id = try componentInstance(operation["view"], batch)
+            let definition = try localComponent(operation["component"])
+            do {
+                try store.relinkComponent(id, to: definition.id)
+            } catch let error as DocumentStore.ComponentLinkError {
+                throw Problem(error.message)
+            }
+            focus(on: id, batch)
+
         case "set_device":
             guard store.scope == nil else { throw Problem("Cannot change device size while editing inside a component.") }
             if let named = operation["device"] as? String, !named.isEmpty {
@@ -1934,6 +1963,60 @@ public struct AssistantToolbox {
         default:
             throw Problem("Unknown operation \"\(name)\".")
         }
+    }
+
+    // MARK: Forking and relinking components
+
+    /// The component instance `view` names: the view, or its patch in the graph. Without
+    /// `view`, the one view selected.
+    private func componentInstance(_ any: Any?, _ batch: Batch) throws -> LayerID {
+        guard let any else {
+            guard store.selectedLayers.count == 1, let only = store.selectedLayers.first, store.document.layer(only) != nil else {
+                throw Problem("Missing \"view\": name the component instance, or have exactly one view selected.")
+            }
+            return only
+        }
+        do {
+            return try layerID(any, batch)
+        } catch {
+            if let id = try? nodeID(any, batch), let patch = store.document.graph.node(id),
+               patch.kind == PatchKind.view, let layer = patch.layerID {
+                return layer
+            }
+            throw error
+        }
+    }
+
+    /// A component in this document, by name, "Library/Name" or id. A library's component
+    /// that is not in the document is refused: an instance links only to a definition here.
+    private func localComponent(_ any: Any?) throws -> ComponentDefinition {
+        guard let wanted = (any as? String)?.trimmingCharacters(in: .whitespaces), !wanted.isEmpty else {
+            throw Problem("Missing \"component\".")
+        }
+        let local = store.fullDocument.components
+        func qualified(_ definition: ComponentDefinition) -> String {
+            (definition.library ?? "This Document") + "/" + definition.name
+        }
+        var matches = local.filter {
+            $0.name.caseInsensitiveCompare(wanted) == .orderedSame || qualified($0).caseInsensitiveCompare(wanted) == .orderedSame
+        }
+        if matches.isEmpty, wanted.count >= Self.shortIDLength {
+            matches = local.filter { $0.id.uuidString.lowercased().hasPrefix(wanted.lowercased()) }
+        }
+        guard matches.count <= 1 else {
+            let listed = matches.map { "\(qualified($0)) (\(Self.short($0.id)))" }.joined(separator: ", ")
+            throw Problem("More than one component is called \"\(wanted)\": \(listed). Use one of those ids.")
+        }
+        guard let match = matches.first else {
+            if store.libraryComponents.contains(where: {
+                $0.name.caseInsensitiveCompare(wanted) == .orderedSame || qualified($0).caseInsensitiveCompare(wanted) == .orderedSame
+            }) {
+                throw Problem("\"\(wanted)\" is in a library, not in this document. Only a component in this document can be linked to: add one with insert_component first.")
+            }
+            let names = local.map(qualified).sorted().joined(separator: ", ")
+            throw Problem("No component \"\(wanted)\" in this document. Components: \(names.isEmpty ? "none" : names).")
+        }
+        return match
     }
 
     // MARK: Design tools

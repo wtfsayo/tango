@@ -1,4 +1,5 @@
 import CoreImage
+import CoreVideo
 import Foundation
 import PaperEngine
 import QuartzCore
@@ -14,11 +15,21 @@ import QuartzCore
 /// applies a layer's `filters`: `CIGaussianBlur` with its `inputRadius` in points (and Hard
 /// Edges keeping the blur inside the picture's edges), `CIColorControls`, `CIHueAdjust`,
 /// `CIColorInvert` and `CISepiaTone` with the one input each entry sets.
+///
+/// A Video or Lottie view is filtered the same way, frame by frame: its picture is drawn
+/// again each time the frame at its playhead changes.
 final class LayerEffectsHost {
     let wrapper = CALayer()
     /// The filtered picture, over the view's own layer.
     let output = CALayer()
     private static let context = CIContext(options: [.cacheIntermediates: false])
+    /// For a video a player plays: the layer it puts its frames on, as IOSurfaces, which an
+    /// offscreen `render(in:)` leaves out, and the frame showing there now. While the
+    /// picture is taken, that frame stands in on the layer as an image.
+    var liveFrame: (picture: CALayer, buffer: () -> CVPixelBuffer?)?
+    /// The chain and scale of the last picture made, so a frame that arrives between
+    /// renders (a player's first frame, or the one after a seek) can be filtered too.
+    private var last: (chain: [LayerEffect], scale: CGFloat)?
 
     init() {
         wrapper.masksToBounds = false
@@ -59,6 +70,7 @@ final class LayerEffectsHost {
     /// and shows it in place of the layer.
     func draw(_ chain: [LayerEffect], scale: CGFloat) {
         guard let content = wrapper.sublayers?.first, content !== output else { return }
+        last = (chain, scale)
         // A blur without hard edges spreads three of its radii past what it blurs.
         let spread = chain.reduce(0.0) { reach, effect in
             if effect.kind == .blur && !effect.hardEdges { return reach + max(effect.amount, 0) * 3 }
@@ -72,6 +84,18 @@ final class LayerEffectsHost {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
+        // Hidden after the last picture; drawn again between renders, it is shown for this one.
+        content.isHidden = false
+        var replaced: (picture: CALayer, contents: Any?)?
+        if let live = liveFrame, let contents = live.picture.contents,
+           CFGetTypeID(contents as CFTypeRef) != CGImage.typeID, let buffer = live.buffer() {
+            let frame = CIImage(cvPixelBuffer: buffer)
+            if let image = Self.context.createCGImage(frame, from: frame.extent) {
+                replaced = (live.picture, contents)
+                live.picture.contents = image
+            }
+        }
+        defer { if let replaced { replaced.picture.contents = replaced.contents } }
         guard area.origin.x.isFinite, area.origin.y.isFinite, width.isFinite, height.isFinite, width >= 1, height >= 1,
               let context = CGContext(
                   data: nil, width: Int(width), height: Int(height), bitsPerComponent: 8, bytesPerRow: Int(width) * 4,
@@ -94,6 +118,13 @@ final class LayerEffectsHost {
         content.isHidden = true
     }
 
+    /// Filters the view's picture again, as the last render did: for a new frame a player
+    /// put on it between renders. Nothing before the first picture.
+    func redraw() {
+        guard let last else { return }
+        draw(last.chain, scale: last.scale)
+    }
+
     /// `image` through each effect of `chain` Tango draws, first to last. A blur's radius is
     /// in points, `pixelsPerPoint` of the image's pixels each.
     static func apply(_ chain: [LayerEffect], to image: CIImage, pixelsPerPoint: CGFloat) -> CIImage {
@@ -103,6 +134,7 @@ final class LayerEffectsHost {
                 switch LayerEffect.Diamond.Drawing(effect.filter) {
                 case .color: image = diamondColor(effect, to: image, pixelsPerPoint: pixelsPerPoint)
                 case .channels: image = diamondChannels(effect, to: image, pixelsPerPoint: pixelsPerPoint)
+                case .curves: image = DiamondCurvesKernel.map(effect, image)
                 case nil: break
                 }
                 continue

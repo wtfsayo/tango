@@ -473,9 +473,11 @@ public enum OrigamiMapView {
     }
 
     /// The parts an imported Map View adds to its view: the two pictures it shows (the one
-    /// drawn last, and over it the next one while it loads), the gestures that move it, the
-    /// conversions that find where touches land in it and the Image Info that says when a
-    /// picture arrived. `patch` is returned with no literals set, for the importer.
+    /// drawn last, and over it the next one while it loads), the pins over them (a view
+    /// repeated once per row of a Map Pins patch, holding a marker and a picture), the
+    /// gestures that move it, the conversions that find where touches land in it and the
+    /// Image Info that says when a picture arrived. `patch` is returned with no literals
+    /// set, for the importer; the Map Pins patch is among `nodes`, with no Annotations.
     public static func attach(to map: inout Layer, view: PatchNode) -> (patch: PatchNode, nodes: [PatchNode], cables: [Connection]) {
         func picture(_ name: String) -> Layer {
             var layer = Layer(name: name, kind: .image)
@@ -484,7 +486,17 @@ public enum OrigamiMapView {
             return layer
         }
         let shown = picture("Map"), next = picture("Map (Loading)")
-        map.children.insert(contentsOf: [shown, next], at: 0)
+        var marker = Layer(name: "Marker", kind: .symbol)
+        marker.set(.absolute, .bool(true))
+        marker.set(.symbol, .text(OrigamiMapPins.markerSymbol))
+        marker.set(.fill, .color(OrigamiMapPins.markerColor))
+        marker.set(.size, .size(OrigamiMapPins.markerSize))
+        var pinImage = picture("Pin Image")
+        pinImage.set(.contentMode, .text("Fit"))
+        var pin = Layer(name: "Pin", kind: .view)
+        pin.set(.absolute, .bool(true))
+        pin.children = [marker, pinImage]
+        map.children.insert(contentsOf: [shown, next, pin], at: 0)
         // MKMapView clips its tiles and is opaque before they arrive.
         map.set(.clips, .bool(true))
         if map.properties[.fill] == nil { map.set(.fill, .color(ColorValue(white: 0.93))) }
@@ -496,6 +508,10 @@ public enum OrigamiMapView {
         patch.inputs["identity"] = .text(patch.id.uuidString)
         let shownView = PatchNode.view(of: shown.id, position: at(1, 0))
         let nextView = PatchNode.view(of: next.id, position: at(1, 1))
+        let pins = PatchNode(kind: OrigamiMapPins.kind, position: at(0, 3), name: "\(map.name) Pins")
+        let pinView = PatchNode.view(of: pin.id, position: at(1, 2))
+        let markerView = PatchNode.view(of: marker.id, position: at(1, 3))
+        let pinImageView = PatchNode.view(of: pinImage.id, position: at(1, 4))
         let pan = PatchNode(kind: PatchKind.pan, position: at(-3, 0), layerID: map.id)
         let pinch = PatchNode(kind: PatchKind.pinch, position: at(-3, 1), layerID: map.id)
         let tap = PatchNode(kind: PatchKind.tap, position: at(-3, 2), inputs: ["taps": .number(2)], layerID: map.id)
@@ -532,7 +548,20 @@ public enum OrigamiMapView {
             wire(patch, prefix + "Width", target, ViewInput.Part.width.rawValue)
             wire(patch, prefix + "Height", target, ViewInput.Part.height.rawValue)
         }
-        return (patch, [shownView, nextView, pan, pinch, tap, origin, unitX, unitY, info], cables)
+        wire(view, ViewOutput.width.rawValue, pins, "width")
+        wire(view, ViewOutput.height.rawValue, pins, "height")
+        wire(patch, "visibleCenter", pins, "center")
+        wire(patch, "visibleSpan", pins, "span")
+        for target in [pinView, pinImageView] {
+            wire(pins, "pinWidth", target, ViewInput.Part.width.rawValue)
+            wire(pins, "pinHeight", target, ViewInput.Part.height.rawValue)
+        }
+        wire(pins, "pinX", pinView, ViewInput.Part.x.rawValue)
+        wire(pins, "pinY", pinView, ViewInput.Part.y.rawValue)
+        wire(pins, "showsMarker", markerView, LayerProperty.visible.rawValue)
+        wire(pins, "image", pinImageView, LayerProperty.image.rawValue)
+        wire(pins, "showsImage", pinImageView, LayerProperty.visible.rawValue)
+        return (patch, [shownView, nextView, pinView, markerView, pinImageView, pins, pan, pinch, tap, origin, unitX, unitY, info], cables)
     }
 }
 

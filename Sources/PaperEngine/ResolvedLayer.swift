@@ -685,6 +685,10 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
 
 /// Progress and direction of an imported Origami Push, including its presented state.
 public struct ImportedPush: Sendable, Hashable {
+    package static let edgeWidth = 10.0
+    package static let backdropAlpha = 0.1
+    package static let edgeAlpha = 0.16563
+
     /// 0 fully dismissed, 1 fully presented.
     public var progress: Double
     /// Whether the screen is arriving; false while it is leaving or being dragged back.

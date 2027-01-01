@@ -35,6 +35,27 @@ import PaperModel
         return (found.redComponent, found.greenComponent, found.blueComponent)
     }
 
+    @Test func inspectorCurvesAndACabledReplacementDrawAfterReopening() throws {
+        var value = LayerEffectsEdit.addDiamond("DiamondCurves").applied(to: .array([]))
+        let invert: Value = .array([.number(1), .number(0)])
+        value = LayerEffectsEdit.parameter(0, "redValues", invert).applied(to: value)
+        value = LayerEffectsEdit.parameter(0, "greenValues", .array([.number(1)])).applied(to: value)
+        for bad in [Value.text("0"), .array([.number(0), .bool(true)]), .array([.number(.infinity)])] {
+            #expect(LayerEffectsEdit.parameter(0, "redValues", bad).applied(to: value) == value)
+        }
+        let (original, card) = document(LayerEffect.chain(value))
+        var made = try Document.decode(from: original.encoded())
+        let point = Point2(x: 50, y: 25)
+        let stored = color(made, at: point)
+        #expect(stored.red < 0.1 && stored.green > 0.9 && stored.blue < 0.1, "\(stored)")
+
+        let curves = made.graph.add(PatchNode(kind: "origamiCurvesEffect", inputs: ["blueValues": invert]))
+        let view = try #require(made.graph.viewNode(layer: card.id)).id
+        made.graph.connect(from: PortRef(node: curves, port: "effect"), to: PortRef(node: view, port: LayerProperty.effects.rawValue))
+        let cabled = color(try Document.decode(from: made.encoded()), at: point)
+        #expect(cabled.red > 0.9 && cabled.green < 0.1 && cabled.blue > 0.9, "\(cabled)")
+    }
+
     @Test func invertFiltersTheViewAndItsChildrenTheRightWayUp() {
         let made = document([LayerEffect.Kind.invert.effect(0)]).document
         let top = color(made, at: Point2(x: 50, y: 25)), bottom = color(made, at: Point2(x: 50, y: 75))

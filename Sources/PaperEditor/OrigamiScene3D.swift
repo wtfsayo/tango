@@ -71,6 +71,7 @@ nonisolated struct OrigamiModelExtent: Equatable {
     var low: SIMD3<Double>
     var high: SIMD3<Double>
     var duration: Double
+    var unsupportedMotion = false
 
     /// The inverse of `SceneMesh.fitting`: from Tango's fitted unit back to the file's units.
     var unfitting: simd_double4x4 {
@@ -131,9 +132,21 @@ nonisolated struct OrigamiModelExtent: Equatable {
             }
         }
         guard low.x.isFinite, low.y.isFinite, low.z.isFinite, high.x.isFinite, high.y.isFinite, high.z.isFinite else { return nil }
+        // A USD time range alone doesn't mean there's a rigid track. In particular,
+        // a skeletal animation need not move any mesh's global transform.
         let duration = asset.endTime - asset.startTime
+        let intervals = SceneTrack.intervals(duration: duration, meshCount: meshes.count)
+        let moves = intervals > 0 && meshes.contains { mesh in
+            let rest = MDLTransform.globalTransform(with: mesh, atTime: asset.startTime)
+            return (1...intervals).contains { index in
+                let time = asset.startTime + duration * (Double(index) / Double(intervals))
+                let pose = MDLTransform.globalTransform(with: mesh, atTime: time)
+                let determinant = pose.determinant
+                return determinant.isFinite && determinant != 0 && pose != rest
+            }
+        }
         return OrigamiModelExtent(low: SIMD3<Double>(low), high: SIMD3<Double>(high),
-                                  duration: duration.isFinite && duration > 0 ? duration : 0)
+                                  duration: moves ? duration : 0, unsupportedMotion: duration > 0 && !moves)
     }
 }
 
@@ -639,6 +652,9 @@ nonisolated extension OrigamiGraph {
             if let extent = file.extent {
                 contents = contents * extent.unfitting
                 duration = extent.duration
+                if extent.unsupportedMotion {
+                    warnings.append("“\(name)” has a timeline but no rigid motion Tango can sample. Tango doesn’t animate bones or deform meshes.")
+                }
             }
             if scene3DNumber(port(Tag.animation), 0) != 0 || isCabled(Tag.animation) {
                 warnings.append("“\(name)” plays its file’s whole timeline; Tango doesn’t pick animation clips by Animation Index.")
@@ -913,27 +929,23 @@ nonisolated extension OrigamiGraph {
         if [Tag.setup, Tag.offset, Tag.orientation, Tag.scaleFactor, Tag.upAxis].contains(where: { cabledPort($0) != nil }) {
             warnings.append("Setup inputs of “\(name)” were applied once at import; their cables were not connected.")
         }
-        if cabledPort(Tag.scrub) != nil {
-            warnings.append("The cabled Scrub of “\(name)” was not connected; its Model Animation plays unless Scrub was on.")
+        guard record.duration > 0, let progress = target(model, "animationProgress") else {
+            if [Tag.play, Tag.loop, Tag.rate, Tag.scrub, Tag.scrubTime].contains(where: { cabledPort($0) != nil })
+                || scene3DBool(port(Tag.scrub), false) {
+                warnings.append("“\(name)” has no playable rigid timeline. Its animation controls weren’t connected.")
+            }
+            return
         }
-        guard record.duration > 0, let progress = target(model, "animationProgress") else { return }
-        // Origami plays a model's clip from the renderer's clock: Model Animation keeps that
-        // clock, in seconds of the file's timeline, and scrubs it while Scrub is on.
-        let scrub = scene3DBool(port(Tag.scrub), false)
-        let rate = scene3DNumber(port(Tag.rate), 1)
-        let seek = scrub ? min(max(scene3DNumber(port(Tag.scrubTime), 0) / record.duration, 0), 1) : 0
+        // Each instance owns its playhead, even when the renderer shares the file.
         let clock = scene3DAdapter("modelAnimation", at: origin, &index, inputs: [
-            "play": .bool(scene3DBool(port(Tag.play), true) && !scrub), "duration": .number(record.duration),
-            "speed": .number(rate), "loop": .bool(scene3DBool(port(Tag.loop), true)), "seek": .number(seek),
+            "play": .bool(scene3DBool(port(Tag.play), true)), "duration": .number(record.duration),
+            "speed": .number(scene3DNumber(port(Tag.rate), 1)), "loop": .bool(scene3DBool(port(Tag.loop), true)),
+            "scrub": .bool(scene3DBool(port(Tag.scrub), false)), "scrubTime": .number(scene3DNumber(port(Tag.scrubTime), 0)),
         ])
         cables.append(Connection(from: .init(node: clock.id, port: "progress"), to: progress))
-        if let play = cabledPort(Tag.play) { route(play, PortRef(node: clock.id, port: "play")) }
-        if let loop = cabledPort(Tag.loop) { route(loop, PortRef(node: clock.id, port: "loop")) }
-        if let rate = cabledPort(Tag.rate) { route(rate, PortRef(node: clock.id, port: "speed")) }
-        if let time = cabledPort(Tag.scrubTime) {
-            let fraction = scene3DAdapter("divide", at: origin, &index, inputs: ["b": .number(record.duration)])
-            route(time, PortRef(node: fraction.id, port: "a"))
-            cables.append(Connection(from: .init(node: fraction.id, port: "result"), to: .init(node: clock.id, port: "seek")))
+        for (tag, input) in [(Tag.play, "play"), (Tag.loop, "loop"), (Tag.rate, "speed"),
+                             (Tag.scrub, "scrub"), (Tag.scrubTime, "scrubTime")] {
+            if let source = cabledPort(tag) { route(source, PortRef(node: clock.id, port: input)) }
         }
     }
 }

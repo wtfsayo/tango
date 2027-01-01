@@ -64,7 +64,8 @@ public struct LayerEffect: Sendable, Hashable {
 
     /// The entries of an Effects value the renderer applies to a view of `kind`, in order.
     /// Empty for a kind whose picture cannot be filtered (`LayerProperty.properties(for:)`
-    /// leaves Effects out of it: a screen, a component instance, live video and camera).
+    /// leaves Effects out of it: a screen, a component instance and the live camera). A
+    /// video's and a Lottie animation's frames are pictures, so they are filtered.
     public static func drawn(_ value: Value, on kind: LayerKind) -> [LayerEffect] {
         let effects = Self.chain(value).filter(\.isDrawn)
         guard !effects.isEmpty, LayerProperty.properties(for: kind).contains(.effects) else { return [] }

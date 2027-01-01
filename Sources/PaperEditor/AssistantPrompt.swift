@@ -7,8 +7,7 @@ import PaperModel
 /// reference of every view, property, patch and component generated from the code, so it
 /// never goes stale.
 public enum AssistantPrompt {
-    /// `compact` leaves out what only a large model manages (shaders, advanced scene controls, design tools,
-    /// the component shelf), so a model on this Mac reads a third less before its first word.
+    /// Local models get shorter instructions but still need every patch signature to wire a graph.
     public static func system(
         registry: PatchRegistry, components: [ComponentDefinition], agents: Bool = false, compact: Bool = false,
         questions: Bool = false
@@ -104,10 +103,10 @@ public enum AssistantPrompt {
 
         # Patches
 
-        Written as `kind` Name: summary, then inputs and outputs as id:type (=default). "generic" \
+        Written as `kind` Name\(compact ? "" : ": summary"), then inputs and outputs as id:type (=default). "generic" \
         ports take the patch's `type`.
 
-        \(patches(registry))
+        \(patches(registry, compact: compact))
         \(extensions(registry))
         \(compact ? "" : shelf(components + registry.shelves.flatMap(\.components)))
         """
@@ -366,6 +365,14 @@ public enum AssistantPrompt {
         - `duplicate_view` {view, parent?, name?, properties?, ref?} deep-clones a view, its children, and internal patches/cables
         - `create_component` {views: [..], name?, ref?} turns sibling views into a reusable component and replaces them with an instance
         - `enter_component` {component} · `exit_component` {} steps into a component's definition to edit it, then back out
+        - `fork_component` {view?, name?, ref?} gives one component instance (a view, or its patch; the one selected view \
+        when `view` is left out) its own editable copy of its component, named `name` or after the original, so editing \
+        that copy leaves the component's other uses alone. Its inputs, properties and cables stay; components used inside \
+        are shared. `created` names the copy under `<ref>_component`
+        - `relink_component` {view?, component} makes an instance use another component in this document, keeping its \
+        input values, properties and cables. Each input or output it uses must exist in `component` with the same id, or \
+        else one with the same name, and the same type; otherwise, or when the component would contain itself, nothing \
+        changes and the error says why
         - `set_device` {device} (such as "iPhone 18 Pro", "MacBook Pro" or "Resizable", which lets the person drag the Viewer to any size) or {width, height}
         - `set_preview_screen` {screen} shows that screen immediately in the Viewer ("first" resets to the first screen)
         - `insert_component` {component: name, name?, parent?, properties?, inputs?, ref?}
@@ -385,6 +392,10 @@ public enum AssistantPrompt {
         layerSize, scenePick, sceneObject, project3D, unproject3D, surfaceSample, drag3D, videoTime, textInput and navigate (whose view is the screen it shows). \
         `inside` is the view whose level the patch is kept in.
         - `set_inputs` {patch, inputs: {port: value}, type?} · `set_type` {patch, type}
+        - `replace_patch` {patch, kind} changes an ordinary built-in patch in place (e.g. `add` to \
+        `subtract`). Keeps its id, name, position, type, inputs and cables. Stored, wired and \
+        published ports must keep their ids, directions and types. Not for views, attached \
+        patches, component ports, controls, scripts or patches that use external services.
         - `rename_patch` {patch, name} · `delete_patch` {patch} · `set_script` {patch, script}
         - `set_shader` {view, shader?, inputs?: {input name: value}} replaces a shader view's \
         code, sets its inputs, or both. `add_view` with kind `shader` takes `shader` and `inputs` too.
@@ -993,7 +1004,7 @@ public enum AssistantPrompt {
         return lines.joined(separator: "\n")
     }
 
-    static func patches(_ registry: PatchRegistry) -> String {
+    static func patches(_ registry: PatchRegistry, compact: Bool = false) -> String {
         var lines: [String] = []
         for category in PatchCategory.allCases {
             let definitions = registry.library.filter { $0.category == category && $0.kind != PatchKind.layerProperty }
@@ -1012,7 +1023,11 @@ public enum AssistantPrompt {
                     if !spec.options.isEmpty { text += " (\(spec.options.joined(separator: " | ")))" }
                     return text
                 }
-                var line = "- `\(definition.kind)` \(definition.name): \(definition.summary)"
+                var line = "- `\(definition.kind)` \(definition.name)"
+                if !compact || definition.capability != nil || definition.origin != nil ||
+                    category == .device || category == .media || category == .ai {
+                    line += ": \(definition.summary)"
+                }
                 if !definition.inputs.isEmpty { line += " In: " + definition.inputs.map(describe).joined(separator: ", ") + "." }
                 if !definition.outputs.isEmpty { line += " Out: " + definition.outputs.map(describe).joined(separator: ", ") + "." }
                 if definition.isGeneric { line += " Types: " + definition.genericTypes.map(\.rawValue).joined(separator: ", ") + "." }

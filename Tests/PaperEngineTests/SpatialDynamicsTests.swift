@@ -110,6 +110,43 @@ import Testing
 }
 
 extension SpatialDynamicsTests {
+    @Test func scrubHoldsSecondsAndResumesWithoutSeekingOrFiringFinished() {
+        var doc = PaperModel.Document()
+        let node = doc.graph.add(PatchNode(kind: "modelAnimation", inputs: [
+            "duration": .number(2), "loop": .bool(true), "scrub": .bool(true), "scrubTime": .number(3),
+        ]))
+        let runtime = Runtime(document: doc)
+        func edit(_ port: String, _ value: Value, dt: Double = 0) {
+            doc.graph.update(node) { $0.inputs[port] = value }
+            runtime.update(document: doc)
+            runtime.tick(dt: dt)
+        }
+        func progress() -> Value? { runtime.outputValue(.init(node: node, port: "progress")) }
+        runtime.tick(dt: 0)
+        #expect(progress() == .number(1))
+        #expect(!runtime.needsAnotherFrame)
+        #expect(runtime.outputValue(.init(node: node, port: "finished")) == .pulse(false))
+        edit("scrubTime", .number(-2))
+        #expect(progress() == .number(0))
+        edit("play", .bool(false))
+        edit("scrubTime", .number(0.5))
+        edit("seek", .number(0.9))
+        #expect(progress() == .number(0.25))
+        edit("scrub", .bool(false))
+        edit("scrubTime", .number(1.75), dt: 0.125)
+        #expect(progress() == .number(0.25))
+        #expect(!runtime.needsAnotherFrame)
+        edit("play", .bool(true), dt: 0.125)
+        #expect(progress() == .number(0.3125))
+        edit("speed", .number(-5), dt: 0.125)
+        #expect(progress() == .number(0))
+        runtime.tick(dt: 0.125)
+        #expect(progress() == .number(0.6875))
+        edit("duration", .number(0))
+        #expect(progress() == .number(0))
+        #expect(runtime.settle(within: 0.2))
+    }
+
     @Test func modelPlaybackSleepsAtTheEndAndSeeksWhilePaused() {
         var doc = PaperModel.Document()
         let node = doc.graph.add(PatchNode(kind: "modelAnimation", inputs: ["duration": .number(2)]))

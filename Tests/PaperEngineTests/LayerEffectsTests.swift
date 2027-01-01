@@ -117,7 +117,7 @@ import PaperModel
     }
 
     /// A stored chain is the view's own: saved and reopened as it was, a switched-off entry
-    /// included; cleared, the view has none. Video and screens are never filtered.
+    /// included; cleared, the view has none. Screens are never filtered.
     @Test func aStoredChainSurvivesReopeningAndClearing() throws {
         let chain = [
             LayerEffect.Kind.saturation.effect(0),
@@ -132,7 +132,8 @@ import PaperModel
         #expect(LayerEffect.chain(kept.value(.effects)) == chain)
         // Only what is on and drawable is applied: not the switched-off blur, not Meteor.
         #expect(LayerEffect.drawn(kept.value(.effects), on: .view) == [chain[0]])
-        #expect(LayerEffect.drawn(kept.value(.effects), on: .video).isEmpty)
+        #expect(LayerEffect.drawn(kept.value(.effects), on: .video) == [chain[0]])
+        #expect(LayerEffect.drawn(kept.value(.effects), on: .lottie) == [chain[0]])
         #expect(LayerEffect.drawn(kept.value(.effects), on: .screen).isEmpty)
         view.set(.effects, LayerEffect.stored([]))
         #expect(LayerEffect.drawn(view.value(.effects), on: .view).isEmpty)

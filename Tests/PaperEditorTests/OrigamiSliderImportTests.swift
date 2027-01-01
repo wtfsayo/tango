@@ -46,6 +46,20 @@ struct OrigamiSliderImportTests {
         #expect(empty.children.first?.size.width == 268)
     }
 
+    @Test func thumbKeepsItsOuterStrokeAndIndependentShadowsAfterResizing() throws {
+        let (_, slider, _) = try reopen(["Thumb Size": .number(32)])
+        let rail = try #require(slider.children.first { $0.name == "Slider Track" })
+        let target = try #require(rail.children.first { $0.name == "Thumb Touch Target" })
+        let shadow = try #require(target.children.first)
+        let thumb = try #require(shadow.children.first)
+        #expect(shadow.size == Size2(width: 32, height: 32) && thumb.size == shadow.size)
+        #expect(shadow.origamiBorderPosition == .center)
+        #expect(thumb.origamiBorderPosition == .outside)
+        #expect(thumb.origamiRectangle && !thumb.value(.smoothing).boolValue)
+        #expect(shadow.value(.shadowOpacity) == .number(0.15))
+        #expect(thumb.value(.shadowOpacity) == .number(0.06))
+    }
+
     @Test func trackTapUsesTheLocalPositionBeforeReleaseAndRespectsBothSwitches() throws {
         for (tap, disabled) in [(true, false), (false, false), (true, true)] {
             let (runtime, slider, progress) = try reopen([

@@ -6,6 +6,7 @@ import PaperEngine
 /// layer stays an editable view that clips its map, and an `origamiMapView` patch beside it
 /// holds the region, takes Map Center, Map Span, Map Style, Show POI, Appearance and Enable
 /// (their cables included), and gives the patch's seven outputs (`OrigamiMapView.attach`).
+/// Annotations (its constant or its cable) reaches the `origamiMapPins` patch beside them.
 nonisolated extension OrigamiGraph {
     static let mapViewBuiltin: UInt64 = 7029
 
@@ -36,12 +37,17 @@ nonisolated extension OrigamiGraph {
         }
     }
 
-    mutating func prepareMapViews(cables: inout [Connection]) {
+    mutating func prepareMapViews(cables: inout [Connection], pictures: [UInt64: OrigamiImageResource] = [:]) throws {
+        var sizes: [String: Value]?
         for id in patchOrder {
             guard let source = patches[id], source.builtin == Self.mapViewBuiltin,
                   var layer = layers[id], let view = nodes[id] else { continue }
             let attached = OrigamiMapView.attach(to: &layer, view: view)
             var patch = attached.patch
+            var added = attached.nodes
+            guard let pins = added.firstIndex(where: { $0.kind == OrigamiMapPins.kind }) else { continue }
+            if sizes == nil { sizes = storedPictures(pictures, forLayer: false) ?? [:] }
+            added[pins].inputs["pictures"] = .object(sizes ?? [:])
             layers[id] = layer
             func cabled(_ port: SourcePort) -> Bool { connections.contains { $0.2 == id && $0.3 == port.id } }
             var missing: [String] = []
@@ -56,7 +62,21 @@ nonisolated extension OrigamiGraph {
                 let stored = values[input.id] ?? input.defaultValue
                 switch (input.tag, input.name) {
                 case (12004, _), (0, "Annotations"):
-                    if cabled(input) || !(stored?.arrayValue.isEmpty ?? true) { missing.append("pins (Annotations)") }
+                    routedInputs[id, default: [:]][input.id] = .init(node: added[pins].id, port: "annotations")
+                    let literal = try mapAnnotationsLiteral(input, resources: pictures)
+                    added[pins].inputs["annotations"] = literal.value
+                    if cabled(input) || !literal.value.arrayValue.isEmpty {
+                        warnings.append("Map View “\(layer.name)” draws its pins (Annotations) itself over the map: Tango’s marker, or the pin’s picture at most 64 points on a side, and at most \(OrigamiMapPins.mostPins) pins in view at once. Titles and subtitles, callouts, selecting a pin and MapKit’s own marker and clustering aren’t shown.")
+                    }
+                    if !literal.missing.isEmpty {
+                        warnings.append("Map View “\(layer.name)”: the pictures of pins \(Self.quoted(literal.missing)) weren’t found in the document, so they show markers, as Origami does.")
+                    }
+                    if !literal.onlyTango.isEmpty {
+                        warnings.append("Map View “\(layer.name)” shows pins \(Self.quoted(literal.onlyTango)) that Origami skips: Tango reads an ID value as text, a picture named by text as that picture, a null title as empty, and a number that isn’t finite as the nearest finite one.")
+                    }
+                    if !literal.onlyOrigami.isEmpty {
+                        warnings.append("Map View “\(layer.name)” doesn’t show pins \(Self.quoted(literal.onlyOrigami)) that Origami shows.")
+                    }
                 case (12008, _), (0, "User Location"):
                     if cabled(input) || (stored?.numberValue ?? 0).whole != 0 {
                         missing.append("the device’s location (User Location): Locating User, User Location Available and User Location stay off and (0, 0)")
@@ -76,12 +96,107 @@ nonisolated extension OrigamiGraph {
                 routedOutputs[id, default: [:]][output.id] = .init(node: patch.id, port: port)
             }
             generated.append(patch)
-            generated += attached.nodes
+            generated += added
             cables += attached.cables
             warnings.append("Map View “\(layer.name)” shows a picture of its map drawn once the region settles, and moves it while you pan, pinch or double-tap. Rotating, tilting and scroll-wheel panning aren’t supported, and snapshots and offline viewers draw no map.")
             if !missing.isEmpty {
                 warnings.append("Map View “\(layer.name)” doesn’t show \(missing.joined(separator: "; ")).")
             }
         }
+    }
+
+    private static func quoted(_ identifiers: [String]) -> String {
+        let shown = identifiers.prefix(5).map { "“\($0)”" }.joined(separator: ", ")
+        return identifiers.count > 5 ? shown + " and \(identifiers.count - 5) more" : shown
+    }
+
+    /// The Annotations constant (an UNSTRUCTURED `ValueF`) as Tango JSON, as `unstructured`
+    /// reads it, except each entry's `image`: Tango's values have no resource reference,
+    /// so an image reference (`RESOURCE_REFERENCE` of type IMAGE) becomes the name of its
+    /// picture, as an Image port's value does. A reference to a picture the document lacks
+    /// is left out, so the pin shows its marker as DRMapView does when the picture can't be
+    /// had; a reference to no resource, or to one that isn't an image, is kept as an object,
+    /// which `OrigamiMapAnnotation.parse` skips as `DRMapViewAnnotationsFromUnstructured`
+    /// does. `missing` names the pins that lost their picture; `onlyTango` and
+    /// `onlyOrigami` the pins that Tango's values can't tell apart from Origami's: an ID
+    /// (UnstructuredType 5) read as text, a text image, an UNDEFINED title and a number
+    /// that isn't finite, which Origami skips. A port with no constant has no pins.
+    func mapAnnotationsLiteral(_ port: SourcePort, resources: [UInt64: OrigamiImageResource]) throws
+        -> (value: Value, missing: [String], onlyTango: [String], onlyOrigami: [String]) {
+        guard let table = valueTables[port.id] ?? port.defaultTable, try buffer.scalar(table, 0, 1) == 13 else {
+            return (values[port.id] ?? port.defaultValue ?? .array([]), [], [], [])
+        }
+        guard let object = try buffer.table(table, 10) else { return (OrigamiJSON.undefined, [], [], []) }
+        let decoded = try buffer.unstructured(object)
+        guard case var .array(items) = decoded, try buffer.scalar(object, 0, 1) == 2,
+              let array = try buffer.table(object, 2) else { return (decoded, [], [], []) }
+        let entries = try buffer.vector(array, 0)
+        guard entries.count == items.count else { return (decoded, [], [], []) }
+        var missing: [String] = [], origami: [String] = []
+        var taken = Set<[UInt8]>()
+        for (index, entry) in entries.enumerated() {
+            guard try buffer.scalar(entry, 0, 1) == 1, case var .object(fields) = items[index] else { continue }
+            // A repeated key keeps its first value, as `unstructured` keeps it.
+            var raw: [String: Int] = [:]
+            for pair in try buffer.vector(entry, 1) {
+                guard let key = try buffer.string(pair, 0), let child = try buffer.table(pair, 1) else { continue }
+                if raw[key] == nil { raw[key] = child }
+            }
+            var reference: (type: UInt64, identifier: UInt64)?
+            var lost = false
+            if let child = raw["image"], try buffer.scalar(child, 0, 1) == 7 {
+                // ResourceReferenceF: type (IMAGE, 7, when left out) and identifier; a
+                // missing table unpacks as ResourceReference{}, an image of IDInvalid.
+                var type = OrigamiImageResource.imageType, identifier: UInt64 = 0
+                if let resource = try buffer.table(child, 6) {
+                    if let offset = try buffer.field(resource, 0) { type = try buffer.uint(offset, 1) }
+                    identifier = try buffer.scalar(resource, 1, 8)
+                }
+                reference = (type, identifier)
+                if type == OrigamiImageResource.imageType, identifier != 0 {
+                    if let name = resourceNames[identifier], resources[identifier]?.type == OrigamiImageResource.imageType {
+                        fields["image"] = .text(name)
+                    } else {
+                        fields["image"] = nil
+                        lost = true
+                    }
+                } else {
+                    fields["image"] = .object(["type": .number(Double(type)), "id": .text(String(identifier))])
+                }
+                items[index] = .object(fields)
+            }
+            // DRMapViewAnnotationsFromUnstructured on the stored types.
+            func text(_ key: String) throws -> String? {
+                guard let child = raw[key], try buffer.scalar(child, 0, 1) == 6 else { return nil }
+                return OrigamiMapAnnotation.utf8String(try buffer.string(child, 5) ?? "")
+            }
+            func number(_ key: String) throws -> Double? {
+                guard let child = raw[key] else { return nil }
+                switch try buffer.scalar(child, 0, 1) {
+                case 3: return try buffer.field(child, 3).map { Double(bitPattern: try buffer.uint($0, 8)) } ?? 0
+                case 4: return Double(Int64(bitPattern: try buffer.scalar(child, 4, 8)))
+                default: return nil
+                }
+            }
+            func accepted() throws -> String? {
+                guard let identifier = try text("id"), !identifier.isEmpty, !taken.contains(Array(identifier.utf8)),
+                      let latitude = try number("latitude"), let longitude = try number("longitude"),
+                      latitude.isFinite, longitude.isFinite else { return nil }
+                for key in ["title", "subtitle"] {
+                    if let child = raw[key], try buffer.scalar(child, 0, 1) != 6 { return nil }
+                }
+                if raw["image"] != nil {
+                    guard let reference, reference.type == OrigamiImageResource.imageType, reference.identifier != 0 else { return nil }
+                }
+                return identifier
+            }
+            guard let identifier = try accepted() else { continue }
+            taken.insert(Array(identifier.utf8))
+            origami.append(identifier)
+            if lost { missing.append(identifier) }
+        }
+        let value = Value.array(items)
+        let tango = OrigamiMapAnnotation.parse(value).map(\.identifier)
+        return (value, missing, tango.filter { !origami.contains($0) }, origami.filter { !tango.contains($0) })
     }
 }

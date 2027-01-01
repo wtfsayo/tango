@@ -1456,10 +1456,11 @@ struct PatchInputRow: View {
                 }
                 .labelsHidden()
             } else if port.type == .json && (node.kind == "origamiJSONValue" || node.kind == "origamiOptionPicker"
-                        || node.kind == "origamiKeyframes1"
+                        || node.kind == "origamiKeyframes1" || node.kind == "origamiCurvesEffect"
+                        || (node.kind == OrigamiMapPins.kind && port.id == "annotations")
                         || node.kind == "origamiBase64Encode" || node.kind == OrigamiNetworkRequest.kind
                         || node.kind == OrigamiSoundPlayback.kind || OrigamiWebSocket.kinds.contains(node.kind)) {
-                OrigamiJSONEditor(value: store.literal(for: port, of: node)) {
+                OrigamiJSONEditor(value: store.literal(for: port, of: node), curve: node.kind == "origamiCurvesEffect") {
                     store.setLiteral($0, node: node.id, port: port.id)
                 }
             } else if node.isCoordinatedGesture && port.id == "requireFailure" {
