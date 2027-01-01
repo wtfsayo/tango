@@ -211,6 +211,16 @@ class CompareTests(unittest.TestCase):
         self.assertFalse(self.compare("stray"))
         self.assertIn("unexpected entry 'notes.txt'", self.case("stray")["error"])
 
+    def test_repeat_uses_own_dimensions_and_rounded_schedule(self):
+        frames = schedule(2)
+        frames[1]["dt"] = DT0
+        self.write_pair(frames, build(frames), build(frames, 3, 2), "resized")
+        step = comparator.read_schedule(self.schedule_path)[1]
+        comparator.validate_repeat(self.tango, 1, step, "tango2")
+        (self.tango / "1.rgba").write_bytes(fill(2, 2))
+        with self.assertRaisesRegex(ValueError, "byte length 16 != expected 24"):
+            comparator.validate_repeat(self.tango, 1, step, "tango2")
+
     def test_byte_length_dimensions_timing_events_layers(self):
         self.pair("bytes")
         (self.tango / "0.rgba").write_bytes(fill(2, 2)[:-1])

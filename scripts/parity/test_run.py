@@ -74,7 +74,7 @@ class OrchestratorTests(unittest.TestCase):
         self.exes = []
         for name in ("reference", "tango"):
             exe = self.root / name
-            exe.write_text("#!/bin/sh\nexit 1\n")
+            exe.write_text(f"#!/bin/sh\n# {name}\nexit 1\n")
             exe.chmod(0o755)
             self.exes.append(exe)
         self.frames = schedule(2)
@@ -120,6 +120,42 @@ class OrchestratorTests(unittest.TestCase):
     def run_status(self):
         (row,) = self.query("SELECT status, exit_code, notes FROM orchestrator_runs")
         return row
+
+    def test_identical_binaries_block_before_capture(self):
+        self.exes[1].write_bytes(self.exes[0].read_bytes())
+        code, _, err = self.run_main()
+        self.assertEqual(code, 2)
+        self.assertIn("the two capture binaries must be different", err)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.run_status()["status"], "blocked")
+
+    def test_invalid_repeat_after_valid_difference_blocks(self):
+        def bad_metadata(**changes):
+            def hook(out, result):
+                path = out / "1.json"
+                data = json.loads(path.read_text())
+                data.update(changes)
+                path.write_text(json.dumps(data))
+            return hook
+
+        for name, hook, reason in (
+            ("empty", lambda out, result: (out / "1.rgba").write_bytes(b""), "byte length 0 != expected 16"),
+            ("schema", bad_metadata(extra=1), "extra ['extra']"),
+            ("timing", bad_metadata(dt=0.02), "dt 0.02 != schedule"),
+            ("events", bad_metadata(events=[{"kind": "submit"}]), "events do not match schedule"),
+            ("json", lambda out, result: (out / "1.json").write_text('{"x":0,"x":1}'), "duplicate key"),
+        ):
+            with self.subTest(name=name):
+                self.dest = self.root / name
+                self.hooks[("a", "ref2")] = [change_layer(0), hook]
+                self.hooks[("b", "tango2")] = [change_pixel(0), hook]
+                code, out, _ = self.run_main()
+                self.assertEqual(code, 2, out)
+                for stem, label in (("a", "ref2"), ("b", "tango2")):
+                    row = self.case(stem)
+                    self.assertEqual((row["status"], row["parity"], row["parity_status"]), ("blocked", 0, "exact"))
+                    self.assertIn(f"{label}-invalid-capture: frame 1:", row["blocked_reason"])
+                    self.assertIn(reason, row["blocked_reason"])
 
     def test_pass_runs_and_persists_both_repeats(self):
         code, out, _ = self.run_main()

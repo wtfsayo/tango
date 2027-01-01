@@ -2,18 +2,21 @@
 """Replay the Origami welcome examples and independent controls, optionally against a previous run."""
 import argparse
 import concurrent.futures
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import zipfile
+import zlib
 from contextlib import closing
 
 from observations import differences
-from run import CAPTURE_LABELS, SCRIPT_DIR, corpus_schedule, sha256_bytes, sha256_file
+from run import CAPTURE_LABELS, FILE_LIMIT, SCRIPT_DIR, corpus_schedule, sha256_bytes, sha256_file
 
 
 SCHEMA = """
@@ -29,7 +32,9 @@ CREATE TABLE issues(suite TEXT, name TEXT, frame INTEGER, category TEXT, field T
 CREATE TABLE changes(suite TEXT, name TEXT, frame INTEGER, category TEXT, field TEXT);
 CREATE TABLE changed_outputs(suite TEXT, name TEXT, frame INTEGER, metadata INTEGER, image INTEGER,
     PRIMARY KEY(suite,name,frame)) WITHOUT ROWID;
+CREATE TABLE workers(worker TEXT PRIMARY KEY, evidence TEXT NOT NULL) WITHOUT ROWID;
 """
+FIXED_WORKERS = ('opening', 'android', 'movie')
 
 
 def comparator_hash():
@@ -143,6 +148,8 @@ def collect(db, raw, task, code):
     require(not raw.execute('''SELECT 1 FROM captures c WHERE NOT EXISTS
                 (SELECT 1 FROM images i WHERE i.sha256=c.rgba_sha256) LIMIT 1''').fetchone(),
             f'{worker}: missing image data')
+    orphan = raw.execute('SELECT sha256 FROM images EXCEPT SELECT rgba_sha256 FROM captures LIMIT 1').fetchone()
+    require(orphan is None, f'{worker}: orphan image {orphan and orphan[0]} has no capture')
     for name, count, source, preview, schedule, status, ref_repeat, tango_repeat in cases:
         n = events = 0
         ref_ok = tango_ok = exact = True
@@ -164,7 +171,85 @@ def collect(db, raw, task, code):
         require(n == count and (ref_ok, tango_ok) == (ref_repeat, tango_repeat), f'{worker}/{name}: incomplete or inconsistent repeats')
         require(status != 'blocked' and (status == 'pass') == bool(exact and ref_ok and tango_ok), f'{worker}/{name}: inconsistent status')
         db.execute('INSERT INTO projects VALUES(?,?,?,?,?,?,?,?,?)', (suite, name, source, preview, schedule, count, events, worker, status))
+    # The frame join above already required every expected primary key on all four sides.
+    total, = raw.execute('SELECT count(*) FROM captures').fetchone()
+    require(total == len(CAPTURE_LABELS) * sum(expected.values()),
+            f'{worker}: captures outside the expected projects, sides or frames')
+    # Every retained image is unique by primary key, so each payload is inflated once.
+    for digest, payload in raw.execute('SELECT sha256,rgba_zlib FROM images'):
+        inflate = zlib.decompressobj()
+        try:
+            pixels = inflate.decompress(payload, FILE_LIMIT + 1)
+        except (TypeError, zlib.error) as error:
+            raise ValueError(f'{worker}: corrupt image {digest}: {error}') from None
+        require(len(pixels) <= FILE_LIMIT, f'{worker}: oversized image {digest}')
+        require(inflate.eof and not inflate.unused_data, f'{worker}: corrupt image {digest}: truncated or trailing bytes')
+        actual = sha256_bytes(pixels)
+        require(actual == digest, f'{worker}: corrupt image {digest}: pixels hash to {actual}')
     require(bool(code) == any(row[5] != 'pass' for row in cases), f'{worker}: inconsistent verdict')
+
+
+def evidence_digest(path):
+    """Hash a worker database SQLite reads from this one file: rollback-journal format and no sidecars."""
+    for item, kind, test in [(path.parent, 'directory', stat.S_ISDIR), (path, 'file', stat.S_ISREG)]:
+        try:
+            info = os.lstat(item)
+        except FileNotFoundError:
+            raise ValueError(f'missing worker evidence {item}') from None
+        require(test(info.st_mode), f'worker evidence must be a {kind}, not a link or special file: {item}')
+    for suffix in ('-journal', '-wal', '-shm'):
+        require(not os.path.lexists(f'{path}{suffix}'), f'worker evidence has a pending {suffix[1:]} file: {path}{suffix}')
+    digest = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        header = handle.read(100)
+        # Bytes 18 and 19 are the write and read versions: 1 is a rollback journal, 2 is WAL.
+        require(len(header) == 100 and header[:16] == b'SQLite format 3\0' and header[18:20] == b'\1\1',
+                f'worker evidence is not a rollback-journal SQLite database: {path}')
+        digest.update(header)
+        for chunk in iter(lambda: handle.read(1 << 20), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def gather(db, root, task, code):
+    worker = task[0]
+    path = root / worker / 'evidence.sqlite3'
+    digest = evidence_digest(path)
+    with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as raw:
+        collect(db, raw, task, code)
+    require(evidence_digest(path) == digest, f'{worker}: evidence changed during collection')
+    db.execute('INSERT INTO workers VALUES(?,?)', (worker, digest))
+
+
+def check_workers(names):
+    # Partitioning may change between runs, but only into plan's names: group-0..group-(jobs-1) and the fixed controls.
+    groups = sum(isinstance(name, str) and name.startswith('group-') for name in names)
+    require(len(names) == len(set(names)) and 1 <= groups <= 8
+            and set(names) == {*FIXED_WORKERS, *(f'group-{i}' for i in range(groups))},
+            f'unexpected worker set {sorted(map(str, names))}')
+
+
+def check_baseline(folder, report):
+    """Reject a baseline whose raw worker evidence is missing, incomplete, changed or swapped."""
+    rows = report.execute('SELECT worker,evidence FROM workers').fetchall()
+    names = [worker for worker, _ in rows]
+    check_workers(names)
+    projects = {worker for worker, in report.execute('SELECT DISTINCT worker FROM projects')}
+    require(projects == set(names), f'incomplete baseline: projects were collected from {sorted(map(str, projects))}')
+    for worker, digest in rows:
+        require(evidence_digest(folder / worker / 'evidence.sqlite3') == digest, f'incomplete baseline: {worker} evidence changed')
+
+
+def check_report(path, rules, expected=None):
+    digest = evidence_digest(path)
+    with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as old:
+        require(old.execute('SELECT comparator FROM build').fetchall() == [(rules,)],
+                'incompatible baseline: comparison rules changed; rerun with --initial')
+        require(digest == path.with_suffix('.sha256').read_text().strip(),
+                'baseline report changed since publication')
+        require(expected is None or digest == expected, 'baseline report replaced during replay')
+        check_baseline(path.parent, old)
+    return digest
 
 
 def compare_baseline(db, baseline):
@@ -242,9 +327,7 @@ def main(argv=None):
         if args.baseline:
             baseline = args.baseline / 'report.sqlite3'
             require(baseline.is_file(), 'missing baseline report')
-            with closing(sqlite3.connect(baseline.resolve().as_uri() + '?mode=ro', uri=True)) as old:
-                require(old.execute('SELECT comparator FROM build').fetchall() == [(rules,)],
-                        'incompatible baseline: comparison rules changed; rerun with --initial')
+            baseline_digest = check_report(baseline, rules)
         if args.tango is None:
             args.tango = build_tango(args)
         else:
@@ -264,14 +347,14 @@ def main(argv=None):
             with db:
                 db.execute('INSERT INTO build VALUES(?,?,?,?,?,?)', build)
                 for task, code in zip(tasks, codes):
-                    path = root / task[0] / 'evidence.sqlite3'
-                    with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as raw:
-                        collect(db, raw, task, code)
+                    gather(db, root, task, code)
                 if args.baseline:
                     compare_baseline(db, baseline)
+                    check_report(baseline, rules, baseline_digest)
                 else:
                     print('No baseline: measuring parity only, not checking regressions.')
                 result = summarize(db)
+        report.with_suffix('.sha256').write_text(evidence_digest(pending) + '\n')
         pending.rename(report)
         print(f'report={report}')
         return result

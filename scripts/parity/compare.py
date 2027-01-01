@@ -334,7 +334,25 @@ def _pixels(reference, tango, width, height):
                 mismatch_y=my, mismatch_channel=mc, mismatch_reference=mr, mismatch_tango=mt,
                 worst_x=wx, worst_y=wy, worst_channel=wc, worst_reference=wr, worst_tango=wt)
 
-def _frame_row(index, schedule, expected_dt, count, reference_dir, tango_dir, repeatability):
+def _check_size(norm, size):
+    expected = norm["width"] * norm["height"] * 4
+    _need(size == expected, f"byte length {size} != expected {expected} for {norm['width']}x{norm['height']}")
+
+def _schedule_errors(norm, schedule, side):
+    if norm["dt"] != schedule["dt"]:
+        yield f"{side} dt {norm['dt']!r} != schedule {schedule['dt']!r}"
+    if found := _diff(schedule["events"], norm["events"], f"{side} events", "schedule", "capture"):
+        yield f"{side} events do not match schedule: {found}"
+
+def validate_repeat(directory, index, schedule, side):
+    """Check a changed repeat against its own dimensions and the normalized schedule."""
+    directory = Path(directory)
+    norm = _frame(_load(directory / f"{index}.json"))
+    _check_size(norm, (directory / f"{index}.rgba").stat().st_size)
+    errors = "; ".join(_schedule_errors(norm, schedule, side))
+    _need(not errors, errors)
+
+def _frame_row(index, schedule, count, reference_dir, tango_dir, repeatability):
     row = {c: None for c in FRAME_COLS}
     row.update(frame=index, reference_present=0, tango_present=0, unavailable=0, exact=0, status="invalid")
     errors, mismatches, matching, unavailable = [], [], [], set()
@@ -383,22 +401,16 @@ def _frame_row(index, schedule, expected_dt, count, reference_dir, tango_dir, re
                 errors.append(f"{side} {index}.rgba: {error}")
                 continue
             row[f"bytes_{side}"] = size
-            expected = norm["width"] * norm["height"] * 4
-            if size != expected:
-                errors.append(f"{side} {index}.rgba: byte length {size} != expected {expected} for {norm['width']}x{norm['height']}")
-                continue
             try:
+                _check_size(norm, size)
                 bytes_data[side] = rp.read_bytes()
-            except OSError as error:
+            except (OSError, ValueError) as error:
                 errors.append(f"{side} {index}.rgba: {error}")
     ref, tan = norms.get("reference"), norms.get("tango")
     for side, norm in (("reference", ref), ("tango", tan)):
         if not norm:
             continue
-        if norm["dt"] != expected_dt:
-            errors.append(f"{side} dt {norm['dt']!r} != schedule {expected_dt!r}")
-        if found := _diff(schedule["events"], norm["events"], f"{side} events", "schedule", "capture"):
-            errors.append(f"{side} events do not match schedule: {found}")
+        errors.extend(_schedule_errors(norm, schedule, side))
     if ref and tan:
         if ref["dt"] != tan["dt"]:
             mismatches.append(f"dt: reference {ref['dt']!r} != tango {tan['dt']!r}")
@@ -504,7 +516,7 @@ def compare(schedule_path, reference_dir, tango_dir, db_path, case, *, repeatabi
                 errors.append(f"{side} frame files: missing {missing}, extra {extra}")
         for index in sorted(expected | ((set(ref_files) | set(tan_files)) - expected)):
             frame = schedule[index] if index < schedule_frames else None
-            frames.append(_frame_row(index, frame, frame["dt"] if frame else None, schedule_frames, reference_dir, tango_dir, repeatability))
+            frames.append(_frame_row(index, frame, schedule_frames, reference_dir, tango_dir, repeatability))
     row = _case_row(case, schedule_path, reference_dir, tango_dir, repeatability, frames, errors, schedule_frames, reference_frames, tango_frames)
     connection = sqlite3.connect(str(db_path), timeout=30)
     try:

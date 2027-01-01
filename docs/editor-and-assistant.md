@@ -708,7 +708,9 @@ Tango creates new UUIDs at import. For typed layer and snapshot handles, the cap
 
 Exit `0` means every frame matched with complete observations. `1` means differences, unavailable observations, unstable repeats or an incomparable reference. `2` means the check was blocked, including missing evidence or incompatible inputs. If comparison rules change, take a fresh baseline with `--initial`. `3` flags a regression: a new field mismatch or a higher differing-pixel count or worst channel error on a comparable frame. A better total cannot cancel it.
 
-Open `report.sqlite3` in the result directory for `projects`, `samples`, `issues` and `changes`. Check `changed_outputs` for comparable frames where Tango’s pixels or metadata changed, even within an existing mismatch. These changes can be improvements or regressions. Each project’s `worker` names the folder with raw captures in `evidence.sqlite3`. Keep these files private: they contain the prototype’s text, pictures and recorded inputs.
+Open `report.sqlite3` in the result directory for `projects`, `samples`, `issues` and `changes`. Check `changed_outputs` for comparable frames where Tango’s pixels or metadata changed, even within an existing mismatch. These changes can be improvements or regressions.
+
+Keep the whole baseline directory, including `report.sha256`. Each project’s `worker` names the folder with its raw captures in `evidence.sqlite3`. A missing or changed report or worker database blocks comparison. A malformed second capture also blocks the run, rather than counting as unstable playback. Keep these files private: they contain the prototype’s text, pictures and recorded inputs.
 
 Claude Code, Codex or any MCP client can do what the built-in assistant does, on the documents open in the running app. Not in the product spec.
 

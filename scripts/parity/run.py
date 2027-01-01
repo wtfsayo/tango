@@ -109,7 +109,7 @@ def file_diff(path_a, path_b):
             offset += len(ca)
 
 
-def raw_diff(dir_a, dir_b, frames):
+def raw_diff(dir_a, dir_b, frames, revalidate=None):
     json_same = rgba_same = True
     first = None
     for index in range(frames):
@@ -119,6 +119,9 @@ def raw_diff(dir_a, dir_b, frames):
                 return None, None, None, {"frame": index, "file": f"{index}.{ext}", "missing": True}
             found = file_diff(pa, pb)
             if found is not None:
+                # Primary validation covers identical metadata and same-length pixel changes.
+                if revalidate is not None and (ext == "json" or found[1] != found[2]):
+                    revalidate.add(index)
                 if ext == "json":
                     json_same = False
                 else:
@@ -366,9 +369,9 @@ def audit_case(connection, case_id, frames):
     return problems
 
 
-def repeat_diff(first_dir, second_dir, frames, pair_dir, tags):
+def repeat_diff(first_dir, second_dir, frames, pair_dir, tags, revalidate):
     """Byte-compare two captures of one side; preserve the first differing frame pair."""
-    json_same, rgba_same, first, missing = raw_diff(first_dir, second_dir, frames)
+    json_same, rgba_same, first, missing = raw_diff(first_dir, second_dir, frames, revalidate)
     if missing is not None:
         return None, missing
     found = {"json_repeatable": int(json_same), "rgba_repeatable": int(rgba_same), "repeatable": int(json_same and rgba_same)}
@@ -476,9 +479,11 @@ def main(argv=None):
             if not candidate.is_file() or not os.access(candidate, os.X_OK):
                 return fatal(f"{label} executable is missing or not executable: {raw}")
         run_row.update(reference_exe=str(reference_exe), tango_exe=str(tango_exe), reference_sha256=sha256_file(reference_exe), tango_sha256=sha256_file(tango_exe))
+        if run_row["reference_sha256"] == run_row["tango_sha256"]:
+            return fatal("the two capture binaries must be different")
         sys.path.insert(0, str(SCRIPT_DIR))
         try:
-            from compare import compare as compare_fn, read_schedule
+            from compare import compare as compare_fn, read_schedule, validate_repeat
         except Exception as exc:
             return fatal(f"cannot import adjacent compare.py: {type(exc).__name__}: {exc}")
         trace_file = "inputs.json" if args.corpus else "traces.json"
@@ -621,7 +626,7 @@ def main(argv=None):
                     os.chmod(workdir / ".owner", 0o600)
                     schedule_path.write_bytes(schedule_bytes)
                     os.chmod(schedule_path, 0o600)
-                    read_schedule(schedule_path)
+                    normalized = read_schedule(schedule_path)
                     inputs = workdir / "inputs"
                     inputs.mkdir()
                     os.chmod(inputs, 0o700)
@@ -661,15 +666,24 @@ def main(argv=None):
                     row["tango_stderr"] = (tango_run["stderr"] + extra_tango)[-2 * STDERR_LIMIT:]
                     unstable = []
                     for side, prefix, first_label, second_label in REPEAT_SIDES:
-                        found, missing = repeat_diff(results[first_label]["output_dir"], results[second_label]["output_dir"], frames,
-                                                     diff_root / safe, (f"repeat_{first_label}", f"repeat_{second_label}"))
+                        revalidate = set()
+                        second_dir = results[second_label]["output_dir"]
+                        found, missing = repeat_diff(results[first_label]["output_dir"], second_dir, frames,
+                                                     diff_root / safe, (f"repeat_{first_label}", f"repeat_{second_label}"), revalidate)
                         if missing is not None:
                             blocked.append(f"{side}-missing-capture: {json.dumps(missing, sort_keys=True)}")
                             continue
                         row.update({prefix + key: value for key, value in found.items()})
-                        if not found["repeatable"]:
-                            unstable.append(side)
-                            failed.append(f"{side}-not-repeatable")
+                        for index in sorted(revalidate):
+                            try:
+                                validate_repeat(second_dir, index, normalized[index], second_label)
+                            except (OSError, ValueError) as exc:
+                                blocked.append(f"{second_label}-invalid-capture: frame {index}: {exc}")
+                                break
+                        else:
+                            if not found["repeatable"]:
+                                unstable.append(side)
+                                failed.append(f"{side}-not-repeatable")
                     row["nonrepeatable_side"] = ",".join(unstable) or None
                     connection.commit()
                     verdict = None
