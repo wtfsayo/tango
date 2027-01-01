@@ -9,6 +9,55 @@ import PaperModel
         try #require(JSONSerialization.jsonObject(with: Data(result.text.utf8)) as? [String: Any])
     }
 
+    @Test func guardedTransactionsRequireTheWholeComponentPath() throws {
+        let inner = ComponentDefinition(name: "Inner", root: Layer(kind: .view))
+        let outer = ComponentDefinition(name: "Outer", root: Layer(kind: .view, children: [inner.instance()]))
+        var document = PaperModel.Document(screen: Layer(kind: .screen, children: [outer.instance(), inner.instance()]))
+        document.components = [outer, inner]
+        let store = DocumentStore(package: DocumentPackage(document: document))
+        let undo = UndoManager()
+        store.undoManager = undo
+        let toolbox = AssistantToolbox(store: store)
+        let original = store.fullDocument
+        let revision = store.documentRevision
+        func readGuard() throws -> String {
+            let read = try result(toolbox.call("get_document", input: [:]))
+            return try #require(read["scopeGuard"] as? String)
+        }
+        func edit(_ token: Any) throws -> [String: Any] {
+            try toolbox.editTransaction(["documentRevision": revision, "scopeGuard": token, "operations": [
+                ["op": "restart_prototype"],
+                ["op": "add_view", "kind": "view", "name": "Card", "ref": "card"],
+            ]])
+        }
+        let root = try readGuard()
+        store.showScope([outer.id])
+        let outerGuard = try readGuard()
+        store.showScope([outer.id, inner.id])
+        let nested = try readGuard()
+        store.showScope([inner.id])
+        let current = try readGuard()
+        let restart = store.restartToken
+        for invalid: Any in [root, outerGuard, nested, "", current + " ", NSNull(), true, 0, [current], ["id": current]] {
+            #expect(throws: AssistantToolbox.Problem.self) { try edit(invalid) }
+        }
+        #expect(store.fullDocument == original)
+        #expect(store.documentRevision == revision)
+        #expect(store.scopePath == [inner.id])
+        #expect(store.restartToken == restart)
+        #expect(store.agentRefs.layers["card"] == nil)
+        #expect(!undo.canUndo)
+
+        undo.groupsByEvent = false
+        undo.beginUndoGrouping()
+        let answer = try edit(current)
+        undo.endUndoGrouping()
+        #expect(answer["scopeGuard"] as? String == current)
+        #expect(store.document.screen.children.map(\.name) == ["Card"])
+        undo.undo()
+        #expect(store.fullDocument == original)
+    }
+
     @Test func transactionCommitsOnceAndUndoIsRecorded() throws {
         let store = DocumentStore()
         let undo = UndoManager()

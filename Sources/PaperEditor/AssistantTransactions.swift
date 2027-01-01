@@ -12,8 +12,26 @@ extension AssistantToolbox {
         return revision
     }
 
+    /// Navigation does not advance the revision. Keep the entire route, even when
+    /// two routes lead to the same definition, and distinguish its top level from a view.
+    var scopeGuard: String {
+        var token = store.fullDocument.screen.id.uuidString
+        for component in store.scopePath { token += "/\(component.uuidString)" }
+        if let view = store.openView { token += ":\(view.uuidString)" }
+        return token
+    }
+
+    func transactionScopeError(_ input: [String: Any]) -> Problem? {
+        guard let supplied = input["scopeGuard"] else { return nil }
+        guard let token = supplied as? String, token == scopeGuard else {
+            return Problem("Invalid or stale scopeGuard. Nothing was changed. Read get_document and check the component and open view before retrying.")
+        }
+        return nil
+    }
+
     /// Applies the ordinary edit vocabulary to an isolated store before publishing it.
     func editTransaction(_ input: [String: Any]) throws -> [String: Any] {
+        if let error = transactionScopeError(input) { throw error }
         let revision = try requestedRevision(input)
         guard revision == store.documentRevision else {
             throw Problem("Document revision mismatch: expected \(revision), current \(store.documentRevision). Nothing was changed. Read changes_since with documentRevision \(revision) (or get_document), reconcile, then retry with documentRevision \(store.documentRevision).")
@@ -48,6 +66,7 @@ extension AssistantToolbox {
         store.commitAtomicEdit(from: staged, actionName: editName)
         store.replay(effects, from: staged)
         answer["documentRevision"] = store.documentRevision
+        answer["scopeGuard"] = scopeGuard
         return answer
     }
 

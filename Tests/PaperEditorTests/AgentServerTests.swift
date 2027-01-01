@@ -22,6 +22,13 @@ import PaperModel
         #expect(scene.number("cameraTargetX") > 5)
         let detail = try call(server, "get_document", ["scene":"Stage","object":"Case"])
         #expect(detail.text.contains("pivot") && !detail.text.contains("patches"))
+        let object = try #require(JSONSerialization.jsonObject(with: Data(detail.text.utf8)) as? [String: Any])
+        let token = try #require(object["scopeGuard"] as? String)
+        let revision = try #require(object["documentRevision"] as? Int)
+        let guarded = try call(server, "edit_transaction", [
+            "scopeGuard": token, "documentRevision": revision, "operations": [["op": "restart_prototype"]],
+        ])
+        #expect(!guarded.isError, "\(guarded.text)")
         #expect(try call(server, "view_prototype", preview).images == 2)
         #expect(try call(server, "view_prototype", ["scene":"Stage","shots":[["seconds":1e300]]]).isError)
         #expect(store.document == original)
@@ -183,6 +190,25 @@ import PaperModel
             return (text, result["isError"] as? Bool ?? false)
         }
 
+        let first = ComponentDefinition(name: "First", root: Layer(kind: .view))
+        let second = ComponentDefinition(name: "Second", root: Layer(kind: .view))
+        store.apply("Add components") { $0.components = [first, second] }
+        let initial = store.fullDocument
+        let initialRevision = store.documentRevision
+        for destination in [first.id, second.id] {
+            let read = try call(server, "get_document")
+            let metadata = try #require(JSONSerialization.jsonObject(with: Data(read.text.utf8)) as? [String: Any])
+            let token = try #require(metadata["scopeGuard"] as? String)
+            store.showScope([destination])
+            let refused = try outcome(await server.handleLive(try request("edit_transaction", [
+                "documentRevision": initialRevision, "scopeGuard": token, "operations": [recipe],
+            ])))
+            #expect(refused.isError && refused.text.contains("scopeGuard"))
+            #expect(store.scope == destination && store.documentRevision == initialRevision)
+            #expect(store.fullDocument == initial && store.assets.isEmpty)
+        }
+        store.showScope([])
+
         // The person edits while the scene's files are prepared: the stale batch changes nothing.
         let person = try request("edit_document", ["operations": [["op": "add_view", "name": "Newer", "kind": "view"]]])
         var events: [String] = []
@@ -200,8 +226,31 @@ import PaperModel
 
         server.onActivity = nil
         let revision = store.documentRevision
+        let read = try call(server, "get_document")
+        let metadata = try #require(JSONSerialization.jsonObject(with: Data(read.text.utf8)) as? [String: Any])
+        let token = try #require(metadata["scopeGuard"] as? String)
+        let level = try #require(store.document.screen.children.first?.id)
+        let before = store.fullDocument
+        let undo = UndoManager()
+        store.undoManager = undo
+        let batch = try request("edit_transaction", [
+            "documentRevision": revision, "scopeGuard": token, "operations": [recipe],
+        ])
+        server.onActivity = { name in
+            if name == "edit_transaction" { store.open(level) }
+        }
+        let moved = try outcome(await server.handleLive(batch))
+        #expect(moved.isError && moved.text.contains("scopeGuard"))
+        #expect(store.openView == level)
+        server.onActivity = nil
+        let alreadyMoved = try outcome(await server.handleLive(batch))
+        #expect(alreadyMoved.isError && alreadyMoved.text.contains("scopeGuard"))
+        #expect(store.fullDocument == before && store.documentRevision == revision)
+        #expect(store.assets.isEmpty && !undo.canUndo)
+        store.undoManager = nil
+        store.open(nil)
         let saved = try outcome(await server.handleLive(try request("edit_transaction", [
-            "documentRevision": revision, "operations": [recipe],
+            "documentRevision": revision, "scopeGuard": token, "operations": [recipe],
         ])))
         #expect(!saved.isError, "\(saved.text)")
         #expect(saved.text.contains("\"documentRevision\":\(revision + 1)"))

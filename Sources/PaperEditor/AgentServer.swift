@@ -86,21 +86,24 @@ public final class AgentServer {
               let store = try? target(args) else { return answer(any) }
         let scope = store.scope
         let revision = store.documentRevision
+        var tools = AssistantToolbox(store: store, editName: Self.editName)
+        if name == "edit_transaction", let error = tools.transactionScopeError(args) {
+            return Self.success(id: id, reply(error.message, isError: true))
+        }
         beginCall(name)
         defer { endCall() }
-        var tools = AssistantToolbox(store: store, editName: Self.editName)
         tools.preparation = await plan.prepare()
         guard !Task.isCancelled else {
             return Self.success(id: id, reply("Scene preparation cancelled.", isError: true))
         }
         guard (try? target(args)) === store, scope == store.scope else {
-            return Self.success(id: id, reply("Scene target changed during preparation. Retry with a document id.", isError: true))
+            return Self.success(id: id, reply("Scene target changed during preparation. Read get_document with a document id before retrying.", isError: true))
         }
         guard name != "edit_document" || revision == store.documentRevision else {
             return Self.success(id: id, reply("Document changed during preparation. Read its current state and retry.", isError: true))
         }
         if name == "edit_transaction" {
-            // The transaction checks its own revision against the document as it is now.
+            // Recheck the guard as well as the revision after the suspension.
             do {
                 let answer = try tools.editTransaction(args)
                 store.noteExternalAgentActivity()
@@ -204,6 +207,9 @@ public final class AgentServer {
     }
 
     private func invalidCall(_ name: String, _ arguments: [String: Any]) -> [String: Any]? {
+        for key in ["document", "variation"] where arguments[key] != nil && !(arguments[key] is String) {
+            return reply("\"\(key)\" must be text.", isError: true)
+        }
         if name == "set_window", arguments["variation"] != nil {
             return reply("set_window arranges a document's window, and a variation has none: pass its document instead (list_documents shows which).", isError: true)
         }
@@ -329,8 +335,7 @@ public final class AgentServer {
         case "get_reference":
             var store = documents.front?.store
             if let wanted = arguments["document"] {
-                guard let key = wanted as? String else { return reply("\"document\" must be text.", isError: true) }
-                store = try documents.find(key).store
+                store = try documents.find(wanted as? String).store
             }
             var topics: [String]?
             if let wanted = arguments["topics"] {
@@ -590,9 +595,10 @@ public final class AgentServer {
     document open in the app (or create one with `new_document`); the person sees every edit live and can undo it. Call \
     `get_reference` once before your first edit (it returns the concise core guide + a topic index; pass `topics` such as \
     `["patches","components"]` or `["shaders"]` or `["sketch"]` when needed). Then `get_document`, which returns the \
-    document's `documentRevision`. The person can edit while you work, so change an existing document with \
-    `edit_transaction`: pass that `documentRevision` and the operations, and it applies all of them as one undo step or, \
-    when the person changed the document since or any step fails, none. On a mismatch read `changes_since` with your \
+    document's `documentRevision` and `scopeGuard`. Pass both with the operations to `edit_transaction` to apply \
+    all of them as one undo step or none. Navigation can change the editing scope without changing the revision. \
+    On a scope mismatch read `get_document` and check the component and open view before retrying. \
+    On a revision mismatch read `changes_since` with your \
     old revision, reconcile and retry with the new one. Use `edit_document` when steps that succeed should stay even \
     if others fail, or to build and look in one round-trip (`preview: true`); build big designs a screen or section at \
     a time so the person sees it grow. Check interactions with `view_prototype` or `interact_prototype` using \
@@ -959,7 +965,7 @@ public final class AgentServer {
         ),
         tool(
             "get_document",
-            "Read a prototype as JSON with short ids: its tree of views with the ports each publishes, the patches and which view each is attached to or kept inside, the cables, what is selected and which view the person has stepped into. A shader view comes with its Metal code, its inputs and, when the code does not compile, the error. Large scenes return an outline. Pass scene for focused inspection.",
+            "Read a prototype as JSON with short ids: its tree of views with the ports each publishes, the patches and which view each is attached to or kept inside, the cables, what is selected and which view the person has stepped into. A shader view comes with its Metal code, its inputs and, when the code does not compile, the error. Large scenes return an outline. Pass scene for focused inspection. Keep documentRevision and scopeGuard for edit_transaction.",
             [
                 "scene": ["type": "string", "description": "Inspect just this scene view by id or name, with camera diagnostics."],
                 "object": ["type": "string", "description": "Within scene, show stored inputs and drivers for one object by name or id."],
@@ -1102,8 +1108,9 @@ public final class AgentServer {
             ],
             required: ["path"], readOnly: true
         ),
-        tool("edit_transaction", "The safe way to change a document the person may also be editing: apply edit_document operations (1–1024) as one undo step, only if documentRevision is still the current one. A stale revision, or any failing step, changes nothing. Returns created ids and the new documentRevision. No preview: look with view_prototype afterwards.",
+        tool("edit_transaction", "Apply edit_document operations (1–1024) as one undo step. A stale documentRevision, a mismatched scopeGuard or any failing step changes nothing. Returns created ids, documentRevision and scopeGuard. No preview: look with view_prototype afterwards.",
              ["documentRevision": revisionInput,
+              "scopeGuard": ["type": "string", "description": "Pass the opaque scopeGuard from get_document unchanged to require the same component path and open view. Omit to edit the current scope."],
               "operations": ["type": "array", "minItems": 1, "maxItems": 1024, "items": ["type": "object"],
                              "description": "Operations, each an object with an `op`, as for edit_document."] as [String: Any]],
              required: ["documentRevision", "operations"]),

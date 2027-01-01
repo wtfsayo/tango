@@ -114,6 +114,7 @@ public struct AssistantToolbox {
                     var result = try inspectScene(id, input)
                     if var object = (try? JSONSerialization.jsonObject(with: Data(result.text.utf8))) as? [String: Any] {
                         object["documentRevision"] = store.documentRevision
+                        object["scopeGuard"] = scopeGuard
                         result.text = Self.json(object)
                     }
                     return result
@@ -182,7 +183,7 @@ public struct AssistantToolbox {
     public func describe(fullScenes: Bool = false) -> [String: Any] {
         let document = store.document
         let registry = store.registry
-        var out: [String: Any] = ["documentRevision": store.documentRevision]
+        var out: [String: Any] = ["documentRevision": store.documentRevision, "scopeGuard": scopeGuard]
         if let scope = store.scope, let component = store.fullDocument.component(scope) {
             out["editing"] = "inside component \"\(component.name)\""
         } else {
