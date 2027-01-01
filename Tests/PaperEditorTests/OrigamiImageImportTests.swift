@@ -179,15 +179,61 @@ import PaperEngine
         #expect(graph.warnings.contains { $0.contains("without stored size information") })
     }
 
-    @Test func cabledPictureKeepsOnlyLoadingAndURLKeepsNothing() throws {
-        var cabled = imageGraph()
-        cabled.connections = [(1, 1, Self.imageID, 91), (Self.imageID, 94, 2, 2)]
-        try cabled.prepareMedia()
-        #expect(try outputs(cabled)[95] == .bool(false))
-        #expect(cabled.routedOutputs[Self.imageID]?[93] == nil)
-        #expect(cabled.routedOutputs[Self.imageID]?[94] == nil)
-        #expect(cabled.warnings.contains { $0.contains("gets its picture from a cable") })
+    /// Component_Viewfinder: the Image loop grows as the Camera's pictures are appended, and
+    /// Origami reports a size, a scale and Loading for each of them.
+    @Test func cabledPictureIsReportedForEachPictureOfItsLoop() throws {
+        let fixture = Fixture()
+        var graph = imageGraph(fixture.data)
+        graph.resourceNames = [11: "11.png", 12: "12.png", 13: "13.mov"]
+        graph.connections = [(1, 1, Self.imageID, 91), (Self.imageID, 94, 2, 2)]
+        try graph.prepareMedia()
+        #expect(graph.warnings.isEmpty)
+        let routes = try #require(graph.routedOutputs[Self.imageID])
+        let info = try #require(graph.generated.first { $0.kind == "origamiImageInfo" })
+        #expect(routes[93] == PortRef(node: info.id, port: "size"))
+        #expect(routes[94] == PortRef(node: info.id, port: "scale"))
+        #expect(routes[95] == PortRef(node: info.id, port: "loading"))
+        #expect(graph.generated.count == 1)
+        let imageInput = try #require(graph.imageInfoInputs[Self.imageID])
 
+        var names = PatchNode(kind: "loopOverArray", position: .zero, valueType: .text)
+        names.inputs["array"] = .array(["11.png", "", "13.mov", "capture:1", "0", "capture:2"].map(Value.text))
+        let saved = try JSONEncoder().encode(Graph(
+            nodes: [names] + graph.generated,
+            connections: [Connection(from: PortRef(node: names.id, port: "value"), to: imageInput)]
+        ))
+        let runtime = Runtime(document: Document(graph: try JSONDecoder().decode(Graph.self, from: saved)))
+        runtime.pictureMetadata = { $0 == "capture:1" ? PictureMetadata(size: Size2(width: 640, height: 480), scale: 1) : nil }
+        runtime.tick(dt: 0)
+        #expect(runtime.outputValues(routes[93]!) == [
+            .size(Size2(width: 750, height: 750)), .size(.zero), .size(.zero),
+            .size(Size2(width: 640, height: 480)), .size(.zero), .size(.zero),
+        ])
+        #expect(runtime.outputValues(routes[94]!) == [2, 0, 0, 1, 0, 0].map(Value.number))
+        #expect(runtime.outputValues(routes[95]!) == Array(repeating: .bool(false), count: 6))
+    }
+
+    @Test func cabledPictureWithoutStoredSizesKeepsOnlyLoading() throws {
+        let fixture = Fixture()
+        var graph = imageGraph(fixture.data)
+        // Picture 12 is not in the archive: a value naming it reads as no picture.
+        graph.resourceNames = [11: "11.png"]
+        graph.connections = [(1, 1, Self.imageID, 91), (Self.imageID, 94, 2, 2)]
+        try graph.prepareMedia()
+        #expect(graph.routedOutputs[Self.imageID]?[93] == nil)
+        #expect(graph.routedOutputs[Self.imageID]?[94] == nil)
+        #expect(try outputs(graph)[95] == .bool(false))
+        #expect(graph.warnings.contains { $0.contains("without stored size information") })
+
+        var unsized = imageGraph()
+        unsized.resourceNames = [40: "40.png"]
+        unsized.connections = [(1, 1, Self.imageID, 91)]
+        try unsized.prepareMedia()
+        #expect(unsized.routedOutputs[Self.imageID]?[93] == nil)
+        #expect(unsized.routedOutputs[Self.imageID]?[95] != nil)
+    }
+
+    @Test func urlKeepsNothing() throws {
         var remote = imageGraph(url: .text("https://example.com/photo.png"))
         try remote.prepareMedia()
         #expect(remote.routedOutputs[Self.imageID] == nil)

@@ -78,12 +78,15 @@ struct OrigamiScroll: Sendable {
     static let tolerance = 0.01
     /// `kJumpAnimationDuration` is the single float 0.30f.
     static let jumpDuration = Double(Float(0.30))
-    static let rubberBandConstant = 0.55
+    /// `kRubberBandConstant` is the single float 0.55f, promoted to double in the drag's damping.
+    static let rubberBandConstant = Double(Float(0.55))
     static let previousTouchLocationCount = 6
     static let minimumVelocityForPreviousTouchLocations = 1.0
-    /// UIKit's rubber banding: spring speed 5, no bounciness, mass 1.
-    static let rubberBandFriction = 26.70619
-    static let rubberBandTension = 193.41441
+    /// UIKit's rubber banding: spring speed 5, no bounciness, mass 1. `ScrollPatch.cpp` declares
+    /// them `const double` but initialises them with single-float literals (`26.70619f`), so the
+    /// spring runs on their single values.
+    static let rubberBandFriction = Double(Float(26.70619))
+    static let rubberBandTension = Double(Float(193.41441))
     static let rubberBandMass = 1.0
 
     var isMoving: Bool {
@@ -540,9 +543,11 @@ struct OrigamiScroll: Sendable {
             if abs(jumpOffsetRemaining.x) - abs(step.x) < 0 { step.x = jumpOffsetRemaining.x }
             if abs(jumpOffsetRemaining.y) - abs(step.y) < 0 { step.y = jumpOffsetRemaining.y }
             jumpOffsetRemaining -= step
+            // `easeSinusoidalInOut`'s `-total / 2.0 * (cos(M_PI * percent) - 1) + start` is one
+            // expression, which clang contracts into a fused multiply-add.
             func eased(_ start: Double, _ end: Double, _ percent: Double) -> Double {
                 let total = end - start
-                return -total / 2 * (cos(Double.pi * percent) - 1) + start
+                return start.addingProduct(-total / 2, cos(Double.pi * percent) - 1)
             }
             // The share done is a single float, so the curve steps on float percentages.
             let percentX = Self.single((self.jumpOffset.x - jumpOffsetRemaining.x) / self.jumpOffset.x)

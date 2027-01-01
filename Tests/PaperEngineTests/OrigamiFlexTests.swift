@@ -79,6 +79,23 @@ import PaperModel
         #expect(fixed.origin == .zero)
     }
 
+    @Test func stretchedStacksSizeAnAutoRowFromContentAndPadding() {
+        let stack: [LayerProperty: Value] = [
+            .layout: .text("Stack"), .axis: .text("Horizontal"), .heightMode: .text("Grow"),
+        ]
+        var row = box(315, 224, [.layout: .text("Stack"), .axis: .text("Horizontal"), .heightMode: .text("Auto")])
+        let title = box(194, 112, stack)
+        var actions = box(121, 40, stack)
+        actions.set(.paddingTop, .number(30))
+        actions.set(.paddingBottom, .number(30))
+        actions.children = [box(42, 42), box(42, 42)]
+        row.children = [title, actions]
+        let result = laid(row)
+        #expect(result.size.height == 102)
+        #expect(result.children.map(\.size.height) == [102, 102])
+        #expect(result.children[1].children[0].origin.y == 30)
+    }
+
     @Test func importedContainerWithOnlyCrossGrowChildrenKeepsTheirWantedCrossSize() {
         // An Auto-width, Fixed-height column whose only child grows across it. With no
         // fixed sibling to size the column, the child's wanted width still sets it.
@@ -347,16 +364,16 @@ import PaperModel
             column("Card"),
         ]
         let laidStack = laid(stack)
-        let share = (667.0 - 2.0 - 120.0) / 3.0
+        let share = Float(667 - 2 - 120) / 3
         let instruction = laidStack.children[0]
         let controls = laidStack.children[1]
         let card = laidStack.children[2]
-        #expect(abs(instruction.size.height - share) < 1e-9)
-        #expect(abs(controls.size.height - (120.0 + share)) < 1e-9)
-        #expect(abs(card.size.height - share) < 1e-9)
-        #expect(abs(card.origin.y) < 1e-9)
-        #expect(abs(controls.origin.y - share) < 1e-9)
-        #expect(abs(instruction.origin.y - (122.0 + 2.0 * share)) < 1e-9)
+        #expect(instruction.size.height == Double(share))
+        #expect(controls.size.height == Double(120 + share))
+        #expect(card.size.height == Double(share))
+        #expect(card.origin.y == 0)
+        #expect(controls.origin.y == Double(share))
+        #expect(instruction.origin.y == Double(share + (120 + share) + 2))
     }
 
     @Test func importedHorizontalStackGrowsFromPaddingBasis() {

@@ -125,7 +125,7 @@ extension StandardPatches {
                 PortSpec("scrollVelocity", "Scroll Velocity", .point),
             ]),
         PatchDefinition(kind: "origamiSingleTouch", name: "Single Touch", category: .input,
-            summary: "Reports whether a finger is down and its last location measured from the center of the prototype.",
+            summary: "Reports the first active touch relative to the prototype center, or zero when no finger is down.",
             outputs: [PortSpec("down", "Down", .bool), PortSpec("location", "Location", .point)]),
         PatchDefinition(kind: "origamiTwoFinger", name: "Two Finger", category: .input,
             summary: "Reports two fingers anywhere on the screen, or a trackpad pinch, from the moment they touch down.",

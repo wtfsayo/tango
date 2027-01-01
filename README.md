@@ -351,4 +351,4 @@ Issues and pull requests are welcome. Read [`CONTRIBUTING.md`](CONTRIBUTING.md) 
 
 [MIT](LICENSE) © 2026 Adam Presson · Patch auto-layout powered by [elkjs](https://github.com/kieler/elkjs) (EPL-2.0, bundled in `Sources/PaperEditor/Elk/` with [its license](Sources/PaperEditor/Elk/LICENSE-elkjs.md)).
 
-The imported animation and scrolling algorithms are Swift adaptations of [Origami](https://github.com/facebookincubator/origami-oss), copyright Meta Platforms, Inc. and affiliates, under the [Apache License 2.0](LICENSE-Origami).
+The imported animation, scrolling and touch-coordinate algorithms are Swift adaptations of [Origami](https://github.com/facebookincubator/origami-oss), copyright Meta Platforms, Inc. and affiliates, under the [Apache License 2.0](LICENSE-Origami). The [touch transforms](Sources/PaperEngine/OrigamiTouchLocation.swift) include matrix math adapted from gl-matrix under the MIT license.

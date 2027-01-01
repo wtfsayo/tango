@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import CoreText
 import Testing
 import PaperModel
 import PaperEngine
@@ -18,13 +19,27 @@ import PaperEngine
         return try #require(graph.layers[1])
     }
 
-    @Test func roundedCounterLabelsUseTheirOwnWeightAndBothAlignments() throws {
+    @Test func namedFacesUseTheSystemFallbackOnlyWhenUnavailable() throws {
+        for (name, weight) in [("SFProRounded-Bold", 700.0), ("SFProRounded-Semibold", 600.0)] {
+            let layer = try decode(7002, [(16, "Font Name", .text(name)), (17, "Font Size", .number(80))])
+            let family = layer.value(.fontFamily).textValue
+            #expect(layer.value(.fontWeight) == .number(weight))
+            if NSFont(name: name, size: 80) == nil {
+                let font = FontBook.font(family: family, size: 80, weight: weight)
+                let system = FontBook.font(family: "", size: 80, weight: weight)
+                #expect(CTFontCopyPostScriptName(font) as String == CTFontCopyPostScriptName(system) as String)
+            } else {
+                #expect(family == "SF Pro Rounded")
+            }
+        }
+    }
+
+    @Test func counterLabelsUseTheirOwnWeightAndBothAlignments() throws {
         let layer = try decode(7002, [
             (12, "Text", .text("RESET")), (16, "Font Name", .text("SFProRounded-Semibold")),
             (17, "Font Size", .number(80)), (11, "Color", .color(.white)), (6, "Background", .color(.clear)),
             (183, "Alignment", .number(1)), (184, "Vertical Alignment", .number(1)), (18, "Color", .color(.black)),
         ])
-        #expect(layer.value(.fontFamily) == .text("SF Pro Rounded"))
         #expect(layer.value(.fontWeight) == .number(600))
         #expect(layer.value(.textAlignment) == .text("Center"))
         #expect(layer.value(.textVerticalAlignment) == .text("Middle"))

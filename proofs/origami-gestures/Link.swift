@@ -125,6 +125,47 @@ import PaperGallery
             for a in 0..<7 { for b in 0..<7 { for c in 0..<7 { drag([a, b, c]) } } }
         }
         printFocusTraces()
+        printPageTraces()
+    }
+
+    static func printPageTraces() {
+        for count in 1...3 {
+            for imports in 0..<(1 << count) {
+                for listeners in 0..<(1 << count) {
+                    var pages: [Layer] = []
+                    var nodes: [PatchNode] = []
+                    var touches: [Int: NodeID] = [:]
+                    for i in 0..<count {
+                        var page = Layer.newPage(name: "Page \(i)")
+                        page.origamiTransform = imports & (1 << i) != 0
+                        if i > 0 {
+                            page.startsPresented = true
+                            nodes.append(PatchNode(kind: PatchKind.navigate, inputs: [
+                                "style": .text("Push"), "origamiTiming": .bool(true),
+                            ], layerID: page.id))
+                        }
+                        if listeners & (1 << i) != 0 {
+                            let touch = PatchNode.interaction(on: page.id)
+                            nodes.append(touch)
+                            touches[i] = touch.id
+                        }
+                        pages.append(page)
+                    }
+                    let screen = Layer(kind: .screen, properties: [.size: .size(Size2(width: 375, height: 667))], children: pages)
+                    let runtime = Runtime(document: Document(screen: screen, graph: Graph(nodes: nodes)))
+                    runtime.tick(dt: 1 / 60)
+                    let point = Point2(x: 120, y: 160)
+                    let hits = runtime.resolved.hitTest(point)
+                    precondition(pages.allSatisfy { hits.contains($0.id) })
+                    runtime.send(.touchDown(point))
+                    runtime.tick(dt: 1 / 60)
+                    for i in 0..<count {
+                        guard let id = touches[i] else { print(false); continue }
+                        print(runtime.outputValue(PortRef(node: id, port: "down"))!.boolValue)
+                    }
+                }
+            }
+        }
     }
 
     static func printFocusTraces() {

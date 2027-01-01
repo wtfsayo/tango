@@ -36,6 +36,18 @@ import Testing
         #expect(result[1] == .bool(false))
     }
 
+    @Test func conversionPreservesExactDepthWithNonzeroPivotZ() {
+        var view = Layer(name: "Card", kind: .view)
+        view.set(.positionZ, .number(0.1))
+        view.set(.pivotZ, .number(0.3))
+        let root = ResolvedLayer(Layer(name: "Screen", kind: .screen, children: [view])).laidOut()
+        let result = OrigamiSpatialConversion.convert([
+            .text(view.id.uuidString), .array([.number(0), .number(0), .number(0)]), .point(.zero),
+            .text(""), .point(.zero),
+        ], in: root)
+        #expect(result[0].arrayValue[2] == .number(0.1))
+    }
+
     @Test func conversionTracksDrivenViewPosition() {
         var view = Layer(name: "Moving", kind: .view)
         view.set(.size, .size(Size2(width: 100, height: 100)))

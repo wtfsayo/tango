@@ -128,6 +128,32 @@ extension ResolvedLayer {
         }
     }
 
+    /// Yoga stores lengths as floats. Keep finite Tango values outside that range finite.
+    private static func yogaFloat(_ length: Double) -> Double {
+        abs(length) <= Double(Float.greatestFiniteMagnitude) ? Double(Float(length)) : length
+    }
+
+    /// Origami's `math::FloatsEqual` on doubles, which `FloatVec2`/`FloatVec3` compare with.
+    private static func origamiEqual(_ a: Double, _ b: Double) -> Bool {
+        let difference = abs(a - b)
+        return difference < Double.ulpOfOne * abs(a + b) || difference < Double.leastNormalMagnitude
+    }
+
+    /// RenderStateBuilder.copyLayoutFromYoga replaces the entire pair only when
+    /// at least one component differs according to Origami's `FloatsEqual`.
+    private static func yogaCopy(_ x: Double, _ y: Double) -> (x: Double, y: Double) {
+        let (floatX, floatY) = (yogaFloat(x), yogaFloat(y))
+        return origamiEqual(x, floatX) && origamiEqual(y, floatY) ? (x, y) : (floatX, floatY)
+    }
+
+    private mutating func copyYogaPosition() {
+        let position = self.position
+        let kept = Self.yogaCopy(position.x, position.y)
+        if kept.x != position.x || kept.y != position.y {
+            overrides[.position] = .point(Point2(x: kept.x, y: kept.y))
+        }
+    }
+
     /// The tree with layout applied: sizes and positions of arranged layers are final.
     public func laidOut() -> ResolvedLayer {
         var copy = self
@@ -146,22 +172,35 @@ extension ResolvedLayer {
     }
 
     /// Appends the wanted sizes of this subtree, the children's before the view's own.
-    private func wanted(into list: inout [Wanted]) {
+    private func wanted(into list: inout [Wanted], stretch: LayerProperty? = nil) {
         let slot = list.count
         list.append(Wanted(size: .zero, count: 0))
-        for child in children { child.wanted(into: &list) }
-        list[slot] = Wanted(size: preferredSize(known: list, at: slot), count: list.count - slot)
+        // Yoga leaves a stretched stack's cross dimension unset. Its contents and
+        // padding, not the saved Grow number, size an Auto parent before stretching.
+        var cross: LayerProperty?
+        if origamiTransform, let axis = arrangement ?? (wraps ? wrapAxis : nil) {
+            let dimension: LayerProperty = axis == .horizontal ? .heightMode : .widthMode
+            if dimension == stretch || mode(dimension) == "Auto" { cross = dimension }
+        }
+        for child in children {
+            let measure = cross.flatMap { dimension in
+                child.takesPartInLayout && child.arrangement != nil && child.mode(dimension) == "Grow" ? dimension : nil
+            }
+            child.wanted(into: &list, stretch: measure)
+        }
+        list[slot] = Wanted(size: preferredSize(known: list, at: slot, stretch: stretch), count: list.count - slot)
     }
 
     /// The size this layer wants before any space is handed out by its parent. `known`
     /// holds the wanted sizes of its subtree from before it was touched (`Wanted`), with
     /// this layer's at `slot`; without it the children are asked.
-    private func preferredSize(width assigned: Double? = nil, known: [Wanted]? = nil, at slot: Int = 0) -> Size2 {
+    private func preferredSize(width assigned: Double? = nil, known: [Wanted]? = nil, at slot: Int = 0,
+                               stretch: LayerProperty? = nil) -> Size2 {
         let stored = size
         var width = assigned ?? stored.width
         var height = stored.height
-        let autoWidth = assigned == nil && mode(.widthMode) == "Auto"
-        let autoHeight = mode(.heightMode) == "Auto"
+        let autoWidth = assigned == nil && (stretch == .widthMode || mode(.widthMode) == "Auto")
+        let autoHeight = stretch == .heightMode || mode(.heightMode) == "Auto"
         guard autoWidth || autoHeight else { return Size2(width: width, height: height) }
 
         if kind == .text {
@@ -466,7 +505,10 @@ extension ResolvedLayer {
                     let size = children[index].size
                     let free = (cell - size.width).clampedFinite
                     let inset = alignment == "Center" ? free / 2 : alignment == "End" ? free : 0
-                    let origin = Point2(x: padding.start + Double(column) * (cell + spacing) + inset, y: y)
+                    var origin = Point2(x: padding.start + Double(column) * (cell + spacing) + inset, y: y)
+                    if children[index].origamiTransform {
+                        origin = Point2(x: Self.yogaFloat(origin.x), y: Self.yogaFloat(origin.y))
+                    }
                     let anchor = children[index].anchor
                     children[index].overrides[.position] = .point(Point2(
                         x: (origin.x + anchor.x * size.width).clampedFinite, y: (origin.y + anchor.y * size.height).clampedFinite
@@ -511,6 +553,9 @@ extension ResolvedLayer {
             children[index].overrides[.size] = .size(size)
             children[index].anchorFreeChildren(in: size)
         }
+        // A mask group is Tango's own: Origami configures the masked layers in the group's
+        // parent, where their position is not this one, so what it keeps is not known here.
+        if child.origamiTransform, !isMaskGroup { children[index].copyYogaPosition() }
     }
 
     /// Lays this layer and its children out. `known` holds the wanted sizes of its subtree
@@ -532,6 +577,10 @@ extension ResolvedLayer {
             size.width = wrapPlan(axis: .vertical, mainLimit: size.height, known: known, at: slot).cross
         }
         size = Size2(width: size.width.clampedFinite, height: size.height.clampedFinite)
+        if origamiTransform {
+            let kept = Self.yogaCopy(size.width, size.height)
+            size = Size2(width: kept.x, height: kept.y)
+        }
         if size != self.size { overrides[.size] = .size(size) }
         placePages(in: size)
         anchorFreeChildren(in: size)
@@ -645,7 +694,8 @@ extension ResolvedLayer {
             spacing += offset.gap
         }
         if value(.scrolls).boolValue { cursor += value(.contentOffset).numberValue }
-        return StackPlan(start: cursor, spacing: spacing, grow: growLength, crossStart: crossPadding.start,
+        // Yoga rounds the share before adding each child's padding basis.
+        return StackPlan(start: cursor, spacing: spacing, grow: origamiTransform ? Self.yogaFloat(growLength) : growLength, crossStart: crossPadding.start,
                          crossLength: crossLength, alignment: alignment)
     }
 
@@ -658,7 +708,10 @@ extension ResolvedLayer {
         case "End": offset = cross + room - childCross
         default: offset = cross
         }
-        let origin = axis == .horizontal ? Point2(x: cursor, y: offset) : Point2(x: offset, y: cursor)
+        var origin = axis == .horizontal ? Point2(x: cursor, y: offset) : Point2(x: offset, y: cursor)
+        // An arranged imported layer is configured at (0, 0) and takes Yoga's left and top,
+        // floats Origami always keeps (see `yogaCopy`).
+        if origamiTransform { origin = Point2(x: Self.yogaFloat(origin.x), y: Self.yogaFloat(origin.y)) }
         let anchor = self.anchor
         overrides[.position] = .point(Point2(
             x: (origin.x + anchor.x * placed.width).clampedFinite, y: (origin.y + anchor.y * placed.height).clampedFinite

@@ -185,6 +185,45 @@ import Testing
         ])
     }
 
+    @Test func aPageTurnSpringsOnTheSingleFloatRubberBandConstants() {
+        // Layer_Pivot's Scroll: two 375 pages, a finger going 4.6875 left a frame, released at
+        // -70.3125 at 281.25 a second, past the acceleration threshold, so it springs to page 1.
+        // The expected values are Origami's own X output, exact: frame 3 of the spring is where
+        // double constants first round the other way.
+        var rig = Rig()
+        rig.layer = v(750, 667)
+        rig.container = v(375, 667)
+        rig.xStyle = .paged
+        rig.yStyle = .off
+        rig.idle(3)
+        rig.drag(from: v(300, 300), Array(repeating: v(-4.6875, 0), count: 16))
+        rig.frame()
+        rig.idle(9)
+        #expect(rig.outputs[20].position.x == -70.3125)
+        let expected = [
+            -80.184906005859375, -98.95489501953125, -122.0699462890625, -146.76283264160156, -172.8883056640625,
+            -197.69105529785156, -220.51673889160156, -242.35627746582031, -261.62046813964844,
+        ]
+        for (offset, x) in expected.enumerated() {
+            #expect(rig.outputs[21 + offset].position.x == x, "frame \(22 + offset) x \(rig.outputs[21 + offset].position.x) vs \(x)")
+        }
+    }
+
+    @Test func aDragPastTheEdgeDampsWithTheSingleFloatRubberBandConstant() {
+        // Loop_Delay's Scroll: content as wide as its 375 viewport, dragged 4.6875 left a frame.
+        // The second moving frame is past the edge, damped with 0.55f; Origami's X output, exact.
+        var rig = Rig()
+        rig.layer = v(375, 700)
+        rig.container = v(375, 700)
+        rig.xStyle = .free
+        rig.yStyle = .off
+        rig.idle(3)
+        rig.drag(from: v(187.5, 333.5), Array(repeating: v(-4.6875, 0), count: 4))
+        #expect(rig.outputs[5].position.x == -4.6875)
+        #expect(rig.outputs[6].position.x == -7.283472366284389)
+        #expect(rig.outputs[7].position.x == -9.879444732568778)
+    }
+
     @Test func pagePaddingAndTheContentsOwnPaddingMoveWherePagesStop() {
         // 2760 tall, 844 pages, 24 between them and 40 of the content's own padding.
         var rig = Rig()

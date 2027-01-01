@@ -89,6 +89,7 @@ public enum ComponentExpansion {
                 copy.id = map(node.id)
                 copy.layerID = node.layerID.map(map)
                 if depth > 0 { copy.remapGestureDependency { map($0) } }
+                copy.origamiDismiss = node.origamiDismiss.map(map)
                 if node.kind == "broadcast" || node.kind == "receive" { variableScopes[copy.id] = scope }
                 nodes.append(copy)
             }

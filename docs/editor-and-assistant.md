@@ -672,7 +672,9 @@ To import the layout shown in the recording, use [Layer Padding (recording layou
 
 For the iPhone 6 preset, Tango starts in portrait unless the saved Interface Orientation settings select landscape. The import uses the saved inputs once; it doesn’t simulate device rotation.
 
-An imported Interaction, Drag, or draggable Pop Switch can follow a touch that starts on a child with its own Interaction. For example, in Interaction Drag, pressing the square changes its opacity and dragging it moves it. Native Tango interactions still receive touches only on the frontmost listening view.
+When a cable selects an Image layer’s picture, **Image Info** reports Natural Size and Scale for each picture in the loop. It uses the sizes saved in the document or the pixels of a photo the player receives. A picture that hasn’t arrived reports zero size and scale. Image URL loading isn’t supported.
+
+An imported Interaction, Drag, or draggable Pop Switch can follow a touch that starts on a child with its own Interaction. For example, in Interaction Drag, pressing the square changes its opacity and dragging it moves it. An Interaction with no layer selected listens across the screen. If the file names a missing layer instead, the patch keeps its cables but needs a new target. Native Tango interactions still receive touches only on the frontmost listening view.
 
 With Direction Locking on, an imported Scroll starts moving when the finger travels more than 8 pt along either axis. Earlier movements count toward release speed, not distance. Touching a moving list stops it, even near the end of a bounce. A cable can switch scrolling from free to paged without losing the content’s edge padding.
 

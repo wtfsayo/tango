@@ -249,6 +249,52 @@ def printFocusTraces : IO Unit := do
             active := idleFocus wired current pulse
             printFields active none
 
+-- Front to back, after geometry has determined which pages contain the point.
+structure PageHit where
+  index : Nat
+  imported : Bool
+  listens : Bool
+
+def pageOwner (passThrough : Bool) : List PageHit → Option Nat
+  | [] => none
+  | p :: rest =>
+    if passThrough && p.imported && !p.listens then pageOwner passThrough rest
+    else if p.listens then some p.index else none
+
+theorem emptyImportedPrefix (above below : List PageHit)
+    (empty : ∀ p ∈ above, p.imported = true ∧ p.listens = false) :
+    pageOwner true (above ++ below) = pageOwner true below := by
+  induction above with
+  | nil => rfl
+  | cons p ps ih =>
+    obtain ⟨imp, quiet⟩ := empty p (by simp)
+    simpa [pageOwner, imp, quiet] using ih (fun q h => empty q (by simp [h]))
+
+theorem listeningPageWins (n : Nat) (imported : Bool) (rest : List PageHit) :
+    pageOwner true (⟨n, imported, true⟩ :: rest) = some n := by simp [pageOwner]
+
+theorem emptyNativeBlocks (n : Nat) (rest : List PageHit) :
+    pageOwner true (⟨n, false, false⟩ :: rest) = none := by rfl
+
+theorem oldPageBarrierLostTap :
+    let pages : List PageHit := [⟨1, true, false⟩, ⟨0, true, true⟩]
+    pageOwner false pages = none ∧ pageOwner true pages = some 0 := by decide
+
+#print axioms emptyImportedPrefix
+#print axioms listeningPageWins
+#print axioms emptyNativeBlocks
+#print axioms oldPageBarrierLostTap
+
+def printPageTraces : IO Unit := do
+  for count in [1:4] do
+    for imports in [:(2 ^ count)] do
+      for listeners in [:(2 ^ count)] do
+        let pages := (List.range count).reverse.map fun i =>
+          PageHit.mk i (imports.testBit i) (listeners.testBit i)
+        let owner := pageOwner true pages
+        for i in [:count] do
+          IO.println (decide (owner = some i))
+
 def main : IO Unit := do
   for d in [:5] do
     for mask in [:256] do
@@ -286,3 +332,4 @@ def main : IO Unit := do
         for c in [:7] do
           printDrag lock [a, b, c]
   printFocusTraces
+  printPageTraces

@@ -94,7 +94,12 @@ struct OrigamiExampleTests {
 
         var destinations = Set<PortRef>()
         for (from, output, to, input) in source.connections {
-            let start = try #require(source.routedOutputs[from]?[output] ?? port(from, output), "\(name): \(output)")
+            var start = try #require(source.routedOutputs[from]?[output] ?? port(from, output), "\(name): \(output)")
+            // Drawing publishes one path, read as either commands or a JSON object.
+            if nodes[start.node] == "origamiDrawing",
+               source.patches[to]?.inputs.first(where: { $0.id == input })?.type == 13 {
+                start = PortRef(node: start.node, port: "structure")
+            }
             let end = try #require(source.routedInputs[to]?[input] ?? port(to, input), "\(name): \(input)")
             #expect(destinations.insert(end).inserted && reaches(start, end), "\(name): \(output) → \(input)")
         }

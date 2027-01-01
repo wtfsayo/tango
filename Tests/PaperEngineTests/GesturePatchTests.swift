@@ -703,4 +703,28 @@ import Testing
         #expect(out(runtime, node.id, "position").pointValue == .zero)
         #expect(out(runtime, node.id, "force").numberValue == 0)
     }
+
+    /// Origami's Layer_Rotation example, frame 40: the touch goes through the inverse of the
+    /// layer's 4x4 transform with its -1/screen-width perspective and no divide by w, not
+    /// through the orthographic projection (which gave 5.625000818…, -10.005000628…).
+    @Test func anImportedInteractionOnATiltedLayerMeasuresAsOrigamiDoes() {
+        let tilted = Layer(name: "Frame", kind: .view, properties: [
+            .position: .point(Point2(x: 30, y: 50)), .size: .size(Size2(width: 315, height: 567)),
+            .rotationX: .number(0.02030800995112641), .rotationY: .number(0.01141754682409656),
+        ])
+        var node = PatchNode(kind: PatchKind.interaction, position: .zero, layerID: tilted.id)
+        node.origamiInteraction = true
+        node.observesDescendantTouches = true
+        let runtime = Runtime(document: Document(
+            screen: Layer(name: "Screen", kind: .screen, properties: [.size: .size(Size2(width: 375, height: 667))],
+                          children: [tilted]),
+            graph: Graph(nodes: [node])))
+        runtime.tick(dt: frame)
+        runtime.tick(dt: frame)
+        runtime.send(.touchDown(Point2(x: 187.5, y: 333.5)))
+        runtime.tick(dt: frame)
+        runtime.send(.touchMoved(Point2(x: 193.125, y: 323.495)))
+        runtime.tick(dt: frame)
+        #expect(out(runtime, node.id, "position").pointValue == Point2(x: 5.624626439575707, y: -10.005621388790303))
+    }
 }

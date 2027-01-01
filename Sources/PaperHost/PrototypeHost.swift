@@ -167,6 +167,9 @@ public final class PrototypeHost {
         renderer.imageProvider = { [weak self, pictures] name in
             pictures.picture(named: name, assets: self?.assets ?? [:], registry: self?.registry)
         }
+        runtime.pictureMetadata = { [weak self, pictures] name in
+            pictures.metadata(named: name, registry: self?.registry)
+        }
         renderer.animationData = { [weak self] in self?.assets[$0] }
         renderer.videoURL = { [weak self] source in
             let url = VideoFiles.url(for: source, assets: self?.assets ?? [:])

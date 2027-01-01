@@ -191,7 +191,7 @@ import PaperModel
         #expect(runtime.outputValue(.init(node: touch.id, port: "location")) == .point(moved - center))
         runtime.send(.touchUp(moved))
         runtime.tick(dt: 1 / 60)
-        #expect(runtime.outputValue(.init(node: touch.id, port: "location")) == .point(moved - center))
+        #expect(runtime.outputValue(.init(node: touch.id, port: "location")) == .point(.zero))
         #expect(runtime.outputValue(.init(node: touch.id, port: "down")) == .bool(false))
         #expect(runtime.outputValue(.init(node: mouse.id, port: "position")) == .point(Point2.zero))
         runtime.restart()

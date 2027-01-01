@@ -472,6 +472,10 @@ public final class Runtime {
     /// Whether the graph reads the screen-wide two-finger input.
     private var usesTwoFinger = false
     public var sceneHeightField: ((String) -> SceneHeightField?)?
+    /// The size and scale of a picture that lives with the host (a photo the Camera took, a
+    /// picture a Network Request fetched or an AI patch made), by the name an Image value
+    /// gives it; nil when the host does not have it. Imported Origami Image Info patches ask.
+    public var pictureMetadata: ((String) -> PictureMetadata?)?
     /// Fitted model triangles arrive after the tick that requested the render.
     public var sceneModels: [String: SceneSpace.Model] = [:] {
         didSet {
@@ -999,26 +1003,46 @@ public final class Runtime {
         var order: [NodeID] = []
         var visited: Set<NodeID> = []
         var visiting: Set<NodeID> = []
+        func dependencies(of id: NodeID, _ follow: (NodeID) -> Void) {
+            guard let node = byID[id] else { return }
+            // Coordinated gestures read inputs when a finger lands, from the last frame.
+            // Frame ports likewise read the last layout, not this tick's view inputs.
+            if !node.isCoordinatedGesture {
+                for connection in incoming[id] ?? [] {
+                    if ViewOutput.ids.contains(connection.from.port),
+                       byID[connection.from.node]?.kind == PatchKind.view { continue }
+                    follow(connection.from.node)
+                }
+            }
+            if node.kind == "receive", let source = broadcaster(for: node, in: graph) { follow(source) }
+        }
+        func dismissal(of id: NodeID) -> NodeID? {
+            guard let node = byID[id], node.kind == PatchKind.navigate, let back = node.origamiDismiss,
+                  byID[back]?.kind == PatchKind.navigateBack else { return nil }
+            return back
+        }
+        func reads(_ start: NodeID, from target: NodeID) -> Bool {
+            var seen: Set<NodeID> = [start]
+            var next = [start]
+            func enqueue(_ source: NodeID) {
+                if seen.insert(source).inserted { next.append(source) }
+            }
+            while let id = next.popLast() {
+                if id == target { return true }
+                dependencies(of: id, enqueue)
+                if let back = dismissal(of: id) { enqueue(back) }
+            }
+            return false
+        }
         func visit(_ id: NodeID) {
             guard byID[id] != nil, !visited.contains(id), !visiting.contains(id) else { return }
             visiting.insert(id)
-            // A gesture patch's inputs are read when a finger lands, from the last frame,
-            // never while it runs: what it is cabled from need not run first, so a cable back
-            // from what the gesture drives (Momentum's Moving into Pan's) leaves the gesture
-            // ahead of it, and what it drives reads it in the same frame.
-            if byID[id]?.isCoordinatedGesture != true {
-                for connection in incoming[id] ?? [] {
-                    // Frame ports read the last layout, not this tick's view inputs.
-                    // Following them here makes a scroll driving its content's position
-                    // appear to depend on that position through the content's size.
-                    if ViewOutput.ids.contains(connection.from.port),
-                       byID[connection.from.node]?.kind == PatchKind.view { continue }
-                    visit(connection.from.node)
-                }
-            }
-            // A Receive depends on the Broadcast it listens to.
-            if let node = byID[id], node.kind == "receive", let source = broadcaster(for: node, in: graph) {
-                visit(source)
+            dependencies(of: id, visit)
+            // Dismiss belongs to the same Origami screen as Progress. Run it first
+            // unless it reads Progress itself, in which case that would add a cycle.
+            if let back = dismissal(of: id), !visited.contains(back), !visiting.contains(back),
+               !reads(back, from: id) {
+                visit(back)
             }
             visiting.remove(id)
             visited.insert(id)
@@ -1494,17 +1518,25 @@ public final class Runtime {
     /// Imported interactions also observe that touch on the hit's ancestors, not on siblings.
     private func touchBegan(_ id: Int, at point: Point2) {
         let targets = touchTargets()
-        var hits = resolved.hits(at: point, options: .touch)
-        // A screen is opaque to touches: what is behind it (another screen, or a tab bar
-        // under a sheet) does not hear a finger on it, though the screen listens for nothing.
-        // The page's own containers are not behind it: a pinch on the root screen still
-        // hears touches on the page it holds.
-        if let page = hits.firstIndex(where: { layersByID[$0.layer]?.isPage == true }) {
+        var hits = resolved.hits(at: point, options: .touch)[...]
+        // Native screens block touches even when empty. Origami takes the first
+        // interactive branch instead: skip an imported screen only if nothing at
+        // this point listens, keeping raw touches and gestures on the same screen.
+        while let page = hits.firstIndex(where: { layersByID[$0.layer]?.isPage == true }) {
             let pageLayer = hits[page].layer
-            let containers = hits.dropFirst(page + 1).filter { hit in
+            if layersByID[pageLayer]?.origamiTransform == true,
+               !hits[...page].contains(where: { hit in
+                   targets.gestures[hit.layer] != nil || isTextField(hit) || scrollTarget(hit) != nil
+               }) {
+                hits = hits[(page + 1)...]
+                continue
+            }
+            // The page's own containers still hear gestures on the page they hold.
+            let containers = hits[(page + 1)...].filter { hit in
                 hit.layer != pageLayer && layersByID[hit.layer]?.contains(pageLayer) == true
             }
-            hits = Array(hits[...page]) + containers
+            hits = hits[...page] + containers
+            break
         }
         // The first finger down, or the same finger come down again without lifting.
         if arena.fingersDown.allSatisfy({ $0.id == id }) {
@@ -2110,8 +2142,7 @@ public final class Runtime {
             case .origamiSingleTouch:
                 let touch = arena.fingersDown.first
                 outputs[index][0][0] = .bool(touch != nil)
-                // Single Touch, unlike Mouse, keeps its last location after release.
-                if let touch { outputs[index][0][1] = .point(touch.current - origamiPointerOrigin) }
+                outputs[index][0][1] = .point(touch.map { $0.current - origamiPointerOrigin } ?? .zero)
             case .origamiTwoFinger:
                 outputs[index] = [[
                     .bool(twoFinger.active),
@@ -2286,6 +2317,10 @@ public final class Runtime {
                     outputs[index] = spatialConversionRows(inputs, firstFrame: frameCount == 1)
                     // The first frame has no laid-out tree, so the next frame is asked for.
                     wantsFrame[index] = frameCount == 1
+                    break
+                }
+                if node.kind == "origamiImageInfo" {
+                    outputs[index] = StandardPatches.origamiImageInfoRows(inputs, host: pictureMetadata)
                     break
                 }
                 // A pulse that arrives two frames running is two pulses, though the inputs
@@ -3057,28 +3092,10 @@ public final class Runtime {
     }
 
     /// A touch point in the coordinates Origami's Interaction reports: from the centre of
-    /// the layer's bounds, through the layer's transform in the last displayed tree.
+    /// the layer's bounds, through the layers' transforms in the last displayed tree.
     private func origamiPosition(_ point: Point2, layer: LayerID, instance: Int) -> Point2 {
         let hit = ResolvedLayer.Hit(layer: layer, instance: instance)
-        guard let (node, transform) = resolvedTransform(of: hit, in: resolved, transform: .identity),
-              abs(transform.a * transform.d - transform.b * transform.c) > 1e-12 else {
-            return Point2(x: point.x.clampedFinite, y: point.y.clampedFinite)
-        }
-        let local = CGPoint(x: point.x, y: point.y).applying(transform.inverted())
-        return Point2(
-            x: (local.x - node.size.width / 2).clampedFinite,
-            y: (local.y - node.size.height / 2).clampedFinite)
-    }
-
-    private func resolvedTransform(
-        of hit: ResolvedLayer.Hit, in node: ResolvedLayer, transform: CGAffineTransform
-    ) -> (ResolvedLayer, CGAffineTransform)? {
-        if node.id == hit.layer, node.instance == hit.instance { return (node, transform) }
-        for child in node.children {
-            let childTransform = child.transformToParent.concatenating(transform)
-            if let found = resolvedTransform(of: hit, in: child, transform: childTransform) { return found }
-        }
-        return nil
+        return OrigamiTouchLocation.location(of: point, at: hit, in: resolved)
     }
 
     private struct NetworkState {
@@ -3211,11 +3228,14 @@ public final class Runtime {
             progress = navigation.presence(of: layer)
             presented = navigation.current == layer && navigation.move == nil
         }
+        // ios.Screen's X Offset multiplies the width by Progress first, then by −0.3.
+        let xOffset = imported ? -Navigation.parallax * (resolved.size.width * progress)
+            : -Navigation.parallax * resolved.size.width * progress
         return [[
             .number(progress),
             .pulse(navigation.event == .arrived(layer)),
             .bool(presented),
-            .number(-Navigation.parallax * resolved.size.width * progress),
+            .number(xOffset),
         ]]
     }
 

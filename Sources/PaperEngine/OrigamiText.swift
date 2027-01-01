@@ -27,10 +27,17 @@ public struct OrigamiTextFace {
         }
         switch stem {
         case "System", "SFPro", "SFProDisplay", "SFProText": family = ""
-        case "SFProRounded": family = "SF Pro Rounded"
-        case "SFMono": family = "SF Mono"
         default:
-            family = FontBook.systemFamilies.first { $0.replacingOccurrences(of: " ", with: "") == stem } ?? name
+            let candidate = FontBook.systemFamilies.first { $0.replacingOccurrences(of: " ", with: "") == stem } ?? name
+            // DTParseFont treats these as custom faces. A system design being
+            // synthesizable in Tango doesn't mean the named face is installed.
+            if FontBook.designs[candidate] != nil {
+                let descriptor = CTFontDescriptorCreateWithAttributes([kCTFontNameAttribute: name] as CFDictionary)
+                let mandatory: Set<String> = [kCTFontNameAttribute as String]
+                family = CTFontDescriptorCreateMatchingFontDescriptor(descriptor, mandatory as CFSet) == nil ? "" : candidate
+            } else {
+                family = candidate
+            }
         }
     }
 }

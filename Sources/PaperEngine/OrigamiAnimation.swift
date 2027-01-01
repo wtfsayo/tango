@@ -169,13 +169,19 @@ public enum OrigamiAnimation {
 
     /// Robert Penner's easing equations as Origami writes them. A curve number outside
     /// the list is linear.
-    static func ease(_ curve: Int, _ start: Double, _ end: Double, _ percent: Double) -> Double {
+    static func ease(_ curve: Int, _ start: Double, _ end: Double, _ percent: Double,
+                     classicScalar: Bool = false) -> Double {
         let total = end - start
+        // Classic Animation's scalar C++ quadratic-out and sinusoidal-out expressions
+        // fuse the final multiply and add. Vector operators and other patches stay separate.
+        func offset(_ a: Double, _ b: Double) -> Double {
+            classicScalar ? start.addingProduct(a, b) : a * b + start
+        }
         switch curve {
         case 1:
             return total * percent * percent + start
         case 2:
-            return -total * percent * (percent - 2) + start
+            return offset(-total * percent, percent - 2)
         case 3:
             var p = percent * 2
             if p < 1 { return total / 2.0 * pow(p, 2) + start }
@@ -203,7 +209,7 @@ public enum OrigamiAnimation {
         case 10:
             return -total * cos(percent * (Double.pi / 2)) + total + start
         case 11:
-            return total * sin(percent * (Double.pi / 2)) + start
+            return offset(total, sin(percent * (Double.pi / 2)))
         case 12:
             return -total / 2.0 * (cos(Double.pi * percent) - 1) + start
         default:

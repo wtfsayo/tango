@@ -1,8 +1,8 @@
 import Foundation
 import PaperModel
 
-// Origami paths are arrays of drawing commands. Keeping each command in one array element
-// also lets Array Count observe an empty drawing without flattening it into loop rows.
+// Tango renders a path as an array of commands. Origami's Path::asUnstructured
+// instead publishes a nonempty path as an object with a single "path" field.
 extension StandardPatches {
     public static let origamiShapes: [PatchDefinition] = [
         PatchDefinition(kind: "origamiEllipse", name: "Oval", category: .math,
@@ -27,15 +27,19 @@ extension StandardPatches {
             ctx.outputs[0] = .array(a + b)
         },
         PatchDefinition(kind: "origamiArrayCount", name: "Array Count", category: .data,
-                        summary: "Counts the elements of an array.",
-                        inputs: [PortSpec("array", "Array", .array)],
+                        summary: "Counts array elements or object fields.",
+                        inputs: [PortSpec("array", "Array", .json)],
                         outputs: [PortSpec("count", "Count", .number)]) { ctx in
-            if case let .array(values) = ctx.inputs[0] { ctx.outputs[0] = .number(Double(values.count)) }
+            switch ctx.inputs[0] {
+            case let .array(values): ctx.outputs[0] = .number(Double(values.count))
+            case let .object(fields): ctx.outputs[0] = .number(Double(fields.count))
+            default: ctx.outputs[0] = .number(0)
+            }
         },
         PatchDefinition(kind: "origamiDrawing", name: "Drawing", category: .input,
                         summary: "Records a path while Sample is on; Reset clears it.",
                         inputs: [PortSpec("sample", "Sample", .bool), PortSpec("position", "Position", .point), PortSpec("reset", "Reset", .pulse)],
-                        outputs: [PortSpec("shape", "Shape", .array)]) { ctx in
+                        outputs: [PortSpec("shape", "Shape", .array), PortSpec("structure", "Shape JSON", .json)]) { ctx in
             var state = ctx.state(as: OrigamiDrawingState.self) ?? OrigamiDrawingState()
             if ctx.pulse(2) { state.commands.removeAll(); state.sampling = false }
             if ctx.bool(0) {
@@ -47,6 +51,7 @@ extension StandardPatches {
                 state.sampling = true
             } else { state.sampling = false }
             ctx.outputs[0] = .array(state.commands)
+            ctx.outputs[1] = state.commands.isEmpty ? .object([:]) : .object(["path": .array(state.commands)])
             ctx.state = state
         },
     ]

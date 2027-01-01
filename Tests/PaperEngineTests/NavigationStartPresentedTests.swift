@@ -148,6 +148,39 @@ import PaperModel
         runtime.outputValue(PortRef(node: node, port: port)) ?? .number(.nan)
     }
 
+    @Test func importedScreensPassTouchesThroughOnlyWhereNothingListens() {
+        var pages = screens([false, true])
+        let button = Layer(name: "Button", kind: .view, properties: [
+            .position: .point(Point2(x: 100, y: 100)), .size: .size(Size2(width: 100, height: 60)),
+        ])
+        pages[1].origamiTransform = true
+        pages[1].children = [button]
+        let underlying = PatchNode(kind: PatchKind.interaction, layerID: pages[0].id)
+        let top = PatchNode(kind: PatchKind.tap, layerID: button.id)
+        let show = navigate(pages[1], ["style": .text("Push"), "origamiTiming": .bool(true)])
+        let screen = Layer(name: "Screen", kind: .screen, properties: [.size: .size(size)], children: pages)
+        let runtime = Runtime(document: Document(screen: screen, graph: Graph(nodes: [underlying, top, show])))
+        runtime.tick(dt: frame)
+
+        tap(runtime, 150, 300)
+        #expect(out(runtime, underlying.id, "tap").pulseValue)
+        tap(runtime, 150, 120)
+        #expect(out(runtime, top.id, "tapped").pulseValue)
+        #expect(!out(runtime, underlying.id, "tap").pulseValue)
+    }
+
+    @Test func emptyNativeSheetBlocksTheBarBeneathIt() {
+        let pages = screens([false, true])
+        let bar = Layer(name: "Bar", kind: .view, properties: [.size: .size(Size2(width: 400, height: 60))])
+        let press = PatchNode(kind: PatchKind.interaction, layerID: bar.id)
+        let show = navigate(pages[1], ["style": .text("Modal")])
+        let screen = Layer(name: "Screen", kind: .screen, properties: [.size: .size(size)], children: pages + [bar])
+        let runtime = Runtime(document: Document(screen: screen, graph: Graph(nodes: [press, show])))
+        runtime.tick(dt: frame)
+        tap(runtime, 150, 30)
+        #expect(out(runtime, press.id, "tap") == .pulse(false))
+    }
+
     @Test func aReopenedPrototypeOpensOnThePresentedScreenAndGoesBack() throws {
         let made = opened()
         let reopened = try Document.decode(from: made.document.encoded())

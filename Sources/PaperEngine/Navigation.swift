@@ -144,6 +144,9 @@ public struct Navigation: Sendable, Equatable {
     public private(set) var move: Move?
     public private(set) var event: Event?
     private var springs: [LayerID: ScreenSpring] = [:]
+    /// Origami's iOS screen spring snaps to its target but keeps the last velocity
+    /// until Present or Dismiss wakes it again (BouncyPatch.cpp).
+    private var restVelocity: [LayerID: Double] = [:]
     /// The page whose spring the public `move` mirrors, when it is an imported one.
     private var springMove: LayerID?
     private var nextRank = 0
@@ -172,6 +175,7 @@ public struct Navigation: Sendable, Equatable {
         let known = Set(pages)
         stack.removeAll { !known.contains($0.page) }
         springs = springs.filter { known.contains($0.key) && ($0.value.under.map(known.contains) ?? true) }
+        restVelocity = restVelocity.filter { known.contains($0.key) }
         if let move, !known.contains(move.over) || !known.contains(move.under) {
             self.move = nil
             springMove = nil
@@ -192,6 +196,7 @@ public struct Navigation: Sendable, Equatable {
         move = nil
         event = nil
         springs.removeAll()
+        restVelocity.removeAll()
         springMove = nil
         nextRank = 1
         stack = [Entry(page: page, style: .replace)]
@@ -267,6 +272,8 @@ public struct Navigation: Sendable, Equatable {
         } else {
             guard canSwipeBack else { return }
             springMove = nil
+            // The finger takes the screen from its spring: no settled velocity carries on.
+            restVelocity[top] = nil
             move = Move(over: top, under: under, style: .push, back: false, shown: shown, velocity: 0,
                         response: Navigation.defaultResponse, dragging: true, origamiTiming: stack.last?.origamiTiming == true)
         }
@@ -306,7 +313,9 @@ public struct Navigation: Sendable, Equatable {
             stack.append(Entry(page: page, style: style, origamiTiming: true, edgeSwipe: edgeSwipe && !material,
                                source: source, rank: rank, material: material))
             let previous = springs[page]
-            var spring = ScreenSpring(progress: previous?.progress ?? 0, velocity: previous?.velocity ?? 0,
+            let rest = restVelocity.removeValue(forKey: page)
+            var spring = ScreenSpring(progress: previous?.progress ?? 0,
+                                      velocity: previous?.velocity ?? (material ? 0 : rest ?? 0),
                                       target: 1, style: style, under: from, rank: rank, stepped: previous?.stepped ?? false)
             if material {
                 // A screen already moving turns round from where it is; a Classic
@@ -337,6 +346,7 @@ public struct Navigation: Sendable, Equatable {
         finish()
         guard style != .replace else {
             springs.removeAll()
+            restVelocity.removeAll()
             springMove = nil
             let rank = nextRank
             nextRank += 1
@@ -369,8 +379,9 @@ public struct Navigation: Sendable, Equatable {
         if top.origamiTiming {
             stack.removeLast()
             let to = current ?? top.page
+            let rest = restVelocity.removeValue(forKey: top.page)
             var spring = springs[top.page] ?? ScreenSpring(
-                progress: 1, velocity: 0, target: 0, style: top.style, under: to, rank: top.rank)
+                progress: 1, velocity: top.material ? 0 : rest ?? 0, target: 0, style: top.style, under: to, rank: top.rank)
             spring.target = 0
             spring.under = to
             spring.rank = top.rank
@@ -459,6 +470,7 @@ public struct Navigation: Sendable, Equatable {
             if !dt.isFinite || !spring.progress.isFinite || !spring.velocity.isFinite
                 || spring.material?.isFinite == false {
                 springs.removeValue(forKey: page)
+                restVelocity[page] = nil
                 event = target == 0 ? .wentBack(to: spring.under ?? page) : .arrived(page)
                 wants = true
                 continue
@@ -476,6 +488,7 @@ public struct Navigation: Sendable, Equatable {
             }
             if settled {
                 springs.removeValue(forKey: page)
+                restVelocity[page] = spring.material == nil && spring.velocity.isFinite ? spring.velocity : nil
                 event = target == 0 ? .wentBack(to: spring.under ?? page) : .arrived(page)
             } else {
                 springs[page] = spring

@@ -92,9 +92,11 @@ public enum OrigamiSpatialConversion {
             SIMD4(s * (cy * cz + sy * sx * sz), s * cx * sz, s * (-sy * cz + cy * sx * sz), 0),
             SIMD4(s * (-cy * sz + sy * sx * cz), s * cx * cz, s * (sy * sz + cy * sx * cz), 0),
             SIMD4(s * sy * cx, -s * sx, s * cy * cx, 0), SIMD4(0, 0, 0, 1)))
-        let px = layer.pivot.x * layer.size.width, py = layer.pivot.y * layer.size.height, pz = layer.pivotZ
-        return translation(layer.origin.x + px, layer.origin.y + py, layer.positionZ + pz)
-            * matrix * translation(-px, -py, -pz)
+        // Convert Position resolves the pivot against (width, height, 0), so pivot Z
+        // never participates in the transform, even for a layer with depth.
+        let px = layer.pivot.x * layer.size.width, py = layer.pivot.y * layer.size.height
+        return translation(layer.origin.x + px, layer.origin.y + py, layer.positionZ)
+            * matrix * translation(-px, -py, 0)
     }
     private static func find(_ id: UUID, instance: Int?, in layer: ResolvedLayer, world: M) -> (ResolvedLayer, M)? {
         if layer.id == id, instance == nil || layer.instance == instance { return (layer, world) }

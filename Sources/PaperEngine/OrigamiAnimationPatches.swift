@@ -156,7 +156,9 @@ extension StandardPatches {
             } else {
                 let curve = OrigamiAnimation.integer(ctx.number(2))
                 let start = fitted(state.startValue, end.count)
-                var eased = end.indices.map { OrigamiAnimation.ease(curve, start[$0], end[$0], percent) }
+                var eased = end.indices.map {
+                    OrigamiAnimation.ease(curve, start[$0], end[$0], percent, classicScalar: type == .number)
+                }
                 if !eased.allSatisfy(\.isFinite) { eased = end }
                 ctx.outputs[0] = value(eased, type)
                 state.lastValue = eased
@@ -266,7 +268,8 @@ extension StandardPatches {
             if !ctx.bool(3) {
                 let rising = ctx.number(1), falling = ctx.number(2)
                 let hysteresis = input > previous ? rising : input < previous ? (falling == -1 ? rising : falling) : 0
-                output = previous * hysteresis + (1.0 - hysteresis) * input
+                // SmoothPatch rounds the input share before fusing the previous value's share.
+                output = ((1.0 - hysteresis) * input).addingProduct(previous, hysteresis)
                 if !output.isFinite { output = input }
                 // A step that rounds back onto itself has reached all it can.
                 smoothing = !OrigamiAnimation.floatsEqual(input, output) && output != previous

@@ -1,5 +1,6 @@
 import Foundation
 import PaperModel
+import UniformTypeIdentifiers
 
 /// The size Origami stored for an image resource when it was added to the document.
 nonisolated struct OrigamiImageResource: Equatable {
@@ -55,11 +56,27 @@ nonisolated extension OrigamiGraph {
         return resources
     }
 
-    /// Origami's Image layer (ImageLayerPatch.cpp) reports its picture's Natural Size and
-    /// Scale from the image resource, or (0, 0) and 0 when it has none, and Loading while an
-    /// Image URL downloads. A stored picture and an empty, uncabled URL make these constants,
-    /// so they become editable Value patches. A cabled picture or a URL changes them while the
-    /// prototype runs, which Tango's image layer doesn't report, so those stay unrouted.
+    /// A missing picture and an empty input both become the empty name. Don't publish
+    /// sizes if a cable could refer to a picture whose metadata we can't recover.
+    func storedPictures(_ resources: [UInt64: OrigamiImageResource]) -> [String: Value]? {
+        if resources.contains(where: { $0.value.type == OrigamiImageResource.imageType && resourceNames[$0.key] == nil }) {
+            return nil
+        }
+        var table: [String: Value] = [:]
+        for (id, name) in resourceNames {
+            guard let resource = resources[id] else {
+                let type = name.split(separator: ".").last.flatMap { UTType(filenameExtension: String($0)) }
+                if type?.conforms(to: .image) == true { return nil }
+                continue
+            }
+            guard resource.type == OrigamiImageResource.imageType else { continue }
+            table[name] = .array([.number(resource.size.width), .number(resource.size.height), .number(resource.scale)])
+        }
+        return table
+    }
+
+    /// Static pictures become editable values. A cabled Image needs the same loop as the
+    /// view, so the wiring pass sends its picture to Image Info as well.
     mutating func prepareImageOutputs(_ id: UInt64, resources: [UInt64: OrigamiImageResource]) throws {
         guard let source = patches[id], let layer = layers[id], let view = nodes[id] else { return }
         func input(_ tag: UInt64, _ names: Set<String>) -> SourcePort? {
@@ -84,6 +101,24 @@ nonisolated extension OrigamiGraph {
             }
             return
         }
+        if cabled(image) {
+            let pictures = storedPictures(resources)
+            let info = PatchNode(kind: "origamiImageInfo", position: Point2(x: view.position.x + 300, y: view.position.y),
+                                 name: "\(layer.name) Image Info", inputs: ["pictures": .object(pictures ?? [:])])
+            generated.append(info)
+            imageInfoInputs[id] = PortRef(node: info.id, port: "image")
+            func route(_ output: SourcePort?, _ name: String) {
+                if let output { routedOutputs[id, default: [:]][output.id] = PortRef(node: info.id, port: name) }
+            }
+            route(loading, "loading")
+            if pictures != nil {
+                route(naturalSize, "size")
+                route(scale, "scale")
+            } else if used([naturalSize, scale]) {
+                warnings.append("“\(layer.name)” gets its picture from a cable, and the document has a picture without stored size information; its Natural Size and Scale outputs were not imported.")
+            }
+            return
+        }
         var row = 0.0
         func constant(_ port: SourcePort?, _ type: PortType, _ value: Value) {
             guard let port else { return }
@@ -94,12 +129,6 @@ nonisolated extension OrigamiGraph {
             routedOutputs[id, default: [:]][port.id] = PortRef(node: node.id, port: "value")
         }
         constant(loading, .bool, .bool(false))
-        if cabled(image) {
-            if used([naturalSize, scale]) {
-                warnings.append("“\(layer.name)” gets its picture from a cable; its Natural Size and Scale outputs were not imported.")
-            }
-            return
-        }
         // A resource value (ValueF type 7, 8, 9 or 27) names its resource in field 7, as readValues reads it.
         var picture = OrigamiImageResource(type: OrigamiImageResource.imageType, size: .zero, scale: 0)
         if let raw = image.flatMap({ valueTables[$0.id] ?? $0.defaultTable }),

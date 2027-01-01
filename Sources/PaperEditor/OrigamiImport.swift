@@ -90,6 +90,7 @@ nonisolated struct OrigamiGraph {
     var routes: [UInt64: [NodeID]] = [:]
     var routedOutputs: [UInt64: [UInt64: PortRef]] = [:]
     var routedInputs: [UInt64: [UInt64: PortRef]] = [:]
+    var imageInfoInputs: [UInt64: PortRef] = [:]
     var componentChildren: [UInt64: (table: Int, ids: [UInt64: UInt64])] = [:]
     var componentOutputs: [UInt64: [UInt64: (patch: UInt64, port: UInt64)]] = [:]
     var materialScreenLayers: [UInt64: (pushBackground: Layer, sublayer: Layer)] = [:]
@@ -119,6 +120,7 @@ nonisolated struct OrigamiGraph {
         var outputs: [SourcePort]
         var position: Point2?
         var componentRoot: UInt64?
+        var valueBounds: ClosedRange<Double>?
 
         var isInterfaceOrientation: Bool { builtin == 5013 || prototype == "builtin.deviceOrientation" }
     }
@@ -261,7 +263,10 @@ nonisolated struct OrigamiGraph {
             let origin = nodes[toPatch]?.position ?? .zero
             let sourcePort = patches[fromPatch]?.outputs.first { $0.id == fromPort }
             let targetPort = patches[toPatch]?.inputs.first { $0.id == toPort }
-            if right == .pulse, left == .bool || left == .number {
+            if right == .json, nodes[fromPatch]?.kind == "origamiDrawing", sourcePort?.type == 13 {
+                // The same published Drawing output feeds both PATH and UNSTRUCTURED inputs.
+                output = .init(node: output.node, port: "structure")
+            } else if right == .pulse, left == .bool || left == .number {
                 if let edge = risingEdges[output] {
                     output = edge
                 } else {
@@ -324,6 +329,9 @@ nonisolated struct OrigamiGraph {
                 continue
             }
             cables.append(Connection(from: output, to: target))
+            if target.port == LayerProperty.image.rawValue, let info = imageInfoInputs[toPatch] {
+                cables.append(Connection(from: output, to: info))
+            }
             // Feeding Enable back from Drag Position would delay translation by one frame.
             if patches[toPatch]?.prototype == "origami.Drag", target.port == "enabled",
                let interaction = nodes[toPatch], interaction.kind == PatchKind.interaction {
@@ -469,7 +477,7 @@ nonisolated struct OrigamiGraph {
             if layers[to]?.isPage == true { connected[to, default: []].insert(input) }
         }
         // Origami's screens report Progress (the transition's progress), Presented (on while
-        // the screen is out) and, on ios.Screen, X Offset (−0.3 × screen width × Progress).
+        // the screen is out) and, on ios.Screen, X Offset (−0.3 × (screen width × Progress)).
         // material.Screen reports Previous Screen Scale (1 → 0.85 under Push, 1 otherwise).
         func screenOutput(_ port: SourcePort, from source: SourcePatch) -> String? {
             switch port.tag {
@@ -569,6 +577,7 @@ nonisolated struct OrigamiGraph {
                     show.inputs["edgeSwipe"] = .bool(setting("Edge Swipe", on: id)?.boolValue ?? true)
                 }
             }
+            if usesBack { show.origamiDismiss = back.id }
             generated.append(show)
             if usesBack { generated.append(back) }
             if let views = materialScreenViews[id] {
@@ -735,7 +744,11 @@ nonisolated struct OrigamiGraph {
             guard [7100, 7101, 7500, 7501, 7502].contains(source.builtin) || source.prototype == "origami.Drag" else { continue }
             let scroll = source.builtin == 7502
             let input = source.inputs.first { $0.name == (scroll ? "Content Layer" : "Layer") }
-            let reference = input.flatMap { targets[$0.id] }
+            let reference = input.flatMap { port -> UInt64? in
+                if let target = targets[port.id] { return target }
+                // Interaction's unwritten Layer defaults to the whole screen, not a missing view.
+                return source.builtin == 7500 && valueTables[port.id] == nil ? 0 : nil
+            }
             if node.kind == PatchKind.interaction { node.observesDescendantTouches = true }
             guard let target = reference,
                   let layer = target == 0 ? (source.builtin == 7500 ? touchSurface : screen.id) : layers[target]?.id else {
@@ -848,6 +861,8 @@ nonisolated struct OrigamiGraph {
         if !isRoot {
             let id = try buffer.scalar(table, 0, 8)
             guard id != 0, patches[id] == nil else { throw OrigamiImport.Error.invalidGraph }
+            let builtin = try buffer.scalar(table, 1, 2)
+            var valueBounds: ClosedRange<Double>?
             func readPorts(_ index: Int) throws -> [SourcePort] {
                 try buffer.vector(table, index).map { port in
                     let table = try buffer.table(port, 4)
@@ -856,6 +871,22 @@ nonisolated struct OrigamiGraph {
                     let id = try buffer.scalar(port, 0, 8)
                     let subtype = try info.map { try buffer.scalar($0, 1, 1) } ?? 0
                     let type = try info.map { try buffer.scalar($0, 0, 1) }
+                    // A Value patch reads its input through TypeInfo before publishing it.
+                    // A spring driving opacity can overshoot; the binding cannot.
+                    if builtin == 4001, index == 5, type == 0, let info {
+                        func limit(_ slot: Int) throws -> Double? {
+                            guard let bound = try buffer.table(info, slot),
+                                  case let .number(value)? = try buffer.value(bound) else { return nil }
+                            return value
+                        }
+                        let minimum = try limit(2), maximum = try limit(3)
+                        if minimum != nil || maximum != nil {
+                            let low = minimum ?? -Double.greatestFiniteMagnitude
+                            let high = maximum ?? Double.greatestFiniteMagnitude
+                            guard low <= high else { throw OrigamiImport.Error.invalidGraph }
+                            valueBounds = low...high
+                        }
+                    }
                     // Legacy Float4 colors share their representation with insets and radii.
                     let isColor = type == 30 || (type == 3 && subtype == 4)
                     if isColor, case let .color(color)? = values[id] {
@@ -868,11 +899,12 @@ nonisolated struct OrigamiGraph {
                                           type: type, subtype: subtype, tag: buffer.scalar(port, 1, 8))
                 }
             }
-            let source = try SourcePatch(builtin: buffer.scalar(table, 1, 2), prototype: buffer.string(table, 2) ?? "",
-                                         name: buffer.string(table, 4) ?? "", inputs: readPorts(5), outputs: readPorts(6),
+            let inputs = try readPorts(5)
+            let source = try SourcePatch(builtin: builtin, prototype: buffer.string(table, 2) ?? "",
+                                         name: buffer.string(table, 4) ?? "", inputs: inputs, outputs: readPorts(6),
                                          position: buffer.editorPair(table, key: "position").map {
                                              Point2(x: $0.x * PatchGrid.unit, y: $0.y * PatchGrid.unit)
-                                         })
+                                         }, valueBounds: valueBounds)
             guard source.inputs.count + source.outputs.count <= 100_000 - portCount else { throw OrigamiImport.Error.invalidGraph }
             portCount += source.inputs.count + source.outputs.count
             patches[id] = source
@@ -1220,7 +1252,8 @@ nonisolated struct OrigamiGraph {
             } else {
                 let first = source.inputs.first.flatMap { values[$0.id] ?? $0.defaultValue }
                 let kind: String?
-                if source.builtin == 1000 && source.outputs.first?.type == 2 { kind = "add3D" }
+                if source.valueBounds != nil { kind = "clamp" }
+                else if source.builtin == 1000 && source.outputs.first?.type == 2 { kind = "add3D" }
                 else if source.builtin == 1000 && first?.type == .text { kind = "joinText" }
                 else if source.builtin == 1007 && source.outputs.first?.type == 2 { kind = "transition3D" }
                 else if source.builtin == 8000 && source.outputs.first?.signalType == .size { kind = "makeSize" }
@@ -1234,7 +1267,10 @@ nonisolated struct OrigamiGraph {
                 if kind == PatchKind.interaction, source.builtin == 7500, source.prototype != "origami.Drag" {
                     patch.origamiInteraction = true
                 }
-                if source.builtin == 4018 {
+                if let bounds = source.valueBounds {
+                    patch.inputs["min"] = .number(bounds.lowerBound)
+                    patch.inputs["max"] = .number(bounds.upperBound)
+                } else if source.builtin == 4018 {
                     patch.valueType = .number
                     warnings.append("“\(source.name)” uses the bound property directly. Check its blend and start value.")
                 } else if (1001...1006).contains(source.builtin), source.outputs.first?.type == 2 {
@@ -1321,6 +1357,7 @@ nonisolated struct OrigamiGraph {
                     case ("splitPoint", "h"): alias = "y"
                     case ("counter", "maximumcount"): alias = "modulus"
                     case ("counter", "jumptonumber"): alias = "jumpTo"
+                    case ("clamp", _) where source.valueBounds != nil: alias = input ? "value" : "result"
                     case ("value", _) where input && source.builtin == 4018 && index != 1: continue
                     case ("value", _): alias = "value"
                     case ("makePoint", "w"): alias = "x"

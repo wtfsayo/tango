@@ -14,7 +14,7 @@ enum StandardPatches {
         let services = loops + data + [webSocket] + ai + media + device + HardwarePatches.all + controls + utility
         let interactions = motionPhysics + motionComposition + collectionOperators + particlePatches
         let imported = origamiPresentation + origamiSpatial + origamiScroll + origamiSignals + origamiShapes + origamiMedia
-            + origamiAnimation
+            + [origamiImageInfo] + origamiAnimation
         return core + services + [Script.definition] + components + spatial + interactions + imported
     }
 

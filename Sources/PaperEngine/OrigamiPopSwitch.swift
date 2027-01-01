@@ -178,11 +178,14 @@ extension StandardPatches {
             // new ones, as Momentum Scrolling Engine does.
             var currentValue = state.value
             var currentVelocity = state.velocity
+            let step = dt / 8
             for _ in 0..<8 {
+                // MomentumScrollingPatch.cpp rounds force separately, then fuses damping
+                // and position. Velocity divides the product before adding it.
                 let force = (state.bouncingStart || state.bouncingEnd)
                     ? state.tension * (state.targetValue - currentValue) : 0
-                let acceleration = force - state.friction * currentVelocity
-                currentValue += dt / 8 * currentVelocity
+                let acceleration = force.addingProduct(-state.friction, currentVelocity)
+                currentValue = currentValue.addingProduct(step, currentVelocity)
                 currentVelocity += acceleration * dt / 8
             }
             let target = state.on ? end : start
@@ -201,10 +204,6 @@ extension StandardPatches {
             let force = (state.bouncingStart || state.bouncingEnd)
                 ? state.tension * (state.targetValue - state.value) : 0
             done = abs(force) < 0.001 && abs(state.velocity) < 0.0001
-            if done {
-                state.velocity = 0
-                if bouncingStart || bouncingEnd { state.value = target }
-            }
             if !state.value.isFinite || !state.velocity.isFinite {
                 state.value = target
                 state.velocity = 0
@@ -213,7 +212,12 @@ extension StandardPatches {
 
         state.prevActive = active
         state.prevSample = sample
+        // The engine publishes currentValue, snapping only the stored state for next time.
         let value = state.value
+        if done {
+            state.velocity = 0
+            if state.bouncingStart || state.bouncingEnd { state.value = state.targetValue }
+        }
         ctx.outputs[0] = .number(value.clampedFinite)
         ctx.outputs[1] = .number(equalStops || span == 0 ? 0 : ((value - start) / span).clampedFinite)
         ctx.outputs[2] = .bool(state.on)

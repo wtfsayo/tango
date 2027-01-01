@@ -139,7 +139,7 @@ import PaperModel
         #expect(pop.frame(popInputs(hold: true, drag: -60), dt: dt) == .number(40))
         #expect(pop.outputs[2] == .bool(false))
         // Release coasts one frame with the sampled velocity, then the spring starts.
-        #expect(pop.frame(popInputs(hold: false, drag: -60), dt: dt) == .number(0))
+        #expect(pop.frame(popInputs(hold: false, drag: -60), dt: dt) == .number(6.938893903907228e-17))
         #expect(pop.outputs[2] == .bool(true) && abs(pop.outputs[1].numberValue - 0.5) < 1e-12)
         let firstSpring = pop.frame(popInputs(hold: false, drag: -60), dt: dt).numberValue
         #expect(abs(firstSpring - (-34.56922113389399)) < 1e-9)
@@ -150,11 +150,53 @@ import PaperModel
             overshoot = max(overshoot, -100 - value)
             if !pop.wants {
                 settled = true
-                #expect(value == -100 && pop.outputs[1] == .number(1) && pop.outputs[2] == .bool(true))
+                // The settling frame publishes the integrated position, not the snapped state.
+                #expect(value == -99.9999971007386)
+                #expect(pop.outputs[1] == .number((value - 100) / -200) && pop.outputs[2] == .bool(true))
                 break
             }
         }
         #expect(settled && overshoot > 1)
+        #expect(pop.frame(popInputs(drag: -60), dt: dt) == .number(-99.9999971007386))
+        #expect(pop.frame(popInputs(drag: 0), dt: dt) == .number(-100))
+        #expect(!pop.wants)
+    }
+
+    @Test func popSwitchMatchesMomentumScrollingSubstepRounding() throws {
+        let dt = 0.016666667
+        // Replay the overscrolled tail of Interaction_Swipe and Interaction_Pinch.
+        // Slip halves deltas after the first sample, then release coasts for one frame.
+        for (end, bounce, speed, drags, frames) in [
+            (150.0, 1.0, 9.0, [-60.0, -67.5],
+             [-67.5, -68.46326098348007, -64.81660482338947, -58.69487027582283, -51.50034710538978, -44.12013247433585]),
+            (90.0, 5.0, 10.0, [-355.4260787400991, -345.0685828218625, -336.8014094863519],
+             [-341.4575767997885, -326.5705964236515, -294.7822083857409, -254.42229339334224, -211.3722855486587]),
+        ] {
+            var pop = try Driver("origamiPopSwitch")
+            func inputs(_ hold: Bool, _ drag: Double) -> [Value] {
+                popInputs(start: 0, end: end, hold: hold, drag: drag, bounciness: bounce, speed: speed)
+            }
+            pop.frame(inputs(false, 0), dt: 0)
+            pop.frame(inputs(true, 0), dt: dt)
+            for drag in drags { pop.frame(inputs(true, drag), dt: dt) }
+            for value in frames {
+                #expect(pop.frame(inputs(false, 0), dt: dt) == .number(value))
+                #expect(pop.outputs[1] == .number(value / end))
+            }
+        }
+
+        // Release from rest toward zero as in Layer_Swipe Menu and Layer_Bottom Sheet.
+        for (start, frames) in [
+            (-112.461477813778, [-109.12954084073887, -100.46671164401715, -89.21514354441202, -77.13973269057466]),
+            (126.14672649727414, [122.40933170027436, 112.69233734260663, 100.07158478521445]),
+        ] {
+            var pop = try Driver("origamiPopSwitch")
+            pop.frame(popInputs(start: start, end: 0), dt: 0)
+            pop.frame(popInputs(start: start, end: 0, flip: true), dt: dt)
+            for value in frames {
+                #expect(pop.frame(popInputs(start: start, end: 0), dt: dt) == .number(value))
+            }
+        }
     }
 
     @Test func popSwitchReversedStopsAndFlickChoice() throws {
@@ -168,7 +210,8 @@ import PaperModel
         #expect(reversed.frame(popInputs(start: 0, end: 100, hold: false, drag: 50), dt: dt) == .number(80))
         #expect(reversed.outputs[2] == .bool(true) && abs(reversed.outputs[1].numberValue - 0.8) < 1e-12)
         while reversed.wants { reversed.frame(popInputs(start: 0, end: 100, hold: false, drag: 50), dt: dt) }
-        #expect(reversed.outputs[0] == .number(100) && reversed.outputs[1] == .number(1))
+        #expect(reversed.outputs[0] == .number(99.99999682163126))
+        #expect(reversed.outputs[1] == .number(99.99999682163126 / 100))
 
         // At 25% a flick toward End Value switches on; the same position released still stays off.
         var flick = try Driver("origamiPopSwitch")
@@ -232,7 +275,8 @@ import PaperModel
             pop.frame(popInputs(turnOn: initiallyOn, turnOff: !initiallyOn), dt: dt)
             #expect(pop.outputs[2] == .bool(initiallyOn))
             for _ in 0..<120 { pop.frame(popInputs(), dt: dt) }
-            #expect(pop.outputs[1] == .number(initiallyOn ? 1 : 0))
+            #expect(!pop.wants)
+            #expect(pop.outputs[1] == .number(initiallyOn ? 1.0000000020295525 : -2.029552561566561e-9))
         }
     }
 
@@ -246,7 +290,7 @@ import PaperModel
         #expect(pop.frame(popInputs(start: 50, end: 50, hold: true, drag: 40), dt: dt) == .number(80))
         #expect(pop.outputs[1] == .number(0) && pop.outputs[2] == .bool(false))
         while pop.wants { pop.frame(popInputs(start: 50, end: 50, hold: false, drag: 40), dt: dt) }
-        #expect(pop.outputs[0] == .number(50) && pop.outputs[1] == .number(0))
+        #expect(pop.outputs[0] == .number(49.99999772470767) && pop.outputs[1] == .number(0))
         // Flip still changes On / Off when the stops are equal.
         pop.frame(popInputs(start: 50, end: 50, flip: true), dt: dt)
         #expect(pop.outputs[2] == .bool(true))

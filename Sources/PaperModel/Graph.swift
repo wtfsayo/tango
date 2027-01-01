@@ -163,6 +163,8 @@ public struct PatchNode: Codable, Identifiable, Hashable, Sendable {
     package var origamiInteraction: Bool?
     /// The Text Input attached to an imported field has keyboard settings and a height output.
     package var origamiTextInput: Bool?
+    /// The Navigate Back that shares this imported screen's Progress and Dismiss frame.
+    package var origamiDismiss: NodeID?
     /// In a version 2 document, the property a layer property patch drove.
     public var property: LayerProperty?
     /// How many inputs a patch with a variable number of them has (Loop Builder); nil uses

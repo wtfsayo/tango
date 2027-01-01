@@ -272,6 +272,8 @@ extension DocumentStore {
         }
         for index in nodes.indices {
             nodes[index].remapGestureDependency { nodeIDs[$0] ?? document.graph.node($0)?.id }
+            // A copied screen's Navigate keeps its Navigate Back only when that came along too.
+            nodes[index].origamiDismiss = nodes[index].origamiDismiss.flatMap { nodeIDs[$0] }
         }
         // What a copied view published points at the copies inside it.
         for index in nodes.indices where nodes[index].published != nil {

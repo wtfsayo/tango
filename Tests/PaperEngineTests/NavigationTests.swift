@@ -70,14 +70,30 @@ import PaperFixtures
                 #expect(abs(offset - 1.4 * extent * (1 - reference.numberValue)) < 1e-9)
                 #expect(navigation.placement(of: pages[0], in: size).offset == .zero)
             }
-            settled(&navigation)
+            // One Pop Animation for the screen's whole life, as in ios.Screen: it stops being
+            // evaluated when it settles, keeping the velocity it reached, and turns round with it.
+            var frames = 0
+            while navigation.move != nil, frames < 600 {
+                _ = navigation.step(dt: frame)
+                let reference = pop.frame([.number(1), .number(0), .number(10)], dt: frame)
+                #expect(navigation.importedPresence(of: pages[1]) == reference.numberValue)
+                frames += 1
+            }
+            #expect(navigation.importedPresence(of: pages[1]) == 1)
+            for _ in 0..<5 {
+                _ = navigation.step(dt: frame)
+                pop.frame([.number(1), .number(0), .number(10)], dt: frame)
+            }
             navigation.back()
             let speed = style == .modal ? 11.5 : 10.0
-            var returning = try OrigamiAnimationTests.Driver("origamiPopAnimation")
-            returning.frame([.number(1), .number(0), .number(speed)], dt: frame)
-            for _ in 0..<16 {
+            var fresh = try OrigamiAnimationTests.Driver("origamiPopAnimation")
+            fresh.frame([.number(1), .number(0), .number(speed)], dt: frame)
+            for index in 0..<16 {
                 _ = navigation.step(dt: frame)
-                let reference = returning.frame([.number(0), .number(0), .number(speed)], dt: frame)
+                let reference = pop.frame([.number(0), .number(0), .number(speed)], dt: frame)
+                let restarted = fresh.frame([.number(0), .number(0), .number(speed)], dt: frame)
+                // The velocity kept from arrival moves the first frames off a spring from rest.
+                if index == 0 { #expect(reference.numberValue != restarted.numberValue) }
                 #expect(navigation.move?.shown == reference.numberValue)
                 let placed = navigation.placement(of: pages[1], in: size)
                 let extent = style == .push ? size.width : size.height
@@ -91,19 +107,37 @@ import PaperFixtures
 
     @Test func importedScreensKeepTheirOwnProgressAndPresentation() throws {
         var (navigation, pages) = three()
+        // Each screen is one Pop Animation for its whole life, as in Origami's ios.Screen.
+        var pushPop = try OrigamiAnimationTests.Driver("origamiPopAnimation")
+        var modalPop = try OrigamiAnimationTests.Driver("origamiPopAnimation")
+        var pushTarget = 1.0
+        var modalTarget: Double?
+        var modalSpeed = 10.0
+        func step() {
+            _ = navigation.step(dt: frame)
+            let push = pushPop.frame([.number(pushTarget), .number(0), .number(10)], dt: frame)
+            #expect(navigation.importedPresence(of: pages[1]) == push.numberValue)
+            if let modalTarget {
+                let modal = modalPop.frame([.number(modalTarget), .number(0), .number(modalSpeed)], dt: frame)
+                #expect(navigation.importedPresence(of: pages[2]) == modal.numberValue)
+            }
+        }
+        pushPop.frame([.number(0), .number(0), .number(10)], dt: frame)
         navigation.go(to: pages[1], style: .push, origamiTiming: true)
-        _ = navigation.step(dt: frame)
+        step()
         #expect(navigation.presented(of: pages[1]))
         #expect(navigation.importedPresence(of: pages[1]) > 0.031 && navigation.importedPresence(of: pages[1]) < 0.032)
         #expect(navigation.presented(of: pages[0]))
         #expect(navigation.importedPresence(of: pages[0]) == 1)
 
         // A modal presented over a screen that is still arriving does not cut its spring short.
-        for _ in 0..<27 { _ = navigation.step(dt: frame) }
+        for _ in 0..<27 { step() }
         let pushBefore = navigation.importedPresence(of: pages[1])
         #expect(pushBefore > 0.99 && pushBefore < 1)
+        modalPop.frame([.number(0), .number(0), .number(10)], dt: frame)
+        modalTarget = 1
         navigation.go(to: pages[2], style: .modal, origamiTiming: true)
-        _ = navigation.step(dt: frame)
+        step()
         let pushCovered = navigation.importedPresence(of: pages[1])
         let modalFirst = navigation.importedPresence(of: pages[2])
         #expect(pushCovered > pushBefore && pushCovered < 1)
@@ -113,41 +147,60 @@ import PaperFixtures
         #expect(navigation.placement(of: pages[2], in: size).visible)
 
         // The push finishes its spring under the modal, and both are presented.
-        for _ in 0..<80 { _ = navigation.step(dt: frame) }
+        for _ in 0..<80 { step() }
         #expect(navigation.importedPresence(of: pages[1]) == 1)
         #expect(navigation.importedPresence(of: pages[2]) == 1)
         #expect(navigation.presented(of: pages[1]) && navigation.presented(of: pages[2]))
 
-        // Dismissing the modal stops presenting it at once and springs it away.
+        // Dismissing the modal stops presenting it at once and springs it away, at the
+        // faster speed, from the velocity its spring kept when it arrived.
         navigation.back()
         #expect(!navigation.presented(of: pages[2]))
         #expect(navigation.presented(of: pages[1]))
-        var returningModal = try OrigamiAnimationTests.Driver("origamiPopAnimation")
-        returningModal.frame([.number(1), .number(0), .number(11.5)], dt: frame)
-        _ = navigation.step(dt: frame)
-        let modalReference = returningModal.frame([.number(0), .number(0), .number(11.5)], dt: frame)
+        modalTarget = 0
+        modalSpeed = 11.5
+        step()
         let modalDismiss = navigation.importedPresence(of: pages[2])
-        #expect(modalDismiss == modalReference.numberValue)
         #expect(navigation.importedPresence(of: pages[1]) == 1)
 
         // Dismissing the push while the modal is still leaving advances both springs independently.
         navigation.back()
         #expect(!navigation.presented(of: pages[1]))
-        var returningPush = try OrigamiAnimationTests.Driver("origamiPopAnimation")
-        returningPush.frame([.number(1), .number(0), .number(10)], dt: frame)
-        _ = navigation.step(dt: frame)
-        let pushReference = returningPush.frame([.number(0), .number(0), .number(10)], dt: frame)
-        #expect(navigation.importedPresence(of: pages[1]) == pushReference.numberValue)
+        pushTarget = 0
+        step()
         let modalNext = navigation.importedPresence(of: pages[2])
         #expect(modalNext < modalDismiss && modalNext > 0)
         #expect(navigation.placement(of: pages[1], in: size).visible)
         #expect(navigation.placement(of: pages[2], in: size).visible)
 
-        for _ in 0..<300 { _ = navigation.step(dt: frame) }
+        for _ in 0..<300 { step() }
         #expect(navigation.importedPresence(of: pages[1]) == 0)
         #expect(navigation.importedPresence(of: pages[2]) == 0)
         #expect(!navigation.presented(of: pages[1]) && !navigation.presented(of: pages[2]))
         #expect(navigation.current == pages[0])
+    }
+
+    @Test func anImportedScreenStartedOverOrRemovedSpringsFromRest() throws {
+        for reset in [true, false] {
+            var (navigation, pages) = three()
+            navigation.go(to: pages[1], style: .push, origamiTiming: true)
+            settled(&navigation)
+            if reset {
+                navigation.start(at: pages[0])
+            } else {
+                navigation.settle(pages: [pages[0], pages[2]])
+                navigation.settle(pages: pages)
+            }
+            #expect(navigation.current == pages[0])
+            // The velocity its last spring kept went with it: this arrival starts from rest.
+            navigation.go(to: pages[1], style: .push, origamiTiming: true)
+            var fresh = try OrigamiAnimationTests.Driver("origamiPopAnimation")
+            fresh.frame([.number(0), .number(0), .number(10)], dt: frame)
+            for _ in 0..<8 {
+                _ = navigation.step(dt: frame)
+                #expect(navigation.move?.shown == fresh.frame([.number(1), .number(0), .number(10)], dt: frame).numberValue)
+            }
+        }
     }
 
     @Test func goingBackReplaysTheArrivalInReverse() {
@@ -364,6 +417,93 @@ import PaperFixtures
 
     func out(_ runtime: Runtime, _ node: NodeID, _ port: String) -> Value {
         runtime.outputValue(PortRef(node: node, port: port)) ?? .number(.nan)
+    }
+
+    /// Home and Detail, with an imported Push onto Detail whose Progress a Value patch reads.
+    /// The reader is listed first, as the Origami importer lists consumers before the
+    /// patches it generates. `paired` marks the Navigate Back as the screen's Dismiss.
+    func importedDismiss(paired: Bool, backOnArrival: Bool = false)
+        -> (document: Document, go: NodeID, back: NodeID, reader: NodeID) {
+        let open = Layer(name: "Open", kind: .view, properties: [
+            .position: .point(Point2(x: 100, y: 100)), .size: .size(Size2(width: 200, height: 60)),
+        ])
+        let close = Layer(name: "Close", kind: .view, properties: [
+            .position: .point(Point2(x: 20, y: 700)), .size: .size(Size2(width: 100, height: 60)),
+        ])
+        var home = Layer.newPage(name: "Home")
+        home.children = [open]
+        var detail = Layer.newPage(name: "Detail")
+        detail.children = [close]
+        let reader = PatchNode(kind: "value", valueType: .number)
+        let tapOpen = PatchNode(kind: PatchKind.tap, layerID: open.id)
+        let tapClose = PatchNode(kind: PatchKind.tap, layerID: close.id)
+        var go = PatchNode(kind: PatchKind.navigate, inputs: [
+            "style": .text("Push"), "origamiTiming": .bool(true), "edgeSwipe": .bool(false),
+        ], layerID: detail.id)
+        let back = PatchNode(kind: PatchKind.navigateBack)
+        if paired { go.origamiDismiss = back.id }
+        var graph = Graph(nodes: [reader, tapOpen, tapClose, go, back])
+        graph.connect(from: PortRef(node: tapOpen.id, port: "tapped"), to: PortRef(node: go.id, port: "go"))
+        graph.connect(from: PortRef(node: go.id, port: "progress"), to: PortRef(node: reader.id, port: "value"))
+        if backOnArrival {
+            graph.connect(from: PortRef(node: go.id, port: "arrived"), to: PortRef(node: back.id, port: "go"))
+        } else {
+            graph.connect(from: PortRef(node: tapClose.id, port: "tapped"), to: PortRef(node: back.id, port: "go"))
+        }
+        let screen = Layer(name: "Screen", kind: .screen, properties: [.size: .size(size)], children: [home, detail])
+        return (Document(screen: screen, graph: graph), go.id, back.id, reader.id)
+    }
+
+    @Test func anImportedDismissReachesWhatReadsItsScreenInTheSameFrame() throws {
+        let made = importedDismiss(paired: true)
+        // The pairing is saved with the document and comes back with it.
+        let reopened = try Document.decode(from: made.document.encoded())
+        #expect(reopened.graph.node(made.go)?.origamiDismiss == made.back)
+        for document in [made.document, reopened] {
+            let runtime = Runtime(document: document)
+            runtime.tick(dt: frame)
+            tap(runtime, 150, 120)
+            rest(runtime)
+            #expect(out(runtime, made.reader, "value") == .number(1))
+            // The release frame's Dismiss already moves the Progress the reader sees, as it
+            // does in Origami, where Dismiss is an input of the screen patch itself.
+            tap(runtime, 60, 720)
+            let progress = out(runtime, made.go, "progress").numberValue
+            #expect(progress > 0.96 && progress < 0.98)
+            #expect(out(runtime, made.reader, "value").numberValue == progress)
+            #expect(out(runtime, made.go, "xOffset").numberValue == -Navigation.parallax * (size.width * progress))
+        }
+
+        // A Navigate Back that is not the screen's Dismiss keeps the order it had: the
+        // reader, listed first, sees the Dismiss a frame later.
+        let unpaired = importedDismiss(paired: false)
+        let runtime = Runtime(document: unpaired.document)
+        runtime.tick(dt: frame)
+        tap(runtime, 150, 120)
+        rest(runtime)
+        tap(runtime, 60, 720)
+        #expect(out(runtime, unpaired.go, "progress").numberValue < 1)
+        #expect(out(runtime, unpaired.reader, "value") == .number(1))
+    }
+
+    @Test func aDismissThatReadsItsOwnScreenMakesNoCycle() {
+        // Going back on arrival reads the Navigate: ordering the Navigate Back first would
+        // turn that cable into one that reads the last frame. The pairing is then ignored.
+        func run(paired: Bool) -> [[Value]] {
+            let made = importedDismiss(paired: paired, backOnArrival: true)
+            let runtime = Runtime(document: made.document)
+            runtime.tick(dt: frame)
+            tap(runtime, 150, 120)
+            var frames: [[Value]] = []
+            for _ in 0..<150 {
+                runtime.tick(dt: frame)
+                frames.append([out(runtime, made.go, "progress"), out(runtime, made.go, "arrived"),
+                               out(runtime, made.back, "canGoBack"), out(runtime, made.reader, "value")])
+            }
+            #expect(runtime.navigation.current != made.document.screen.pages.last?.id)
+            return frames
+        }
+        #expect(run(paired: true) == run(paired: false))
     }
 
     @Test func onlyTheFirstScreenIsThereAtTheStartAndItFillsTheDevice() {

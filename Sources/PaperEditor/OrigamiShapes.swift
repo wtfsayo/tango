@@ -139,7 +139,7 @@ extension PatchGuide {
         "origamiEllipse": PatchGuide("Creates an elliptical path.", inputs: ["position": "Center of the oval.", "size": "Width and height."], outputs: ["shape": "Closed oval path."], tags: ["shape", "oval"]),
         "origamiTriangle": PatchGuide("Joins three vertices.", inputs: ["first": "First vertex.", "second": "Second vertex.", "third": "Last vertex."], outputs: ["shape": "Closed triangle path."], tags: ["shape", "triangle"]),
         "origamiShapeUnion": PatchGuide("Combines paths in their input order.", inputs: ["a": "First path.", "b": "Path to append."], outputs: ["shape": "Combined commands."], tags: ["path", "union"]),
-        "origamiArrayCount": PatchGuide("Counts the elements in an array.", inputs: ["array": "Items to count."], outputs: ["count": "Number of items."], tags: ["array", "length"]),
-        "origamiDrawing": PatchGuide("Records a stroke for each touch.", inputs: ["position": "Point to record.", "sample": "Draw while on.", "reset": "Clear all strokes."], outputs: ["shape": "Recorded strokes."], tags: ["drawing", "path"]),
+        "origamiArrayCount": PatchGuide("Counts array elements or object fields.", inputs: ["array": "Array or object to count."], outputs: ["count": "Number of elements or fields."], tags: ["array", "length"]),
+        "origamiDrawing": PatchGuide("Records a stroke for each touch.", inputs: ["position": "Point to record.", "sample": "Draw while on.", "reset": "Clear all strokes."], outputs: ["shape": "Recorded strokes.", "structure": "Object with a path field when the drawing has strokes."], tags: ["drawing", "path"]),
     ]
 }

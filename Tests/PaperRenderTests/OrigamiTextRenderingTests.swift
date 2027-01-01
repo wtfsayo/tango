@@ -57,6 +57,31 @@ import PaperModel
         #expect(!nativeText.masksToBounds)
     }
 
+    /// DRTextLayer spans the whole view. Tango insets Middle-aligned text to where its
+    /// lines start, but the clipped imported layer must still reach the view's bottom
+    /// edge: stopping short of it (Logic_Math's Instructions) composites the card's
+    /// translucent fill to (232,215,194) instead of (232,214,194), clip or no clip.
+    @Test func importedMiddleAlignedTextClipReachesTheViewsBottomEdge() throws {
+        func label(imported: Bool) -> Layer {
+            var text = Layer(kind: .text, properties: [
+                .text: .text("Text"), .fontSize: .number(70),
+                .size: .size(.init(width: 375, height: 166.75)), .textVerticalAlignment: .text("Middle"),
+            ])
+            if imported { text.origamiTransform = true }
+            return text
+        }
+        let imported = label(imported: true)
+        let native = label(imported: false)
+        let renderer = LayerRenderer()
+        renderer.render(ResolvedLayer(Layer(kind: .screen, children: [imported, native])))
+        let importedText = try #require(renderer.layer(for: imported.id) as? CATextLayer)
+        let nativeText = try #require(renderer.layer(for: native.id) as? CATextLayer)
+        let viewTop = nativeText.frame.midY - 166.75 / 2
+        #expect(nativeText.bounds.height < 166.75)
+        #expect(importedText.frame.minY > viewTop)
+        #expect(abs(importedText.frame.maxY - (viewTop + 166.75)) < 1e-9)
+    }
+
     @Test func expandingCaseConversionKeepsLaterUTF16RangesAndChangesAutoWidth() throws {
         let styles = [style(2, transform: 1), style(3, size: 120, transform: 1)]
         let content = "\u{1F600}ßi"

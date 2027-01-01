@@ -121,6 +121,28 @@ public final class PictureStore {
         return asset(named: name, in: assets)
     }
 
+    /// The size and scale of a picture that lives with the host, for an imported Origami
+    /// Image layer's Natural Size and Scale: a photo the Camera took, a picture a Network
+    /// Request fetched or an AI patch made, a library photo, a file of an extension. Its size
+    /// is in pixels at scale 1, as Origami's engine sizes a picture it did not store
+    /// (`ImageResource`: "Network images always assume 1x"). Nil for anything else,
+    /// document assets included (Origami stored their sizes), and for one not here yet.
+    public func metadata(named name: String, registry: PatchRegistry?) -> PictureMetadata? {
+        let picture: CGImage?
+        if name.hasPrefix("capture:") {
+            picture = photos[name] ?? captured?(name)
+        } else if name.hasPrefix("fetched:") || name.hasPrefix("ai:") {
+            // Looked up without touching: asking for a size is not showing the picture.
+            picture = keptPictures[name]?.picture
+        } else if name.hasPrefix("library:") || name.hasPrefix("ext:") {
+            picture = self.picture(named: name, assets: [:], registry: registry)
+        } else {
+            picture = nil
+        }
+        guard let picture else { return nil }
+        return PictureMetadata(size: Size2(width: Double(picture.width), height: Double(picture.height)), scale: 1)
+    }
+
     // MARK: Assets
 
     private var decoded: [String: (data: Data, picture: CGImage?, cost: Int)] = [:]

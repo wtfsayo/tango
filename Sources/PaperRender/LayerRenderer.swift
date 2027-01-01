@@ -1491,8 +1491,12 @@ public final class LayerRenderer {
                     // CATextLayer draws at the top. Inset its drawing box without
                     // moving the pivot about which the full view rotates and scales.
                     let offset = (height - measured.height) * (vertical == "Middle" ? 0.5 : 1)
-                    text.bounds.size.height = measured.height
-                    text.anchorPoint.y = (height * py - offset) / measured.height
+                    // DRTextLayer covers the whole view, so imported text runs on to the
+                    // view's bottom edge. A clip that stops short of the view's edges
+                    // brings back the translucent-fill compositing the clip removes.
+                    let drawn = node.origamiTransform ? height - offset : measured.height
+                    text.bounds.size.height = drawn
+                    text.anchorPoint.y = (height * py - offset) / drawn
                 }
             }
 

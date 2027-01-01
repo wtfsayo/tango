@@ -109,6 +109,22 @@ private func picture() -> CGImage {
         #expect(store.picture(named: "ext:nobody/a.png", assets: assets, registry: .standard) == nil)
     }
 
+    /// An imported Origami Image layer reports a host picture's pixel size at scale 1, as
+    /// Origami does for a picture it did not store; document assets are sized by the import.
+    @Test func aHostPictureReportsItsPixelSizeAtScaleOne() {
+        let store = PictureStore()
+        store.keep(PictureStore.decode(png(width: 6, height: 3))!, named: "fetched:wide")
+        let photo = store.keepPhoto(PictureStore.decode(png(width: 2, height: 5))!)
+        store.captured = { $0 == "capture:stream:1" ? PictureStore.decode(png(width: 7, height: 7)) : nil }
+        #expect(store.metadata(named: "fetched:wide", registry: nil) == PictureMetadata(size: Size2(width: 6, height: 3), scale: 1))
+        #expect(store.metadata(named: photo, registry: nil) == PictureMetadata(size: Size2(width: 2, height: 5), scale: 1))
+        #expect(store.metadata(named: "capture:stream:1", registry: nil) == PictureMetadata(size: Size2(width: 7, height: 7), scale: 1))
+        // Not here yet, or not the host's to size.
+        #expect(store.metadata(named: "fetched:later", registry: nil) == nil)
+        #expect(store.metadata(named: "photo.png", registry: nil) == nil)
+        #expect(store.metadata(named: "", registry: nil) == nil)
+    }
+
     @Test func anAnswerThatIsAPictureIsKeptForThePatch() {
         let store = PictureStore()
         let id = UUID()

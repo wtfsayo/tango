@@ -56,7 +56,7 @@ The runtime owns it (`Navigation`, `Navigation.swift`: plain values, tested alon
 
 - Views directly in the device (a tab bar) are drawn over the screens, and stay over a pushed screen.
 - A screen presented with Modal is drawn over them too, as a sheet covers a tab bar on iPhone (`Navigation.coversEverything`, `ResolvedLayer.liftToTop`).
-- A screen is opaque to touches: a finger on it never reaches what is behind it, though the screen itself listens for nothing (`touchBegan` cuts the hits at the first screen).
+- Native screens block touches to the screens behind them. An imported Origami screen lets a touch through when neither the screen nor a view under the finger listens for it.
 - On the Canvas an arrow from a view over every screen leaves from its copy on the screen beside the one it shows, and a view moved to another level has its patch put in free room there.
 
 These three rules were found by `DesignerWorkflowTests` (see [Tests](#tests-the-example-and-limits)).

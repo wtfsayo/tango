@@ -167,6 +167,44 @@ import PaperEngine
         #expect(!runtime.needsAnotherFrame)
     }
 
+    @Test func drawingCountsOnePublishedPathAcrossStrokes() throws {
+        var document = try OrigamiImport.load(OrigamiFixture.drawingCount()).package.document
+        let drawing = try #require(document.graph.nodes.first { $0.kind == "origamiDrawing" })
+        let count = try #require(document.graph.nodes.first { $0.kind == "origamiArrayCount" })
+        let runtime = Runtime(document: document)
+        let result = PortRef(node: count.id, port: "count")
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValues(result) == [.number(0)])
+        for (sample, x) in [(true, 0.0), (false, 0.0), (true, 0.0), (true, 3.0)] {
+            document.graph.update(drawing.id) {
+                $0.inputs["sample"] = .bool(sample)
+                $0.inputs["position"] = .point(.init(x: x, y: 0))
+            }
+            runtime.update(document: document)
+            runtime.tick(dt: 1 / 60)
+            #expect(runtime.outputValues(result) == [.number(1)])
+        }
+        #expect(runtime.outputValues(.init(node: drawing.id, port: "shape")) == [.array([
+            .object(["op": .text("move"), "position": .point(.zero)]),
+            .object(["op": .text("move"), "position": .point(.zero)]),
+            .object(["op": .text("line"), "position": .point(.init(x: 3, y: 0))]),
+        ])])
+    }
+
+    @Test func boundedBindingsLimitTheOutputWithoutClippingTheirSource() throws {
+        let result = try OrigamiImport.load(OrigamiFixture.boundedBinding())
+        let store = DocumentStore(package: result.package)
+        let source = try #require(store.document.graph.nodes.first { $0.name == "Source" })
+        let binding = try #require(store.document.graph.nodes.first { $0.name == "Binding" })
+        for (input, expected) in [(-3.0, -2.0), (0.25, 0.25), (1.008, 1.0)] {
+            store.setLiteral(.number(input), node: source.id, port: "value")
+            let runtime = Runtime(document: try Document.decode(from: store.document.encoded()))
+            runtime.tick(dt: 1.0 / 60)
+            #expect(runtime.outputValue(.init(node: source.id, port: "value")) == .number(input))
+            #expect(runtime.outputValue(.init(node: binding.id, port: "result")) == .number(expected))
+        }
+    }
+
     @Test func vectorAdditionKeepsDepthAndProjectsOnlyAtFlatDestinations() throws {
         let result = try OrigamiImport.load(OrigamiFixture.vectorAddition())
         #expect(!result.warnings.contains { $0.contains("omitted") })
@@ -781,8 +819,8 @@ import PaperEngine
         })
     }
 
-    @Test(arguments: [UInt64(0), UInt64(99)])
-    func builtin7500MapsForceAndImportedInteractionBehavior(target: UInt64) throws {
+    @Test(arguments: [nil, UInt64(0), UInt64(99)])
+    func builtin7500MapsForceAndImportedInteractionBehavior(target: UInt64?) throws {
         typealias Port = OrigamiGraph.SourcePort
         let screen = Layer(name: "Screen", kind: .screen)
         var graph = OrigamiGraph(data: Data(), assets: [:])
@@ -794,12 +832,12 @@ import PaperEngine
             Port(id: 202, name: "Position"), Port(id: 203, name: "Force"),
         ])]
         graph.patchOrder = [10]
-        graph.targets = [100: target]
+        graph.targets[100] = target
         try graph.createNodes()
         var cables: [Connection] = []
         graph.attachInputs(to: screen, cables: &cables)
         let node = try #require(graph.nodes[10])
-        #expect(node.layerID == (target == 0 ? screen.id : nil))
+        #expect(node.layerID == (target == 99 ? nil : screen.id))
         #expect(node.kind == PatchKind.interaction)
         #expect(node.origamiInteraction == true)
         #expect(node.observesDescendantTouches == true)
@@ -989,6 +1027,84 @@ private enum OrigamiFixture {
         b.number(b.slot(t, 1), from.1, 8)
         b.number(b.slot(t, 2), to.0, 8)
         b.number(b.slot(t, 3), to.1, 8)
+    }
+
+    static func drawingCount() -> Data {
+        var b = Builder()
+        let root = b.table(5, [4])
+        b.number(0, UInt64(root), 4)
+        let graph = b.table(11, [9, 10])
+        b.link(b.slot(root, 4), graph)
+        let patches = b.vector(2)
+        b.link(b.slot(graph, 9), patches)
+        func ports(_ patch: Int, _ slot: Int, _ entries: [(UInt64, String, UInt64)]) {
+            let vector = b.vector(entries.count)
+            b.link(b.slot(patch, slot), vector)
+            for (index, entry) in entries.enumerated() {
+                let port = b.table(4, [0, 2, 3])
+                b.link(vector + 4 * (index + 1), port)
+                b.number(b.slot(port, 0), entry.0, 8)
+                let name = b.string(entry.1)
+                b.link(b.slot(port, 2), name)
+                let info = typeInfo(&b, type: entry.2)
+                b.link(b.slot(port, 3), info)
+            }
+        }
+        let drawing = b.table(7, [0, 2, 5, 6])
+        b.link(patches + 4, drawing)
+        b.number(b.slot(drawing, 0), 1, 8)
+        let prototype = b.string("com.facebook.local.1")
+        b.link(b.slot(drawing, 2), prototype)
+        ports(drawing, 5, [(11, "Sample", 5), (12, "Position", 1)])
+        ports(drawing, 6, [(13, "Shape", 13)])
+        let count = b.table(7, [0, 1, 5, 6])
+        b.link(patches + 8, count)
+        b.number(b.slot(count, 0), 2, 8)
+        b.number(b.slot(count, 1), 9004, 2)
+        ports(count, 5, [(21, "Array", 13)])
+        ports(count, 6, [(22, "", 6)])
+        let cables = b.vector(1)
+        b.link(b.slot(graph, 10), cables)
+        cable(&b, vector: cables, index: 0, from: (1, 13), to: (2, 21))
+        return b.data
+    }
+
+    static func boundedBinding() -> Data {
+        var b = Builder()
+        let root = b.table(5, [4])
+        b.number(0, UInt64(root), 4)
+        let graph = b.table(11, [9, 10])
+        b.link(b.slot(root, 4), graph)
+        let patches = b.vector(2)
+        b.link(b.slot(graph, 9), patches)
+        for id in 1...2 {
+            let node = b.table(7, [0, 1, 4, 5, 6])
+            b.link(patches + id * 4, node)
+            b.number(b.slot(node, 0), UInt64(id), 8)
+            b.number(b.slot(node, 1), 4001, 2)
+            let label = b.string(id == 1 ? "Source" : "Binding")
+            b.link(b.slot(node, 4), label)
+            for side in [5, 6] {
+                let ports = b.vector(1)
+                b.link(b.slot(node, side), ports)
+                let port = b.table(4, [0, 2, 3])
+                b.link(ports + 4, port)
+                b.number(b.slot(port, 0), UInt64(id * 10 + side), 8)
+                let name = b.string("Amount")
+                b.link(b.slot(port, 2), name)
+                let info = b.table(4, id == 2 && side == 5 ? [2, 3] : [])
+                b.link(b.slot(port, 3), info)
+                if id == 2 && side == 5 {
+                    let low = numberValue(&b, -2), high = numberValue(&b, 1)
+                    b.link(b.slot(info, 2), low)
+                    b.link(b.slot(info, 3), high)
+                }
+            }
+        }
+        let cables = b.vector(1)
+        b.link(b.slot(graph, 10), cables)
+        cable(&b, vector: cables, index: 0, from: (1, 16), to: (2, 25))
+        return b.data
     }
 
     static func vectorAddition() -> Data {
