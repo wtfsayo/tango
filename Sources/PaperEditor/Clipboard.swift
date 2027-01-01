@@ -46,8 +46,16 @@ public struct DocumentFragment: Codable, Sendable {
         return found
     }
 
-    static func collectSounds(in node: PatchNode, among assets: [String: Data], into names: inout Set<String>) {
-        if node.kind == "playSound", case let .text(name)? = node.inputs["sound"], assets[name] != nil {
+    static func assetPort(of node: PatchNode) -> String? {
+        switch node.kind {
+        case "playSound", "origamiSoundPlayer": "sound"
+        case "origamiBase64EncodeImage", "origamiBase64EncodeSound": "data"
+        default: nil
+        }
+    }
+
+    static func collectAssets(in node: PatchNode, among assets: [String: Data], into names: inout Set<String>) {
+        if let port = assetPort(of: node), case let .text(name)? = node.inputs[port], assets[name] != nil {
             names.insert(name)
         } else if node.kind == OrigamiSoundKit.kind {
             for case let .text(name) in node.inputs["sounds"]?.arrayValue ?? [] where assets[name] != nil {
@@ -56,15 +64,15 @@ public struct DocumentFragment: Codable, Sendable {
         }
     }
 
-    static func renamingSound(in node: PatchNode, _ renamed: [String: String]) -> PatchNode {
+    static func renamingAssets(in node: PatchNode, _ renamed: [String: String]) -> PatchNode {
         if node.kind == OrigamiSoundKit.kind, case let .array(sounds)? = node.inputs["sounds"] {
             var copy = node
             copy.inputs["sounds"] = .array(sounds.map { sound in renamed[sound.textValue].map(Value.text) ?? sound })
             return copy
         }
-        guard node.kind == "playSound", case let .text(name)? = node.inputs["sound"], let new = renamed[name] else { return node }
+        guard let port = assetPort(of: node), case let .text(name)? = node.inputs[port], let new = renamed[name] else { return node }
         var copy = node
-        copy.inputs["sound"] = .text(new)
+        copy.inputs[port] = .text(new)
         return copy
     }
 
@@ -151,9 +159,9 @@ extension DocumentStore {
         layers.forEach(collect)
         let components = fullDocument.components.filter { used.contains($0.id) }
         var named = DocumentFragment.assetNames(in: layers + components.map(\.root), among: Set(assets.keys))
-        for node in nodes { DocumentFragment.collectSounds(in: node, among: assets, into: &named) }
+        for node in nodes { DocumentFragment.collectAssets(in: node, among: assets, into: &named) }
         for component in components {
-            for node in component.graph.nodes { DocumentFragment.collectSounds(in: node, among: assets, into: &named) }
+            for node in component.graph.nodes { DocumentFragment.collectAssets(in: node, among: assets, into: &named) }
         }
         return DocumentFragment(
             layers: layers, nodes: nodes,
@@ -212,10 +220,10 @@ extension DocumentStore {
             }
             if !renamed.isEmpty {
                 fragment.layers = fragment.layers.map { DocumentFragment.renaming($0, renamed) }
-                fragment.nodes = fragment.nodes.map { DocumentFragment.renamingSound(in: $0, renamed) }
+                fragment.nodes = fragment.nodes.map { DocumentFragment.renamingAssets(in: $0, renamed) }
                 for index in fragment.components.indices {
                     fragment.components[index].graph.nodes = fragment.components[index].graph.nodes.map {
-                        DocumentFragment.renamingSound(in: $0, renamed)
+                        DocumentFragment.renamingAssets(in: $0, renamed)
                     }
                     fragment.components[index].root = DocumentFragment.renaming(fragment.components[index].root, renamed)
                 }
@@ -281,6 +289,7 @@ extension DocumentStore {
                 clone.layerID = mapped
             }
             if node.layerID == nil { clone.home = node.home.flatMap { layerIDs[$0] } ?? home }
+            clone.remapLayerInputs { layerIDs[$0] }
             clone.position = Point2(x: node.position.x + 24, y: node.position.y + 24)
             nodeIDs[node.id] = clone.id
             nodes.append(clone)

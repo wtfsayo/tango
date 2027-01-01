@@ -359,6 +359,8 @@ final class VideoPlayer {
         }
     }
 
+    var displayedBuffer: CVPixelBuffer? { held.first }
+
     /// Shows the newest frame there is. Returns whether there was one.
     @discardableResult
     private func pullFrame() -> Bool {

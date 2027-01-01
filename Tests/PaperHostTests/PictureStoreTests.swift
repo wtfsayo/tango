@@ -27,6 +27,28 @@ private func picture() -> CGImage {
 }
 
 @Suite struct PictureStoreTests {
+    @Test func decodedMediaIsVisibleToTheRunningPrototypeOnly() throws {
+        let image = png(width: 11, height: 7)
+        let sound = try #require(Data(base64Encoded: "UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQIAAACAgA=="))
+        let encode = PatchNode(kind: "origamiBase64EncodeImage", inputs: ["data": .text("input.png")])
+        let decode = PatchNode(kind: "origamiBase64DecodeImage")
+        let audio = PatchNode(kind: "origamiBase64DecodeSound", inputs: ["text": .text(sound.base64EncodedString())])
+        var graph = Graph(nodes: [encode, decode, audio])
+        graph.connect(from: .init(node: encode.id, port: "text"), to: .init(node: decode.id, port: "text"))
+        let host = PrototypeHost(package: .init(document: .init(graph: graph), assets: ["input.png": image]), sendsRequests: false)
+        defer { host.stop() }
+        host.tick(frames: 3, of: 1 / 60)
+        let name = try #require(host.runtime.outputValue(.init(node: decode.id, port: "data"))?.textValue)
+        let clip = try #require(host.runtime.outputValue(.init(node: audio.id, port: "data"))?.textValue)
+        #expect(host.renderer.imageProvider?(name)?.width == 11)
+        #expect(host.pictures.metadata(named: name, registry: nil)?.size == Size2(width: 11, height: 7))
+        #expect(host.assets(for: .sound(name: clip, volume: 1))[clip] == sound)
+        #expect(host.assets == ["input.png": image])
+        host.restart()
+        #expect(host.renderer.imageProvider?(name) == nil)
+        #expect(host.assets(for: .sound(name: clip, volume: 1))[clip] == nil)
+    }
+
     #if os(macOS)
     @Test func inFramePhotoPickerStoresBoundedPreviews() async throws {
         let picker = LibraryPhotoPicker()

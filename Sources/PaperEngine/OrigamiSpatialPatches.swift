@@ -52,6 +52,25 @@ package enum OrigamiLayerTarget {
     package static let port = "layer"
 }
 
+extension PatchNode {
+    package mutating func remapLayerInputs(_ map: (LayerID) -> LayerID?) {
+        func remap(_ port: String) {
+            guard case let .text(value)? = inputs[port], let id = UUID(uuidString: value),
+                  let target = map(id) else { return }
+            inputs[port] = .text(target.uuidString)
+        }
+        switch kind {
+        case "origamiQRDetection", "origamiSnapshot", "origamiGesture":
+            remap(OrigamiLayerTarget.port)
+        case "origamiConvertPosition":
+            remap("from")
+            remap("to")
+        default:
+            if let origamiLayerInputs { for port in origamiLayerInputs { remap(port) } }
+        }
+    }
+}
+
 extension StandardPatches {
     public static let origamiSpatial: [PatchDefinition] = [
         PatchDefinition(kind: "origamiCornerRadii", name: "Corner Radii", category: .math,

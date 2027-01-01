@@ -137,6 +137,7 @@ public struct EvalContext {
     public var script: String?
     var scriptNode: NodeID?
     var scriptRow = 0
+    var base64Resources: OrigamiBase64Resources?
     /// Things to ask the player to do, such as a haptic tap. Append to request one.
     public var effects: [DeviceEffect] = []
     /// Web requests an extension's script asks for. The runtime passes them to its host.

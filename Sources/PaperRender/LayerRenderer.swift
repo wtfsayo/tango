@@ -1933,6 +1933,19 @@ public final class LayerRenderer {
         }
     }
 
+    /// Read the frame already on screen. Never open another player or scan the
+    /// preceding source during the tick before a changed layer is drawn.
+    package func videoFrame(layer: LayerID, source: String) -> CGImage? {
+        guard let entry = videos[Key(id: layer, instance: 0)], entry.source == source,
+              let contents = entry.picture.contents else { return nil }
+        if let buffer = entry.player?.displayedBuffer {
+            let frame = CIImage(cvPixelBuffer: buffer)
+            return Self.blurContext.createCGImage(frame, from: frame.extent)
+        }
+        guard CFGetTypeID(contents as CFTypeRef) == CGImage.typeID else { return nil }
+        return (contents as! CGImage)
+    }
+
     /// A Video view shows the frame at its playhead: from its player while one plays it,
     /// and otherwise a picture made from the file at that very time.
     private func showVideo(_ node: ResolvedLayer, key: Key, in layer: CALayer) {

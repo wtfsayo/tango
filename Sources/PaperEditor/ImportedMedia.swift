@@ -83,10 +83,12 @@ extension DocumentStore {
         if port.id == LayerProperty.contentMode.rawValue, let id = node.layerID, let layer = document.layer(id) {
             return layer.input(for: .contentMode).options
         }
-        guard node.kind == "playSound", port.id == "sound" else { return port.options }
+        guard DocumentFragment.assetPort(of: node) == port.id else { return port.options }
+        let type: UTType = node.kind == "origamiBase64EncodeImage" ? .image : .audio
         let files = assets.keys.filter { name in
-            UTType(filenameExtension: (name as NSString).pathExtension)?.conforms(to: .audio) == true
+            UTType(filenameExtension: (name as NSString).pathExtension)?.conforms(to: type) == true
         }
-        return port.options + files.sorted()
+        guard node.kind != "playSound", !files.isEmpty else { return port.options + files.sorted() }
+        return [""] + files.sorted()
     }
 }

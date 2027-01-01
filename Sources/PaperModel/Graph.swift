@@ -195,6 +195,8 @@ public struct PatchNode: Codable, Identifiable, Hashable, Sendable {
     package var origamiTextInput: Bool?
     /// The Navigate Back that shares this imported screen's Progress and Dismiss frame.
     package var origamiDismiss: NodeID?
+    /// Text ports that hold a layer reference, not an ordinary string that happens to be a UUID.
+    package var origamiLayerInputs: [String]?
     /// Delay 1 starts at a zero vector, not an empty array or opaque black.
     package var origamiDelayVectorWidth: UInt8?
     /// Imported arithmetic may evaluate in a different type than any individual socket displays.

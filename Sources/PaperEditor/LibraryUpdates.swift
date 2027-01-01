@@ -36,7 +36,7 @@ extension ComponentDefinition {
             guard let target = graph.node(to.node) else { continue }
             let media = target.kind == PatchKind.view && (to.port == "image" || to.port == "video")
             let forwarded = target.layerID.map { ports.contains(root.find($0)?.component, to.port) } ?? false
-            guard media || forwarded || (target.kind == "playSound" && to.port == "sound") else { continue }
+            guard media || forwarded || DocumentFragment.assetPort(of: target) == to.port else { continue }
             let from = graph.resolved(cable.from, output: true)
             guard from.port == "value", let source = graph.node(from.node) else { continue }
             switch source.kind {
@@ -59,7 +59,7 @@ extension ComponentDefinition {
             }
         }
         for node in graph.nodes {
-            DocumentFragment.collectSounds(in: node, among: assets, into: &names)
+            DocumentFragment.collectAssets(in: node, among: assets, into: &names)
             if let key = slots[node.id], case let .text(name)? = node.inputs[key], assets[name] != nil {
                 names.insert(name)
             }
@@ -85,7 +85,7 @@ extension ComponentDefinition {
             if let key = slots[node.id], case let .text(name)? = node.inputs[key], let local = renamed[name] {
                 graph.nodes[index].inputs[key] = .text(local)
             } else {
-                graph.nodes[index] = DocumentFragment.renamingSound(in: node, renamed)
+                graph.nodes[index] = DocumentFragment.renamingAssets(in: node, renamed)
             }
         }
     }

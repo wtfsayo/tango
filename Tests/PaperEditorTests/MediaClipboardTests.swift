@@ -15,6 +15,36 @@ struct MediaClipboardTests {
                          + Array("data".utf8) + [2, 0, 0, 0, 128, 128])
     }
 
+    @Test func mediaPatchesCarryAssetsAcrossDocumentsWithoutRenamingPlainText() throws {
+        let image = ImageImportTests.png(width: 3, height: 2)
+        let nodes = [
+            PatchNode(kind: "origamiBase64EncodeImage", inputs: ["data": .text("photo.png")]),
+            PatchNode(kind: "origamiBase64EncodeSound", inputs: ["data": .text("tone.wav")]),
+            PatchNode(kind: "origamiSoundPlayer", inputs: ["sound": .text("tone.wav")]),
+            PatchNode(kind: "origamiBase64Encode", inputs: ["data": .text("photo.png")], valueType: .text),
+        ]
+        let source = DocumentStore(package: .init(document: .init(graph: .init(nodes: nodes)),
+                                                  assets: ["photo.png": image, "tone.wav": Self.tone]))
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        source.pasteboard = board
+        source.selectedNodes = Set(nodes.map(\.id))
+        PatchEditorView(store: source).copy(nil)
+        let destination = DocumentStore()
+        destination.pasteboard = board
+        destination.addAsset(Data([1]), named: "tone.wav")
+        destination.addAsset(Data([2]), named: "photo.png")
+        PatchEditorView(store: destination).paste(nil)
+        let saved = try DocumentPackage(fileWrapper: destination.package.fileWrapper())
+        #expect(saved.assets["photo 2.png"] == image)
+        #expect(saved.assets["tone 2.wav"] == Self.tone)
+        for (node, expected) in zip(nodes, ["photo 2.png", "tone 2.wav", "tone 2.wav", "photo.png"]) {
+            let copy = try #require(saved.document.graph.nodes.first { $0.kind == node.kind })
+            let port = node.kind == "origamiSoundPlayer" ? "sound" : "data"
+            #expect(copy.inputs[port] == .text(expected))
+        }
+    }
+
     @Test func finderMediaPastesTogetherAndCopiesAcrossDocuments() throws {
         let movie = try #require(Gallery.item("video")?.package().assets["Sunset.mov"])
         let sound = Self.tone

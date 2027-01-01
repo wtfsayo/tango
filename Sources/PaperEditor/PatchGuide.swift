@@ -198,8 +198,9 @@ public struct PatchGuide: Sendable {
         for group in [input, spatial, dynamics, state, logic, math, animation, loops, data, sockets, media, device,
                       utility, interactionDesign, trackingGuides, hardwareGuides, particleGuides,
                       origamiPresentation, origamiSpatial, origamiScroll, origamiSignals, origamiTouches, origamiVirtualTouch, origamiGesture,
-                      origamiShapes, origamiMedia, origamiDevice,
+                      origamiShapes, origamiMedia, origamiDevice, origamiSoundPlayers,
                       origamiAnimation, origamiColor, origamiGradient, origamiTextOperations, origamiTextSize, origamiStructure,
+                      origamiBase64, origamiNetworkRequest, origamiQRDetection,
                       origamiTextCasts, origamiVectors, origamiArithmetic, origamiComparisons, origamiTextInputInfo,
                       origamiLayerEffects] {
             all.merge(group) { first, _ in first }

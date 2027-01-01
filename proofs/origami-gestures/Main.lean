@@ -821,6 +821,47 @@ def printTraces : IO Unit := do
 
 end Restart
 
+namespace Transfer
+
+-- An input change replaces pending work unless Queue asks to finish it first.
+def step (pending changed queue : Bool) : Bool × Bool :=
+  (changed, pending && (!changed || queue))
+
+theorem superseded (pending : Bool) : step pending true false = (true, false) := by
+  simp [step]
+
+theorem complete (queue : Bool) : step true false queue = (false, true) := by
+  simp [step]
+
+theorem queued : step true true true = (true, true) := by decide
+
+def send (pulse allow : Bool) : Bool := pulse && allow
+
+theorem consent (pulse allow : Bool) : send pulse allow = true ↔ pulse = true ∧ allow = true := by
+  simp [send]
+
+theorem reachable : send true true = true := by decide
+
+#print axioms superseded
+#print axioms complete
+#print axioms queued
+#print axioms consent
+#print axioms reachable
+
+def printTraces : IO Unit := do
+  for mask in [:64] do
+    let mut prior : Option Bool := none
+    let mut pending := false
+    for i in [:3] do
+      let value := mask.testBit i
+      let queue := mask.testBit (i + 3)
+      let (next, finished) := step pending (prior != some value) queue
+      IO.println s!"{next.toNat} {finished.toNat} {(send value queue).toNat}"
+      prior := some value
+      pending := next
+
+end Transfer
+
 def main : IO Unit := do
   for d in [:5] do
     for mask in [:256] do
@@ -869,3 +910,4 @@ def main : IO Unit := do
   Edge.printTraces
   Append.printTraces
   Restart.printTraces
+  Transfer.printTraces

@@ -136,6 +136,10 @@ import PaperRender
         let clip = SampleDocuments.videoScrubbing().clip
         let layer = try #require(renderer.layer(for: package.document.screen.children.first { $0.kind == .video }?.id ?? clip))
         #expect(layer.sublayers?.first?.contents != nil)
+        let id = try #require(package.document.screen.children.first { $0.kind == .video }?.id)
+        let frame = try #require(renderer.videoFrame(layer: id, source: SampleDocuments.VideoScrubbing.clipName))
+        #expect(frame.width == 480 && frame.height == 270)
+        #expect(renderer.videoFrame(layer: id, source: "replacement.mov") == nil)
         #expect(durations[SampleDocuments.VideoScrubbing.clipName] != nil)
         #expect(sizes[SampleDocuments.VideoScrubbing.clipName] == Size2(width: 480, height: 270))
         let url = try #require(VideoFiles.url(for: SampleDocuments.VideoScrubbing.clipName, assets: package.assets))

@@ -234,7 +234,7 @@ public final class ViewerView: NSView {
         host.onEffect = { [weak self] effect in
             guard let self else { return }
             if case .mouseCursor = effect {
-                self.services?.perform(effect, assets: self.host.assets)
+                self.services?.perform(effect, assets: self.host.assets(for: effect))
                 self.window?.invalidateCursorRects(for: self)
                 return
             }
@@ -242,7 +242,7 @@ public final class ViewerView: NSView {
             if case .origamiHaptic = effect, !self.isVisibleOnScreen || self.isReplaying || self.handlingMirroredInput { return }
             if case .sound = effect, !self.isVisibleOnScreen { return }
             if case .origamiSound = effect, !self.isVisibleOnScreen { return }
-            self.services?.perform(effect, assets: self.host.assets)
+            self.services?.perform(effect, assets: self.host.assets(for: effect))
         }
         for finger in agentFingers + [agentRest] + ghostFingers {
             finger.isHidden = true
@@ -426,6 +426,7 @@ public final class ViewerView: NSView {
         syncTrackpad(active: visible)
         let active = usesDevice && visible
         host.hardware.isActive = active
+        host.playsSound = active
         if active { services?.sync(runtime.capabilities) } else { services?.stop() }
     }
 
@@ -449,6 +450,7 @@ public final class ViewerView: NSView {
             releasePressedKeys()
             cancelTouches()
             services?.stop()
+            host.playsSound = false
             ai.quiet()
             workingOverlay.setActive(false)
             stopDisplayLink()
@@ -756,6 +758,7 @@ public final class ViewerView: NSView {
             releasePressedKeys()
             if !isReparenting {
                 services?.stop()
+                host.playsSound = false
                 ai.stopAll()
                 host.playsVideo = false
             }

@@ -64,10 +64,17 @@ nonisolated struct OrigamiFlatbuffer {
         return try reference(offset)
     }
 
-    func string(_ parent: Int, _ index: Int) throws -> String? {
+    static let stringLimit = 16_384
+
+    func hasLargeText(_ value: Int) throws -> Bool {
+        guard try scalar(value, 0, 1) == 11, let offset = try table(value, 8) else { return false }
+        return try uint(offset, 4) > Self.stringLimit
+    }
+
+    func string(_ parent: Int, _ index: Int, limit: Int = Self.stringLimit) throws -> String? {
         guard let offset = try table(parent, index) else { return nil }
         let count = Int(try uint(offset, 4))
-        guard count <= 16_384, offset <= data.count - 4, count < data.count - offset - 4,
+        guard count <= limit, offset <= data.count - 4, count < data.count - offset - 4,
               try uint(offset + 4 + count, 1) == 0,
               let string = String(data: data.subdata(in: (offset + 4)..<(offset + 4 + count)), encoding: .utf8) else { throw OrigamiImport.Error.invalidGraph }
         return string

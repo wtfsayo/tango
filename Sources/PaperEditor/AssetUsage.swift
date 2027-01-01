@@ -87,8 +87,8 @@ struct AssetUsage {
                     on: node.layerID ?? node.home)
             }
             if let key = slots[node.id], node.inputs[key] == target { patchRow(key) }
-            if node.kind == "playSound", node.inputs["sound"] == target {
-                patchRow("sound")
+            if let port = DocumentFragment.assetPort(of: node), node.inputs[port] == target {
+                patchRow(port)
             } else if node.kind == OrigamiSoundKit.kind {
                 for (index, sound) in (node.inputs["sounds"]?.arrayValue ?? []).enumerated() where sound == target {
                     patchRow("sounds", index: index)

@@ -83,7 +83,7 @@ public final class PlayerView: UIView, UIKeyInput {
         runtime.dismissPhotoSheet = { [weak host] _ in host?.photoPicker.cancel() }
         host.onEffect = { [weak self] effect in
             guard let self, self.isShowing else { return }
-            self.device?.perform(effect, assets: self.host.assets)
+            self.device?.perform(effect, assets: self.host.assets(for: effect))
         }
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: PlayerView, _: UITraitCollection) in
             view.device?.appearanceChanged()
@@ -173,6 +173,7 @@ public final class PlayerView: UIView, UIKeyInput {
     /// uses the phone: its video, on-device speech, the clock, the camera.
     private func onScreenChanged() {
         host.isOnScreen = isShowing
+        host.playsSound = isShowing
         host.hardware.isActive = isShowing
         if isShowing {
             syncDevice()

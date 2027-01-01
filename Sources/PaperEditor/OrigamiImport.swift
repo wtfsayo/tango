@@ -81,6 +81,7 @@ nonisolated struct OrigamiGraph {
     var patchOrder: [UInt64] = []
     var values: [UInt64: Value] = [:]
     var valueTables: [UInt64: Int] = [:]
+    var largeTextPorts = Set<UInt64>()
     var targets: [UInt64: UInt64] = [:]
     var resourceNames: [UInt64: String] = [:]
     var scriptFiles: [String: Data] = [:]
@@ -243,6 +244,7 @@ nonisolated struct OrigamiGraph {
         initializeLayerValues()
         var cables: [Connection] = []
         try prepareMedia(pictures: pictures)
+        try prepareSoundPlayers()
         prepareSliders(cables: &cables)
         try prepareShapes()
         try prepareSignals()
@@ -253,6 +255,8 @@ nonisolated struct OrigamiGraph {
         try prepareGradient()
         try prepareBezier()
         try prepareStructure()
+        try prepareBase64()
+        try prepareNetworkRequest()
         try prepareTextSize()
         try applyDimensionModes()
         var children: [Layer] = []
@@ -1179,13 +1183,19 @@ nonisolated struct OrigamiGraph {
                 (builtin == 0 && (prototype == "builtin.javascript" || prototype == "builtin.javascript.expression"))
             var valueBounds: ClosedRange<Double>?
             func readPorts(_ index: Int) throws -> [SourcePort] {
-                try buffer.vector(table, index).map { port in
+                try buffer.vector(table, index).enumerated().map { position, port in
                     let table = try buffer.table(port, 4)
-                    var value = try table.flatMap { try literal($0) }
                     let info = try buffer.table(port, 3)
                     let id = try buffer.scalar(port, 0, 8)
+                    let tag = try buffer.scalar(port, 1, 8)
                     let subtype = try info.map { try buffer.scalar($0, 1, 1) } ?? 0
                     let type = try info.map { try buffer.scalar($0, 0, 1) }
+                    let payload = builtin == 11005 && index == 5 && type == 11 && (tag == 1001 || (tag == 0 && position == 0))
+                    if payload { largeTextPorts.remove(id) }
+                    var value = try table.flatMap { raw -> Value? in
+                        if payload, try buffer.hasLargeText(raw) { return nil }
+                        return try literal(raw)
+                    }
                     if let type, [7, 8, 9, 27].contains(type) {
                         // ToIDVisitor accepts integer IDs, not floats. A saved float zero on
                         // a media port is an empty slot, not a file named "0".
@@ -1221,7 +1231,7 @@ nonisolated struct OrigamiGraph {
                         value = .color(sourceProfile.sRGBColor(color))
                     }
                     return try SourcePort(id: id, name: buffer.string(port, 2) ?? "", defaultValue: value, defaultTable: table,
-                                          type: type, subtype: subtype, tag: buffer.scalar(port, 1, 8),
+                                          type: type, subtype: subtype, tag: tag,
                                           isVariant: arithmetic && buffer.arithmeticVariant(port),
                                           scriptOptions: script && type == 6 && subtype == 2 ? buffer.scriptOptions(port) : [])
                 }
@@ -1254,6 +1264,7 @@ nonisolated struct OrigamiGraph {
             trace?.components[id] = path
         }
         for child in children { try collect(child, depth: depth + 1, container: path) }
+        if isRoot, !largeTextPorts.isEmpty { throw OrigamiImport.Error.invalidGraph }
     }
 
     private func combinerType(_ source: SourcePatch) throws -> PortType? {
@@ -1301,7 +1312,7 @@ nonisolated struct OrigamiGraph {
         7205: "origamiTextTransform", 7208: "origamiTextReplace", 7209: "origamiTextSplitByToken",
         5006: "origamiBrowserChrome", 5007: "origamiBrowserButtons", 5008: "origamiMotion",
         5010: "origamiDeviceTime", 5016: "origamiDeviceIdentifier",
-        7108: "origamiHapticPlayer",
+        7108: "origamiHapticPlayer", 7116: "origamiQRDetection",
         5009: "origamiDateTimeFormatter", 5014: "stopwatch", 7502: "scroll", 7120: "keyboardInfo", 7206: "textStyle", 7207: "textStyles",
         5000: "time", 5002: "origamiDeviceInfo", 5004: "origamiKeyboard", 7100: "origamiLayerInfo", 7101: "videoTime", 7107: "textInputInfo",
         7201: "textLength", 7500: "interaction", 7501: "origamiHover",
@@ -1326,7 +1337,8 @@ nonisolated struct OrigamiGraph {
         handlesSpatial(source) || handlesScroll(source) || handlesMedia(source) || handlesShapes(source)
             || handlesSignals(source) || handlesTouches(source) || handlesVirtualTouch(source) || handlesGesture(source)
             || handlesColor(source) || handlesGradient(source) || handlesBezier(source)
-            || handlesStructure(source) || handlesTextSize(source) || source.isScript
+            || handlesStructure(source) || handlesBase64(source) || handlesNetworkRequest(source) || handlesSoundPlayers(source)
+            || handlesTextSize(source) || source.isScript
     }
 
     mutating func createNodes(deviceKey: String? = nil) throws {
@@ -1889,6 +1901,8 @@ nonisolated struct OrigamiGraph {
                     let normal = port.name.lowercased().filter { $0.isLetter || $0.isNumber }
                     let alias: String?
                     switch (node.kind, normal) {
+                    case ("origamiQRDetection", _):
+                        alias = Self.qrDetectionPort(tag: port.tag, input: input)
                     case ("origamiHapticPlayer", _):
                         switch port.tag {
                         case 1: alias = "type"

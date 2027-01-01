@@ -202,7 +202,8 @@ public nonisolated enum PrototypeNetwork {
     /// `userAgent` is the host's own, set after the headers the request asks for, so only a
     /// host (never a prototype or a script) names the app to a service whose terms ask it to.
     public static func urlRequest(for request: NetworkRequest, url: URL, userAgent: String? = nil) -> URLRequest {
-        var outgoing = URLRequest(url: url, timeoutInterval: 20)
+        // A request that asks for its own wait (Origami's Disable Timeout, 10 minutes) gets it.
+        var outgoing = URLRequest(url: url, timeoutInterval: request.timeout > 0 ? min(request.timeout, 600) : 20)
         let normalized = request.method.trimmingCharacters(in: .whitespaces).uppercased()
         let method = methods.contains(normalized) ? normalized : "GET"
         outgoing.httpMethod = method

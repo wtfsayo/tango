@@ -15,8 +15,9 @@ enum StandardPatches {
         let interactions = motionPhysics + motionComposition + collectionOperators + particlePatches
         let imported = origamiPresentation + origamiSpatial + origamiScroll + origamiSignals + [origamiTouches, origamiVirtualTouch, origamiGesture] + origamiShapes + origamiMedia + origamiDevice
             + [origamiImageInfo, origamiResourceInfo, origamiTextInputInfo] + origamiAnimation + origamiColor + origamiGradient + origamiTextOperations + [origamiTextSize]
-            + origamiStructure + origamiTextCasts + origamiVectors + origamiArithmetic
-            + origamiComparisons + origamiHaptics + origamiSounds + origamiLayerEffects
+            + origamiStructure + origamiBase64 + [origamiNetworkRequest, origamiQRDetection]
+            + origamiTextCasts + origamiVectors + origamiArithmetic
+            + origamiComparisons + origamiHaptics + origamiSounds + origamiSoundPlayers + origamiLayerEffects
         return core + services + [Script.definition] + components + spatial + interactions + imported
     }
 

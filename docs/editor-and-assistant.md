@@ -719,6 +719,14 @@ An imported **Gesture** follows one finger from press to release, even after it 
 
 **JSON to Lottie** turns a JSON object into an animation you can cable to a Lottie layer. Error turns on for invalid timing or dimensions, or for references to external images or fonts. A valid size and duration don’t guarantee the player can draw every layer.
 
+**QR Code Detection** reads an Image or Video view on this device. Pick the view in Layer or connect a layer reference. It doesn’t start the camera. Each code gives you a message and four corners in the parent view’s coordinates. When there’s no code, QR Detected is off and the message is empty.
+
+**Base64 Encode** and **Base64 Decode** work with text, JSON, raw bytes, images and sounds. Decode also accepts self-contained movies. Results arrive on the next frame. With Queue off, a newer input replaces a pending one. The limit is 4 MiB before encoding, with a smaller 256 KiB budget for JSON. Generated media belongs to this run, not the saved document.
+
+**Origami Network Request** starts with **Allow Requests** off, even if a startup pulse is connected. Check the address, headers and body before enabling it. Saving also saves that choice, so a startup pulse can send again when you reopen the document. Results can be JSON, text, an image, sound, video or raw bytes as Base64. Sound and video use the same limits as Base64 Decode. Tango waits for the whole response; it doesn’t stream GraphQL updates or import file uploads.
+
+**Sound Player** plays document sounds and decoded audio while the Viewer or phone is on screen. Turn Play off to pause, turn it back on to resume, or pulse Reset to rewind. Connect **Sound Player Settings** to adjust volume, rate, pitch and pan. Current Time and Duration are in seconds. Hiding the Viewer stops playback. Each Viewer supports up to 8 players, with a 32 MiB limit per sound before and after decoding. Raw audio streams and metering aren’t supported.
+
 **Virtual Touch** presses the prototype from the patch graph. Each loop row with **Down** on holds one touch at **Position**, measured from the screen’s top-left corner. The touch lands on the next frame and lifts the frame after Down turns off. It lands on the frontmost view with a touch patch, as a finger would. Touches lists it after the fingers, with its Position unchanged, its Force as given, and `None` as its button. Virtual touches stay inside the prototype. They never move the pointer, focus a text field or send anything to the Mac or the phone. Restarting the prototype drops them. The patch is hidden from the Patch Library, as in Origami.
 
 In an imported iOS Text Field, **Clear Button** can show the button always, never, while editing text, or otherwise. A tap focuses the field and clears its text on the next frame. Dragging more than 4 pt cancels the tap.

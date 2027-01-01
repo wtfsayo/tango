@@ -23,6 +23,10 @@ nonisolated extension OrigamiGraph {
                       native.input(name)?.type == .text, node.inputs[name] == nil else { continue }
                 if let layer = layers[target] {
                     node.inputs[name] = .text(layer.id.uuidString)
+                    if node.kind != "origamiQRDetection" {
+                        if node.origamiLayerInputs == nil { node.origamiLayerInputs = [] }
+                        node.origamiLayerInputs?.append(name)
+                    }
                 } else {
                     node.inputs[name] = .text("missing")
                     warnings.append("“\(source.name.isEmpty ? source.prototype : source.name)” names missing view \(target). What reads it observes nothing.")

@@ -88,6 +88,10 @@ nonisolated extension OrigamiGraph {
                 targets[id] = try buffer.scalar(object, 4, 8)
             } else if type == 24, let path = try buffer.table(table, 16) {
                 if let last = try buffer.vector(path, 0).last { targets[id] = try buffer.scalar(last, 0, 8) }
+            } else if type == 11, try buffer.hasLargeText(table) {
+                // The value map precedes the port declarations. Only a Base64 payload
+                // may exceed the normal string limit; collect checks the destination.
+                largeTextPorts.insert(id)
             } else if let value = try literal(table) {
                 values[id] = value
                 if type == 14 { try checkDataFile(table, port: id) }

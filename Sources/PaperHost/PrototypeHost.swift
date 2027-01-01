@@ -24,12 +24,50 @@ public final class PrototypeHost {
     public let sockets = PrototypeSockets()
     public let hardware = PrototypeHardware()
     private let maps = OrigamiMapSnapshots()
+    private let qrScanner = OrigamiQRScanner()
+    package internal(set) var sounds = SoundPlayers()
+    /// Only the visible player opts in. Snapshots and background previews stay silent.
+    package var playsSound = false {
+        didSet {
+            guard playsSound != oldValue else { return }
+            if !playsSound { silenceSounds() }
+            onWake?()
+        }
+    }
+
+    private func silenceSounds() {
+        sounds.stop()
+        runtime.setSoundStatus([:])
+    }
+
+    private func syncSounds() {
+        guard playsSound, isOnScreen, !isStopped, !runtime.soundPlayback.isEmpty || sounds.count > 0 else { return }
+        let assets = self.assets
+        runtime.setSoundStatus(sounds.sync(runtime.soundPlayback) { [runtime] name in
+            runtime.base64Resources.decoded[name] ?? assets[name]
+        })
+    }
+
     private let allowsMapRequests: Bool
     /// Add this to the view's layer. It holds the renderer's root.
     public let layer = CALayer()
     /// The document's files: what `update(assets:)` set, or what `assetSource` reads.
     public var assets: [String: Data] { assetSource?() ?? ownAssets }
     private var ownAssets: [String: Data]
+
+    /// A generated picture or sound belongs to this run, never to the saved package.
+    package func assets(for effect: DeviceEffect) -> [String: Data] {
+        let name: String
+        switch effect {
+        case let .sound(source, _), let .origamiSound(_, .play(source, _)), let .mouseCursor(_, source, _):
+            name = source
+        default:
+            return assets
+        }
+        let generated = runtime.base64Resources.decoded
+        return generated[name] == nil ? assets : generated
+    }
+
     /// Where the assets live when they are someone else's to change (the Mac's document
     /// store): read each time, in place of what `update(assets:)` set.
     public var assetSource: (() -> [String: Data])?
@@ -152,9 +190,12 @@ public final class PrototypeHost {
         // A press of a Tools button reaches the runtime, not the host: it wakes the host too.
         runtime.onWake = { [weak self] in self?.onWake?() }
         runtime.onRestart = { [weak self] in
-            self?.apple.stopAll()
-            self?.cancelRequests()
-            self?.hardware.sync([:])
+            guard let self else { return }
+            self.apple.stopAll()
+            self.cancelRequests()
+            self.qrScanner.stop(runtime: self.runtime)
+            self.silenceSounds()
+            self.hardware.sync([:])
         }
         hardware.report = { [weak self] key, value in
             guard let self else { return }
@@ -167,6 +208,8 @@ public final class PrototypeHost {
             self.onWake?()
         }
         pictures.libraryPhoto = { [photoPicker] name in photoPicker.image(named: name) }
+        pictures.generated = runtime.base64Resources
+        runtime.base64Resources.asset = { [weak self] name in self?.assets[name] }
         runtime.sceneHeightField = { [weak self, pictures] name in
             pictures.heightField(name, assets: self?.assets ?? [:])
         }
@@ -181,7 +224,10 @@ public final class PrototypeHost {
         }
         renderer.animationData = { [weak self] in self?.assets[$0] }
         renderer.videoURL = { [weak self] source in
-            let url = VideoFiles.url(for: source, assets: self?.assets ?? [:])
+            guard let self else { return nil }
+            let generated = self.runtime.base64Resources.decoded
+            if generated[source] != nil { return VideoFiles.assetURL(for: source, assets: generated) }
+            let url = VideoFiles.url(for: source, assets: self.assets)
             // A shared prototype plays only the videos it carries. One from the web is loaded
             // by AVFoundation, whose redirects and playlist segments (an HLS playlist names any
             // address it likes) no check here sees, so it could reach this device's network.
@@ -364,6 +410,7 @@ public final class PrototypeHost {
         guard !started else { return }
         started = true
         runtime.tick(dt: 0)
+        syncSounds()
         runtime.discardOpeningHaptics()
         renderer.render(runtime.resolved)
         runtime.sceneModels = renderer.sceneModels
@@ -393,6 +440,8 @@ public final class PrototypeHost {
     /// icons. For a host whose view closed for good.
     public func stop() {
         isStopped = true
+        qrScanner.stop(runtime: runtime)
+        silenceSounds()
         if let arrivalObserver {
             NotificationCenter.default.removeObserver(arrivalObserver)
             self.arrivalObserver = nil
@@ -504,6 +553,7 @@ public final class PrototypeHost {
         for _ in 0..<max(frames, 0) {
             runtime.tick(dt: dt)
             hardware.sync(runtime.hardwareRequests)
+            syncSounds()
         }
         profiler?.tickMS = (CACurrentMediaTime() - start) * 1000
         for effect in runtime.takeEffects() {
@@ -533,6 +583,13 @@ public final class PrototypeHost {
                 }
             default:
                 onEffect?(effect)
+            }
+        }
+        if isOnScreen && !isStopped {
+            qrScanner.sync(runtime: runtime, scale: Double(renderer.contentsScale), video: { [renderer] layer, source in
+                renderer.videoFrame(layer: layer, source: source)
+            }) { [self] name in
+                pictures.picture(named: name, assets: assets, registry: registry)
             }
         }
     }
@@ -586,6 +643,10 @@ public final class PrototypeHost {
         didSet {
             guard isOnScreen != oldValue else { return }
             playsVideo = isOnScreen
+            if !isOnScreen {
+                qrScanner.stop(runtime: runtime)
+                silenceSounds()
+            }
             if isOnScreen { apple.hidden = false } else { apple.quiet() }
             onWake?()
         }

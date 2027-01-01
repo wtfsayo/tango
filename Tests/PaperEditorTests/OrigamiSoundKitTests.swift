@@ -171,7 +171,7 @@ import Testing
 
     @Test func copiedKitsBringTheirSoundsUnderTheNamesTheyArePastedAs() {
         let kit = kit()
-        let renamed = DocumentFragment.renamingSound(in: kit, ["b.m4a": "b 2.m4a"])
+        let renamed = DocumentFragment.renamingAssets(in: kit, ["b.m4a": "b 2.m4a"])
         #expect(renamed.inputs["sounds"] == .array([.text("a.m4a"), .text("b 2.m4a"), .text("")]))
     }
 }

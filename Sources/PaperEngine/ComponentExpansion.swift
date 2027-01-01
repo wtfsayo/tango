@@ -95,7 +95,10 @@ public enum ComponentExpansion {
                 copy.id = map(node.id)
                 if let component, node.kind == PatchKind.javascript { scriptOrigins[copy.id] = (component, node.id) }
                 copy.layerID = node.layerID.map(map)
-                if depth > 0 { copy.remapGestureDependency { map($0) } }
+                if depth > 0 {
+                    copy.remapGestureDependency { map($0) }
+                    copy.remapLayerInputs { map($0) }
+                }
                 copy.origamiDismiss = node.origamiDismiss.map(map)
                 // Imported patches moved into a component run as a body of each instance's own.
                 copy.origamiBodies = node.origamiBodies.map { $0.map(map) }

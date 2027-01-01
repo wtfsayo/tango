@@ -212,6 +212,17 @@ public final class Runtime {
     package private(set) var usesOrigamiDeviceInfo = false
     package private(set) var origamiMotionSources: Set<OrigamiMotionSource> = []
     package private(set) var browserChrome: OrigamiBrowserChrome?
+    package let base64Resources = OrigamiBase64Resources()
+    package let qrDetection = OrigamiQRDetection()
+    package private(set) var soundPlayback: [SoundPlayback] = []
+    private var soundStatus: [OrigamiSoundPlayer: SoundStatus] = [:]
+
+    package func setSoundStatus(_ status: [OrigamiSoundPlayer: SoundStatus]) {
+        guard status != soundStatus else { return }
+        soundStatus = status
+        needsFrame = true
+    }
+
     package private(set) var usesTrackpad = false
     private var pendingDeviceEvents: Set<String> = []
     private var deviceEvents: Set<String> = []
@@ -589,6 +600,7 @@ public final class Runtime {
         case origamiDeviceButtons
         case origamiMotion
         case origamiBrowserChrome
+        case qrDetection
         /// Reads Origami's text input status as the last frame left it (`OrigamiTextInputStatus`).
         case textInputInfo
         case origamiMouse
@@ -1153,6 +1165,7 @@ public final class Runtime {
     public func restart() {
         restartPending = false
         onRestart?()
+        base64Resources.reset()
         pressedControls.removeAll(keepingCapacity: true)
         time = 0
         frameCount = 0
@@ -1198,6 +1211,8 @@ public final class Runtime {
         effects = []
         pendingDeviceEvents = []
         hardwareRequests = [:]
+        soundPlayback = []
+        soundStatus = [:]
         origamiMotionSources.removeAll(keepingCapacity: true)
         browserChrome = nil
         keyboardStatus = nil
@@ -1214,6 +1229,7 @@ public final class Runtime {
 
     private func compile(keepingState: Bool) {
         let graph = expanded.graph
+        qrDetection.reset()
         let liveHardware = Set(graph.nodes.filter { HardwareRequest.isHardware(kind: $0.kind) }.map { "hardware.\($0.id.uuidString)." })
         device = device.filter { key, _ in
             !key.hasPrefix("hardware.") || liveHardware.contains { key.hasPrefix($0) }
@@ -1404,6 +1420,8 @@ public final class Runtime {
                 role = .webSocket
             } else if let task = StandardPatches.aiTasks[node.kind] {
                 role = .ai(task)
+            } else if node.kind == StandardPatches.origamiQRDetection.kind {
+                role = .qrDetection
             } else if node.kind == "origamiMotion" {
                 role = .origamiMotion
             } else if node.kind == "origamiBrowserChrome" {
@@ -2353,6 +2371,8 @@ public final class Runtime {
         pendingDeviceEvents = []
         let previousHardwareRequests = hardwareRequests
         hardwareRequests.removeAll(keepingCapacity: true)
+        qrDetection.beginFrame()
+        soundPlayback.removeAll(keepingCapacity: true)
         origamiMotionSources.removeAll(keepingCapacity: true)
         browserChrome = nil
         // Answers to scripts' requests go to their patches, which run this frame for them.
@@ -2918,6 +2938,9 @@ public final class Runtime {
                 if !origamiMotionSources.isEmpty { stillActive = true }
             case .origamiBrowserChrome:
                 browserChrome = OrigamiBrowserChrome(inputs)
+            case .qrDetection:
+                outputs[index] = qrDetection.rows(node: node.id, inputs: inputs, in: resolved)
+                if qrDetection.isEnabled { stillActive = true }
             case .origamiDeviceTime:
                 let enabled = inputs[0].contains(where: \.boolValue)
                 let reading = enabled ? deviceTime : nil
@@ -2938,6 +2961,13 @@ public final class Runtime {
                     if down { stillActive = true }
                 }
             case let .patch(definition):
+                if node.kind == OrigamiSoundPlayback.kind {
+                    let frame = OrigamiSoundPlayback.evaluate(inputs, node: node.id, status: soundStatus)
+                    outputs[index] = frame.rows
+                    soundPlayback += frame.playback
+                    wantsFrame[index] = frame.wantsNextFrame
+                    break
+                }
                 if node.kind == "origamiConvertPosition" {
                     outputs[index] = spatialConversionRows(inputs, firstFrame: frameCount == 1)
                     // The first frame has no laid-out tree, so the next frame is asked for.
@@ -3898,6 +3928,7 @@ public final class Runtime {
             context.script = nodes[index].script
             context.scriptNode = node
             context.scriptRow = row
+            context.base64Resources = base64Resources
             context.replies = arrived.filter { $0.row == row }.map(\.reply)
             definition.evaluate(&context)
             effects.append(contentsOf: context.effects)

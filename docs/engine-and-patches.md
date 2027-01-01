@@ -396,7 +396,7 @@ In a running prototype, connect a Tap or Button pulse to the Photo Library patch
 - A copied scene carries the stored local HDRI, models, color, normal, ARM and emission maps, height maps and scatter masks. `DocumentFragment.sceneFiles` lists object file inputs for collection and renaming when the receiving document already uses a name. Applying a chat or MCP variation uses the same renaming rules for scenes in views and components.
 
 - Copying a shader view carries its stored texture assets and remaps their names on paste.
-- Copying a Play Sound patch carries the audio file referenced by its Sound input, including inside copied components. Pasting resolves file name collisions and updates the copied references.
+- Copying Play Sound, Sound Player or Base64 Encode Image or Sound carries the referenced file, including inside copied components. Pasting resolves file name collisions and updates the copied references without changing ordinary text.
 
 - A copied view takes along the patches kept in it (`home`), not only the ones attached to it (`DocumentStore.fragment(ofLayers:)`): they are what a container publishes from, and a copy without them has lost its ports and what it does.
 - Anything that copies patches under new ids (paste, duplicate, making a component) must also remap `PublishedPort.inner.node`, as `Clipboard.insert` does, and keep each port's `id` (cables and ports published further out name it); a port left pointing at a patch outside its view is dropped by `settlePublished`.

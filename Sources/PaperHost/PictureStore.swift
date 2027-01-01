@@ -85,6 +85,7 @@ public final class PictureStore {
     /// (`keepPhoto`), so they last as long as the prototype rather than the view showing it.
     public var libraryPhoto: ((String) -> CGImage?)?
     public var captured: ((String) -> CGImage?)?
+    weak var generated: OrigamiBase64Resources?
 
     /// How many photos are kept; past it the oldest goes.
     public static let mostPhotos = 5
@@ -133,7 +134,7 @@ public final class PictureStore {
         } else if name.hasPrefix("fetched:") || name.hasPrefix("ai:") {
             // Looked up without touching: asking for a size is not showing the picture.
             picture = keptPictures[name]?.picture
-        } else if name.hasPrefix("library:") || name.hasPrefix("ext:") {
+        } else if name.hasPrefix("library:") || name.hasPrefix("ext:") || generated?.decoded[name] != nil {
             picture = self.picture(named: name, assets: [:], registry: registry)
         } else {
             picture = nil
@@ -163,15 +164,15 @@ public final class PictureStore {
     /// An asset of the document as a picture. A renderer asks on every frame it draws, so
     /// the bytes are decoded once and again only when the asset's bytes change.
     public func asset(named name: String, in assets: [String: Data]) -> CGImage? {
-        guard let data = assets[name] else { return nil }
+        guard let data = generated?.decoded[name] ?? assets[name] else { return nil }
         if let known = decoded[name], known.data.count == data.count,
            Self.sameStorage(known.data, data) || known.data == data {
             Self.touch(name, in: &decodedOrder)
             return known.picture
         }
         // Pictures of assets the document no longer has are let go.
-        if decoded.count > assets.count {
-            for gone in decoded.keys where assets[gone] == nil { forgetDecoded(gone) }
+        if decoded.count > assets.count + (generated?.decoded.count ?? 0) {
+            for gone in decoded.keys where assets[gone] == nil && generated?.decoded[gone] == nil { forgetDecoded(gone) }
         }
         forgetDecoded(name)
         decodes += 1

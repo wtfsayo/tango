@@ -138,6 +138,36 @@ import PaperGallery
         printEdgeTraces()
         printAppendTraces()
         printRestartTraces()
+        printTransferTraces()
+    }
+
+    static func printTransferTraces() {
+        let decode = PatchRegistry.standard.definition("origamiBase64Decode")!
+        let request = StandardPatches.origamiNetworkRequest
+        let ports = PatchRegistry.standard.ports(for: PatchNode(kind: OrigamiNetworkRequest.kind))
+        for mask in 0..<64 {
+            var state: (any Sendable)?
+            for i in 0..<3 {
+                let value = mask & (1 << i) != 0
+                let queue = mask & (1 << (i + 3)) != 0
+                var ctx = EvalContext(inputs: [.text(value ? "QQ==" : "Qg=="), .bool(queue)],
+                                      outputs: [.bool(false), .text("")], state: state, dt: 0, time: 0, valueType: .text)
+                decode.evaluate(&ctx)
+                state = ctx.state
+                let inputs: [Value] = ports.inputs.map { port in
+                    switch port.id {
+                    case "url": .text("https://example.invalid/")
+                    case "request": .pulse(value)
+                    case "allowRequests": .bool(queue)
+                    default: port.defaultValue
+                    }
+                }
+                var send = EvalContext(inputs: inputs, outputs: ports.outputs.map(\.defaultValue),
+                                       state: nil, dt: 0, time: 0, valueType: .json)
+                request.evaluate(&send)
+                print(ctx.outputs[0].boolValue ? 1 : 0, ctx.outputs[1].textValue.isEmpty ? 0 : 1, send.requests.count)
+            }
+        }
     }
 
     static func printContentTouches(enabled: Bool) {

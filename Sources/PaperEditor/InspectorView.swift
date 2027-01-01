@@ -1409,7 +1409,24 @@ struct PatchInputRow: View {
                         PatchPortValue.shown(store.liveInputValues(of: ref), type: type)
                     }
                 }
-            } else if node.kind == "origamiJSONValue" || (node.kind == "origamiOptionPicker" && port.type == .json) {
+            } else if node.kind == "origamiQRDetection" && port.id == OrigamiLayerTarget.port {
+                let layers = store.document.screen.flattened.filter { $0.kind == .image || $0.kind == .video }
+                let current = store.literal(for: port, of: node).textValue
+                Picker(port.name, selection: Binding(get: { current }, set: {
+                    store.setLiteral(.text($0), node: node.id, port: port.id)
+                })) {
+                    Text("None").tag("")
+                    if !current.isEmpty && !layers.contains(where: { $0.id.uuidString == current }) {
+                        Text("Missing image or video").tag(current)
+                    }
+                    ForEach(layers) { layer in
+                        Text("\(layer.name) · \(AssistantToolbox.short(layer.id))").tag(layer.id.uuidString)
+                    }
+                }
+                .labelsHidden()
+            } else if port.type == .json && (node.kind == "origamiJSONValue" || node.kind == "origamiOptionPicker"
+                        || node.kind == "origamiBase64Encode" || node.kind == OrigamiNetworkRequest.kind
+                        || node.kind == OrigamiSoundPlayback.kind) {
                 OrigamiJSONEditor(value: store.literal(for: port, of: node)) {
                     store.setLiteral($0, node: node.id, port: port.id)
                 }
