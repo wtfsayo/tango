@@ -123,19 +123,7 @@ nonisolated extension OrigamiGraph {
                              "index": .text(String(try buffer.scalar(step, 1, 8)))])
                 })
             case 26:
-                guard let effects = try buffer.table(raw, 18) else { return .array([]) }
-                var remaining = 100_000
-                return .array(try buffer.vector(effects, 0).map { effect in
-                    var fields: [String: Value] = [
-                        "filter": .text(try buffer.string(effect, 0) ?? ""),
-                        "input": .text(try buffer.string(effect, 1) ?? ""),
-                        "value": .number(try buffer.field(effect, 2).map(buffer.double) ?? 0),
-                    ]
-                    if let parameters = try buffer.table(effect, 3) {
-                        fields["parameters"] = try buffer.scalarObject(parameters, depth: 0, remaining: &remaining)
-                    }
-                    return .object(fields)
-                })
+                return importedEffects(try storedLayerEffects(raw) ?? [], owner: port.name)
             case 28:
                 guard let data = try buffer.table(raw, 19), let bytes = try buffer.table(data, 0) else { return .text("") }
                 let count = Int(try buffer.uint(bytes, 4))
@@ -211,7 +199,9 @@ nonisolated extension OrigamiFlatbuffer {
         case 6: return .text(try string(object, 5) ?? "")
         case 7:
             guard let resource = try table(object, 6) else { return nil }
-            return .object(["type": .number(Double(try scalar(resource, 0, 1))),
+            // ResourceReferenceF defaults to IMAGE, so FlatBuffers omits its type field.
+            let type = try field(resource, 0).map { try uint($0, 1) } ?? 7
+            return .object(["type": .number(Double(type)),
                             "id": .text(String(try scalar(resource, 1, 8)))])
         case 8: return .bool(try scalar(object, 7, 1) != 0)
         default: return nil

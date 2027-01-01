@@ -3,6 +3,37 @@ import PaperModel
 @testable import PaperEngine
 
 @Suite struct OrigamiClockTests {
+    @Test func aRestartInAnyRowFinishesThisFrameThenClearsStateAndQueuedControls() {
+        var graph = Graph()
+        let source = graph.add(PatchNode(kind: "loopOverArray", inputs: ["array": .array([])], valueType: .bool))
+        let restart = graph.add(PatchNode(kind: "restartPrototype", valueType: .bool))
+        let button = graph.add(PatchNode(kind: PatchKind.button))
+        let counter = graph.add(PatchNode(kind: "counter"))
+        let start = graph.add(PatchNode(kind: "startPulse"))
+        graph.connect(from: .init(node: source, port: "value"), to: .init(node: restart, port: "restart"))
+        graph.connect(from: .init(node: button, port: "pressed"), to: .init(node: counter, port: "increase"))
+        var document = Document(graph: graph)
+        let runtime = Runtime(document: document)
+        let count = PortRef(node: counter, port: "value")
+        runtime.tick(dt: 0)
+        runtime.press(control: button)
+        runtime.tick(dt: 0.25)
+        #expect(runtime.outputValue(count) == .number(1))
+        #expect(!runtime.tick(dt: 0.25))
+        document.graph.update(source) { $0.inputs["array"] = .array([.bool(false), .bool(true)]) }
+        runtime.update(document: document)
+        #expect(runtime.tick(dt: 0.25))
+        #expect(runtime.time == 0.75 && runtime.outputValue(count) == .number(1))
+        runtime.press(control: button)
+        runtime.tick(dt: 0.125)
+        #expect(runtime.frameCount == 1 && runtime.time == 0.125)
+        #expect(runtime.outputValue(count) == .number(0))
+        #expect(runtime.outputValue(.init(node: start, port: "pulse")) == .pulse(true))
+        runtime.tick(dt: 0.125)
+        runtime.tick(dt: 0.125)
+        #expect(runtime.frameCount == 3)
+    }
+
     @Test func delayKeepsThePreviousLoopEvenAcrossEmptyFrames() {
         var graph = Graph()
         let source = graph.add(PatchNode(kind: "loopOverArray", inputs: ["array": .array([.text("a"), .text("b")])], valueType: .text))

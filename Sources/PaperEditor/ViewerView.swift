@@ -291,6 +291,30 @@ public final class ViewerView: NSView {
         store.runningPrototype(runtime) { host.start() }
     }
 
+    // Browser chrome belongs to the Viewer cell, outside the prototype's transformed
+    // screen. Publish the opening frame too, even when the display link starts idle.
+    var onBrowserChromeChanged: ((OrigamiBrowserChrome?) -> Void)? {
+        didSet {
+            displayedChrome = runtime.browserChrome
+            if let displayedChrome { onBrowserChromeChanged?(displayedChrome) }
+        }
+    }
+    private var displayedChrome: OrigamiBrowserChrome?
+
+    private func syncBrowserChrome() {
+        let chrome = runtime.browserChrome
+        guard chrome != displayedChrome else { return }
+        displayedChrome = chrome
+        onBrowserChromeChanged?(chrome)
+    }
+
+    func pressBrowserButton(back: Bool) {
+        guard isActive, let chrome = runtime.browserChrome,
+              (back ? chrome.enableBack : chrome.enableForward) else { return }
+        runtime.deviceEvent(back ? "browser.back" : "browser.forward")
+        wake()
+    }
+
     /// Looks up the key an extension's request names. Set by the app; a Viewer made for
     /// a test or a picture has none, so such a request is refused.
     public var keyLookup: (@Sendable (_ extensionID: String, _ secret: ExtensionManifest.Secret) -> String?)?
@@ -658,6 +682,7 @@ public final class ViewerView: NSView {
     func resolveNow() {
         guard !isReplaying else { return }
         store.runningPrototype(runtime) { host.tick(frames: 2, of: 0) }
+        syncBrowserChrome()
     }
 
     public override func layout() {
@@ -859,6 +884,7 @@ public final class ViewerView: NSView {
                 host.step(dt: dt, waits: waits)
             }
         }
+        syncBrowserChrome()
         handlingMirroredInput = false
         // What a `tap(at:)` has still to send, seen on the next frame.
         if !queuedTouches.isEmpty { sendInput(queuedTouches.removeFirst()) }

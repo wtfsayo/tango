@@ -409,9 +409,11 @@ nonisolated struct OrigamiGraph {
                 generated.append(format)
                 cables.append(.init(from: output, to: .init(node: format.id, port: "number")))
                 output = .init(node: format.id, port: "text")
-            } else if nodes[toPatch]?.kind == "origamiWait", target.port == "start", left == .bool || left == .number {
-                // Wait reads the raw loop and dirtiness of the whole Start port. A rising
-                // edge adapter would lose held rows when another row changes or appears.
+            } else if (nodes[toPatch]?.kind == "origamiWait" && target.port == "start") ||
+                      (nodes[toPatch]?.kind == "restartPrototype" && target.port == "restart"),
+                      left == .bool || left == .number {
+                // Wait and Restart read the whole trigger loop. A rising edge adapter
+                // would lose held rows when another row changes or appears.
                 nodes[toPatch]?.valueType = left
             } else if right == .pulse, left == .bool || left == .number ||
                         (left == .point && sourcePort?.type == 1 && targetPort?.signalType == .pulse && nodes[toPatch]?.kind != "origamiWait") {
@@ -1297,6 +1299,7 @@ nonisolated struct OrigamiGraph {
         4064: "origamiFluidSpringConverter",
         7202: "origamiTextSubstring", 7203: "origamiTextPrefix", 7204: "origamiTextSuffix",
         7205: "origamiTextTransform", 7208: "origamiTextReplace", 7209: "origamiTextSplitByToken",
+        5006: "origamiBrowserChrome", 5007: "origamiBrowserButtons", 5008: "origamiMotion",
         5010: "origamiDeviceTime", 5016: "origamiDeviceIdentifier",
         7108: "origamiHapticPlayer",
         5009: "origamiDateTimeFormatter", 5014: "stopwatch", 7502: "scroll", 7120: "keyboardInfo", 7206: "textStyle", 7207: "textStyles",
@@ -1308,6 +1311,7 @@ nonisolated struct OrigamiGraph {
         10012: "origamiLoopSum", 10100: "origamiLoopAppend", 10101: "origamiLoopInsert",
         10102: "origamiLoopRemoveLast", 10103: "origamiLoopRemove", 10104: "origamiLoopShuffle",
         10105: "origamiLoopReverse", 10106: "origamiLoopDedupe", 10107: "loopReplace",
+        11002: "restartPrototype",
     ]
 
     /// Library components that run as one native patch in place of their body.
@@ -1468,7 +1472,7 @@ nonisolated struct OrigamiGraph {
                         if let value = values[port.id] ?? port.defaultValue { layer.set(shadow, value) }
                         continue
                     }
-                    if kind == .image || kind == .video, port.isFillStyle,
+                    if kind == .image || kind.hasPlayhead, port.isFillStyle,
                        case let .number(style)? = values[port.id] ?? port.defaultValue {
                         let mode = kind == .image ? OrigamiImageFillStyle.contentMode(style) : OrigamiVideoFillStyle.contentMode(style)
                         layer.set(.contentMode, .text(mode))
@@ -1627,6 +1631,19 @@ nonisolated struct OrigamiGraph {
                         if let converted = value.coerced(to: property.type) { layer.set(property, converted) }
                         continue
                     }
+                    if kind.hasPlayhead {
+                        let playback: LayerProperty?
+                        switch port.tag {
+                        case 141: playback = .playing
+                        case 144: playback = .playbackRate
+                        case 145: playback = .loops
+                        default: playback = nil
+                        }
+                        if let playback, let converted = value.coerced(to: playback.type) {
+                            layer.set(playback, converted)
+                            continue
+                        }
+                    }
                     let property: LayerProperty?
                     switch name {
                     case "position": property = .position
@@ -1638,11 +1655,11 @@ nonisolated struct OrigamiGraph {
                     case "color", "fill", "background", "background color": property = kind == .text ? .textColor : .fill
                     case "text": property = kind == .textField && port.tag == 15042 ? .placeholder : .text
                     case "image": property = .image
-                    case "video", "animation", "lottie": property = .video
+                    case "video", "animation", "lottie", "lottie animation": property = .video
                     case "volume" where kind == .video: property = .volume
-                    case "loop" where kind == .video: property = .loops
-                    case "play" where kind == .video: property = .playing
-                    case "rate" where kind == .video: property = .playbackRate
+                    case "loop" where kind.hasPlayhead: property = .loops
+                    case "play" where kind.hasPlayhead: property = .playing
+                    case "rate" where kind.hasPlayhead: property = .playbackRate
                     // Playback (tag 147) chooses Tango's video clock: `connectMedia`.
                     case _ where kind == .video && port.tag == 147: continue
                     case "font name": property = .fontFamily
@@ -1894,6 +1911,26 @@ nonisolated struct OrigamiGraph {
                         case 9_244_590_370_946_700_130: alias = "file"
                         default: alias = nil
                         }
+                    case ("origamiBrowserChrome", _) where input:
+                        switch port.tag {
+                        case 100: alias = "enabled"
+                        case 102: alias = "url"
+                        case 111: alias = "enableBack"
+                        case 112: alias = "enableForward"
+                        default: alias = nil
+                        }
+                    case ("origamiBrowserButtons", _) where !input:
+                        alias = port.tag == 101 ? "back" : port.tag == 102 ? "forward" : nil
+                    case ("origamiMotion", _):
+                        switch port.tag {
+                        case 99: alias = "enabled"
+                        case 100: alias = "hardware"
+                        case 1001: alias = "hasAcceleration"
+                        case 1002: alias = "acceleration"
+                        case 1011: alias = "hasRotationRate"
+                        case 1012: alias = "rotationRate"
+                        default: alias = nil
+                        }
                     case ("origamiDeviceTime", _) where input && port.tag == 3: alias = "enabled"
                     case ("origamiDeviceTime", _) where !input && port.tag == 1: alias = "seconds"
                     case ("origamiDeviceTime", _) where !input && port.tag == 2: alias = "milliseconds"
@@ -1979,6 +2016,7 @@ nonisolated struct OrigamiGraph {
                     case ("origamiPopAnimation", "progress"): alias = "value"
                     case ("origamiSmoothValue", "hysterisis"), ("origamiSmoothValue", "hysteresis"): alias = "rising"
                     case ("origamiSpringConverter", "bouciness"): alias = "bounciness"
+                    case ("restartPrototype", _) where port.tag == 1: alias = "restart"
                     case ("origamiWait", _) where port.tag == 2: alias = "start"
                     case ("origamiWait", _) where port.tag == 1: alias = "duration"
                     case ("origamiWait", _) where port.tag == 101: alias = "fired"

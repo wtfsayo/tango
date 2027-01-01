@@ -35,6 +35,31 @@ public final class PlayerDevice {
         var stop: () -> Void
     }
 
+    /// One source of Origami Device Motion's raw readings (`OrigamiMotionSource`): the
+    /// phone's accelerometer and gyroscope, or headphones' motion. What starts it, saying
+    /// which of its two readings run, handing each reading on, and what stops it.
+    struct RawMotion {
+        /// One reading, as the platform reports it: no conversion, smoothing or axis
+        /// remapping. Headphones send both at once, the phone's accelerometer and gyroscope
+        /// each its own. `failed`: the sensor stopped by itself (motion access refused) and
+        /// sends nothing more.
+        enum Reading: Equatable {
+            case sample(acceleration: SIMD3<Double>?, rotationRate: SIMD3<Double>?)
+            case failed
+        }
+
+        var start: (@escaping @MainActor (Reading) -> Void) -> (acceleration: Bool, rotationRate: Bool)
+        var stop: () -> Void
+    }
+
+    /// A source started: which start it was, so a reading an earlier one queued is
+    /// dropped, and which of its readings run.
+    private struct OrigamiMotionRun {
+        var start: Int
+        var acceleration: Bool
+        var rotationRate: Bool
+    }
+
     private let assetSounds = AssetSounds()
 
     /// What the player supplies without a camera.
@@ -61,6 +86,12 @@ public final class PlayerDevice {
     var sound: (String, Double) -> Void
     var camera: Camera?
     var motion: Motion?
+    /// The Origami Device Motion sources the phone has. One it lacks reads as unavailable.
+    var origamiMotion: [OrigamiMotionSource: RawMotion]
+    /// The Origami Device Motion sources running, as the runtime last asked for them.
+    package private(set) var origamiMotionActive: Set<OrigamiMotionSource> = []
+    private var origamiMotionRuns: [OrigamiMotionSource: OrigamiMotionRun] = [:]
+    private var origamiMotionStarts = 0
     /// The attitude when motion started: the tilt is counted from how the phone was held then.
     private var motionReference: simd_double3x3?
     /// Whether Core Motion's matrix takes the reference frame's axes to the phone's (rather
@@ -82,7 +113,8 @@ public final class PlayerDevice {
         haptic: @escaping (String) -> Void,
         sound: @escaping (String, Double) -> Void,
         camera: Camera? = nil,
-        motion: Motion? = nil
+        motion: Motion? = nil,
+        origamiMotion: [OrigamiMotionSource: RawMotion] = [:]
     ) {
         self.report = report
         self.appearance = appearance
@@ -90,6 +122,7 @@ public final class PlayerDevice {
         self.sound = sound
         self.camera = camera
         self.motion = motion
+        self.origamiMotion = origamiMotion
     }
 
     isolated deinit {
@@ -129,6 +162,7 @@ public final class PlayerDevice {
         stopOrientation()
         #endif
         sync([])
+        syncOrigamiMotion([])
     }
 
     public func perform(_ effect: DeviceEffect, assets: [String: Data] = [:]) {
@@ -246,6 +280,72 @@ public final class PlayerDevice {
         return (pitch * 180 / .pi, roll * 180 / .pi, yaw * 180 / .pi)
     }
 
+    // MARK: Origami Device Motion
+
+    /// Starts the sources enabled Origami Device Motion patches ask for and stops the rest,
+    /// as Origami's viewer does each frame. Empty while the prototype is not on screen. A
+    /// source reads zero from when it starts until its first reading, and empty while it
+    /// is stopped or the phone lacks it; a reading that comes after it stopped is dropped.
+    package func syncOrigamiMotion(_ wanted: Set<OrigamiMotionSource>) {
+        guard wanted != origamiMotionActive else { return }
+        for source in origamiMotionActive.subtracting(wanted) {
+            origamiMotionRuns[source] = nil
+            origamiMotion[source]?.stop()
+            reportOrigamiMotion(source, acceleration: nil, rotationRate: nil)
+        }
+        let started = wanted.subtracting(origamiMotionActive)
+        origamiMotionActive = wanted
+        for source in started { startOrigamiMotion(source) }
+        onChange?()
+    }
+
+    private func startOrigamiMotion(_ source: OrigamiMotionSource) {
+        guard let sensor = origamiMotion[source] else {
+            reportOrigamiMotion(source, acceleration: nil, rotationRate: nil)
+            return
+        }
+        origamiMotionStarts += 1
+        let start = origamiMotionStarts
+        // Nothing runs until the sensor says what started: a reading before then is dropped.
+        origamiMotionRuns[source] = OrigamiMotionRun(start: start, acceleration: false, rotationRate: false)
+        let running = sensor.start { [weak self] reading in
+            self?.receiveOrigamiMotion(reading, from: source, start: start)
+        }
+        origamiMotionRuns[source] = OrigamiMotionRun(start: start, acceleration: running.acceleration, rotationRate: running.rotationRate)
+        reportOrigamiMotion(
+            source,
+            acceleration: running.acceleration ? .zero : nil,
+            rotationRate: running.rotationRate ? .zero : nil
+        )
+    }
+
+    /// One reading from a source, reported only while the start that asked for it runs.
+    private func receiveOrigamiMotion(_ reading: RawMotion.Reading, from source: OrigamiMotionSource, start: Int) {
+        guard let run = origamiMotionRuns[source], run.start == start else { return }
+        switch reading {
+        case let .sample(acceleration, rotationRate):
+            if run.acceleration, let acceleration { set(source.accelerationKey, Self.vector(acceleration)) }
+            if run.rotationRate, let rotationRate { set(source.rotationRateKey, Self.vector(rotationRate)) }
+        case .failed:
+            // Still asked for, so not started again until a patch asks anew.
+            origamiMotionRuns[source] = OrigamiMotionRun(start: start, acceleration: false, rotationRate: false)
+            origamiMotion[source]?.stop()
+            reportOrigamiMotion(source, acceleration: nil, rotationRate: nil)
+        }
+        onChange?()
+    }
+
+    /// Each reading as a Point 3D, or empty when that sensor is not running.
+    private func reportOrigamiMotion(_ source: OrigamiMotionSource, acceleration: SIMD3<Double>?, rotationRate: SIMD3<Double>?) {
+        set(source.accelerationKey, acceleration.map(Self.vector) ?? .array([]))
+        set(source.rotationRateKey, rotationRate.map(Self.vector) ?? .array([]))
+    }
+
+    private nonisolated static func vector(_ v: SIMD3<Double>) -> Value {
+        func number(_ x: Double) -> Value { .number(x.isFinite ? x + 0 : 0) }
+        return .array([number(v.x), number(v.y), number(v.z)])
+    }
+
     private func startClock() {
         reportTime()
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -311,6 +411,8 @@ extension PlayerDevice {
     /// `traits` says.
     convenience init(runtime: Runtime, camera: PlayerCamera?, traits: @escaping () -> UITraitCollection) {
         let feedback = Feedback()
+        // One manager for the tilt and Origami's raw readings, as Core Motion asks.
+        let motionManager = CMMotionManager()
         self.init(
             report: { [weak runtime] key, value in runtime?.setDevice(key, value) },
             appearance: {
@@ -323,7 +425,8 @@ extension PlayerDevice {
                 Camera(start: { camera.start() }, stop: { camera.stop() }, capture: { camera.capture() },
                        tracking: { camera.setTracking(face: $0, hand: $1) }, quality: { camera.setQuality($0) })
             },
-            motion: Self.phoneMotion()
+            motion: Self.phoneMotion(motionManager),
+            origamiMotion: Self.origamiMotion(motionManager)
         )
         #if !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
         let haptics = PhoneHaptics()
@@ -334,8 +437,7 @@ extension PlayerDevice {
 
     /// Core Motion's device motion, sixty times a second, where the phone has it (the
     /// simulator does not). It needs no permission.
-    static func phoneMotion() -> Motion? {
-        let manager = CMMotionManager()
+    static func phoneMotion(_ manager: CMMotionManager) -> Motion? {
         guard manager.isDeviceMotionAvailable else { return nil }
         manager.deviceMotionUpdateInterval = 1 / 60
         return Motion(
@@ -356,6 +458,72 @@ extension PlayerDevice {
             },
             stop: { manager.stopDeviceMotionUpdates() }
         )
+    }
+
+    /// Origami Device Motion's sources, as Origami's iOS viewer reads them: the phone's
+    /// accelerometer and gyroscope raw, sixty times a second, which need no permission,
+    /// and headphones' motion, their user acceleration plus gravity and their rotation
+    /// rate. Headphones ask for motion access the first time a prototype starts them
+    /// (`NSMotionUsageDescription`), and are not started once it was refused. The
+    /// simulator has neither, so no test run there asks.
+    static func origamiMotion(_ manager: CMMotionManager) -> [OrigamiMotionSource: RawMotion] {
+        var sources: [OrigamiMotionSource: RawMotion] = [:]
+        if manager.isAccelerometerAvailable || manager.isGyroAvailable {
+            manager.accelerometerUpdateInterval = 1 / 60
+            manager.gyroUpdateInterval = 1 / 60
+            sources[.device] = RawMotion(
+                start: { receive in
+                    let acceleration = manager.isAccelerometerAvailable
+                    let rotationRate = manager.isGyroAvailable
+                    if acceleration {
+                        manager.startAccelerometerUpdates(to: .main) { data, _ in
+                            guard let a = data?.acceleration else { return }
+                            let reading = SIMD3(a.x, a.y, a.z)
+                            MainActor.assumeIsolated { receive(.sample(acceleration: reading, rotationRate: nil)) }
+                        }
+                    }
+                    if rotationRate {
+                        manager.startGyroUpdates(to: .main) { data, _ in
+                            guard let r = data?.rotationRate else { return }
+                            let reading = SIMD3(r.x, r.y, r.z)
+                            MainActor.assumeIsolated { receive(.sample(acceleration: nil, rotationRate: reading)) }
+                        }
+                    }
+                    return (acceleration, rotationRate)
+                },
+                stop: {
+                    manager.stopAccelerometerUpdates()
+                    manager.stopGyroUpdates()
+                }
+            )
+        }
+        #if !targetEnvironment(simulator)
+        let headphones = CMHeadphoneMotionManager()
+        if headphones.isDeviceMotionAvailable {
+            sources[.headphones] = RawMotion(
+                start: { receive in
+                    switch CMHeadphoneMotionManager.authorizationStatus() {
+                    case .denied, .restricted: return (false, false)
+                    default: break
+                    }
+                    headphones.startDeviceMotionUpdates(to: .main) { motion, error in
+                        guard error == nil else {
+                            MainActor.assumeIsolated { receive(.failed) }
+                            return
+                        }
+                        guard let motion else { return }
+                        let a = motion.userAcceleration, g = motion.gravity, r = motion.rotationRate
+                        let acceleration = SIMD3(a.x + g.x, a.y + g.y, a.z + g.z)
+                        let rotationRate = SIMD3(r.x, r.y, r.z)
+                        MainActor.assumeIsolated { receive(.sample(acceleration: acceleration, rotationRate: rotationRate)) }
+                    }
+                    return (true, true)
+                },
+                stop: { headphones.stopDeviceMotionUpdates() }
+            )
+        }
+        #endif
+        return sources
     }
 
     /// The Mac's sound names, as the iPhone's nearest system sounds. A system sound plays

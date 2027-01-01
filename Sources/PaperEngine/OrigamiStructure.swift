@@ -519,6 +519,15 @@ extension StandardPatches {
             inputs: [PortSpec("json", "JSON", .json, OrigamiJSON.undefined)],
             outputs: [PortSpec("text", "Text", .text)]
         ) { ctx in ctx.outputs[0] = .text(OrigamiJSON.pretty(ctx.inputs[0])) },
+        PatchDefinition(kind: "origamiJSONToLottie", name: "JSON to Lottie", category: .utility,
+            summary: "Builds a Lottie animation from a JSON object. Connect it to a Lottie view to play it.",
+            inputs: [PortSpec("json", "JSON", .json, OrigamiJSON.undefined)],
+            outputs: [PortSpec("animation", "Lottie Animation", .text), PortSpec("error", "Error", .bool)]
+        ) { ctx in
+            let source = OrigamiLottie.source(ctx.inputs[0])
+            ctx.outputs[0] = .text(source ?? "")
+            ctx.outputs[1] = .bool(source == nil)
+        },
         PatchDefinition(kind: "origamiJSONToShape", name: "JSON to Shape", category: .data,
             summary: "Draws a shape from a JSON object whose path array lists moveTo, lineTo, curveTo and closePath steps. Every point is multiplied by Coordinate Space.",
             inputs: [PortSpec("json", "JSON", .json, OrigamiJSON.undefined),

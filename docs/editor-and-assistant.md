@@ -691,13 +691,17 @@ The separate **Image Info** patch reports Size in points, Scale and the original
 
 **Blur Effect** fills its parent. You can edit its radius, saturation and sampling scale in Appearance. Cables pass through Clamp patches that keep these values in range. Its Effects filter the blurred backdrop; with no radius, saturation or scale Tango takes no picture of what is behind it, so the import warns that they filter only the view's own fill.
 
-**Effects** (layer port 39) import on every view, ellipse, text, image, symbol and text field: a stored chain becomes the view's Effects, in order, and a cabled one stays live through editable **Blur**, **Brightness**, **Contrast**, **Saturation**, **Hue-Rotate**, **Invert** and **Sepia Effect** patches and the **Layer Effect Combiner**, which applies its inputs in port order. Value patches that relay an Effects chain, such as origami.BackgroundEffect's, carry it as an array. Meta's own filters (EDR Gain, Meteor, Color Add, LUT, Curves and the rest) are named and left out, as are Effects on a video or Lottie layer. In the Inspector, Effects lists the chain: switch an effect off, change its value, move it, remove it, add one or clear them all.
+**Effects** import on views, ellipses, text, images, symbols and text fields. A stored chain keeps its order. **Layer Effect Combiner** applies cabled effects in input order, and Value patches relay the chain as an array. Tango draws **Blur**, **Brightness**, **Contrast**, **Saturation**, **Hue-Rotate**, **Invert** and **Sepia**. In the Inspector, you can switch effects off, edit their values, reorder them, or add and remove them.
+
+Tango keeps the settings and cables for Diamond filters such as EDR Gain, Meteor and Color Add, but doesn’t draw them. Stored image references keep their resource IDs; cabled images use asset names. Video and Lottie layers don’t apply Effects.
 
 **Blend Mode** in Appearance sets how an imported view blends with the views behind it. Choose a mode or cable its number, from 0 (Normal) to 17 (Plus Darker). On Mac, Plus Lighter and Plus Darker draw as Normal, as in Origami’s Core Animation renderer. The iPhone player keeps the setting but draws all modes as Normal.
 
 **Liquid Glass** keeps its size, position, radius, tint and live Props cable. In the Inspector, edit the Light, Dark or Clear JSON Value patch, or disconnect Props on the Reflective Layer to edit it directly. Props reads a JSON object and treats other values as an empty object. Like Origami’s open-source renderer, Tango keeps the tint and settings without painting a tint fill, refraction or reflections.
 
 **Shadow Opacity** changes the shadow without dimming the view. Imported shadows keep their own color, opacity, radius and offset. A radius of zero gives an imported shadow a sharp edge.
+
+**Restart Prototype** lets a button start the prototype over. Connect its Tap output to Restart. A pulse in any loop row finishes the current frame, then resets the clock, gestures and patch state before the next frame. Restart ignores pulses on the first frame so a startup event can’t trap the prototype in a loop.
 
 An imported Interaction, Drag, or draggable Pop Switch can follow a touch that starts on a child with its own Interaction. For example, in Interaction Drag, pressing the square changes its opacity and dragging it moves it. An Interaction with no layer selected listens across the screen. If the file names a missing layer instead, the patch keeps its cables but needs a new target. Native Tango interactions still receive touches only on the frontmost listening view.
 
@@ -706,6 +710,14 @@ A **Layer** cable overrides the selected view on Interaction and Layer Info. A w
 An imported **Gesture** follows one finger from press to release, even after it leaves the view, and no scroll view takes it away. With no layer selected it follows a finger anywhere. **Tap** fires when the finger lifts within 4 pt of where it came down, however long it was held. **Translation** and **Velocity** stay at zero until the finger moves more than 4 pt, and return to zero on release, so hold the previous frame’s Velocity to throw something. Velocity’s vertical sign is flipped. Turning **Enable** off releases the finger without a Tap.
 
 **Touches** lists fingers in touch-down order, even if another gesture takes the touch. Points are relative to the screen center. **Force** reports each finger’s pressure, including zero from the Player on screens without pressure sensing. **Origami Keyboard** checks each character in a loop, including a literal space. Tango’s **Keyboard** still uses names such as `space` and `return`.
+
+**Device Buttons** sends Back to the graph, not directly to navigation. Press Escape to simulate Back. Holding it sends one pulse. Release it and press again for another.
+
+**Browser Chrome** shows a bar in the Mac Viewer. The URL is display text only. Wire **Browser Buttons** to your navigation patches to handle Back and Forward. If several rows set the bar, the last one wins.
+
+**Origami Device Motion** reads acceleration in g and rotation rate in radians per second. Select the phone (0) or compatible AirPods (1) on the iPhone Player. Turn off Enable to stop requesting readings. Use the two availability outputs to distinguish a stationary sensor from a missing one. The Mac Viewer’s simulated tilt still drives Tango’s **Device Motion**.
+
+**JSON to Lottie** turns a JSON object into an animation you can cable to a Lottie layer. Error turns on for invalid timing or dimensions, or for references to external images or fonts. A valid size and duration don’t guarantee the player can draw every layer.
 
 **Virtual Touch** presses the prototype from the patch graph. Each loop row with **Down** on holds one touch at **Position**, measured from the screen’s top-left corner. The touch lands on the next frame and lifts the frame after Down turns off. It lands on the frontmost view with a touch patch, as a finger would. Touches lists it after the fingers, with its Position unchanged, its Force as given, and `None` as its button. Virtual touches stay inside the prototype. They never move the pointer, focus a text field or send anything to the Mac or the phone. Restarting the prototype drops them. The patch is hidden from the Patch Library, as in Origami.
 

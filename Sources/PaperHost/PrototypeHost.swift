@@ -151,6 +151,11 @@ public final class PrototypeHost {
         layer.addSublayer(renderer.rootLayer)
         // A press of a Tools button reaches the runtime, not the host: it wakes the host too.
         runtime.onWake = { [weak self] in self?.onWake?() }
+        runtime.onRestart = { [weak self] in
+            self?.apple.stopAll()
+            self?.cancelRequests()
+            self?.hardware.sync([:])
+        }
         hardware.report = { [weak self] key, value in
             guard let self else { return }
             if case let .pulse(fired) = value {
@@ -419,8 +424,6 @@ public final class PrototypeHost {
         if let restartToken, restartToken != self.restartToken {
             self.restartToken = restartToken
             runtime.startPage = startScreen
-            cancelRequests()
-            hardware.sync([:])
             runtime.restart()
         }
         onWake?()
@@ -436,9 +439,6 @@ public final class PrototypeHost {
     }
 
     public func restart() {
-        apple.stopAll()
-        cancelRequests()
-        hardware.sync([:])
         runtime.restart()
         onWake?()
     }

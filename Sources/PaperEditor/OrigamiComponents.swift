@@ -412,7 +412,7 @@ nonisolated extension OrigamiGraph {
     func importsNatively(_ patch: SourcePatch) -> Bool {
         hasDedicatedImporter(patch) || patch.vectorBuiltin != nil || patch.scalarKind != nil
             || patch.comparisonKind != nil || patch.typedArithmetic != nil || Self.componentKinds[patch.prototype] != nil
-            || (Self.isLayerEffectPatch(patch.builtin) && Self.undrawnLayerEffects[patch.builtin] == nil)
+            || Self.isLayerEffectPatch(patch.builtin)
     }
 
     /// An instance of a definition the document embeds whose body has no layer of its own,

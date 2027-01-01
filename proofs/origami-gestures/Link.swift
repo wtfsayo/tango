@@ -137,6 +137,7 @@ import PaperGallery
         printShimmerTraces()
         printEdgeTraces()
         printAppendTraces()
+        printRestartTraces()
     }
 
     static func printContentTouches(enabled: Bool) {
@@ -206,6 +207,21 @@ import PaperGallery
                 if mask & (1 << tick) != 0 { runtime.press(control: button.id) }
                 runtime.tick(dt: 1 / 60)
                 print(sample(direct), sample(delayed))
+            }
+        }
+    }
+
+    static func printRestartTraces() {
+        let button = PatchNode(kind: PatchKind.button)
+        let restart = PatchNode(kind: "restartPrototype")
+        var graph = Graph(nodes: [button, restart])
+        graph.connect(from: .init(node: button.id, port: "pressed"), to: .init(node: restart.id, port: "restart"))
+        for mask in 0..<64 {
+            let runtime = Runtime(document: Document(graph: graph))
+            for tick in 0..<8 {
+                if mask & (1 << tick) != 0 { runtime.press(control: button.id) }
+                runtime.tick(dt: 1 / 60)
+                print(runtime.frameCount)
             }
         }
     }

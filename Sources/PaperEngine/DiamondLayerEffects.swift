@@ -1,0 +1,170 @@
+import PaperModel
+
+extension LayerEffect {
+    /// These patches produce real LayerEffects but aren't drawable filters. Keep them out of
+    /// Kind, which is also the renderer's allowlist and the Inspector's Add Effect menu.
+    package struct Diamond: Sendable {
+        package struct Input: Sendable {
+            package let tag: UInt64
+            package let port: PortSpec
+            package let key: String
+            package let help: String
+
+            init(_ tag: UInt64, _ id: String, _ label: String, _ value: Value, _ key: String, _ help: String) {
+                self.tag = tag
+                // Curves take UNSTRUCTURED, not just arrays: a non-array omits the key.
+                port = PortSpec(id, label, value.type == .array ? .json : value.type, value)
+                self.key = key
+                self.help = help
+            }
+
+            // foundation/unstructured.cpp represents vectors as maps, not arrays. IMAGE
+            // cables carry Tango asset names; direct image literals can retain the source ID.
+            func parameter(_ value: Value) -> Value? {
+                switch port.type {
+                case .fixed(.json):
+                    guard case let .array(items) = value, items.allSatisfy({ $0.type == .number }) else { return nil }
+                    return value
+                case .fixed(.text):
+                    guard case let .text(image) = value, !image.isEmpty else { return nil }
+                    return .object(["type": .number(7), "id": value])
+                case .fixed(.point):
+                    guard case let .point(point) = value else { return nil }
+                    return .object(["X": .number(point.x), "Y": .number(point.y)])
+                case .fixed(.color):
+                    guard case let .color(c) = value else { return nil }
+                    return .object(["X": .number(c.red), "Y": .number(c.green), "Z": .number(c.blue), "W": .number(c.alpha)])
+                case .fixed(.bool) where (1112...1114).contains(tag):
+                    return value.boolValue ? .bool(true) : nil
+                case .fixed(.number) where tag == 1115:
+                    return .number(Double(OrigamiAnimation.integer(value.numberValue)))
+                default: return value
+                }
+            }
+        }
+
+        package let builtin: UInt64
+        package let name: String
+        package let patchKind: String
+        package let filter: String
+        package let inputs: [Input]
+        private let maximum: Double?
+
+        private init(_ builtin: UInt64, _ stem: String, _ title: String, _ inputs: [Input], maximum: Double? = nil) {
+            self.builtin = builtin
+            self.name = title + " Effect"
+            patchKind = "origami" + stem + "Effect"
+            filter = "Diamond" + stem
+            self.inputs = inputs
+            self.maximum = maximum
+        }
+
+        var definition: PatchDefinition {
+            PatchDefinition(
+                kind: patchKind, name: name, category: .utility,
+                summary: "Builds Origami’s \(name) value. Tango keeps the settings but does not draw this filter.",
+                inputs: inputs.map(\.port), outputs: [PortSpec("effect", "Layer Effect", .array, .array([]))]
+            ) { ctx in
+                // Only the four metadata-driven patches use initializeLayerEffectsForEvaluation.
+                // The others set currentValue directly and leave filterInputKey empty.
+                var effect = LayerEffect(filter: filter, input: maximum == nil ? "" : "inputAmount", amount: 0)
+                for (index, input) in inputs.enumerated() {
+                    if input.tag == 1103 {
+                        let amount = ctx.number(index)
+                        effect.amount = maximum.map { min(max(amount, 0), $0) } ?? amount
+                    } else if let parameter = input.parameter(ctx.inputs[index]) {
+                        effect.parameters[input.key] = parameter
+                    }
+                }
+                ctx.outputs[0] = .array([effect.stored])
+            }
+        }
+
+        // Engine/builtins/layer_effect_patches.cpp: prototype input order, tags, defaults
+        // and exact additionalParameters keys. A value input writes currentValue instead.
+        package static let all: [Diamond] = {
+            func amount(_ value: Double = 1) -> Input {
+                Input(1103, "amount", "Amount", .number(value), "", "The amount stored on the effect.")
+            }
+            func color(_ value: ColorValue) -> Input {
+                Input(1106, "color", "Color", .color(value), "inputColor", "The solid color, including its alpha.")
+            }
+            func offset(_ value: Double) -> Input {
+                Input(1111, "offset", "Offset", .point(.init(x: value, y: value)), "inputOffset", "Horizontal and vertical offsets for the map.")
+            }
+            func vibrant(_ second: ColorValue) -> [Input] {
+                [Input(1121, "color0", "Color 0", .color(.white), "inputColor0", "The first color of the pair."),
+                 Input(1122, "color1", "Color 1", .color(second), "inputColor1", "The second color of the pair."),
+                 Input(1123, "reversed", "Reversed", .bool(false), "inputReversed", "Marks the color pair as reversed.")]
+            }
+            func curve(_ tag: UInt64, _ id: String, _ name: String, _ key: String) -> Input {
+                Input(tag, id, name, .array([]), key, "An array of numbers. Any other value leaves this parameter out.")
+            }
+            let values = curve(1124, "values", "Values", "inputValues")
+            let mask = Input(1110, "maskImage", "Mask Image", .text(""), "inputMaskImage", "Image ID or asset name. Leave empty for no mask.")
+            let map = Input(1134, "colorMap", "Color Map", .text(""), "inputColorMap", "Image ID or asset name. Leave empty for no color map.")
+            let scale = Input(1126, "scale", "Scale", .number(1), "inputScale", "Scale factor stored alongside the effect.")
+            let start = Input(1132, "start", "Start", .number(0), "inputStart", "The start of the effect’s range.")
+            let end = Input(1133, "end", "End", .number(1), "inputEnd", "The end of the effect’s range.")
+            return [
+                Diamond(4038, "EDRGain", "EDR Gain", [amount()], maximum: 10),
+                Diamond(4039, "Meteor", "Meteor", [amount()], maximum: 10),
+                Diamond(4040, "MultiplyColor", "Multiply Color", [color(.white)]),
+                Diamond(4041, "ColorAdd", "Color Add", [color(.clear)]),
+                Diamond(4042, "ColorSubtract", "Color Subtract", [color(.clear)]),
+                Diamond(4043, "AlphaThreshold", "Alpha Threshold", [amount(0.5), color(.black)]),
+                Diamond(4044, "LuminanceToAlpha", "Luminance to Alpha", []),
+                Diamond(4045, "ChromaticAberration", "Chromatic Aberration", [
+                    Input(1107, "redOffset", "Red Offset", .point(.zero), "inputRedOffset", "Horizontal and vertical offsets for red."),
+                    Input(1108, "greenOffset", "Green Offset", .point(.zero), "inputGreenOffset", "Horizontal and vertical offsets for green."),
+                    Input(1109, "blueOffset", "Blue Offset", .point(.zero), "inputBlueOffset", "Horizontal and vertical offsets for blue."),
+                ]),
+                Diamond(4046, "DisplacementMap", "Displacement Map", [amount(), offset(0.5), mask]),
+                Diamond(4047, "VariableBlur", "Variable Blur", [
+                    Input(1103, "radius", "Radius", .number(10), "", "Blur radius stored in points."), mask,
+                    Input(1112, "normalizeEdges", "Normalize Edges", .bool(false), "inputNormalizeEdges", "Adds the edge normalization flag when on."),
+                    Input(1113, "normalizeEdgesTransparent", "Normalize Transparent Edges", .bool(false), "inputNormalizeEdgesTransparent", "Adds the transparent edge normalization flag when on."),
+                    Input(1114, "dither", "Dither", .bool(false), "inputDither", "Adds the dithering flag when on."),
+                ]),
+                Diamond(4048, "DistanceField", "Distance Field", [
+                    Input(1115, "renderMode", "Render Mode", .number(0), "renderMode", "0 for Fill, 1 for Stroke, 2 for Fill Stroke."),
+                    Input(1116, "invertsShape", "Inverts Shape", .bool(false), "invertsShape", "Marks the shape as inverted."),
+                    Input(1117, "foregroundColor", "Foreground Color", .color(.white), "foregroundColor", "Solid fill or stroke color."),
+                    Input(1118, "offset", "Offset", .number(0), "offset", "Distance from the shape’s edge."),
+                    Input(1119, "sharpness", "Sharpness", .number(1), "sharpness", "Sharpness of the edge."),
+                    Input(1120, "lineWidth", "Line Width", .number(1), "lineWidth", "Width of the stroke."),
+                ]),
+                Diamond(4049, "SRL", "SRL", [amount(0.5)], maximum: 1),
+                Diamond(4050, "CompressLuminance", "Compress Luminance", [amount()], maximum: 1),
+                Diamond(4051, "VibrantLight", "Vibrant Light", vibrant(.init(red: 0, green: 0.75, blue: 1))),
+                Diamond(4052, "VibrantDark", "Vibrant Dark", vibrant(.black)),
+                Diamond(4053, "VibrantLuminanceCurveIgnoreAlpha", "Vibrant Luminance Curve Ignore Alpha", [
+                    values, curve(1125, "valuesTransparent", "Values Transparent", "inputValuesTransparent"),
+                ]),
+                Diamond(4054, "LimitAveragePixelLuminance", "Limit Average Pixel Luminance", [
+                    amount(), scale, values,
+                    Input(1127, "useP3Space", "Use P3 Space", .bool(false), "inputUseP3Space", "Whether to use the P3 color space."),
+                    Input(1128, "displayInvertAware", "Display Invert Aware", .bool(false), "inputDisplayInvertAware", "Whether to account for inverted display colors."),
+                ]),
+                Diamond(4055, "SDRNormalize", "SDR Normalize", [
+                    Input(1103, "clamp", "Clamp", .number(1), "", "The clamp level for standard dynamic range."),
+                    Input(1129, "clampPreserveHue", "Clamp Preserve Hue", .bool(false), "inputClampPreserveHue", "Whether clamping should preserve hue."),
+                ]),
+                Diamond(4056, "EDRGainMultiply", "EDR Gain Multiply", [
+                    amount(), scale,
+                    Input(1130, "allowsGroup", "Allows Group", .bool(false), "inputAllowsGroup", "Whether the gain can apply to a group."),
+                    Input(1131, "adaptive", "Adaptive", .bool(false), "inputAdaptive", "Whether the gain is adaptive."), start, end,
+                ]),
+                Diamond(4057, "LuminanceMap", "Luminance Map", [amount(), map]),
+                Diamond(4058, "LuminanceCurveMap", "Luminance Curve Map", [amount(), values]),
+                Diamond(4059, "LUT", "LUT", [values, map, scale]),
+                Diamond(4060, "Curves", "Curves", [
+                    curve(1135, "redValues", "Red Values", "inputRedValues"), curve(1136, "greenValues", "Green Values", "inputGreenValues"),
+                    curve(1137, "blueValues", "Blue Values", "inputBlueValues"), curve(1138, "alphaValues", "Alpha Values", "inputAlphaValues"),
+                ]),
+                Diamond(4061, "AlphaSmoothThreshold", "Alpha Smooth Threshold", [start, end, amount(0), color(.black)]),
+                Diamond(4062, "ChromaticAberrationMap", "Chromatic Aberration Map", [amount(), offset(0), mask]),
+            ]
+        }()
+    }
+}

@@ -129,6 +129,7 @@ final class ViewerDeckView: NSView {
             self.onShapeChange?()
         }
         addSubview(documentCell)
+        documentCell.onBrowserBarChanged = { [weak self] in self?.superview?.needsLayout = true }
         wireTilt(on: documentCell)
         bottomDivider.isHidden = true
         bottomDivider.onDrag = { [weak self] delta in
@@ -503,6 +504,8 @@ final class ViewerDeckCell: NSView {
     /// `isHidden` AppKit owns. Its frame is the screen straight on, whatever the angle, so
     /// tilting never resizes the prototype (nor a recording of it).
     private let screenMount = ScreenMountView()
+    private var browserBar: ViewerBrowserBar?
+    var onBrowserBarChanged: (() -> Void)?
     private(set) weak var store: DocumentStore?
     /// Raw width over height of its screen (before any 3D phone chassis framing).
     private var screenShape: CGFloat = 390.0 / 844.0
@@ -609,6 +612,22 @@ final class ViewerDeckCell: NSView {
         screenMount.addSubview(viewer)
         addSubview(screenMount)
         viewer.onPhotoSheetChanged = { [weak self] in self?.syncPhoneFrame() }
+        viewer.onBrowserChromeChanged = { [weak self] chrome in self?.showBrowserChrome(chrome) }
+    }
+
+    private func showBrowserChrome(_ chrome: OrigamiBrowserChrome?) {
+        if let chrome {
+            if let browserBar { return browserBar.update(chrome) }
+            let bar = ViewerBrowserBar(viewer: viewer)
+            bar.update(chrome)
+            addSubview(bar)
+            browserBar = bar
+        } else {
+            browserBar?.removeFromSuperview()
+            browserBar = nil
+        }
+        needsLayout = true
+        onBrowserBarChanged?()
     }
 
     @available(*, unavailable)
@@ -981,7 +1000,14 @@ final class ViewerDeckCell: NSView {
         let tools = toolsView == nil ? 0 : max(bottomToolsHeight, 0)
         captionView?.frame = NSRect(x: 0, y: bounds.height - caption, width: bounds.width, height: caption)
         toolsView?.frame = NSRect(x: 0, y: 0, width: bounds.width, height: tools)
-        let stageRect = NSRect(x: 0, y: tools, width: bounds.width, height: max(bounds.height - caption - tools, 0))
+        // Reserve space before fitting either the flat prototype or the whole phone.
+        // The bar stays upright, outside the screen's touch cursor and orbit hit testing.
+        var stageRect = NSRect(x: 0, y: tools, width: bounds.width, height: max(bounds.height - caption - tools, 0))
+        if let browserBar {
+            let height = min(ViewerBrowserBar.height, stageRect.height / 2)
+            stageRect.size.height -= height
+            browserBar.frame = NSRect(x: 0, y: stageRect.maxY, width: bounds.width, height: height)
+        }
         currentStageRect = stageRect
 
         if frameKind == .iPhone18Pro {
@@ -1350,6 +1376,8 @@ public enum ViewerDeckPicture {
             deck.documentViewer.tap(at: tap)
             run(seconds)
         }
+        // The prototype may have shown or hidden its browser bar while it ran.
+        surface.layoutSubtreeIfNeeded()
         // The captions and tools are drawn as views are; each cell then composites its 3D
         // chassis and Viewer layers in order, since `cacheDisplay` leaves out the chassis'
         // IOSurface contents and the screen's 3D transform. Framed viewers are hidden during

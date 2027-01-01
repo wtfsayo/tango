@@ -54,6 +54,13 @@ extension PatchGuide {
             inputs: ["json": "The value to format."],
             outputs: ["text": "Indented text with object keys in byte order."],
             tags: ["json", "format", "encode", "origami"]),
+        "origamiJSONToLottie": PatchGuide(
+            "Makes one animation per JSON object. Connect Lottie Animation to the Video input of a Lottie view.",
+            tip: "For pasted text, use Text to JSON first. Embed images in the animation instead of linking to files.",
+            inputs: ["json": "A Lottie object with width (w), height (h), frame rate (fr), in point (ip) and out point (op)."],
+            outputs: ["animation": "The animation, or nothing on error.",
+                      "error": "On if the size or duration isn’t positive, the data is too large or it links to external resources."],
+            tags: ["json", "lottie", "animation", "bodymovin", "origami"]),
         "origamiJSONToShape": PatchGuide(
             "Reads the steps in JSON’s path array in order: moveTo and lineTo need a point, curveTo needs point, curveFrom and curveTo, and closePath needs nothing. Keys and step names must match exactly. The first step that fails empties the shape.",
             tip: "Connect Shape to a view’s Shape to draw it. Write points from 0 to 1 and set Coordinate Space to the size you want, so the same JSON draws at any size.",

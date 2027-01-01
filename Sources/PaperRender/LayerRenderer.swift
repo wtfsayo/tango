@@ -94,6 +94,7 @@ public final class LayerRenderer {
         var source = ""
         var player: VideoPlayer?
         var animation: LottieSurface?
+        var inlineAnimation: OrigamiLottie?
 
         init() {
             picture.masksToBounds = true
@@ -1955,23 +1956,32 @@ public final class LayerRenderer {
         let rawTime = node.playhead?.time ?? stored
         let time = rawTime.isFinite ? max(rawTime, 0) : 0
         let moving = node.playhead?.isPlaying ?? false
-        if source != entry.source {
+        let sourceChanged = source != entry.source
+        if sourceChanged {
             entry.player?.stop()
             entry.player = nil
             entry.source = source
             entry.picture.contents = nil
         }
         if node.kind == .lottie {
-            let data = animationData?(source)
-            if entry.animation?.data != data {
-                entry.animation?.remove()
-                entry.animation = data.flatMap { LottieSurface($0, in: entry.picture) }
+            if sourceChanged { entry.inlineAnimation = OrigamiLottie(source) }
+            // An asset can be replaced under the same name. A generated resource is
+            // immutable, and must never go to a file provider or the host’s metadata cache.
+            if sourceChanged || entry.inlineAnimation == nil {
+                let data: Data?
+                if let inline = entry.inlineAnimation { data = inline.data }
+                else { data = animationData?(source) }
+                if entry.animation?.data != data {
+                    entry.animation?.remove()
+                    entry.animation = data.flatMap { LottieSurface($0, in: entry.picture) }
+                }
             }
-            entry.glyph.isHidden = entry.animation != nil
+            entry.glyph.isHidden = entry.animation != nil || entry.inlineAnimation != nil || (source.isEmpty && node.origamiTransform)
             if let animation = entry.animation {
-                onVideoDuration?(source, animation.duration)
-                animation.show(time: time, bounds: bounds, gravity: entry.picture.contentsGravity, scale: scaleFactor)
-            } else if !source.isEmpty {
+                if entry.inlineAnimation == nil { onVideoDuration?(source, animation.duration) }
+                animation.show(time: time, resourceDuration: entry.inlineAnimation?.duration,
+                               bounds: bounds, gravity: entry.picture.contentsGravity, scale: scaleFactor)
+            } else if entry.inlineAnimation == nil, !source.isEmpty {
                 onVideoFailure?(source)
             }
             return

@@ -8,8 +8,7 @@ import PaperEngine
 
 /// Origami's Effects: a layer's stored LayerEffects (port 39), the effect patches and the
 /// Layer Effect Combiner (Engine/builtins/layer_effect_patches.cpp) import as editable
-/// patches and stored chains Tango draws, in order, live after reopening; Meta's own filters
-/// are named and left out.
+/// patches and stored chains, in order, live after reopening. Diamond filters are not drawn.
 @Suite struct OrigamiLayerEffectsImportTests {
     private typealias Port = OrigamiGraph.SourcePort
 
@@ -22,28 +21,40 @@ import PaperEngine
         let list = b.vector(effects.count)
         b.link(b.slot(stack, 0), list)
         for (index, effect) in effects.enumerated() {
-            let entry = b.table(4, effect.hardEdges ? [0, 1, 2, 3] : [0, 1, 2])
+            let entry = b.table(4, effect.parameters.isEmpty ? [0, 1, 2] : [0, 1, 2, 3])
             b.link(list + 4 + index * 4, entry)
             let filter = b.string(effect.filter)
             b.link(b.slot(entry, 0), filter)
             let input = b.string(effect.input)
             b.link(b.slot(entry, 1), input)
             b.number(b.slot(entry, 2), effect.amount.bitPattern, 8)
-            guard effect.hardEdges else { continue }
-            // additionalParameters: an UnstructuredF map of one boolean.
+            guard !effect.parameters.isEmpty else { continue }
             let map = b.table(2, [0, 1])
             b.link(b.slot(entry, 3), map)
             b.number(b.slot(map, 0), 1, 1)
-            let entries = b.vector(1)
+            let entries = b.vector(effect.parameters.count)
             b.link(b.slot(map, 1), entries)
-            let pair = b.table(2, [0, 1])
-            b.link(entries + 4, pair)
-            let key = b.string("inputHardEdges")
-            b.link(b.slot(pair, 0), key)
-            let flag = b.table(8, [0, 7])
-            b.link(b.slot(pair, 1), flag)
-            b.number(b.slot(flag, 0), 8, 1)
-            b.number(b.slot(flag, 7), 1, 1)
+            for (i, name) in effect.parameters.keys.sorted().enumerated() {
+                let pair = b.table(2, [0, 1])
+                b.link(entries + 4 + 4 * i, pair)
+                let key = b.string(name)
+                b.link(b.slot(pair, 0), key)
+                switch effect.parameters[name] {
+                case let .bool(value)?:
+                    let flag = b.table(8, [0, 7])
+                    b.link(b.slot(pair, 1), flag)
+                    b.number(b.slot(flag, 0), 8, 1)
+                    b.number(b.slot(flag, 7), value ? 1 : 0, 1)
+                case let .object(reference)?:
+                    let image = b.table(7, [0, 6])
+                    b.link(b.slot(pair, 1), image)
+                    b.number(b.slot(image, 0), 7, 1)
+                    let resource = b.table(2, [1]) // ResourceReferenceF defaults to IMAGE.
+                    b.link(b.slot(image, 6), resource)
+                    b.number(b.slot(resource, 1), UInt64(reference["id"]!.textValue)!, 8)
+                default: preconditionFailure("Unsupported effect fixture parameter")
+                }
+            }
         }
         return value
     }
@@ -79,10 +90,10 @@ import PaperEngine
         graph.connections = [(3, 33, 5, 51), (4, 41, 5, 52), (5, 54, 2, 27)]
         try graph.createNodes()
 
-        // The stored chain keeps Invert and the hard-edged Blur in order and names Meteor.
-        let stored = LayerEffect.chain(try #require(graph.layers[1]).value(.effects))
-        #expect(stored == [Self.invert, Self.hardBlur])
-        #expect(graph.warnings.contains("“Card” uses the DiamondMeteor effect, which Tango does not draw; it was left out."))
+        let cardValue = try #require(graph.layers[1]).value(.effects)
+        #expect(LayerEffect.chain(cardValue) == [Self.invert, Self.meteor, Self.hardBlur])
+        #expect(LayerEffect.drawn(cardValue, on: .view) == [Self.invert, Self.hardBlur])
+        #expect(graph.warnings.contains { $0.contains("Card") && $0.contains("DiamondMeteor") && $0.contains("does not draw") })
         // The cabled Tile stores none: its cable is mapped to its Effects.
         #expect(graph.layers[2]?.properties[.effects] == nil)
         #expect(graph.ports[2]?[27] == LayerProperty.effects.rawValue)
@@ -96,9 +107,47 @@ import PaperEngine
         #expect(combiner.kind == LayerEffect.combinerKind && combiner.inputCount == 3)
         #expect(graph.ports[5] == [51: "effects0", 52: "effects1", 53: "effects2", 54: "effects"])
         #expect(combiner.inputs == ["effects2": LayerEffect.stored([Self.sepia])])
-        // Meteor is one of Meta's own filters: named, with no patch for its cable to leave.
-        #expect(graph.nodes[6] == nil)
-        #expect(graph.warnings.contains("“Meteor Effect” runs one of Meta’s own filters, which Tango does not draw; it was omitted with its cables."))
+        #expect(graph.nodes[6]?.kind == "origamiMeteorEffect")
+        #expect(graph.ports[6]?[61] == "effect")
+        #expect(graph.warnings.contains { $0.contains("Meteor Effect") && $0.contains("does not draw") })
+    }
+
+    @Test func diamondSettingsAndCablesSurviveReopeningWithoutChangingThePicture() throws {
+        let mask = LayerEffect(filter: "DiamondVariableBlur", input: "", amount: 9, parameters: [
+            "inputDither": .bool(true),
+            "inputMaskImage": .object(["type": .number(7), "id": .text("18446744073709551610")]),
+        ])
+        let (package, warnings) = try OrigamiImport.load(EffectsFixture.graph(extra: mask), sourceProfile: .sRGB)
+        #expect(warnings.contains { $0.contains("DiamondVariableBlur") && $0.contains("does not draw") })
+        #expect(warnings.contains { $0.contains("DiamondAlphaSmoothThreshold") && $0.contains("does not draw") })
+        var document = try JSONDecoder().decode(PaperModel.Document.self, from: JSONEncoder().encode(package.document))
+        let card = try #require(document.screen.flattened.first { $0.name == "Card" })
+        #expect(LayerEffect.chain(card.value(.effects)) == [Self.invert, mask])
+        let tile = try #require(document.screen.flattened.first { $0.name == "Tile" })
+        let control = try #require(document.graph.nodes.first { $0.name == "Threshold" })
+        let threshold = try #require(document.graph.nodes.first { $0.kind == "origamiAlphaSmoothThresholdEffect" })
+        #expect(document.graph.connections.contains(Connection(from: PortRef(node: control.id, port: "value"),
+                                                                to: PortRef(node: threshold.id, port: "amount"))))
+        for amount in [0.75, 0.25] {
+            if amount == 0.25 { document.graph.update(control.id) { $0.inputs["value"] = .number(amount) } }
+            let runtime = Runtime(document: document)
+            runtime.tick(dt: 0)
+            let chain = try #require(runtime.resolvedLayer(tile.id)).value(.effects)
+            let expected = LayerEffect(filter: "DiamondAlphaSmoothThreshold", input: "", amount: amount, parameters: [
+                "inputStart": .number(0.125), "inputEnd": .number(0.875),
+                "inputColor": .object(["X": .number(1), "Y": .number(0), "Z": .number(0.5), "W": .number(0.5)]),
+            ])
+            #expect(LayerEffect.chain(chain) == [LayerEffect.Kind.brightness.effect(0.5), expected, Self.invert])
+            #expect(LayerEffect.drawn(chain, on: .view) == [LayerEffect.Kind.brightness.effect(0.5), Self.invert])
+        }
+        document.graph.update(threshold.id) { $0.inputs["start"] = .number(0.4) }
+        let edited = try JSONDecoder().decode(PaperModel.Document.self, from: JSONEncoder().encode(document))
+        let runtime = Runtime(document: edited)
+        runtime.tick(dt: 0)
+        let chain = LayerEffect.chain(try #require(runtime.resolvedLayer(tile.id)).value(.effects))
+        #expect(chain.first { $0.filter == "DiamondAlphaSmoothThreshold" }?.parameters["inputStart"] == .number(0.4))
+        let tinted = color(edited, at: Point2(x: 150, y: 50))
+        #expect(tinted.green < 0.2 && tinted.red > 0.35 && tinted.blue > 0.35)
     }
 
     /// A video keeps no Effects, and says so; an empty stored chain says nothing.
@@ -188,7 +237,7 @@ private enum EffectsFixture {
         var literal: Literal? = nil
     }
 
-    static func graph() -> Data {
+    static func graph(extra: LayerEffect? = nil) -> Data {
         var b = OrigamiFixture.Builder()
         let root = b.table(5, [1, 4])
         b.number(0, UInt64(root), 4)
@@ -201,8 +250,10 @@ private enum EffectsFixture {
              PortSpec(id: base + 2, tag: 6, name: "Color", type: 30, literal: .color(color.0, color.1, color.2, 1)),
              PortSpec(id: base + 3, tag: 39, name: "Effects", type: 26, literal: effects.map(Literal.effects))]
         }
-        let patches: [(UInt64, UInt64, String, String, [PortSpec], [PortSpec])] = [
-            (1, 7000, "builtin.layer.layer", "Card", layer(0, color: (1, 0, 0), base: 11, effects: [LayerEffect.Kind.invert.effect(0)]), []),
+        var card = [LayerEffect.Kind.invert.effect(0)]
+        if let extra { card.append(extra) }
+        var patches: [(UInt64, UInt64, String, String, [PortSpec], [PortSpec])] = [
+            (1, 7000, "builtin.layer.layer", "Card", layer(0, color: (1, 0, 0), base: 11, effects: card), []),
             (2, 7000, "builtin.layer.layer", "Tile", layer(100, color: (0, 1, 0), base: 21, effects: nil), []),
             (3, 4030, "builtin.brightnessLayerEffect", "Brightness Effect",
              [PortSpec(id: 31, tag: 1103, name: "Brightness", type: 0, literal: .number(0.5))],
@@ -212,7 +263,21 @@ private enum EffectsFixture {
              [PortSpec(id: 51, tag: 0, name: "", type: 26), PortSpec(id: 52, tag: 0, name: "", type: 26)],
              [PortSpec(id: 53, tag: 1200, name: "Layer Effects", type: 26)]),
         ]
-        let cables: [((UInt64, UInt64), (UInt64, UInt64))] = [((3, 32), (5, 51)), ((4, 41), (5, 52)), ((5, 53), (2, 24))]
+        var cables: [((UInt64, UInt64), (UInt64, UInt64))] = [((3, 32), (5, 51)), ((4, 41), (5, 52)), ((5, 53), (2, 24))]
+        if extra != nil {
+            patches[4].4.insert(PortSpec(id: 54, tag: 0, name: "", type: 26), at: 1)
+            patches.append((6, 4061, "builtin.alphaSmoothThresholdLayerEffect", "Smooth", [
+                PortSpec(id: 61, tag: 1132, name: "Start", type: 0, literal: .number(0.125)),
+                PortSpec(id: 62, tag: 1133, name: "End", type: 0, literal: .number(0.875)),
+                PortSpec(id: 63, tag: 1103, name: "Amount", type: 0),
+                PortSpec(id: 64, tag: 1106, name: "Color", type: 30, literal: .color(1, 0, 0.5, 0.5)),
+            ], [PortSpec(id: 65, tag: 1200, name: "Layer Effect", type: 26)]))
+            patches.append((7, 4001, "builtin.value", "Threshold",
+                            [PortSpec(id: 71, tag: 1, name: "Value", type: 0, literal: .number(0.75))],
+                            [PortSpec(id: 72, tag: 11, name: "Value", type: 0)]))
+            cables.append(((7, 72), (6, 63)))
+            cables.append(((6, 65), (5, 54)))
+        }
         let list = b.vector(patches.count)
         b.link(b.slot(graph, 9), list)
         for (index, (id, builtin, prototype, name, inputs, outputs)) in patches.enumerated() {

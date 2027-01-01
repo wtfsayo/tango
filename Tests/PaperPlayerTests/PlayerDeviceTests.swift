@@ -189,4 +189,217 @@ import simd
         device.appearanceChanged()
         #expect(heard.values["device.dark"] == .bool(true))
     }
+
+    // MARK: Origami Device Motion
+
+    /// An Origami Device Motion source a test drives: it counts starts and stops, says which
+    /// readings run, and keeps what each start was handed, so a test can send a reading as
+    /// a run that already ended.
+    final class FakeSensor {
+        let runs: (acceleration: Bool, rotationRate: Bool)
+        var receivers: [@MainActor (PlayerDevice.RawMotion.Reading) -> Void] = []
+        var stops = 0
+        var starts: Int { receivers.count }
+
+        init(acceleration: Bool = true, rotationRate: Bool = true) {
+            runs = (acceleration, rotationRate)
+        }
+
+        var sensor: PlayerDevice.RawMotion {
+            .init(start: { [self] in receivers.append($0); return runs }, stop: { [self] in stops += 1 })
+        }
+
+        /// A reading from the latest start, or from `run`, counted from 0.
+        func send(_ reading: PlayerDevice.RawMotion.Reading, run: Int? = nil) {
+            receivers[run ?? receivers.count - 1](reading)
+        }
+    }
+
+    private func vector(_ x: Double, _ y: Double, _ z: Double) -> Value {
+        .array([.number(x), .number(y), .number(z)])
+    }
+
+    private func motionDevice(_ sources: [OrigamiMotionSource: PlayerDevice.RawMotion]) -> (PlayerDevice, Heard, () -> Int) {
+        let heard = Heard()
+        var changes = 0
+        let device = PlayerDevice(
+            report: { heard.values[$0] = $1 }, appearance: { ("Test iPhone", false, 3) }, haptic: { _ in }, sound: { _, _ in },
+            origamiMotion: sources
+        )
+        device.onChange = { changes += 1 }
+        return (device, heard, { changes })
+    }
+
+    private let phoneKeys = (
+        acceleration: OrigamiMotionSource.device.accelerationKey, rotationRate: OrigamiMotionSource.device.rotationRateKey
+    )
+    private let headphoneKeys = (
+        acceleration: OrigamiMotionSource.headphones.accelerationKey, rotationRate: OrigamiMotionSource.headphones.rotationRateKey
+    )
+
+    @Test func eachOrigamiMotionSourceRunsOnlyWhileAskedForAndReportsOnlyItsOwnReadings() {
+        let phone = FakeSensor(), airpods = FakeSensor()
+        let (device, heard, changes) = motionDevice([.device: phone.sensor, .headphones: airpods.sensor])
+        #expect(phoneKeys.acceleration != headphoneKeys.acceleration)
+        // Nothing starts, and nothing asks for permission, until a patch asks.
+        device.syncOrigamiMotion([])
+        #expect(phone.starts == 0 && airpods.starts == 0)
+        #expect(heard.values.isEmpty)
+
+        // Both at once: each reads zero until its first reading.
+        device.syncOrigamiMotion([.device, .headphones])
+        #expect(phone.starts == 1 && airpods.starts == 1)
+        for key in [phoneKeys.acceleration, phoneKeys.rotationRate, headphoneKeys.acceleration, headphoneKeys.rotationRate] {
+            #expect(heard.values[key] == vector(0, 0, 0))
+        }
+
+        // The accelerometer and gyroscope each report their own, raw.
+        let before = changes()
+        phone.send(.sample(acceleration: SIMD3(0.1, -0.98, 0.02), rotationRate: nil))
+        #expect(changes() == before + 1)
+        #expect(heard.values[phoneKeys.acceleration] == vector(0.1, -0.98, 0.02))
+        #expect(heard.values[phoneKeys.rotationRate] == vector(0, 0, 0))
+        phone.send(.sample(acceleration: nil, rotationRate: SIMD3(1.5, 0, -0.25)))
+        #expect(heard.values[phoneKeys.acceleration] == vector(0.1, -0.98, 0.02))
+        #expect(heard.values[phoneKeys.rotationRate] == vector(1.5, 0, -0.25))
+        #expect(heard.values[headphoneKeys.acceleration] == vector(0, 0, 0))
+        airpods.send(.sample(acceleration: SIMD3(0, -1, 0), rotationRate: SIMD3(0.3, 0.2, 0.1)))
+        #expect(heard.values[headphoneKeys.acceleration] == vector(0, -1, 0))
+        #expect(heard.values[headphoneKeys.rotationRate] == vector(0.3, 0.2, 0.1))
+        #expect(heard.values[phoneKeys.rotationRate] == vector(1.5, 0, -0.25))
+
+        // Asked for again, as every frame does: nothing restarts.
+        device.syncOrigamiMotion([.headphones, .device])
+        #expect(phone.starts == 1 && airpods.starts == 1)
+
+        // Only the headphones still asked for: the phone's sensors stop, theirs run on.
+        device.syncOrigamiMotion([.headphones])
+        #expect(phone.stops == 1 && airpods.stops == 0)
+        #expect(device.origamiMotionActive == [.headphones])
+        #expect(heard.values[phoneKeys.acceleration] == .array([]))
+        #expect(heard.values[phoneKeys.rotationRate] == .array([]))
+        phone.send(.sample(acceleration: SIMD3(9, 9, 9), rotationRate: SIMD3(9, 9, 9)))
+        #expect(heard.values[phoneKeys.acceleration] == .array([]))
+        #expect(heard.values[phoneKeys.rotationRate] == .array([]))
+        airpods.send(.sample(acceleration: SIMD3(0.5, -0.5, 0), rotationRate: nil))
+        #expect(heard.values[headphoneKeys.acceleration] == vector(0.5, -0.5, 0))
+        #expect(heard.values[headphoneKeys.rotationRate] == vector(0.3, 0.2, 0.1))
+    }
+
+    @Test func disabledOrOffScreenOrigamiMotionStopsAndDropsLateReadings() {
+        let phone = FakeSensor()
+        let (device, heard, _) = motionDevice([.device: phone.sensor])
+        device.syncOrigamiMotion([.device])
+        phone.send(.sample(acceleration: SIMD3(1, 2, 3), rotationRate: SIMD3(4, 5, 6)))
+        #expect(heard.values[phoneKeys.acceleration] == vector(1, 2, 3))
+
+        // The player leaves the screen, or the app the front: the sensors stop with it.
+        device.stop()
+        #expect(phone.stops == 1)
+        #expect(device.origamiMotionActive.isEmpty)
+        #expect(heard.values[phoneKeys.acceleration] == .array([]))
+        #expect(heard.values[phoneKeys.rotationRate] == .array([]))
+        phone.send(.sample(acceleration: SIMD3(7, 7, 7), rotationRate: SIMD3(7, 7, 7)), run: 0)
+        #expect(heard.values[phoneKeys.acceleration] == .array([]))
+
+        // Back on screen: started anew at zero, and a reading the first run queued is
+        // still dropped.
+        device.syncOrigamiMotion([.device])
+        #expect(phone.starts == 2)
+        #expect(heard.values[phoneKeys.acceleration] == vector(0, 0, 0))
+        phone.send(.sample(acceleration: SIMD3(7, 7, 7), rotationRate: SIMD3(7, 7, 7)), run: 0)
+        #expect(heard.values[phoneKeys.acceleration] == vector(0, 0, 0))
+        #expect(heard.values[phoneKeys.rotationRate] == vector(0, 0, 0))
+        phone.send(.sample(acceleration: SIMD3(0, 0, -1), rotationRate: nil))
+        #expect(heard.values[phoneKeys.acceleration] == vector(0, 0, -1))
+
+        // Enable turned off: the runtime asks for nothing, and the sensors stop.
+        device.syncOrigamiMotion([])
+        #expect(phone.stops == 2)
+        #expect(heard.values[phoneKeys.acceleration] == .array([]))
+        phone.send(.sample(acceleration: SIMD3(3, 3, 3), rotationRate: nil))
+        #expect(heard.values[phoneKeys.acceleration] == .array([]))
+        // Stopped already: leaving the screen stops nothing again.
+        device.stop()
+        #expect(phone.stops == 2)
+    }
+
+    @Test func missingRefusedOrFailedOrigamiMotionReadsAsUnavailable() {
+        // A phone with neither source, as the simulator: both read unavailable.
+        let (bare, bareHeard, _) = motionDevice([:])
+        bare.syncOrigamiMotion([.device, .headphones])
+        #expect(bare.origamiMotionActive == [.device, .headphones])
+        for key in [phoneKeys.acceleration, phoneKeys.rotationRate, headphoneKeys.acceleration, headphoneKeys.rotationRate] {
+            #expect(bareHeard.values[key] == .array([]))
+        }
+
+        // An accelerometer without a gyroscope; headphones whose motion access was refused.
+        let phone = FakeSensor(acceleration: true, rotationRate: false)
+        let airpods = FakeSensor(acceleration: false, rotationRate: false)
+        let (device, heard, _) = motionDevice([.device: phone.sensor, .headphones: airpods.sensor])
+        device.syncOrigamiMotion([.device, .headphones])
+        #expect(heard.values[phoneKeys.acceleration] == vector(0, 0, 0))
+        #expect(heard.values[phoneKeys.rotationRate] == .array([]))
+        #expect(heard.values[headphoneKeys.acceleration] == .array([]))
+        #expect(heard.values[headphoneKeys.rotationRate] == .array([]))
+        phone.send(.sample(acceleration: SIMD3(0, 0, -1), rotationRate: SIMD3(1, 1, 1)))
+        #expect(heard.values[phoneKeys.acceleration] == vector(0, 0, -1))
+        #expect(heard.values[phoneKeys.rotationRate] == .array([]))
+        airpods.send(.sample(acceleration: SIMD3(1, 1, 1), rotationRate: SIMD3(1, 1, 1)))
+        #expect(heard.values[headphoneKeys.acceleration] == .array([]))
+
+        // A sensor that stops by itself reads unavailable, says nothing more, and is not
+        // started again while it is still asked for.
+        phone.send(.failed)
+        #expect(phone.stops == 1)
+        #expect(heard.values[phoneKeys.acceleration] == .array([]))
+        phone.send(.sample(acceleration: SIMD3(2, 2, 2), rotationRate: nil))
+        #expect(heard.values[phoneKeys.acceleration] == .array([]))
+        device.syncOrigamiMotion([.device, .headphones])
+        #expect(phone.starts == 1)
+        // Asked for anew, it starts again.
+        device.syncOrigamiMotion([.headphones])
+        device.syncOrigamiMotion([.device, .headphones])
+        #expect(phone.starts == 2)
+        #expect(heard.values[phoneKeys.acceleration] == vector(0, 0, 0))
+    }
+
+    @Test func origamiMotionLeavesThePhonesTiltAndItsRecenteringAlone() throws {
+        var heard: [String: Value] = [:]
+        var receive: (@MainActor (simd_double3x3, SIMD3<Double>) -> Void)?
+        var tiltStops = 0
+        let phone = FakeSensor()
+        let device = PlayerDevice(
+            report: { heard[$0] = $1 }, appearance: { ("Test iPhone", false, 3) }, haptic: { _ in }, sound: { _, _ in },
+            motion: .init(start: { receive = $0 }, stop: { tiltStops += 1 }),
+            origamiMotion: [.device: phone.sensor]
+        )
+        device.sync([.motion])
+        device.syncOrigamiMotion([.device])
+        #expect(device.active == [.motion])
+        let send = try #require(receive)
+        let down = SIMD3<Double>(0, 0, -1)
+        let rest = turn(pitch: 70, roll: 0, yaw: 0)
+        send(rest.transpose, rest.transpose * down)
+        let tipped = rest * turn(pitch: 10, roll: 0, yaw: 0)
+        send(tipped.transpose, tipped.transpose * down)
+        #expect(abs((heard["motion.pitch"]?.numberValue ?? .nan) - 10) < 1e-6)
+
+        // Raw readings stopping leave the tilt running, and recentering still works.
+        device.syncOrigamiMotion([])
+        #expect(tiltStops == 0 && phone.stops == 1)
+        device.recenterMotion()
+        #expect(heard["motion.pitch"] == .number(0))
+        send(tipped.transpose, tipped.transpose * down)
+        let further = tipped * turn(pitch: 5, roll: 0, yaw: 0)
+        send(further.transpose, further.transpose * down)
+        #expect(abs((heard["motion.pitch"]?.numberValue ?? .nan) - 5) < 1e-6)
+
+        // And the tilt stopping leaves the raw readings running.
+        device.syncOrigamiMotion([.device])
+        device.sync([])
+        #expect(tiltStops == 1 && phone.stops == 1)
+        phone.send(.sample(acceleration: SIMD3(0, -1, 0), rotationRate: nil))
+        #expect(heard[phoneKeys.acceleration] == vector(0, -1, 0))
+    }
 }

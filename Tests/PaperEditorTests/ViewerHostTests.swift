@@ -123,6 +123,28 @@ import PaperModel
         #expect(view.host.scale == 0.5)
     }
 
+    @Test func tappingRestartResetsTheViewerAndStopsOutstandingWorkOnTheNextFrame() throws {
+        let store = buttonStore()
+        let edit = AssistantToolbox(store: store).call("edit_document", input: ["operations": [
+            ["op": "add_patch", "kind": "restartPrototype", "ref": "restart"],
+            ["op": "connect", "from": try #require(store.document.graph.patches.first { $0.kind == "interaction" }).id.uuidString,
+             "output": "tap", "to": "restart", "input": "restart"],
+        ]])
+        #expect(!edit.isError, "\(edit.text)")
+        let view = viewer(store)
+        view.advance(by: frame)
+        view.host.apple.run(UUID()) { try? await Task.sleep(for: .seconds(60)) }
+        defer { view.host.stop() }
+        view.tap(at: Point2(x: 200, y: 200))
+        view.advance(by: frame)
+        view.advance(by: frame)
+        #expect(view.host.apple.isBusy)
+        #expect(output("counter", "value", in: view, store) == .number(1))
+        view.advance(by: frame)
+        #expect(!view.host.apple.isBusy)
+        #expect(output("counter", "value", in: view, store) == .number(0))
+    }
+
     @Test func startingOverStopsWhatAIPatchesWereDoing() async {
         let store = DocumentStore(package: DocumentPackage(document: SampleDocuments.card().document))
         let view = viewer(store)

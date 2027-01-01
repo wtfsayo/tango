@@ -786,6 +786,41 @@ def printTraces : IO Unit := do
 
 end Append
 
+namespace Restart
+
+-- Each input is the trigger loop seen by one evaluated Restart patch.
+def step (frame : Nat) (pending : Bool) (rows : List Bool) : Nat × Bool :=
+  let current := if pending then 1 else frame + 1
+  (current, decide (current > 1) && rows.any id)
+
+theorem firstFrame (rows : List Bool) : step 0 false rows = (1, false) := by
+  simp [step]
+
+theorem deferred (frame : Nat) (h : 0 < frame) (rows : List Bool) (hit : true ∈ rows) :
+    step frame false rows = (frame + 1, true) := by
+  have next : frame + 1 > 1 := by omega
+  simp [step, next, List.any_eq_true, hit]
+
+theorem oneReset (frame : Nat) (rows : List Bool) :
+    step frame true rows = (1, false) := by
+  simp [step]
+
+theorem laterRow : step 1 false [false, true] = (2, true) := by decide
+
+#print axioms firstFrame
+#print axioms deferred
+#print axioms oneReset
+#print axioms laterRow
+
+def printTraces : IO Unit := do
+  for mask in [:64] do
+    let mut state := (0, false)
+    for tick in [:8] do
+      state := step state.1 state.2 [mask.testBit tick]
+      IO.println state.1
+
+end Restart
+
 def main : IO Unit := do
   for d in [:5] do
     for mask in [:256] do
@@ -833,3 +868,4 @@ def main : IO Unit := do
   printShimmerTraces
   Edge.printTraces
   Append.printTraces
+  Restart.printTraces

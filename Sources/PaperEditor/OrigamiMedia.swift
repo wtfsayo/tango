@@ -411,7 +411,8 @@ nonisolated extension OrigamiGraph {
                 cables.append(Connection(from: .init(node: node.id, port: "frameHeight"), to: .init(node: map, port: "height")))
                 cables.append(Connection(from: .init(node: map, port: "image"), to: .init(node: node.id, port: "image")))
             }
-            guard source.builtin == 7007 || source.builtin == 7019, let layer = layers[id] else { continue }
+            guard source.builtin == 7007 || source.builtin == 7019 || source.builtin == 7021,
+                  let layer = layers[id] else { continue }
             // Fill Style (LayerPorts::ContentMode, tag 26) is a number in Origami and a named
             // Content Mode in Tango: a cable reaches the view through the adapter that names it.
             if let style = source.inputs.first(where: \.isFillStyle),
@@ -424,13 +425,13 @@ nonisolated extension OrigamiGraph {
                 cables.append(Connection(from: .init(node: adapter.id, port: "mode"),
                                          to: .init(node: node.id, port: LayerProperty.contentMode.rawValue)))
             }
-            guard source.builtin == 7007 else { continue }
+            guard layer.kind.hasPlayhead else { continue }
             let time = PatchNode(kind: "videoTime", position: .init(x: node.position.x + 300, y: node.position.y), layerID: layer.id)
             generated.append(time)
             // Playback (LayerPorts::PlaybackType, tag 147): 0 is Synchronous, where Origami's
             // engine keeps the time; the default, Asynchronous, follows the player, as Tango's
             // own videos do.
-            if let playbackType = source.inputs.first(where: { $0.tag == 147 }) {
+            if source.builtin == 7007, let playbackType = source.inputs.first(where: { $0.tag == 147 }) {
                 if connections.contains(where: { $0.3 == playbackType.id }) {
                     warnings.append("Playback on “\(layer.name)” is driven by a cable. Tango plays it asynchronously.")
                 } else if (values[playbackType.id] ?? playbackType.defaultValue)?.numberValue == 0 {
@@ -441,26 +442,28 @@ nonisolated extension OrigamiGraph {
             var scrub = PatchNode(kind: "origamiVideoScrub", position: .init(x: node.position.x - 300, y: node.position.y))
             for output in source.outputs {
                 let name: String?
-                switch output.name {
-                case "Current Time":
+                switch (output.tag, output.name) {
+                case (1001, _), (_, "Current Time"):
                     routedOutputs[id, default: [:]][output.id] = .init(node: scrub.id, port: "currentTime")
                     continue
-                case "Duration": name = "duration"
-                case "Natural Size": name = "size"
-                case "Progress": name = "progress"
-                case "Playing": name = "playing"
-                case "Ended": name = "ended"
+                case (1002, _), (_, "Duration"): name = "duration"
+                case (1004, _), (_, "Natural Size"): name = "size"
+                case (_, "Progress"): name = "progress"
+                case (_, "Playing"): name = "playing"
+                case (_, "Ended"): name = "ended"
                 default: name = nil
                 }
                 if let name { routedOutputs[id, default: [:]][output.id] = .init(node: time.id, port: name) }
             }
             for input in source.inputs {
                 let destination: String?
-                switch input.name {
-                case "Play": ports[id, default: [:]][input.id] = "playing"; destination = nil
-                case "Rate": ports[id, default: [:]][input.id] = "playbackRate"; destination = nil
-                case "Scrub": destination = "scrub"
-                case "Scrub Time": destination = "time"
+                switch (input.tag, input.name) {
+                case (505, _), (_, "Lottie Animation"): ports[id, default: [:]][input.id] = "video"; destination = nil
+                case (141, _), (_, "Play"): ports[id, default: [:]][input.id] = "playing"; destination = nil
+                case (144, _), (_, "Rate"): ports[id, default: [:]][input.id] = "playbackRate"; destination = nil
+                case (145, _), (_, "Loop"): ports[id, default: [:]][input.id] = "loops"; destination = nil
+                case (142, _), (_, "Scrub"): destination = "scrub"
+                case (143, _), (_, "Scrub Time"): destination = "time"
                 default: destination = nil
                 }
                 if let destination {

@@ -36,5 +36,12 @@ extension PatchGuide {
             inputs: ["effects": "Effects to apply after those of the inputs before it."],
             outputs: ["effects": "Every effect of its inputs, in order, for a view’s Effects."],
             tags: ["layer effect", "combine", "effect stack", "chain", "filter", "origami"])),
-    ])
+    ] + LayerEffect.Diamond.all.map { effect in
+        (effect.patchKind, PatchGuide(
+            "Builds an editable \(effect.name) value. Tango saves it in the chain but skips it when drawing the view, as open-source Origami does.",
+            tip: "Cable Layer Effect into a Layer Effect Combiner to keep its place among the other effects.",
+            inputs: Dictionary(uniqueKeysWithValues: effect.inputs.map { ($0.port.id, $0.help) }),
+            outputs: ["effect": "A chain containing the \(effect.filter) filter and its settings."],
+            tags: ["layer effect", "filter", "origami", effect.filter.lowercased()]))
+    })
 }

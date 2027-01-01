@@ -93,6 +93,7 @@ nonisolated extension OrigamiGraph {
         9017: ("origamiGetKeys", [1: "object"], [10: "keys"]),
         9018: ("origamiArrayJoin", [:], [10: "array"]),
         9019: ("origamiJSONToShape", [1: "json", 3: "coordinateSpace"], [2: "shape", 4: "error"]),
+        9020: ("origamiJSONToLottie", [1: "json"], [100: "animation", 101: "error"]),
         9021: ("origamiObjectJoin", [:], [10: "object"]),
         9022: ("origamiTextToJSON", [1: "text"], [2: "json"]),
     ]

@@ -159,6 +159,7 @@ public final class PlayerView: UIView, UIKeyInput {
 
     private func syncDevice() {
         device?.sync(host.runtime.capabilities)
+        device?.syncOrigamiMotion(host.runtime.origamiMotionSources)
         device?.syncOrientation(host.runtime.usesOrigamiDeviceInfo) { reportSafeArea() }
     }
 

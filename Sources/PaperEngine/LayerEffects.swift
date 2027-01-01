@@ -2,7 +2,7 @@ import Foundation
 import PaperModel
 
 /// One filter of a view's Effects (`LayerProperty.effects`), as Origami's `LayerEffect`
-/// (foundation `layer_effects.h`) has it: a Core Image filter's name, the input its amount
+/// (foundation `layer_effects.h`) has it: a filter's name, the input its amount
 /// sets, the amount, and any further parameters. Tango adds whether it is on, so an effect
 /// can be switched off in the Inspector without losing its place or amount.
 ///
@@ -223,7 +223,7 @@ extension StandardPatches {
                 let hardEdges = kind == .blur && ctx.bool(1)
                 ctx.outputs[0] = LayerEffect.stored([kind.effect(setting, hardEdges: hardEdges)])
             }
-        } + [
+        } + LayerEffect.Diamond.all.map(\.definition) + [
             PatchDefinition(
                 kind: LayerEffect.combinerKind, name: "Layer Effect Combiner", category: .utility,
                 summary: "Joins layer effects into one chain, applied in the order of its inputs.",

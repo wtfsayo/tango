@@ -39,6 +39,29 @@ extension PatchGuide {
             ],
             tags: ["origami", "audio", "sound effect", "ui sound", "feedback"]
         ),
+        "origamiMotion": PatchGuide(
+            "Reads raw motion on the iPhone Player. The Mac Viewer’s simulated tilt drives Device Motion instead.",
+            tip: "Connect Acceleration to Split 3D Vector to use one axis at a time.",
+            inputs: ["enabled": "Request readings while on.", "hardware": "0 reads the device. 1 reads compatible AirPods."],
+            outputs: [
+                "hasAcceleration": "On when the selected source supplies acceleration.",
+                "acceleration": "Acceleration along X, Y and Z in g, including gravity. Zero when unavailable.",
+                "hasRotationRate": "On when the selected source supplies rotation rate.",
+                "rotationRate": "Rotation around X, Y and Z in radians per second. Zero when unavailable.",
+            ], tags: ["gyroscope", "accelerometer", "headphones", "airpods", "shake"]
+        ),
+        "origamiBrowserChrome": PatchGuide(
+            "Shows a browser bar in the Mac Viewer. The last loop item sets the controls.",
+            inputs: [
+                "enabled": "Show the bar.", "url": "Address to display. The Viewer never loads it.",
+                "enableBack": "Allow Back presses.", "enableForward": "Allow Forward presses.",
+            ], tags: ["browser", "address bar", "navigation"]
+        ),
+        "origamiBrowserButtons": PatchGuide(
+            "Reports clicks in the bar shown by Browser Chrome.",
+            outputs: ["back": "Pulses when you press Back.", "forward": "Pulses when you press Forward."],
+            tags: ["browser", "back", "forward", "navigation"]
+        ),
         "origamiDeviceInfo": PatchGuide(
             "Reads the imported device profile and the current screen. Turning the phone can change Orientation without rotating the layout.",
             tip: "Use the first Safe Area value to place a status bar below the camera.",
@@ -73,6 +96,12 @@ extension PatchGuide {
             tip: "Connect Identifier to Text Length and use Is Empty to choose a fallback layout.",
             outputs: ["identifier": "The model code, or empty text when the preview or player supplies none."],
             tags: ["device", "iphone", "model", "status bar"]
+        ),
+        "origamiDeviceButtons": PatchGuide(
+            "Reports the back button of the device playing the prototype. An iPhone, iPad and Mac have none, so press Escape on a keyboard connected to the Viewer or the phone instead. Holding the button is one press.",
+            tip: "Connect Back to a Counter’s Decrease to step back through screens.",
+            outputs: ["back": "Pulses on the frame the back button or Escape goes down. Several devices pressing at once pulse once."],
+            tags: ["back button", "hardware back", "android", "escape", "dismiss", "go back"]
         ),
     ]
 }

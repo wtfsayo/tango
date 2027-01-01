@@ -18,6 +18,29 @@ import PaperEngine
         return graph
     }
 
+    @Test func restartKeepsItsPulseCableAfterReopeningAndIgnoresStartup() throws {
+        let graph = try imported([
+            1: .init(builtin: 11002, prototype: "builtin.restart.prototype", name: "Restart Prototype",
+                     inputs: [Port(id: 11, name: "Restart", type: 5, subtype: 1, tag: 1)], outputs: []),
+        ])
+        let restart = try #require(graph.nodes[1])
+        let port = try #require(graph.ports[1]?[11])
+        var editable = Graph(nodes: [restart])
+        let button = editable.add(PatchNode(kind: PatchKind.button))
+        editable.connect(from: .init(node: button, port: "pressed"), to: .init(node: restart.id, port: port))
+        let document = PaperModel.Document(graph: editable)
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: document.encoded()))
+        runtime.press(control: button)
+        runtime.tick(dt: 0)
+        runtime.tick(dt: 1)
+        #expect(runtime.frameCount == 2)
+        runtime.press(control: button)
+        runtime.tick(dt: 1)
+        #expect(runtime.time == 2)
+        runtime.tick(dt: 0)
+        #expect(runtime.time == 0 && runtime.frameCount == 1)
+    }
+
     @Test func transitionsKeepPrecisionAndGenericPortsAfterReopening() throws {
         let graph = try imported([
             1: .init(builtin: 1007, prototype: "builtin.transition", name: "Transition",

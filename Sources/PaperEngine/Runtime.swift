@@ -210,6 +210,8 @@ public final class Runtime {
     /// Supplied by the player. Sampled once per frame, only when a Device Time patch is enabled.
     package var origamiDeviceTime: (() -> OrigamiDeviceTime)?
     package private(set) var usesOrigamiDeviceInfo = false
+    package private(set) var origamiMotionSources: Set<OrigamiMotionSource> = []
+    package private(set) var browserChrome: OrigamiBrowserChrome?
     package private(set) var usesTrackpad = false
     private var pendingDeviceEvents: Set<String> = []
     private var deviceEvents: Set<String> = []
@@ -467,8 +469,10 @@ public final class Runtime {
         needsFrame = true
     }
 
-    /// How long a video is, if its player has said.
-    public func videoDuration(of source: String) -> Double? { videoDurations[source] }
+    /// Generated animations carry their own metadata and never open a media player.
+    public func videoDuration(of source: String) -> Double? {
+        OrigamiLottie(source)?.duration ?? videoDurations[source]
+    }
 
     /// Tells the runtime how big the video a `video` value names is, once its player has
     /// loaded it. Until then a video is 0 by 0.
@@ -479,8 +483,9 @@ public final class Runtime {
         needsFrame = true
     }
 
-    /// How big a video is, if its player has said.
-    public func videoSize(of source: String) -> Size2? { videoSizes[source] }
+    public func videoSize(of source: String) -> Size2? {
+        OrigamiLottie(source)?.size ?? videoSizes[source]
+    }
 
     /// Videos the host could not load (a missing asset, an address that is not a video).
     /// They stand still, so a typo does not keep the prototype asking for frames. Restart
@@ -581,6 +586,9 @@ public final class Runtime {
         case keyboard
         case origamiKeyboard
         case origamiDeviceTime
+        case origamiDeviceButtons
+        case origamiMotion
+        case origamiBrowserChrome
         /// Reads Origami's text input status as the last frame left it (`OrigamiTextInputStatus`).
         case textInputInfo
         case origamiMouse
@@ -641,7 +649,7 @@ public final class Runtime {
             literals = sources.map { if case let .literal(value) = $0 { [value] } else { nil } }
             self.pulseOutputs = pulseOutputs
             let triggerSource: Source? = switch kind {
-            case "origamiDelayOne", "origamiWait": sources.first
+            case "origamiDelayOne", "origamiWait", "restartPrototype": sources.first
             case "origamiArrayAppend": sources.last
             default: nil
             }
@@ -892,6 +900,8 @@ public final class Runtime {
         }
     }
     private var needsFrame = true
+    private var restartPending = false
+    package var onRestart: (() -> Void)?
 
     // Text fields. A field keeps what was typed in it until the prototype restarts.
     private var focus: ResolvedLayer.Hit?
@@ -1141,6 +1151,9 @@ public final class Runtime {
 
     /// Starts the prototype over: clears all state and time.
     public func restart() {
+        restartPending = false
+        onRestart?()
+        pressedControls.removeAll(keepingCapacity: true)
         time = 0
         frameCount = 0
         arena.reset()
@@ -1185,6 +1198,8 @@ public final class Runtime {
         effects = []
         pendingDeviceEvents = []
         hardwareRequests = [:]
+        origamiMotionSources.removeAll(keepingCapacity: true)
+        browserChrome = nil
         keyboardStatus = nil
         textInputStatus = nil
         publishedTextInputStatus = nil
@@ -1389,6 +1404,12 @@ public final class Runtime {
                 role = .webSocket
             } else if let task = StandardPatches.aiTasks[node.kind] {
                 role = .ai(task)
+            } else if node.kind == "origamiMotion" {
+                role = .origamiMotion
+            } else if node.kind == "origamiBrowserChrome" {
+                role = .origamiBrowserChrome
+            } else if node.kind == OrigamiDeviceButtons.kind {
+                role = .origamiDeviceButtons
             } else if let definition = registry.definition(node.kind), let keys = definition.deviceOutputs {
                 if node.kind == "origamiDeviceInfo" { usesOrigamiDeviceInfo = true }
                 if node.kind == "origamiTrackpad" { usesTrackpad = true }
@@ -2320,6 +2341,7 @@ public final class Runtime {
     /// Advances the prototype by `dt` seconds. Returns whether another frame is needed.
     @discardableResult
     public func tick(dt: Double) -> Bool {
+        if restartPending { restart() }
         interactionRecording?(nil, dt)
         time += dt
         frameCount += 1
@@ -2331,6 +2353,8 @@ public final class Runtime {
         pendingDeviceEvents = []
         let previousHardwareRequests = hardwareRequests
         hardwareRequests.removeAll(keepingCapacity: true)
+        origamiMotionSources.removeAll(keepingCapacity: true)
+        browserChrome = nil
         // Answers to scripts' requests go to their patches, which run this frame for them.
         if !scriptRequests.isEmpty {
             for (id, response) in responses {
@@ -2887,6 +2911,13 @@ public final class Runtime {
                 let key = (inputs.first?.first?.textValue ?? "").lowercased()
                 outputs[index][0][0] = .bool(keysDown.contains(key))
                 outputs[index][0][1] = .pulse(keysPressed.contains(key))
+            case .origamiDeviceButtons:
+                outputs[index][0][0] = OrigamiDeviceButtons.back(events: deviceEvents, keysPressed: keysPressed)
+            case .origamiMotion:
+                OrigamiMotionSource.read(inputs, device: device, requested: &origamiMotionSources, rows: &outputs[index])
+                if !origamiMotionSources.isEmpty { stillActive = true }
+            case .origamiBrowserChrome:
+                browserChrome = OrigamiBrowserChrome(inputs)
             case .origamiDeviceTime:
                 let enabled = inputs[0].contains(where: \.boolValue)
                 let reading = enabled ? deviceTime : nil
@@ -3192,7 +3223,7 @@ public final class Runtime {
         // A field a Clear emptied gives its empty Text on the next frame.
         if !fieldsCleared.isEmpty { stillActive = true }
         // As does a field whose clear button was tapped.
-        if !fieldsToClear.isEmpty { stillActive = true }
+        if !fieldsToClear.isEmpty || restartPending { stillActive = true }
         needsFrame = stillActive
         return stillActive
     }
@@ -3405,7 +3436,7 @@ public final class Runtime {
                 loadingItem = false
                 scrubbing = false
             }
-            let duration = videoDurations[source]
+            let duration = videoDuration(of: source)
             // A scrub can seek back to the same target after the player has moved on.
             if (scrubbing && !loadingItem) || asked != state.asked {
                 state.time = asked
@@ -3482,14 +3513,14 @@ public final class Runtime {
                 // first does, however soon Tango knows them.
                 let known = !node.origamiTransform || node.kind != .video
                     || state.map { $0.shown == source && $0.shownFrame <= frame - 2 } == true
-                let duration = node.kind.hasPlayhead && known ? videoDurations[source] ?? 0 : 0
+                let duration = node.kind.hasPlayhead && known ? videoDuration(of: source) ?? 0 : 0
                 let size: Size2
                 if !node.kind.hasPlayhead {
                     size = .zero
                 } else if node.origamiTransform, ResolvedLayer.isCameraFrame(source) {
                     size = origamiStreamSize(source, playing: node.value(.playing).boolValue)
                 } else {
-                    size = known ? videoSizes[source] ?? .zero : .zero
+                    size = known ? videoSize(of: source) ?? .zero : .zero
                 }
                 let time = node.playhead?.time ?? 0
                 let ended = state?.endedFrame == frame - 1
@@ -3793,6 +3824,13 @@ public final class Runtime {
 
     private func evaluate(_ definition: PatchDefinition, at index: Int, inputs: [[Value]], dt: Double, triggerForcedDirty: Bool = false) {
         let valueType = nodes[index].valueType
+
+        // Finish this frame, including the other copies of this component, before
+        // rebuilding the graph. A startup pulse must not restart the new run.
+        if definition.kind == "restartPrototype" {
+            if frameCount > 1, inputs[0].contains(where: \.boolValue) { restartPending = true }
+            return
+        }
 
         if let schema = nodes[index].origamiScript {
             let node = nodes[index].id

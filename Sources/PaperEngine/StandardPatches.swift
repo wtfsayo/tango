@@ -444,6 +444,11 @@ enum StandardPatches {
             }
         },
         PatchDefinition(
+            kind: "restartPrototype", name: "Restart Prototype", category: .utility,
+            summary: "Starts the prototype over on the next frame. Ignores pulses on the first frame.",
+            inputs: [.generic("restart", "Restart")], genericTypes: [.pulse, .bool, .number]
+        ),
+        PatchDefinition(
             kind: "repeatingPulse", name: "Repeating Pulse", category: .state,
             summary: "Pulses immediately and again at the given interval in seconds. Zero stops it.",
             inputs: [PortSpec("interval", "Interval", .number, .number(1))],

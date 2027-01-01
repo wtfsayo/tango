@@ -1164,7 +1164,8 @@ final class ViewerRowView: NSView {
                 // Variations with their tools trays: the row is rounded as the trays are, so the
                 // hairline around it follows their corners instead of boxing them in square.
                 let rowCorner: CGFloat = deck.showsBottomTools ? DeckCellToolsTray.corner : 0
-                if deck.slotIDs.isEmpty, screenCornerRadius > 0 {
+                // With browser controls the deck surrounds more than the device screen.
+                if deck.slotIDs.isEmpty, screenCornerRadius > 0, deck.documentViewer.runtime.browserChrome == nil {
                     let screenHeight = deck.documentViewer.host.screenSize.height
                     let scale = screenHeight > 0 ? (fittedSize.height / screenHeight) : 1
                     displayCorner = screenCornerRadius * scale

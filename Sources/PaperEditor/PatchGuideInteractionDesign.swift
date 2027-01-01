@@ -11,6 +11,10 @@ extension PatchGuide {
         "startPulse": PatchGuide(
             "Fires on the first frame of a fresh run.", tip: "Connect it to Start on a Stopwatch to time the prototype.",
             outputs: ["pulse": "One pulse at startup."], tags: ["initialize", "startup", "launch"]),
+        "restartPrototype": PatchGuide(
+            "Resets the clock, interactions and patch state on the next frame. The first frame ignores Restart.",
+            tip: "Connect a Try Again button’s Tap output to Restart.",
+            inputs: ["restart": "A pulse in any loop row restarts the whole prototype."], tags: ["reset", "reboot", "start over"]),
         "repeatingPulse": PatchGuide(
             "Fires immediately and repeats on the prototype clock, at most once per frame.",
             tip: "Connect Pulse to Increase on a Counter to advance slides automatically.",

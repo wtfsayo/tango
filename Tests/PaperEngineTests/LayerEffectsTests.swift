@@ -33,6 +33,34 @@ import PaperModel
         #expect(output(of: .invert) == [LayerEffect(filter: "CIColorInvert", input: "inputImage", amount: 0)])
     }
 
+    @Test func diamondParametersUseTheSourceTypesAndOmissionRules() throws {
+        var graph = Graph()
+        let gain = graph.add(PatchNode(kind: "origamiEDRGainEffect", inputs: ["amount": .number(13)]))
+        let curves = graph.add(PatchNode(kind: "origamiCurvesEffect", inputs: [
+            "redValues": .array([.number(1), .bool(true)]), "greenValues": .array([.number(0.3)]),
+            "blueValues": .text("1"), "alphaValues": .array([]),
+        ]))
+        let blur = graph.add(PatchNode(kind: "origamiVariableBlurEffect", inputs: [
+            "radius": .number(17), "maskImage": .text("mask.png"), "dither": .bool(true),
+        ]))
+        let offset = graph.add(PatchNode(kind: "origamiDisplacementMapEffect", inputs: [
+            "amount": .number(4), "offset": .point(.init(x: 0.2, y: 0.6)),
+        ]))
+        let saved = try JSONEncoder().encode(Document(graph: graph))
+        let runtime = Runtime(document: try JSONDecoder().decode(Document.self, from: saved))
+        runtime.tick(dt: 0)
+        #expect(effects(runtime, gain) == [LayerEffect(filter: "DiamondEDRGain", input: "inputAmount", amount: 10)])
+        #expect(effects(runtime, curves) == [LayerEffect(filter: "DiamondCurves", input: "", amount: 0, parameters: [
+            "inputGreenValues": .array([.number(0.3)]), "inputAlphaValues": .array([]),
+        ])])
+        #expect(effects(runtime, blur) == [LayerEffect(filter: "DiamondVariableBlur", input: "", amount: 17, parameters: [
+            "inputMaskImage": .object(["type": .number(7), "id": .text("mask.png")]), "inputDither": .bool(true),
+        ])])
+        #expect(effects(runtime, offset) == [LayerEffect(filter: "DiamondDisplacementMap", input: "", amount: 4, parameters: [
+            "inputOffset": .object(["X": .number(0.2), "Y": .number(0.6)]),
+        ])])
+    }
+
     /// Hard Edges adds `inputHardEdges` to the blur only when it is on.
     @Test func hardEdgesAddsItsParameter() {
         let hard = output(of: .blur, ["radius": .number(6), "hardEdges": .bool(true)])

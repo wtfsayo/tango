@@ -4,7 +4,7 @@ import PaperEngine
 
 nonisolated extension OrigamiGraph {
     func handlesSignals(_ source: SourcePatch) -> Bool {
-        [1010, 1012, 1018, 4016, 4017, 4023, 5001, 5012, 5015].contains(source.builtin)
+        [1010, 1012, 1018, 4016, 4017, 4023, 5001, 5011, 5012, 5015].contains(source.builtin)
             || isDPadUnpack(source) || isSingleTouch(source)
             || source.prototype == "origami.DoubleTap" || source.prototype == "origami.LongPress"
     }
@@ -30,6 +30,7 @@ nonisolated extension OrigamiGraph {
             case 4017: kind = "origamiRandom"
             case 4023: kind = "origamiPulseOnChange"
             case 5001: kind = "origamiMouse"
+            case 5011: kind = OrigamiDeviceButtons.kind
             case 5012: kind = "gameController"
             case 5015: kind = "origamiMouseCursor"
             case 0 where source.prototype == "origami.DoubleTap": kind = "origamiDoubleTap"
@@ -76,6 +77,10 @@ nonisolated extension OrigamiGraph {
                 for port in source.outputs {
                     if let output = tags[port.tag] ?? names[port.name.lowercased()] { mapped[port.id] = output }
                 }
+            }
+            if kind == OrigamiDeviceButtons.kind {
+                // DeviceButtonPatch.h: Back is tag 101.
+                for port in source.outputs where port.tag == 101 || port.name.lowercased() == "back" { mapped[port.id] = "back" }
             }
             if kind == "origamiSingleTouch" {
                 for port in source.outputs {
