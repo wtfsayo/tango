@@ -688,6 +688,28 @@ If an Interaction refers to a missing view, Tango keeps the patch and its cables
 
 Check the starting screen, gesture timing, scroll bounds and masks in the Viewer. A Pop Switch drags and springs as Origami’s does. Maps use snapshots, particles use an editable 2D emitter with Origami’s birthrate, lifetime, velocity, angle, acceleration, colour fade and size change controls; its seeded random variation is a deterministic approximation, not Core Animation’s random sequence. Review the warnings for repairs, unsupported components and omitted connections. Camera, microphone and location inputs need permission in the Viewer or player.
 
+**Checking Origami playback.** On a Mac with Metal, use the Origami OSS checkout at `15e32d3b7d8c0b2cf65678c35db760a2ddfc94f0`. Build its dependencies first. From Tango’s root, point `ORIGAMI` at that checkout and `ORIGAMI_OUT` at its build directory:
+
+```bash
+reference=$(bash scripts/parity/build-origami.sh "$ORIGAMI" "$ORIGAMI_OUT")
+diamond="$ORIGAMI/Apps/Diamond"
+verify() {
+  python3 scripts/parity/verify.py "$diamond/WelcomeWindowAssets/WelcomeWindowExternal" \
+    "$diamond/Templates" "$reference" "$@"
+}
+verify .build/before --initial
+# After editing, use a new directory and keep the first one as the baseline.
+verify .build/after --baseline .build/before
+```
+
+Each run tests the importer, rebuilds Tango’s capture tool and replays each schedule twice in each engine. The 69 originals run separately from the template openings, Android touches and synchronous movie control. The captures use sRGB, Metal, synthetic inputs and a fixed random seed. A schedule with no input checks playback only. The sandbox blocks network requests; this does not verify live services or hardware.
+
+Tango creates new UUIDs at import. For typed layer and snapshot handles, the capture records the original layer or producer ID instead. It keeps the snapshot generation. This checks the selected target and when the snapshot changed, not the contents of an unavailable image port. Ordinary text and unknown handles stay unchanged.
+
+Exit `0` means every frame matched with complete observations. `1` means differences, unavailable observations, unstable repeats or an incomparable reference. `2` means the check was blocked, including missing evidence or incompatible inputs. If comparison rules change, take a fresh baseline with `--initial`. `3` flags a regression: a new field mismatch or a higher differing-pixel count or worst channel error on a comparable frame. A better total cannot cancel it.
+
+Open `report.sqlite3` in the result directory for `projects`, `samples`, `issues` and `changes`. Check `changed_outputs` for comparable frames where Tango’s pixels or metadata changed, even within an existing mismatch. These changes can be improvements or regressions. Each project’s `worker` names the folder with raw captures in `evidence.sqlite3`. Keep these files private: they contain the prototype’s text, pictures and recorded inputs.
+
 Claude Code, Codex or any MCP client can do what the built-in assistant does, on the documents open in the running app. Not in the product spec.
 
 ```

@@ -1,0 +1,5 @@
+name = "parity"
+defaultTargets = ["parity"]
+[[lean_exe]]
+name = "parity"
+root = "Main"

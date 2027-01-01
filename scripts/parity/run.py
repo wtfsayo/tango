@@ -19,8 +19,13 @@ CREATE TABLE IF NOT EXISTS invocations (
     PRIMARY KEY (case_id, side)
 );
 CREATE TABLE IF NOT EXISTS orchestrator_inputs (run_id TEXT, stem TEXT, source_path TEXT, origami_sha256 TEXT, origami_bytes INTEGER, preview_path TEXT, preview_sha256 TEXT, preview_bytes INTEGER, PRIMARY KEY (run_id, stem));
-CREATE TABLE IF NOT EXISTS orchestrator_cases (run_id TEXT, case_id TEXT, stem TEXT, trace TEXT, schedule_path TEXT, schedule_sha256 TEXT, frame_count INTEGER, origami_sha256 TEXT, json_repeatable INTEGER, rgba_repeatable INTEGER, repeatable INTEGER, repeat_first_frame INTEGER, repeat_detail TEXT, repeat_pair_dir TEXT, parity INTEGER, parity_status TEXT, parity_first_frame INTEGER, parity_detail TEXT, parity_pair_dir TEXT, parity_error TEXT, ref1_identity TEXT, ref2_identity TEXT, tango_identity TEXT, status TEXT, blocked_reason TEXT, failure_reason TEXT, workdir TEXT, ref_stderr TEXT, tango_stderr TEXT, PRIMARY KEY (run_id, case_id));
+CREATE TABLE IF NOT EXISTS orchestrator_cases (run_id TEXT, case_id TEXT, stem TEXT, trace TEXT, schedule_path TEXT, schedule_sha256 TEXT, frame_count INTEGER, origami_sha256 TEXT, json_repeatable INTEGER, rgba_repeatable INTEGER, repeatable INTEGER, repeat_first_frame INTEGER, repeat_detail TEXT, repeat_pair_dir TEXT, tango_json_repeatable INTEGER, tango_rgba_repeatable INTEGER, tango_repeatable INTEGER, tango_repeat_first_frame INTEGER, tango_repeat_detail TEXT, tango_repeat_pair_dir TEXT, nonrepeatable_side TEXT, parity INTEGER, parity_status TEXT, parity_first_frame INTEGER, parity_detail TEXT, parity_pair_dir TEXT, parity_error TEXT, ref1_identity TEXT, ref2_identity TEXT, tango_identity TEXT, tango2_identity TEXT, status TEXT, blocked_reason TEXT, failure_reason TEXT, workdir TEXT, ref_stderr TEXT, tango_stderr TEXT, PRIMARY KEY (run_id, case_id));
 """
+
+# Every case runs each capture program twice; the *2 run is the repeatability check for its side.
+CAPTURE_LABELS = ("ref1", "ref2", "tango", "tango2")
+# (side, orchestrator_cases column prefix, first label, second label)
+REPEAT_SIDES = (("reference", "", "ref1", "ref2"), ("tango", "tango_", "tango", "tango2"))
 
 SBPL_TEMPLATE = """(version 1)
 (allow default)
@@ -336,6 +341,47 @@ def record_capture(connection, case_id, label, invocation, result, frames):
                                (case_id, label, frame, metadata, digest))
 
 
+def audit_case(connection, case_id, frames):
+    """Fail-closed evidence check: exactly the four invocations, none failed, every frame captured."""
+    problems = []
+    rows = {side: error if error is not None or code == 0 else f"exit-{code}"
+            for side, code, error in connection.execute("SELECT side, exit_code, error FROM invocations WHERE case_id = ?", (case_id,))}
+    missing = [label for label in CAPTURE_LABELS if label not in rows]
+    extra = sorted(set(rows) - set(CAPTURE_LABELS))
+    if missing:
+        problems.append(f"missing-invocation: {','.join(missing)}")
+    if extra:
+        problems.append(f"extra-invocation: {','.join(extra)}")
+    for label in CAPTURE_LABELS:
+        if label in rows and rows[label] is not None:
+            problems.append(f"failed-invocation: {label}-{rows[label]}")
+    captured = {}
+    for side, frame in connection.execute("SELECT side, frame FROM captures WHERE case_id = ?", (case_id,)):
+        captured.setdefault(side, set()).add(frame)
+    want = set(range(frames))
+    for side in CAPTURE_LABELS:
+        if captured.get(side) != want:
+            problems.append(f"capture-frames: {side} has {len(captured.get(side, ()))} of {frames}")
+    problems.extend(f"extra-capture: {side}" for side in sorted(captured.keys() - set(CAPTURE_LABELS)))
+    return problems
+
+
+def repeat_diff(first_dir, second_dir, frames, pair_dir, tags):
+    """Byte-compare two captures of one side; preserve the first differing frame pair."""
+    json_same, rgba_same, first, missing = raw_diff(first_dir, second_dir, frames)
+    if missing is not None:
+        return None, missing
+    found = {"json_repeatable": int(json_same), "rgba_repeatable": int(rgba_same), "repeatable": int(json_same and rgba_same)}
+    if first is not None:
+        found["repeat_first_frame"] = first["frame"]
+        found["repeat_detail"] = json.dumps(first, sort_keys=True)
+        copied = preserve_frame(pair_dir, tags[0], first_dir, first["frame"])
+        copied += preserve_frame(pair_dir, tags[1], second_dir, first["frame"])
+        if copied:
+            found["repeat_pair_dir"] = str(pair_dir)
+    return found, None
+
+
 def compare_metrics(connection, case_id):
     return connection.execute(
         "SELECT status, first_mismatch_frame, first_mismatch, error FROM cases WHERE case_id = ?",
@@ -528,8 +574,13 @@ def main(argv=None):
             directory.mkdir(parents=True, exist_ok=True)
             os.chmod(directory, 0o700)
         summary = dict.fromkeys(("pass", "mismatch", "nonrepeatable", "unavailable", "blocked"), 0)
-        any_failure = False
+        any_failure = any_blocked = False
         abort_run = False
+        if args.corpus:
+            expected_cases = [document.stem for document in documents]
+        else:
+            expected_cases = [document.stem if len(schedules) == 1 else f"{document.stem}::{name}"
+                              for document in documents for name, _, _ in schedules]
         for document in documents:
             if abort_run:
                 break
@@ -585,7 +636,9 @@ def main(argv=None):
                     staged_schedule.write_bytes(schedule_bytes)
                     os.chmod(staged_schedule, 0o600)
                     results = {}
-                    for label, executable in (("ref1", reference_exe), ("ref2", reference_exe), ("tango", tango_exe)):
+                    frames = len(schedule)
+                    for label in CAPTURE_LABELS:
+                        executable = reference_exe if label.startswith("ref") else tango_exe
                         invocation = workdir / "inv" / label
                         invocation.mkdir(parents=True, exist_ok=True)
                         os.chmod(invocation, 0o700)
@@ -595,30 +648,29 @@ def main(argv=None):
                         row[f"{label}_identity"] = json.dumps(identity, sort_keys=True) if identity is not None else None
                         if results[label]["ambiguous"]:
                             raise AmbiguousChild(f"{label}: {results[label]['error']}")
-                        record_capture(connection, case_id, label, invocation, results[label], len(schedule))
+                        record_capture(connection, case_id, label, invocation, results[label], frames)
                         if results[label]["error"]:
                             blocked.append(f"{label}-{results[label]['error']}")
-                    ref1, ref2, tango_run = results["ref1"], results["ref2"], results["tango"]
+                        elif not complete(results[label]["output_dir"], frames):
+                            blocked.append(f"{label}-incomplete-capture")
+                    blocked.extend(audit_case(connection, case_id, frames))
+                    ref1, ref2, tango_run, tango2 = (results[label] for label in CAPTURE_LABELS)
                     extra_ref = ("\n--ref2--\n" + ref2["stderr"]) if ref2["stderr"] and ref2["stderr"] != ref1["stderr"] else ""
                     row["ref_stderr"] = (ref1["stderr"] + extra_ref)[-2 * STDERR_LIMIT:]
-                    row["tango_stderr"] = tango_run["stderr"][-STDERR_LIMIT:]
-                    frames = len(schedule)
-                    json_same, rgba_same, first, missing = raw_diff(ref1["output_dir"], ref2["output_dir"], frames)
-                    if missing is not None:
-                        blocked.append(f"reference-missing-capture: {missing}")
-                    else:
-                        repeatable = json_same and rgba_same
-                        row.update(json_repeatable=int(json_same), rgba_repeatable=int(rgba_same), repeatable=int(repeatable))
-                        if first is not None:
-                            row["repeat_first_frame"] = first["frame"]
-                            row["repeat_detail"] = json.dumps(first, sort_keys=True)
-                            pair_dir = diff_root / safe
-                            copied = preserve_frame(pair_dir, "repeat_ref1", ref1["output_dir"], first["frame"])
-                            copied += preserve_frame(pair_dir, "repeat_ref2", ref2["output_dir"], first["frame"])
-                            if copied:
-                                row["repeat_pair_dir"] = str(pair_dir)
-                        if not repeatable:
-                            failed.append("reference-not-repeatable")
+                    extra_tango = ("\n--tango2--\n" + tango2["stderr"]) if tango2["stderr"] and tango2["stderr"] != tango_run["stderr"] else ""
+                    row["tango_stderr"] = (tango_run["stderr"] + extra_tango)[-2 * STDERR_LIMIT:]
+                    unstable = []
+                    for side, prefix, first_label, second_label in REPEAT_SIDES:
+                        found, missing = repeat_diff(results[first_label]["output_dir"], results[second_label]["output_dir"], frames,
+                                                     diff_root / safe, (f"repeat_{first_label}", f"repeat_{second_label}"))
+                        if missing is not None:
+                            blocked.append(f"{side}-missing-capture: {json.dumps(missing, sort_keys=True)}")
+                            continue
+                        row.update({prefix + key: value for key, value in found.items()})
+                        if not found["repeatable"]:
+                            unstable.append(side)
+                            failed.append(f"{side}-not-repeatable")
+                    row["nonrepeatable_side"] = ",".join(unstable) or None
                     connection.commit()
                     verdict = None
                     try:
@@ -633,19 +685,20 @@ def main(argv=None):
                             row["parity_first_frame"] = int(metrics[1])
                         row["parity_detail"] = metrics[2] or metrics[3]
                     if verdict is True:
-                        if metrics and metrics[0] == "exact" and not blocked and all(
-                            complete(result["output_dir"], frames) for result in results.values()
-                        ):
-                            row["parity"] = int(bool(row.get("repeatable")))
+                        if metrics and metrics[0] == "exact" and not blocked:
+                            # Either side unstable means the pairing is unobservable, never parity.
+                            row["parity"] = int(bool(row.get("repeatable")) and bool(row.get("tango_repeatable")))
                         else:
                             row["parity"] = 0
                             blocked.append("parity-unobserved")
                     elif verdict is False:
                         row["parity"] = 0
-                        if not metrics or metrics[0] == "invalid":
-                            blocked.append(row.get("parity_detail") or "missing comparison metrics")
-                        else:
+                        if metrics and metrics[0] in ("different", "unavailable"):
                             failed.append(metrics[0])
+                        elif not metrics:
+                            blocked.append("missing comparison metrics")
+                        else:
+                            blocked.append(f"invalid-comparison: {metrics[0]}: {row.get('parity_detail')}")
                     else:
                         row["parity"] = 0
                         row["parity_error"] = f"non-boolean result {type(verdict).__name__}"
@@ -671,8 +724,7 @@ def main(argv=None):
                     abort_run = True
                     blocked.append(f"ambiguous-child: {exc}")
                 except Exception as exc:
-                    if not blocked:
-                        blocked.append(f"orchestration-error: {type(exc).__name__}: {exc}")
+                    blocked.append(f"orchestration-error: {type(exc).__name__}: {exc}")
                 finally:
                     if retain:
                         row["workdir"] = str(workdir)
@@ -687,7 +739,9 @@ def main(argv=None):
                 row["failure_reason"] = "; ".join(dict.fromkeys(failed)) or None
                 if blocked:
                     row["status"] = "blocked"
-                elif not row.get("repeatable"):
+                    row["parity"] = 0
+                    any_blocked = True
+                elif not row.get("repeatable") or not row.get("tango_repeatable"):
                     row["status"] = "nonrepeatable"
                 elif row.get("parity_status") == "unavailable":
                     row["status"] = "unavailable"
@@ -698,6 +752,9 @@ def main(argv=None):
                 summary[row["status"]] += 1
                 insert_row(connection, "orchestrator_cases", row)
                 print(f"{row['status'].upper()} {case_id} frames={len(schedule)} parity={row['parity']} repeatable={row.get('repeatable')} json_repeatable={row.get('json_repeatable')} rgba_repeatable={row.get('rgba_repeatable')}"
+                      + f" tango_repeatable={row.get('tango_repeatable')} tango_json_repeatable={row.get('tango_json_repeatable')} tango_rgba_repeatable={row.get('tango_rgba_repeatable')}"
+                      + (f" nonrepeatable_side={row['nonrepeatable_side']}" if row.get("nonrepeatable_side") else "")
+                      + "".join(f" {key}={row[key]}" for key in ("repeat_first_frame", "tango_repeat_first_frame", "parity_first_frame") if row.get(key) is not None)
                       + (f" blocked={row['blocked_reason']}" if row["blocked_reason"] else "")
                       + (f" failed={row['failure_reason']}" if row["failure_reason"] else ""))
                 if abort_run:
@@ -706,11 +763,27 @@ def main(argv=None):
             work_root.rmdir()
         except OSError:
             pass
-        exit_code = 1 if any_failure else 0
-        run_row.update(status="failed" if any_failure else "passed", exit_code=exit_code, finished_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        recorded = {case for (case,) in connection.execute("SELECT case_id FROM orchestrator_cases WHERE run_id = ?", (run_id,))}
+        invoked = {case for (case,) in connection.execute("SELECT DISTINCT case_id FROM invocations")}
+        problems = []
+        missing_cases = [case for case in expected_cases if case not in recorded]
+        if missing_cases:
+            problems.append(f"missing expected case(s): {', '.join(missing_cases)}")
+        unexpected = sorted((recorded | invoked) - set(expected_cases))
+        if unexpected:
+            problems.append(f"unexpected case(s): {', '.join(unexpected)}")
+        if abort_run:
+            problems.append("run aborted")
+        if any_blocked:
+            problems.append(f"{summary['blocked']} blocked case(s)")
+        exit_code = 2 if problems else 1 if any_failure else 0
+        notes = "\n".join(problems + [LIMITATIONS])
+        run_row.update(status={0: "passed", 1: "failed", 2: "blocked"}[exit_code], exit_code=exit_code, notes=notes, finished_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
         insert_row(connection, "orchestrator_runs", run_row)
         counts = " ".join(f"{name}={count}" for name, count in summary.items())
-        print(f"run {run_id} trace={run_row['schedule_source']} {counts} evidence={db_path}")
+        print(f"run {run_id} trace={run_row['schedule_source']} {counts} missing={len(missing_cases)} evidence={db_path}")
+        for problem in problems:
+            print(f"blocked: {problem}", file=sys.stderr)
         return exit_code
     finally:
         connection.close()

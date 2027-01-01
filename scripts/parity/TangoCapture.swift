@@ -48,11 +48,16 @@ private enum StateGroups {
     static let animations: Set<UInt64> = [4004, 4014, 4015, 4027, 4063, 4009]
 }
 
+private enum Handle: Sendable {
+    case layer, image
+}
+
 private struct SourceIdentity: Sendable {
     let rootPatches: [UInt64]
     let layerSources: [LayerID: String]
     let builtins: [UInt64: UInt64]
-    let outputIDs: [UInt64: [UInt64]]
+    let outputs: [UInt64: [(id: UInt64, handle: Handle?)]]
+    let snapshotSources: [String: UInt64]
     let nodes: [UInt64: PatchNode]
     let ports: [UInt64: [UInt64: String]]
     let routedOutputs: [UInt64: [UInt64: PortRef]]
@@ -63,6 +68,7 @@ private struct SourceIdentity: Sendable {
 private struct PortBinding {
     let key: String
     let output: PortRef?
+    let handle: Handle?
 }
 
 private struct FrameReport {
@@ -529,13 +535,25 @@ struct TangoCapture {
         let result = try PrototypeImport.load(url, sourceProfile: sourceProfile, observer: { graph in
             let root = graph.rootPatches
             let rootIDs = root.keys.sorted()
-            var outputIDs: [UInt64: [UInt64]] = [:]
+            var outputs: [UInt64: [(id: UInt64, handle: Handle?)]] = [:]
+            var snapshotSources: [String: UInt64] = [:]
             var builtins: [UInt64: UInt64] = [:]
-            outputIDs.reserveCapacity(rootIDs.count)
+            outputs.reserveCapacity(rootIDs.count)
             builtins.reserveCapacity(rootIDs.count)
             for id in rootIDs {
                 guard let patch = root[id] else { continue }
-                outputIDs[id] = patch.outputs.map { $0.id }
+                // Tango transports both handles as text. Only the original port distinguishes them.
+                outputs[id] = patch.outputs.map { port in
+                    switch (port.type, port.subtype) {
+                    case (13, 1): return (port.id, .layer)
+                    case (7, _): return (port.id, .image)
+                    default: return (port.id, nil)
+                    }
+                }
+                if patch.prototype == "builtin.snapshot", let node = graph.nodes[id],
+                   node.kind == "origamiSnapshot", node.inputs["identity"] == .text(node.id.uuidString) {
+                    snapshotSources[node.id.uuidString] = id
+                }
                 builtins[id] = patch.builtin
             }
             var nestedGestures = false
@@ -552,7 +570,8 @@ struct TangoCapture {
                 rootPatches: rootIDs,
                 layerSources: layerSources,
                 builtins: builtins,
-                outputIDs: outputIDs,
+                outputs: outputs,
+                snapshotSources: snapshotSources,
                 nodes: graph.nodes,
                 ports: graph.ports,
                 routedOutputs: graph.routedOutputs,
@@ -572,8 +591,7 @@ struct TangoCapture {
     ) -> [PortBinding] {
         var bindings: [PortBinding] = []
         for patchID in source.rootPatches {
-            let outputs = source.outputIDs[patchID] ?? []
-            for outputID in outputs {
+            for (outputID, handle) in source.outputs[patchID] ?? [] {
                 let key = "\(patchID):\(outputID)"
                 var output = source.routedOutputs[patchID]?[outputID]
                 if output == nil, let node = source.nodes[patchID],
@@ -582,9 +600,9 @@ struct TangoCapture {
                 }
                 if let output, let node = document.graph.node(output.node),
                    registry.ports(for: node).output(output.port) != nil {
-                    bindings.append(PortBinding(key: key, output: output))
+                    bindings.append(PortBinding(key: key, output: output, handle: handle))
                 } else {
-                    bindings.append(PortBinding(key: key, output: nil))
+                    bindings.append(PortBinding(key: key, output: nil, handle: nil))
                 }
             }
         }
@@ -648,7 +666,8 @@ struct TangoCapture {
         var ports: [String: Any] = [:]
         var unavailable = Set<String>()
         for binding in bindings {
-            guard let output = binding.output, let json = jsonValues(runtime.outputValues(output)) else {
+            guard let output = binding.output,
+                  let json = jsonValues(runtime.outputValues(output), handle: binding.handle, source: source) else {
                 unavailable.insert(binding.key)
                 continue
             }
@@ -664,7 +683,7 @@ struct TangoCapture {
                 guard builtins.contains(kind) else { continue }
                 if source.nodes[patchID] == nil { incomplete = true }
                 var state: [String: Any] = [:]
-                for portID in source.outputIDs[patchID] ?? [] {
+                for (portID, _) in source.outputs[patchID] ?? [] {
                     let key = "\(patchID):\(portID)"
                     if let value = ports[key] { state[key] = value }
                     else { incomplete = true }
@@ -698,17 +717,17 @@ struct TangoCapture {
         )
     }
 
-    private static func jsonValues(_ values: [Value]) -> [Any]? {
+    private static func jsonValues(_ values: [Value], handle: Handle? = nil, source: SourceIdentity) -> [Any]? {
         var result: [Any] = []
         result.reserveCapacity(values.count)
         for value in values {
-            guard let json = jsonValue(value) else { return nil }
+            guard let json = jsonValue(value, handle: handle, source: source) else { return nil }
             result.append(json)
         }
         return result
     }
 
-    private static func jsonValue(_ value: Value) -> Any? {
+    private static func jsonValue(_ value: Value, handle: Handle?, source: SourceIdentity) -> Any? {
         switch value {
         case let .number(number):
             guard number.isFinite else { return nil }
@@ -718,6 +737,18 @@ struct TangoCapture {
         case let .pulse(pulse):
             return pulse
         case let .text(text):
+            if handle == .layer, let id = UUID(uuidString: text), id.uuidString == text,
+               let target = source.layerSources[id] {
+                return "layer:\(target)"
+            }
+            // Resolve the producer, not the forwarding patch. Keep the actual capture generation.
+            if handle == .image, text.hasPrefix("ai:snapshot:") {
+                let parts = text.split(separator: ":", omittingEmptySubsequences: false)
+                if parts.count == 4, let producer = source.snapshotSources[String(parts[2])],
+                   let count = Int(parts[3]), count > 0, String(count) == parts[3] {
+                    return "ai:snapshot:\(producer):\(count)"
+                }
+            }
             return text
         case let .point(point):
             guard point.x.isFinite, point.y.isFinite else { return nil }
@@ -730,7 +761,7 @@ struct TangoCapture {
                   color.blue.isFinite, color.alpha.isFinite else { return nil }
             return ["red": color.red, "green": color.green, "blue": color.blue, "alpha": color.alpha]
         case let .array(items):
-            return jsonValues(items)
+            return jsonValues(items, source: source)
         case .object:
             return nil
         }
