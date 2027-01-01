@@ -309,13 +309,14 @@ nonisolated struct OrigamiGraph {
                 cables.append(.init(from: output, to: .init(node: bridge.id, port: "value")))
                 output = .init(node: bridge.id, port: right == .array ? "corners" : "radius")
                 if target.port == "cornerRadius", portTypes[target.node]?.input("cornerMask") != nil {
-                    let mask = PortRef(node: bridge.id, port: "mask")
-                    cables.append(.init(from: mask, to: .init(node: target.node, port: "cornerMask")))
-                    for route in routes[toPatch] ?? [] {
-                        cables.append(.init(from: mask, to: .init(node: route, port: "cornerMask")))
-                    }
-                    if let literal = nodes[fromPatch]?.inputs["value"], OrigamiCornerRadii(value: literal)?.hasVaryingRadii == true {
-                        warnings.append("“\(layers[toPatch]?.name ?? "A view")” uses several corner radii. Tango uses the largest radius for rounded corners.")
+                    // Each corner keeps its own radius, whichever of them the cable varies.
+                    let outputs: [(String, LayerProperty)] = [("mask", .cornerMask), ("corners", .cornerRadii)]
+                    for (port, property) in outputs {
+                        let from = PortRef(node: bridge.id, port: port)
+                        cables.append(.init(from: from, to: .init(node: target.node, port: property.rawValue)))
+                        for route in routes[toPatch] ?? [] {
+                            cables.append(.init(from: from, to: .init(node: route, port: property.rawValue)))
+                        }
                     }
                 }
             } else if left == .array, right == .number,
@@ -1103,6 +1104,13 @@ nonisolated struct OrigamiGraph {
                     }
                     if page, name == "start state" || name == "transition" { continue }
                     if page, source.prototype == "ios.Screen", name == "edge swipe", case .bool = value { continue }
+                    // Tag 29 is the stroke's Position, not the layer's translation.
+                    if port.tag == 29, name == "position", kind == .view || kind == .ellipse {
+                        if case let .number(raw) = value, let code = Int(exactly: raw) {
+                            layer.origamiBorderPosition = Layer.BorderPosition(rawValue: code)
+                        }
+                        continue
+                    }
                     if name == "position type", case let .number(mode) = value {
                         layer.set(.absolute, .bool(mode == 1))
                         continue
@@ -1139,14 +1147,12 @@ nonisolated struct OrigamiGraph {
                     if isCornerRadius, !applied.contains(.cornerRadius), let radii = OrigamiCornerRadii(value: value) {
                         layer.set(.cornerRadius, .number(radii.radius))
                         applied.insert(.cornerRadius)
-                        // A cabled Radius input overrides the layer's own value; its mask comes
-                        // from the connection: uniform scalars round every corner, while a
-                        // corner-radius vector drives cornerMask through its conversion.
+                        // A cabled Radius input overrides the layer's own value; its mask and
+                        // radii come from the connection: uniform scalars round every corner,
+                        // while a corner-radius vector drives both through its conversion.
                         if !connectedInputs.contains(port.id), radii.radius > 0 {
                             if radii.mask != 15 { layer.set(.cornerMask, .number(Double(radii.mask))) }
-                            if radii.hasVaryingRadii {
-                                warnings.append("“\(layer.name)” uses several corner radii. Tango uses the largest radius for rounded corners.")
-                            }
+                            if radii.hasVaryingRadii { layer.set(.cornerRadii, radii.radiiValue) }
                         }
                         continue
                     }
@@ -1344,6 +1350,7 @@ nonisolated struct OrigamiGraph {
                     case (PatchKind.view, "radius") where port.tag == 163: alias = "shadowRadius"
                     case (PatchKind.view, "radius"), (PatchKind.view, "cornerradius"): alias = "cornerRadius"
                     case (PatchKind.view, "enable"): alias = "visible"
+                    case (PatchKind.view, "position") where input && port.tag == 29: continue
                     case (PatchKind.view, "positiontype"): alias = "absolute"
                     case (PatchKind.view, "xoffset"): alias = "pageOffsetX"
                     case (PatchKind.view, "styleoverride"): alias = "textStyles"

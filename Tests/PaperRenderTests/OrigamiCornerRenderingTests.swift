@@ -47,6 +47,30 @@ import PaperEngine
         #expect(pixel(image, x: 78, y: 58).red > 240 && pixel(image, x: 78, y: 58).green > 240)
     }
 
+    /// Loop_Rating's heart card: 55, 55, 55 and 20 on a 110-point square. Only the
+    /// bottom-right corner is tighter; a single largest radius would draw a circle.
+    @Test func eachCornerDrawsItsOwnRadius() throws {
+        var card = Layer(name: "Card", kind: .view, properties: [
+            .size: .size(Size2(width: 110, height: 110)),
+            .fill: .color(ColorValue(white: 1)),
+            .cornerRadius: .number(55),
+            .cornerRadii: .array([55, 55, 55, 20].map(Value.number)),
+        ])
+        card.origamiTransform = true
+        card.smoothCorners = false
+        var root = Layer(kind: .screen, properties: [.fill: .color(ColorValue(red: 0, green: 0, blue: 1))], children: [card])
+        root.set(.size, .size(Size2(width: 110, height: 110)))
+        let renderer = LayerRenderer()
+        renderer.contentsScale = 1
+        renderer.render(ResolvedLayer(root))
+        let image = try #require(renderer.snapshot(layer: root.id))
+        // (100, 100) is 14 points from the 20-point corner's centre but 64 from the circle's.
+        #expect(pixel(image, x: 100, y: 100).red > 240 && pixel(image, x: 100, y: 100).green > 240)
+        for (x, y) in [(9, 9), (100, 9), (9, 100)] {
+            #expect(pixel(image, x: x, y: y).blue > 200 && pixel(image, x: x, y: y).red < 40, "(\(x), \(y))")
+        }
+    }
+
     @Test func partialCornerMaskClipsImagesToo() throws {
         let image = Layer(name: "Picture", kind: .image, properties: [
             .image: .text("white.png"),

@@ -1,7 +1,7 @@
 extension PatchGuide {
     static let origamiSpatial: [String: PatchGuide] = [
         "origamiCornerRadii": PatchGuide(
-            "Use one radius for all corners or keep square corners in a four-value array.",
+            "Use one radius for all corners or set a different radius for each corner.",
             inputs: ["value": "One number or four in top-left, top-right, bottom-left, bottom-right order."],
             outputs: ["corners": "The four corner values.", "radius": "Largest positive radius.",
                       "mask": "Rounded corners as bits 1, 2, 4 and 8."], tags: ["origami", "corners", "radius"]),

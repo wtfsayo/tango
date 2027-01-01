@@ -62,6 +62,101 @@ import PaperEngine
         return Array(UnsafeBufferPointer(start: pixels.contents().assumingMemoryBound(to: UInt8.self), count: bytesPerRow * height))
     }
 
+    @Test func importedHairlineBorderOnSquareClippedCardReachesTheCompositor() throws {
+        var card = Layer(kind: .view, properties: [
+            .position: .point(.zero), .size: .size(Size2(width: 40, height: 30.5)),
+            .fill: .color(.white), .clips: .bool(true),
+            .strokeColor: .color(ColorValue(white: 0, alpha: 0.05)), .strokeWidth: .number(0.5),
+            .shadowColor: .color(ColorValue(white: 0, alpha: 0.2)), .shadowRadius: .number(2),
+            .shadowOffset: .point(.zero),
+        ])
+        card.origamiTransform = true
+        card.smoothCorners = false
+        card.origamiBorderPosition = .center
+        let root = Layer(kind: .screen, properties: [
+            .size: .size(Size2(width: 40, height: 40)), .fill: .color(.white),
+        ], children: [card])
+        let renderer = LayerRenderer()
+        renderer.contentsScale = 1
+        renderer.render(ResolvedLayer(root))
+        renderer.rootLayer.frame = CGRect(x: 0, y: 0, width: 40, height: 40)
+        let bytes = try composite(renderer.rootLayer, width: 40, height: 40)
+        // BGRA rows, bottom-up. The border covers 1/4 of an edge pixel and 7/16 of a corner.
+        func red(_ x: Int, _ y: Int) -> UInt8 { bytes[((39 - y) * 40 + x) * 4 + 2] }
+        #expect(red(20, 0) == 252)
+        #expect(red(0, 10) == 252)
+        #expect(red(39, 10) == 252)
+        #expect(red(0, 0) == 249)
+        #expect(red(20, 10) == 255)
+    }
+
+    @Test func unequalCornersMaskTheFillAndChildrenTogether() throws {
+        let child = Layer(kind: .view, properties: [
+            .position: .point(Point2(x: 20, y: 20)), .size: .size(Size2(width: 70, height: 70)),
+            .fill: .color(ColorValue(white: 1, alpha: 0.245)),
+        ])
+        var card = Layer(kind: .view, properties: [
+            .position: .point(Point2(x: 5.5, y: 5.5)), .size: .size(Size2(width: 110, height: 110)),
+            .fill: .color(ColorValue(white: 1, alpha: 127.0 / 255)), .clips: .bool(true),
+            .cornerRadius: .number(55), .cornerRadii: .array([55, 55, 55, 20].map(Value.number)),
+            .strokeColor: .color(.clear), .strokeWidth: .number(0.5),
+        ], children: [child])
+        card.origamiTransform = true
+        card.smoothCorners = false
+        card.origamiBorderPosition = .center
+        let root = Layer(kind: .screen, properties: [
+            .size: .size(Size2(width: 121, height: 121)),
+            .fill: .color(ColorValue(red: 98.0 / 255, green: 212.0 / 255, blue: 144.0 / 255)),
+        ], children: [card])
+        let renderer = LayerRenderer()
+        renderer.contentsScale = 1
+        renderer.render(ResolvedLayer(root))
+        renderer.rootLayer.frame = CGRect(x: 0, y: 0, width: 121, height: 121)
+        let bytes = try composite(renderer.rootLayer, width: 121, height: 121)
+        // Loop_Rating: a separate path fill darkens the child and overdraws the half-pixel edge.
+        let center = (60 * 121 + 60) * 4
+        let edge = (60 * 121 + 5) * 4
+        #expect(bytes[center + 1] == 239)
+        #expect(bytes[edge + 2] == 103)
+    }
+
+    @Test func importedGroupSwitchesBetweenCompositeAndBorderShadowsAsTrimChanges() throws {
+        let child = Layer(kind: .view, properties: [
+            .size: .size(Size2(width: 12, height: 12)), .fill: .color(.white),
+        ])
+        var group = Layer(kind: .view, properties: [
+            .size: .size(Size2(width: 60, height: 48)), .clips: .bool(true),
+            .fill: .color(.clear), .cornerRadius: .number(10),
+            .strokeColor: .color(.white), .strokeWidth: .number(8),
+            .strokeStart: .number(0.25), .strokeEnd: .number(0.25),
+            .shadowColor: .color(.black), .shadowRadius: .number(3),
+        ], children: [child])
+        group.origamiTransform = true
+        group.smoothCorners = false
+        group.origamiBorderPosition = .inside
+        var root = Layer(kind: .screen, properties: [
+            .size: .size(Size2(width: 80, height: 80)),
+        ], children: [group])
+        let renderer = LayerRenderer()
+        renderer.render(ResolvedLayer(root))
+        let caster = try #require(renderer.layer(for: group.id))
+        #expect(caster.shadowOpacity > 0)
+        #expect(caster.shadowPath == nil)
+
+        root.children[0].set(.strokeEnd, .number(1))
+        renderer.render(ResolvedLayer(root))
+        let path = try #require(caster.shadowPath)
+        #expect(path.boundingBoxOfPath == CGRect(x: 4, y: 4, width: 52, height: 40))
+
+        root.children[0].origamiBorderPosition = .outside
+        renderer.render(ResolvedLayer(root))
+        #expect(caster.shadowPath?.boundingBoxOfPath == CGRect(x: -4, y: -4, width: 68, height: 56))
+
+        root.children[0].set(.strokeEnd, .number(0.25))
+        renderer.render(ResolvedLayer(root))
+        #expect(caster.shadowPath == nil)
+    }
+
     /// Origami gives a layer that clips and casts a shadow a wrapper that casts it and a
     /// content layer that clips and holds the fill and children. Between pixels, as in a
     /// scroll view that has come to rest at a fractional offset, Core Animation composites

@@ -704,6 +704,55 @@ import Testing
         #expect(out(runtime, node.id, "force").numberValue == 0)
     }
 
+    /// In Layer_Bottom Sheet, the sheet keeps moving under a stationary finger at frame 39.
+    @Test func anImportedInteractionKeepsItsPositionWhileTheFingerHoldsStill() throws {
+        let card = Self.cardLayer
+        var node = PatchNode(kind: PatchKind.interaction, position: .zero, layerID: card.id)
+        node.origamiInteraction = true
+        node.observesDescendantTouches = true
+        let count = PatchNode(kind: "add", inputs: ["b": .number(1)])
+        var document = Document(screen: Layer(name: "Screen", kind: .screen, children: [card]),
+                                graph: Graph(nodes: [node, count]))
+        let view = try #require(document.graph.viewNode(layer: card.id))
+        // The card moves one point to the right every frame.
+        let result = PortRef(node: count.id, port: "result")
+        document.graph.connect(from: result, to: .init(node: count.id, port: "a"))
+        document.graph.connect(from: result, to: .init(node: view.id, port: "x"))
+        let runtime = Runtime(document: document)
+        runtime.tick(dt: frame)
+        runtime.tick(dt: frame)
+        func position() -> Point2 { out(runtime, node.id, "position").pointValue }
+        func cardX() -> Double? { runtime.resolved.find(card.id)?.position.x }
+
+        runtime.send(.touchDown(Point2(x: 100, y: 350)))
+        runtime.tick(dt: frame)
+        let pressed = position()
+        #expect(pressed.y == -50)
+        let before = try #require(cardX())
+        runtime.tick(dt: frame)
+        runtime.tick(dt: frame)
+        #expect(try #require(cardX()) == before + 2)
+        #expect(position() == pressed)
+        #expect(out(runtime, node.id, "down").boolValue)
+
+        // A move converts again, against where the card is now, even to the same point.
+        runtime.send(.touchMoved(Point2(x: 100, y: 350)))
+        runtime.tick(dt: frame)
+        #expect(position() == Point2(x: pressed.x - 3, y: -50))
+        runtime.tick(dt: frame)
+        #expect(position() == Point2(x: pressed.x - 3, y: -50))
+
+        runtime.send(.touchUp(Point2(x: 100, y: 350)))
+        runtime.tick(dt: frame)
+        #expect(position() == .zero)
+        #expect(!out(runtime, node.id, "down").boolValue)
+
+        // The next press measures afresh.
+        runtime.send(.touchDown(Point2(x: 100, y: 350)))
+        runtime.tick(dt: frame)
+        #expect(position() == Point2(x: pressed.x - 6, y: -50))
+    }
+
     /// Origami's Layer_Rotation example, frame 40: the touch goes through the inverse of the
     /// layer's 4x4 transform with its -1/screen-width perspective and no divide by w, not
     /// through the orthographic projection (which gave 5.625000818…, -10.005000628…).

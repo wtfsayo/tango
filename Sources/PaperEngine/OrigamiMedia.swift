@@ -334,13 +334,23 @@ extension StandardPatches {
         PatchDefinition(
             kind: "origamiVideoScrub", name: "Video Scrub", category: .media,
             summary: "Seeks to the supplied time while scrubbing and holds the last seek afterward.",
-            inputs: [PortSpec("scrub", "Scrub", .bool), PortSpec("time", "Scrub Time", .number)],
-            outputs: [PortSpec("time", "Time", .number)]
+            inputs: [
+                PortSpec("scrub", "Scrub", .bool), PortSpec("time", "Scrub Time", .number),
+                PortSpec("playerTime", "Player Time", .number), PortSpec("duration", "Duration", .number),
+            ],
+            outputs: [
+                PortSpec("time", "Time", .number), PortSpec("currentTime", "Current Time", .number),
+                PortSpec("scrubbing", "Scrubbing", .bool),
+            ]
         ) { ctx in
-            var time = ctx.state(as: Double.self) ?? 0
-            if ctx.bool(0) { time = ctx.number(1) }
-            ctx.state = time
-            ctx.outputs[0] = .number(time)
+            let scrubbing = ctx.bool(0)
+            let seek = scrubbing ? ctx.number(1) : ctx.state(as: Double.self) ?? 0
+            ctx.state = seek
+            ctx.outputs[0] = .number(seek)
+            // VideoLayerPatch::evaluate reads the asynchronous player only outside a scrub.
+            // Publish the target immediately, without feeding player time back as a new seek.
+            ctx.outputs[1] = .number(scrubbing ? max(0, min(seek, ctx.number(3))) : ctx.number(2))
+            ctx.outputs[2] = .bool(scrubbing)
         },
         // Origami's synchronous Video File clock: `_calculatePlayingTime` and
         // `VideoLayerPatch::evaluate` in xplat/diamond/Engine/Engine/builtins/video_patches.cpp

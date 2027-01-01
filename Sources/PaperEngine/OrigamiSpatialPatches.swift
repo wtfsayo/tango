@@ -4,6 +4,9 @@ import PaperModel
 // Origami stores TL, TR, BL, BR in a VEC4. A missing BR follows BL, not TR.
 package struct OrigamiCornerRadii {
     package let arrayValue: Value
+    /// TL, TR, BL and BR with every -10000 replaced by the corner it follows: what
+    /// `LayerProperty.cornerRadii` holds.
+    package let radiiValue: Value
     package let radius: Double
     package let mask: Int
     package let hasVaryingRadii: Bool
@@ -21,6 +24,7 @@ package struct OrigamiCornerRadii {
         let bl = corners[2].numberValue == -10000 ? tl : corners[2].numberValue
         let br = corners[3].numberValue == -10000 ? bl : corners[3].numberValue
         arrayValue = .array(corners)
+        radiiValue = .array([tl, tr, bl, br].map(Value.number))
         let largest = max(0, tl, tr, bl, br)
         radius = largest
         mask = (tl > 0 ? 1 : 0) | (tr > 0 ? 2 : 0) | (bl > 0 ? 4 : 0) | (br > 0 ? 8 : 0)
@@ -44,13 +48,13 @@ package enum OrigamiLayerScale {
 extension StandardPatches {
     public static let origamiSpatial: [PatchDefinition] = [
         PatchDefinition(kind: "origamiCornerRadii", name: "Corner Radii", category: .math,
-            summary: "Converts a radius or four corner values to a radius and a rounded-corner mask.",
+            summary: "Converts a radius or four corner values to each corner's radius, the largest radius and a rounded-corner mask.",
             inputs: [PortSpec("value", "Value", .json, .number(0))],
             outputs: [PortSpec("corners", "Corners", .array), PortSpec("radius", "Radius", .number),
                       PortSpec("mask", "Rounded Corners", .number)]
         ) { ctx in
             let radii = OrigamiCornerRadii(value: ctx.inputs[0])
-            ctx.outputs[0] = radii?.arrayValue ?? .array([])
+            ctx.outputs[0] = radii?.radiiValue ?? .array([])
             ctx.outputs[1] = .number(radii?.radius ?? 0)
             ctx.outputs[2] = .number(Double(radii?.mask ?? 0))
         },

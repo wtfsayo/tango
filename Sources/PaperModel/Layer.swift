@@ -96,6 +96,10 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     case shapePath
     case fitShape
     case cornerMask
+    /// Each corner's own radius, as top-left, top-right, bottom-left and bottom-right. When
+    /// it holds four numbers they are drawn instead of the corner radius; the rounded corners
+    /// still choose which of them are round. Empty, the default, leaves the corner radius.
+    case cornerRadii
     case shadowColor
     case shadowRadius
     case shadowOffset
@@ -209,6 +213,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .cursorColor: "Cursor Color"
         case .fitShape: "Fit Shape to Bounds"
         case .cornerMask: "Rounded Corners"
+        case .cornerRadii: "Corner Radii"
         case .singleLine: "Single Line"
         case .placeholder: "Placeholder"
         case .image: "Image"
@@ -280,7 +285,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     public var type: PortType {
         switch self {
         case .position, .anchor, .shadowOffset, .pivot: .point
-        case .margin, .textStyles: .array
+        case .margin, .textStyles, .cornerRadii: .array
         case .pageOffsetX, .shimmer, .shimmerWidth, .cornerMask: .number
         case .fitShape: .bool
         case .textVerticalAlignment: .text
@@ -363,7 +368,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .axis: return .text("Vertical")
         case .spacing: return .number(0)
         case .padding: return .number(kind == .textField ? 12 : 0)
-        case .margin, .textStyles: return .array([])
+        case .margin, .textStyles, .cornerRadii: return .array([])
         case .pageOffsetX: return .number(0)
         case .shimmer: return .number(-1)
         case .shimmerWidth: return .number(0)
@@ -692,6 +697,10 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     /// Set on layers imported from Origami's Rectangle: its fill is a rounded-rectangle
     /// path, so equal corners rasterize as a path rather than a layer's native corner mask.
     public var origamiRectangle: Bool?
+    package enum BorderPosition: Int, Codable, Sendable {
+        case inside = 0, center, outside
+    }
+    package var origamiBorderPosition: BorderPosition?
     /// Origami fields keep focus until End Editing or another field takes it.
     package var origamiTextInput: Bool?
     /// Where this view came from when the screen was sketched from code: a note an agent
@@ -702,7 +711,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     /// which is right for a stack, a grid and a component's root.
     public static let viewFill = ColorValue(white: 0.85)
 
-    private enum CodingKeys: String, CodingKey { case id, name, kind, properties, children, component, shader, custom, scene, page, startsPresented, maskGroup, source, origamiTransform, smoothCorners, origamiRectangle, origamiTextInput }
+    private enum CodingKeys: String, CodingKey { case id, name, kind, properties, children, component, shader, custom, scene, page, startsPresented, maskGroup, source, origamiTransform, smoothCorners, origamiRectangle, origamiBorderPosition, origamiTextInput }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -721,6 +730,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         origamiTransform = try container.decodeIfPresent(Bool.self, forKey: .origamiTransform)
         smoothCorners = try container.decodeIfPresent(Bool.self, forKey: .smoothCorners)
         origamiRectangle = try container.decodeIfPresent(Bool.self, forKey: .origamiRectangle)
+        origamiBorderPosition = try container.decodeIfPresent(BorderPosition.self, forKey: .origamiBorderPosition)
         origamiTextInput = try container.decodeIfPresent(Bool.self, forKey: .origamiTextInput)
         source = try container.decodeIfPresent(String.self, forKey: .source)
         // A version 2 rectangle was gray unless told otherwise.

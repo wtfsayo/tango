@@ -85,13 +85,47 @@ import PaperEngine
 
     @Test func anAsynchronousVideoFollowsThePlayer() throws {
         for playbackType in [nil, Value.number(1)] {
-            var graph = source(playbackType: playbackType).graph
+            let made = source(playbackType: playbackType)
+            var graph = made.graph
+            var layer = made.layer
+            layer.set(.playing, .bool(true))
+            layer.set(.playbackRate, .number(1))
+            graph.layers[videoID] = layer
+            graph.values[76] = .number(2)
             var cables: [Connection] = []
-            try graph.connectMedia(screen: Layer(kind: .screen), cables: &cables)
-            #expect(!graph.generated.contains { $0.kind == "origamiVideoClock" })
-            let time = try #require(graph.generated.first { $0.kind == PatchKind.videoTime })
-            #expect(graph.routedOutputs[videoID]?[81] == PortRef(node: time.id, port: "time"))
-            #expect(graph.generated.contains { $0.kind == "origamiVideoScrub" })
+            let screen = Layer(kind: .screen, children: [layer])
+            try graph.connectMedia(screen: screen, cables: &cables)
+            let current = try #require(graph.routedOutputs[videoID]?[81])
+            let scrub = try #require(graph.routedInputs[videoID]?[75])
+            let control = PatchNode(kind: "microphone")
+            cables.append(Connection(from: .init(node: control.id, port: "available"), to: scrub))
+            let nodes = Array(graph.nodes.values) + graph.generated + [control]
+            let document = Document(screen: screen, graph: Graph(nodes: nodes, connections: cables))
+            let runtime = Runtime(document: try Document.decode(from: document.encoded()))
+            runtime.setVideoDuration(4, for: "clip.mov")
+            runtime.tick(dt: frame)
+            runtime.tick(dt: frame)
+            #expect(runtime.outputValue(current) == .number(frame))
+
+            // The scrub takes over immediately, even while Play is on.
+            runtime.setDevice("microphone.available", .bool(true))
+            runtime.tick(dt: frame)
+            #expect(runtime.outputValue(current) == .number(2))
+            #expect(runtime.resolved.find(layer.id)?.playhead?.time == 2)
+            #expect(runtime.resolved.find(layer.id)?.playhead?.isPlaying == false)
+
+            runtime.setDevice("microphone.available", .bool(false))
+            runtime.tick(dt: frame)
+            #expect(runtime.outputValue(current) == .number(2))
+            runtime.tick(dt: frame)
+            #expect(runtime.outputValue(current) == .number(2 + frame))
+
+            // Seeking to the same time again must still move the player back.
+            runtime.setDevice("microphone.available", .bool(true))
+            runtime.tick(dt: frame)
+            #expect(runtime.outputValue(current) == .number(2))
+            #expect(runtime.resolved.find(layer.id)?.playhead?.time == 2)
+            #expect(runtime.resolved.find(layer.id)?.playhead?.isPlaying == false)
         }
     }
 

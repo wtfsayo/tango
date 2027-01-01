@@ -602,7 +602,8 @@ extension ResolvedLayer {
             return
         }
 
-        let plan = stackPlan(axis, size: size, slots: slots, known: known)
+        let order = reversedLayoutFlow
+        let plan = stackPlan(axis, size: size, slots: slots, known: known, order: order)
         var cursor = plan.start
         func place(_ index: Int) {
             let along = children[index].margin(axis)
@@ -615,11 +616,18 @@ extension ResolvedLayer {
             let cross = crossMode == "Grow" || constrained ? max(room, 0) : nil
             children[index].layout(width: axis == .horizontal ? main : cross, height: axis == .horizontal ? cross : main,
                                    known: known, at: slots[index])
-            cursor += along.start
-            cursor += children[index].placeInStack(axis, cursor: cursor, cross: plan.crossStart + across.start,
-                                                   room: room, alignment: plan.alignment) + along.end + plan.spacing
+            let start = cursor + along.start
+            let length = children[index].placeInStack(axis, cursor: start, cross: plan.crossStart + across.start,
+                                                      room: room, alignment: plan.alignment)
+            if plan.justifiesGrowth {
+                // Yoga adds the gap to mainDim before the child's dimension with margins.
+                let margins = Self.yogaFloat(along.start + along.end)
+                cursor = Self.yogaFloat(Self.yogaFloat(cursor + plan.spacing) + Self.yogaFloat(length + margins))
+            } else {
+                cursor = start + (length + along.end + plan.spacing)
+            }
         }
-        if let order = reversedLayoutFlow {
+        if let order {
             for index in order { place(index) }
         } else {
             for index in children.indices where children[index].takesPartInLayout { place(index) }
@@ -633,9 +641,10 @@ extension ResolvedLayer {
     private struct StackPlan {
         let start, spacing, grow, crossStart, crossLength: Double
         let alignment: String
+        let justifiesGrowth: Bool
     }
 
-    private mutating func stackPlan(_ axis: Axis, size: Size2, slots: [Int], known: [Wanted]) -> StackPlan {
+    private mutating func stackPlan(_ axis: Axis, size: Size2, slots: [Int], known: [Wanted], order: [Int]?) -> StackPlan {
         let mainPadding = padding(axis)
         let crossPadding = padding(axis == .horizontal ? .vertical : .horizontal)
         var spacing = value(.spacing).numberValue
@@ -682,21 +691,42 @@ extension ResolvedLayer {
         // How long the content is, for a scroll view to know how far it can move.
         contentLength = (growCount > 0 ? max(mainLength, mainLength - free) : mainLength - free).clampedFinite
 
-        // Space the children leave is handed out by the distribution. A child that grows
-        // takes it all. Origami's Yoga also centers or ends content longer than its stack:
+        // Yoga's distributeFreeSpaceSecondPass sums the actual growth in flow order.
+        // Adding a share to a padding basis and subtracting it again can lose bits.
+        // resolveFlexibleLength leaves that difference for justifyMainAxis.
+        let grow = origamiTransform ? Self.yogaFloat(growLength) : growLength
+        var remaining = growCount == 0 ? free : 0
+        if let order, grow > 0, !value(.scrolls).boolValue, value(.distribution).textValue != "Start" {
+            let share = Float(grow)
+            var distributed: Float = 0
+            for index in order where children[index].mode(mainMode) == "Grow" {
+                let basis = Float(growBasis(of: children[index], along: axis))
+                distributed += (basis + share) - basis
+            }
+            let residual = Float(free) - distributed
+            if residual.isFinite { remaining = Double(residual) }
+        }
+
+        // Origami's Yoga also centers or ends content longer than its stack:
         // an imported stack starts it at the negative free space (half of it for Center,
         // all for End), so a centered oversized child overflows both sides as in Origami.
         // Native stacks and scroll containers keep starting their content at the padding.
         var cursor = mainPadding.start
-        if growCount == 0, free > 0 || (free < 0 && origamiTransform && !value(.scrolls).boolValue) {
-            let offset = distribution(free: free, count: flowCount)
-            cursor += offset.start
-            spacing += offset.gap
+        var justifiesGrowth = false
+        if remaining > 0 || (remaining < 0 && origamiTransform && !value(.scrolls).boolValue) {
+            let offset = distribution(free: remaining, count: flowCount)
+            justifiesGrowth = growCount > 0 && (offset.start != 0 || offset.gap != 0)
+            if justifiesGrowth {
+                cursor = Self.yogaFloat(cursor + Self.yogaFloat(offset.start))
+                spacing = Self.yogaFloat(spacing + Self.yogaFloat(offset.gap))
+            } else {
+                cursor += offset.start
+                spacing += offset.gap
+            }
         }
         if value(.scrolls).boolValue { cursor += value(.contentOffset).numberValue }
-        // Yoga rounds the share before adding each child's padding basis.
-        return StackPlan(start: cursor, spacing: spacing, grow: origamiTransform ? Self.yogaFloat(growLength) : growLength, crossStart: crossPadding.start,
-                         crossLength: crossLength, alignment: alignment)
+        return StackPlan(start: cursor, spacing: spacing, grow: grow, crossStart: crossPadding.start,
+                         crossLength: crossLength, alignment: alignment, justifiesGrowth: justifiesGrowth)
     }
 
     private mutating func placeInStack(_ axis: Axis, cursor: Double, cross: Double, room: Double, alignment: String) -> Double {

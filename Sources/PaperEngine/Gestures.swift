@@ -163,6 +163,8 @@ public struct GestureArena: Sendable {
         public var velocity = Point2.zero
         /// The middle of the fingers.
         public var position = Point2.zero
+        /// A down or move arrived this frame, even if it repeated the same point.
+        var receivedTouchPosition = false
         /// Direction locking measures from touch-down, not the start of translation.
         var scrollOrigin = Point2.zero
         /// Imported scrolls sample before recognition, but only move after it.
@@ -345,6 +347,7 @@ public struct GestureArena: Sendable {
             recognizer.reading.ended = false
             recognizer.reading.handedOff = false
             recognizer.reading.resetScrollSamples = false
+            recognizer.reading.receivedTouchPosition = false
             recognizer.reading.recognized = false
             recognizer.reading.swipe = nil
             recognizer.reading.tapped = false
@@ -597,6 +600,7 @@ public struct GestureArena: Sendable {
                       let touch = touches[id] else { continue }
                 recognizer.reading.translation = finite(touch.current - touch.start)
                 recognizer.reading.position = touch.current
+                recognizer.reading.receivedTouchPosition = recognizer.kind == .origamiTouch
             case .tap:
                 if recognizer.state == .possible, leftSlop {
                     emit(.failed, recognizer)
@@ -998,6 +1002,7 @@ public struct GestureArena: Sendable {
             recognizer.reading.position = touch.start
             recognizer.reading.velocity = .zero
             recognizer.touches = [id]
+            recognizer.reading.receivedTouchPosition = recognizer.kind == .origamiTouch
         case let .tap(_, fingers):
             guard recognizer.state == .possible else { recognizer.touches.append(id); return }
             // It has its taps and waits to hear whether they were the start of more.

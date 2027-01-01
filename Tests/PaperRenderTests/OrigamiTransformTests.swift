@@ -197,6 +197,28 @@ private func close(_ a: CATransform3D, _ b: CATransform3D, tolerance: Double = 1
         #expect(!PerspectiveSnapshot.isProjected(restingLayer))
     }
 
+    @Test func importedBordersStraddleTheEdgeWithoutUnclippingChildren() throws {
+        var card = view([
+            .position: .point(.init(x: 20, y: 20)), .size: .size(.init(width: 40, height: 40)),
+            .strokeColor: .color(.black), .strokeWidth: .number(6), .clips: .bool(true),
+        ], imported: true)
+        card.children = [view([.position: .point(.init(x: -10, y: 0)), .size: .size(.init(width: 20, height: 40)),
+                               .fill: .color(.black)], imported: true)]
+        let renderer = LayerRenderer()
+        renderer.contentsScale = 1
+        for (alignment, left) in [(Layer.BorderPosition.center, 17), (.outside, 14), (.inside, 20)] {
+            card.origamiBorderPosition = alignment
+            let root = screen([card], width: 80, height: 80)
+            renderer.render(ResolvedLayer(root))
+            let image = try #require(renderer.snapshot(layer: root.id))
+            #expect(pixel(image, x: left - 1, y: 40).red == 255)
+            #expect(pixel(image, x: left, y: 40).red == 0)
+            #expect(pixel(image, x: 79 - left, y: 40).red == 0)
+            #expect(pixel(image, x: 80 - left, y: 40).red == 255)
+            #expect(pixel(image, x: 73 - left, y: 40).red == 255)
+        }
+    }
+
     @Test func borderedTranslucentCardsCastAnOpaquePathShadowInSnapshots() throws {
         var card = view([
             .position: .point(Point2(x: 10, y: 10)), .size: .size(Size2(width: 60, height: 60)),

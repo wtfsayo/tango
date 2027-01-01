@@ -698,4 +698,26 @@ struct OrigamiExampleTests {
         runtime.advance(seconds: 0.1)
         #expect(countOn() == 0)
     }
+
+    /// Loop_Rating: the local Card component's Radius input is 55, 55, 55 and 20. Every
+    /// copy of the card keeps its tighter bottom-right corner after saving and reopening,
+    /// instead of drawing the largest radius, a circle, at all four.
+    @Test func ratingCardsKeepEachCornerRadiusAfterReopening() throws {
+        let file = try examples().appendingPathComponent("Loop_Rating.origami")
+        let result = try OrigamiImport.load(Data(contentsOf: file))
+        #expect(!result.warnings.contains { $0.contains("corner radii") })
+        let document = try PaperModel.Document.decode(from: result.package.document.encoded())
+        let runtime = Runtime(document: document)
+        runtime.advance(seconds: 0.1)
+        func resolved(_ root: ResolvedLayer) -> [ResolvedLayer] {
+            [root] + root.children.flatMap(resolved)
+        }
+        let cards = resolved(runtime.resolved).filter { $0.name == "Card" }
+        #expect(Set(cards.map(\.instance)) == [0, 1, 2, 3])
+        for card in cards {
+            #expect(card.size == Size2(width: 110, height: 110))
+            #expect(card.value(.cornerRadii) == .array([55, 55, 55, 20].map(Value.number)), "card \(card.instance)")
+            #expect(card.value(.cornerMask) == .number(15), "card \(card.instance)")
+        }
+    }
 }

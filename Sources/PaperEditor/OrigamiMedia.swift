@@ -355,10 +355,13 @@ nonisolated extension OrigamiGraph {
                     continue
                 }
             }
+            var scrub = PatchNode(kind: "origamiVideoScrub", position: .init(x: node.position.x - 300, y: node.position.y))
             for output in source.outputs {
                 let name: String?
                 switch output.name {
-                case "Current Time": name = "time"
+                case "Current Time":
+                    routedOutputs[id, default: [:]][output.id] = .init(node: scrub.id, port: "currentTime")
+                    continue
                 case "Duration": name = "duration"
                 case "Natural Size": name = "size"
                 case "Progress": name = "progress"
@@ -368,7 +371,6 @@ nonisolated extension OrigamiGraph {
                 }
                 if let name { routedOutputs[id, default: [:]][output.id] = .init(node: time.id, port: name) }
             }
-            var scrub = PatchNode(kind: "origamiVideoScrub", position: .init(x: node.position.x - 300, y: node.position.y))
             for input in source.inputs {
                 let destination: String?
                 switch input.name {
@@ -384,6 +386,8 @@ nonisolated extension OrigamiGraph {
                 }
             }
             generated.append(scrub)
+            cables.append(Connection(from: .init(node: time.id, port: "time"), to: .init(node: scrub.id, port: "playerTime")))
+            cables.append(Connection(from: .init(node: time.id, port: "duration"), to: .init(node: scrub.id, port: "duration")))
             cables.append(Connection(from: .init(node: scrub.id, port: "time"), to: .init(node: node.id, port: "time")))
         }
     }

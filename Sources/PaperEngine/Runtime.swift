@@ -408,10 +408,12 @@ public final class Runtime {
     private var navigateNodes: [LayerID: [Int]] = [:]
 
     private var videos: [ResolvedLayer.Hit: VideoState] = [:]
-    /// Videos whose Time is cabled from an imported synchronous Origami Video Clock's time:
-    /// that patch (`node`, its Ended pulse at `ended`) keeps their time, and the playhead
-    /// is exactly it.
-    private var clockedVideos: [LayerID: (node: Int, ended: Int)] = [:]
+    /// An Origami Video Clock always owns the playhead; Video Scrub owns it only during a seek.
+    private enum VideoDriver {
+        case clock(node: Int, ended: Int)
+        case scrub(node: Int, scrubbing: Int)
+    }
+    private var videoDrivers: [LayerID: VideoDriver] = [:]
     /// How long each video is, by its `video` value, as its player found out.
     private var videoDurations: [String: Double] = [:]
     /// How big each video is, in pixels, by its `video` value, as its player found out.
@@ -1210,15 +1212,18 @@ public final class Runtime {
             }
         })
         instanceCounts = instanceReaders.isEmpty ? [:] : resolved.instanceCounts()
-        clockedVideos = [:]
+        videoDrivers = [:]
         for node in nodes {
             guard case let .view(layer, _, _) = node.role,
                   let slot = node.ports.inputs.firstIndex(where: { $0.id == LayerProperty.time.rawValue }),
                   case let .cable(node: source, output: output) = node.sources[slot],
-                  nodes[source].kind == "origamiVideoClock",
-                  nodes[source].ports.outputs[output].id == "time",
-                  let ended = nodes[source].ports.outputs.firstIndex(where: { $0.id == "ended" }) else { continue }
-            clockedVideos[layer] = (source, ended)
+                  nodes[source].ports.outputs[output].id == "time" else { continue }
+            let ports = nodes[source].ports.outputs
+            if nodes[source].kind == "origamiVideoClock", let ended = ports.firstIndex(where: { $0.id == "ended" }) {
+                videoDrivers[layer] = .clock(node: source, ended: ended)
+            } else if nodes[source].kind == "origamiVideoScrub", let scrub = ports.firstIndex(where: { $0.id == "scrubbing" }) {
+                videoDrivers[layer] = .scrub(node: source, scrubbing: scrub)
+            }
         }
         framedLayers = Set(nodes.compactMap { node -> LayerID? in
             switch node.role {
@@ -2656,13 +2661,15 @@ public final class Runtime {
             let rate = Runtime.videoRate(node.value(.playbackRate).numberValue)
             let playing = node.value(.playing).boolValue && !source.isEmpty
                 && !ResolvedLayer.isCameraFrame(source) && !unplayableVideos.contains(source)
-            if let clock = clockedVideos[node.id] {
+            let scrubbing: Bool
+            switch videoDrivers[node.id] {
+            case let .clock(index, pulse):
                 // Imported synchronous Origami video: its Video Clock already moved the time
                 // this frame, as Origami's engine does, and its Playing says whether it plays.
                 // Its Ended pulse (this frame's, cleared at its next turn) is when it reached an end.
                 let isPlaying = playing && rate != 0
-                let rows = outputs[clock.node]
-                let ended = !rows.isEmpty && rows[node.instance % rows.count][clock.ended].pulseValue
+                let rows = outputs[index]
+                let ended = !rows.isEmpty && rows[node.instance % rows.count][pulse].pulseValue
                 var state = videos[hit] ?? VideoState(time: asked, asked: asked)
                 state.time = asked
                 state.asked = asked
@@ -2672,10 +2679,16 @@ public final class Runtime {
                 node.playhead = Playhead(time: asked, isPlaying: isPlaying)
                 if isPlaying || ended { moving = true }
                 return
+            case let .scrub(index, active):
+                let rows = outputs[index]
+                scrubbing = !rows.isEmpty && rows[node.instance % rows.count][active].boolValue
+            case nil:
+                scrubbing = false
             }
             let duration = videoDurations[source]
             var state = videos[hit] ?? VideoState(time: asked, asked: asked)
-            if asked != state.asked {
+            // A scrub can seek back to the same target after the player has moved on.
+            if scrubbing || asked != state.asked {
                 state.time = asked
                 state.asked = asked
                 state.stopped = false
@@ -2689,7 +2702,7 @@ public final class Runtime {
                 let away = rate > 0 ? state.time < duration : rate < 0 ? state.time > 0 : false
                 if node.value(.loops).boolValue || away { state.stopped = false }
             }
-            let advancing = playing && !state.stopped && rate != 0
+            let advancing = playing && !scrubbing && !state.stopped && rate != 0
             if advancing { state.time += dt * rate }
             // A time that is not a number cannot be wrapped round the duration.
             if !state.time.isFinite { state.time = state.time.clampedFinite }
@@ -2723,8 +2736,8 @@ public final class Runtime {
                 state.time = max(state.time, 0)
             }
             if ended { state.endedFrame = frameCount }
-            state.wasPlaying = playing
-            let isPlaying = playing && !state.stopped && rate != 0
+            state.wasPlaying = playing && !scrubbing
+            let isPlaying = state.wasPlaying && !state.stopped && rate != 0
             videos[hit] = state
             node.playhead = Playhead(time: state.time, isPlaying: isPlaying)
             if isPlaying || ended { moving = true }
@@ -3099,17 +3112,20 @@ public final class Runtime {
                 if origami { rows[row][3] = .point(.zero) }
                 continue
             }
-            rows[row][0] = .bool(reading.isActive)
-            rows[row][2] = .point(reading.translation)
             if origami {
-                // Origami's Interaction measures Position from the layer's centre and
-                // clears it and Force whenever no press is down, including the release frame.
-                rows[row][3] = reading.isActive
-                    ? .point(origamiPosition(reading.position, layer: layer, instance: row)) : .point(.zero)
+                // Origami measures in the layer's space when a touch arrives. Moving the
+                // layer under a stationary finger doesn't change the sampled position.
+                if !reading.isActive {
+                    rows[row][3] = .point(.zero)
+                } else if reading.receivedTouchPosition || !rows[row][0].boolValue {
+                    rows[row][3] = .point(origamiPosition(reading.position, layer: layer, instance: row))
+                }
                 if let forceSlot { rows[row][forceSlot] = .number(reading.isActive ? 1 : 0) }
             } else {
                 rows[row][3] = .point(reading.position)
             }
+            rows[row][0] = .bool(reading.isActive)
+            rows[row][2] = .point(reading.translation)
             rows[row][4] = .point(reading.velocity)
         }
         outputs[index] = rows

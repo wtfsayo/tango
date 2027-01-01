@@ -33,6 +33,33 @@ import PaperModel
         #expect(siblings.last === renderer.layer(for: front.id))
     }
 
+    @Test func onlyImportedShapesCutOutSameWindingOverlaps() throws {
+        func triangle(_ x: Double) -> Value {
+            .object(["op": .text("triangle"), "first": .point(.init(x: x, y: 0)),
+                     "second": .point(.init(x: x, y: 40)), "third": .point(.init(x: x + 30, y: 20))])
+        }
+        var view = Layer(kind: .view, properties: [
+            .size: .size(.init(width: 40, height: 40)), .fill: .color(.white),
+            .shapePath: .array([triangle(0), triangle(10)]),
+        ])
+        let renderer = LayerRenderer()
+        for imported in [true, false] {
+            view.origamiTransform = imported
+            renderer.render(ResolvedLayer(Layer(kind: .screen, children: [view])))
+            let shape = try #require(renderer.layer(for: view.id) as? CAShapeLayer)
+            let context = try #require(CGContext(
+                data: nil, width: 40, height: 40, bitsPerComponent: 8, bytesPerRow: 160,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            shape.render(in: context)
+            let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+            func alpha(_ x: Int) -> UInt8 { pixels[20 * context.bytesPerRow + x * 4 + 3] }
+            #expect(alpha(5) == 255)
+            #expect(alpha(20) == (imported ? 0 : 255))
+            #expect(alpha(35) == 255)
+        }
+    }
+
     @Test func fittedPathSharesIntrinsicBoundsWithLayout() throws {
         let commands: [Value] = [
             .object(["op": .text("ellipse"), "position": .point(.init(x: 40, y: 50)), "size": .point(.init(x: 30, y: 60))]),

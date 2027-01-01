@@ -20,6 +20,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
     public let continuousCorners: Bool
     /// Whether the layer is an Origami Rectangle, whose fill is drawn as a corner path.
     public let origamiRectangle: Bool
+    package let origamiBorderPosition: Layer.BorderPosition?
     public var overrides: [LayerProperty: Value]
     private let stored: [LayerProperty: Value]
     public var children: [ResolvedLayer]
@@ -177,6 +178,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         origamiTransform = layer.origamiTransform == true
         continuousCorners = layer.smoothCorners ?? true
         origamiRectangle = layer.origamiRectangle == true
+        origamiBorderPosition = layer.origamiBorderPosition
         stored = layer.properties
         shader = layer.shader.map { ResolvedShader(source: $0.source, values: $0.inputs) }
         custom = layer.custom.map { ResolvedCustom(kind: $0.kind, values: $0.inputs) }
@@ -207,6 +209,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         origamiTransform = layer.origamiTransform == true
         continuousCorners = layer.smoothCorners ?? true
         origamiRectangle = layer.origamiRectangle == true
+        origamiBorderPosition = layer.origamiBorderPosition
         stored = layer.properties
         shader = layer.shader.map { ResolvedShader(source: $0.source, values: $0.inputs) }
         custom = layer.custom.map { ResolvedCustom(kind: $0.kind, values: $0.inputs) }

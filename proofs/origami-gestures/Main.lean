@@ -332,6 +332,76 @@ def printOptionTraces : IO Unit := do
         let pulses := (List.range count).map fun i => mask.testBit i
         IO.println (selectedOption previous 0 pulses)
 
+-- The coordinate transform is an input. Only the sampling decision is modeled.
+def touchPosition (wasDown down received : Bool) (last localX : Int) : Int :=
+  if !down then 0 else if received || !wasDown then localX else last
+
+theorem holdKeepsPosition (last localX : Int) :
+    touchPosition true true false last localX = last := by rfl
+
+theorem eventRefreshesPosition (wasDown : Bool) (last localX : Int) :
+    touchPosition wasDown true true last localX = localX := by rfl
+
+theorem liftClearsPosition (wasDown received : Bool) (last localX : Int) :
+    touchPosition wasDown false received last localX = 0 := by rfl
+
+def previousPosition (down : Bool) (localX : Int) : Int := if down then localX else 0
+
+theorem movingLayerChangedHold :
+    previousPosition true 2 ≠ touchPosition true true false 1 2 := by decide
+
+#print axioms holdKeepsPosition
+#print axioms eventRefreshesPosition
+#print axioms liftClearsPosition
+#print axioms movingLayerChangedHold
+
+def printPositionTraces : IO Unit := do
+  for mask in [:32] do
+    let mut last : Int := 0
+    for tick in [:8] do
+      let down := tick != 6
+      let received := tick == 0 || tick == 7 || (tick < 6 && mask.testBit (tick - 1))
+      last := touchPosition (tick != 0 && tick != 7) down received last (-(Int.ofNat tick))
+      IO.println last
+
+-- Integral time samples. The player and its duration are external inputs.
+def scrubReadback (scrub : Bool) (last target player duration : Int) : Int × Int :=
+  let seek := if scrub then target else last
+  (seek, if scrub then max 0 (min seek duration) else player)
+
+theorem scrubReadsTarget (last target player duration : Int) (lo : 0 ≤ target) (hi : target ≤ duration) :
+    scrubReadback true last target player duration = (target, target) := by
+  simp [scrubReadback]
+  omega
+
+theorem releaseFollowsPlayer (last target player duration : Int) :
+    scrubReadback false last target player duration = (last, player) := by rfl
+
+theorem scrubWithinDuration (last target player duration : Int) (h : 0 ≤ duration) :
+    let time := (scrubReadback true last target player duration).2
+    0 ≤ time ∧ time ≤ duration := by
+  simp only [scrubReadback, ite_true]
+  omega
+
+def previousReadback (_scrub : Bool) (_target player : Int) := player
+theorem previousReadbackLagged :
+    previousReadback true 2 1 ≠ (scrubReadback true 0 2 1 4).2 := by decide
+
+#print axioms scrubReadsTarget
+#print axioms releaseFollowsPlayer
+#print axioms scrubWithinDuration
+#print axioms previousReadbackLagged
+
+def printScrubTraces : IO Unit := do
+  for duration in [:5] do
+    for target in [:8] do
+      let mut last : Int := 0
+      for player in [:4] do
+        let active := player % 2 == 0
+        let (seek, time) := scrubReadback active last (Int.ofNat target - 2) player duration
+        IO.println s!"{seek} {time} {active}"
+        last := seek
+
 def main : IO Unit := do
   for d in [:5] do
     for mask in [:256] do
@@ -371,3 +441,5 @@ def main : IO Unit := do
   printFocusTraces
   printPageTraces
   printOptionTraces
+  printPositionTraces
+  printScrubTraces

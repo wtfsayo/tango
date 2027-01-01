@@ -127,6 +127,60 @@ import PaperGallery
         printFocusTraces()
         printPageTraces()
         printOptionTraces()
+        printPositionTraces()
+        printScrubTraces()
+    }
+
+    static func printScrubTraces() {
+        let patch = PatchRegistry.standard.definition("origamiVideoScrub")!
+        for duration in 0..<5 {
+            for target in -2..<6 {
+                var state: (any Sendable)?
+                for player in 0..<4 {
+                    let inputs: [Value] = [.bool(player.isMultiple(of: 2)), .number(Double(target)),
+                                           .number(Double(player)), .number(Double(duration))]
+                    var context = EvalContext(inputs: inputs, outputs: [.number(0), .number(0), .bool(false)],
+                                              state: state, dt: 1 / 60, time: 0, valueType: .number)
+                    patch.evaluate(&context)
+                    state = context.state
+                    print(Int(context.outputs[0].numberValue), Int(context.outputs[1].numberValue), context.outputs[2].boolValue)
+                }
+            }
+        }
+    }
+
+    static func printPositionTraces() {
+        let card = Layer(kind: .view, properties: [.size: .size(Size2(width: 200, height: 200))])
+        var interaction = PatchNode.interaction(on: card.id)
+        interaction.origamiInteraction = true
+        interaction.observesDescendantTouches = true
+        let count = PatchNode(kind: "add", inputs: ["b": .number(1)])
+        var document = Document(screen: Layer(kind: .screen, children: [card]),
+                                graph: Graph(nodes: [interaction, count]))
+        let view = document.graph.viewNode(layer: card.id)!
+        let result = PortRef(node: count.id, port: "result")
+        document.graph.connect(from: result, to: .init(node: count.id, port: "a"))
+        document.graph.connect(from: result, to: .init(node: view.id, port: "x"))
+        let position = PortRef(node: interaction.id, port: "position")
+        for mask in 0..<32 {
+            let runtime = Runtime(document: document)
+            runtime.tick(dt: 1 / 60)
+            runtime.tick(dt: 1 / 60)
+            let start = runtime.resolved.find(card.id)!.position.x
+            let point = Point2(x: start + 100, y: 100)
+            for tick in 0..<8 {
+                switch tick {
+                case 0, 7: runtime.send(.touchDown(point))
+                case 6: runtime.send(.touchUp(point))
+                default:
+                    if mask & (1 << (tick - 1)) != 0 { runtime.send(.touchMoved(point)) }
+                }
+                runtime.tick(dt: 1 / 60)
+                let x = runtime.outputValue(position)!.pointValue.x
+                precondition(x == x.rounded())
+                print(Int(x))
+            }
+        }
     }
 
     static func printOptionTraces() {

@@ -69,6 +69,25 @@ import PaperModel
         #expect(inner.origin == Point2(x: -5.0000000000000142, y: -4.9999999999999716))
     }
 
+    @Test func evenlySpacedGrowChildrenShareTheRemainderAfterFlexing() {
+        var stack = view(Size2(width: 100, height: 220), [
+            .layout: .text("Stack"), .axis: .text("Vertical"), .distribution: .text("Space Evenly"),
+            .heightMode: .text("Fixed"), .spacing: .number(0),
+        ], origami: true)
+        stack.children = [0.0, 60.0, 0.0].map { padding in
+            view(.zero, [
+                .layout: .text("Stack"), .heightMode: .text("Grow"),
+                .paddingTop: .number(padding), .paddingBottom: .number(padding),
+            ], origami: true)
+        }
+        // Of the 100 points available, the three rounded growth deltas consume
+        // 99.99998474121094. Yoga splits the rest across four gaps.
+        let children = laid(stack).children
+        #expect(children[2].origin.y == 0.000003814697265625)
+        #expect(children[1].origin.y == 33.33333969116211)
+        #expect(children[0].origin.y == 186.6666717529297)
+    }
+
     @Test(arguments: [true, false])
     func arrangedChildOriginIsYogasFloat(origami: Bool) {
         // Yoga places a stack's child at its padding as a float: 0.1 becomes 0.100000001490116.

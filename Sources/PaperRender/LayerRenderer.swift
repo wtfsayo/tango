@@ -793,23 +793,33 @@ public final class LayerRenderer {
         }
     }
 
-    /// Rounded corners as the model stores them: one radius, which corners are rounded,
-    /// and whether the curves are continuous.
+    /// Rounded corners as the model stores them: each corner's radius, already limited to
+    /// half the shorter side (zero for a square corner), and whether the curves are continuous.
     private struct Corners {
-        let radius: CGFloat
-        let mask: CACornerMask
+        let topLeft: CGFloat
+        let topRight: CGFloat
+        let bottomLeft: CGFloat
+        let bottomRight: CGFloat
         let continuous: Bool
+        /// Whether a path draws the corners, because one `CALayer` radius cannot.
+        let isPartial: Bool
+        // Origami masks the fill and children together for unequal view corners.
+        // A rectangle shape instead draws the path itself.
+        let masksContent: Bool
 
-        var isPartial: Bool { radius > 0 && mask.rawValue != 15 }
+        /// The largest corner radius: what a `CALayer` draws when the corners are not partial.
+        var radius: CGFloat { max(topLeft, topRight, bottomLeft, bottomRight) }
 
+        /// A positive inset draws inside the bounds, a negative one outside them. Round
+        /// corners grow or shrink with it; square ones stay square.
         func path(in bounds: CGRect, inset: CGFloat = 0) -> CGPath {
-            let box = inset > 0 ? bounds.insetBy(dx: inset, dy: inset) : bounds
-            let cornerRadius = inset > 0 ? max(radius - inset, 0) : radius
+            let box = inset != 0 ? bounds.insetBy(dx: inset, dy: inset) : bounds
             guard box.width > 0, box.height > 0 else { return CGMutablePath() }
-            let topLeft = mask.contains(.layerMinXMinYCorner) ? cornerRadius : 0
-            let topRight = mask.contains(.layerMaxXMinYCorner) ? cornerRadius : 0
-            let bottomLeft = mask.contains(.layerMinXMaxYCorner) ? cornerRadius : 0
-            let bottomRight = mask.contains(.layerMaxXMaxYCorner) ? cornerRadius : 0
+            func adjusted(_ radius: CGFloat) -> CGFloat { radius > 0 ? max(radius - inset, 0) : 0 }
+            let topLeft = adjusted(self.topLeft)
+            let topRight = adjusted(self.topRight)
+            let bottomLeft = adjusted(self.bottomLeft)
+            let bottomRight = adjusted(self.bottomRight)
             if continuous {
                 if topLeft == topRight, topRight == bottomLeft, bottomLeft == bottomRight {
                     return RoundedRectangle(cornerRadius: topLeft, style: .continuous).path(in: box).cgPath
@@ -822,10 +832,11 @@ public final class LayerRenderer {
                     style: .continuous
                 ).path(in: box).cgPath
             }
-            // Circular corners use arcs, as Origami's ShapePathForRectangle draws them.
+            // Origami's ShapePathForRectangle starts at the top midpoint. Starting at a
+            // square corner lets Core Animation drop subpixel strokes on rectangles.
             let path = CGMutablePath()
             let minX = box.minX, maxX = box.maxX, minY = box.minY, maxY = box.maxY
-            path.move(to: CGPoint(x: minX + topLeft, y: minY))
+            path.move(to: CGPoint(x: box.midX, y: minY))
             path.addLine(to: CGPoint(x: maxX - topRight, y: minY))
             if topRight > 0 {
                 path.addArc(center: CGPoint(x: maxX - topRight, y: minY + topRight), radius: topRight,
@@ -854,9 +865,24 @@ public final class LayerRenderer {
     private func roundedCorners(of node: ResolvedLayer) -> Corners {
         let width = max(finite(node.size.width), 0)
         let height = max(finite(node.size.height), 0)
-        let radius = max(min(finite(node.value(.cornerRadius).numberValue), min(width, height) / 2), 0)
+        // Each corner is limited on its own, as Origami's ConstrainedCornerRadius does.
+        func limited(_ radius: Double) -> CGFloat { CGFloat(max(min(finite(radius), min(width, height) / 2), 0)) }
         let mask = CACornerMask(rawValue: UInt(node.value(.cornerMask).numberValue.clampedFinite(0...15)))
-        return Corners(radius: radius, mask: mask, continuous: node.continuousCorners)
+        let radii = node.value(.cornerRadii).arrayValue
+        let radius = limited(node.value(.cornerRadius).numberValue)
+        func corner(_ flag: CACornerMask, _ index: Int) -> CGFloat {
+            guard mask.contains(flag) else { return 0 }
+            return radii.count == 4 ? limited(radii[index].numberValue) : radius
+        }
+        let tl = corner(.layerMinXMinYCorner, 0)
+        let tr = corner(.layerMaxXMinYCorner, 1)
+        let bl = corner(.layerMinXMaxYCorner, 2)
+        let br = corner(.layerMaxXMaxYCorner, 3)
+        let partial = tl != tr || tl != bl || tl != br
+        return Corners(topLeft: tl, topRight: tr, bottomLeft: bl, bottomRight: br,
+                       continuous: node.continuousCorners, isPartial: partial,
+                       masksContent: partial && node.kind == .view && node.origamiTransform
+                           && !node.origamiRectangle && !node.hasValue(.shapePath))
     }
 
     private func supportsCorners(_ kind: LayerKind) -> Bool {
@@ -924,7 +950,8 @@ public final class LayerRenderer {
         }
 
         surfaces[key] = surface
-        apply(node, to: layer)
+        let strokeWidth = visibleStrokeWidth(of: node)
+        apply(node, to: layer, strokeWidth: strokeWidth)
         if node.kind != .view {
             applyCornerMask(to: node, key: key, layer: layer)
         }
@@ -1118,12 +1145,14 @@ public final class LayerRenderer {
         } else {
             backdrops[key] = nil
         }
-        if node.kind == .view {
+        let host = contentHost(of: node, key: key, in: layer, strokeWidth: strokeWidth)
+        if node.kind == .view || node.kind == .ellipse {
             let corners = roundedCorners(of: node)
             let customPath = node.hasValue(.shapePath)
-            let strokeWidth = max(finite(node.value(.strokeWidth).numberValue), 0)
-            let drawsCornerPath = !customPath && (corners.isPartial || node.origamiRectangle)
-            if drawsCornerPath, strokeWidth > 0 {
+            let drawsBorder = node.kind == .ellipse
+                ? node.origamiBorderPosition != nil && node.origamiBorderPosition != .center
+                : !customPath && (corners.isPartial || node.origamiRectangle || node.origamiBorderPosition != nil)
+            if drawsBorder, strokeWidth > 0 {
                 let border = borders[key] ?? {
                     let border = CAShapeLayer()
                     border.fillColor = nil
@@ -1132,20 +1161,37 @@ public final class LayerRenderer {
                     return border
                 }()
                 border.frame = CGRect(origin: .zero, size: layer.bounds.size)
-                border.path = corners.path(in: layer.bounds, inset: strokeWidth / 2)
+                let inset: CGFloat
+                switch node.origamiBorderPosition {
+                case .center: inset = 0
+                case .outside: inset = -strokeWidth / 2
+                case .inside: inset = min(strokeWidth / 2, min(layer.bounds.width, layer.bounds.height) / 4)
+                case nil: inset = strokeWidth / 2
+                }
+                border.path = node.kind == .ellipse
+                    ? CGPath(ellipseIn: layer.bounds.insetBy(dx: inset, dy: inset), transform: nil)
+                    : corners.path(in: layer.bounds, inset: inset)
+                // Origami casts from the border centerline, including its inside/outside adjustment.
+                if node.origamiBorderPosition != nil, layer.shadowOpacity > 0 {
+                    layer.shadowPath = border.path
+                }
                 border.strokeColor = node.value(.strokeColor).colorValue.cgColor
-                border.lineWidth = strokeWidth
+                border.lineWidth = node.origamiBorderPosition == .inside ? inset * 2 : strokeWidth
                 border.lineCap = .butt
                 border.lineJoin = .miter
                 border.strokeStart = finite(node.value(.strokeStart).numberValue).clampedFinite(0...1)
                 border.strokeEnd = finite(node.value(.strokeEnd).numberValue, or: 1).clampedFinite(0...1)
-                children.append(border)
+                // Clip the content, never the part of a border outside the view.
+                if host === layer || node.origamiBorderPosition == nil {
+                    children.append(border)
+                } else if border.superlayer !== layer {
+                    layer.addSublayer(border)
+                }
             } else if let border = borders[key] {
                 border.removeFromSuperlayer()
                 borders[key] = nil
             }
         }
-        let host = contentHost(of: node, key: key, in: layer)
         let current = host.sublayers ?? []
         if current.count != children.count || !zip(current, children).allSatisfy({ $0 === $1 }) {
             host.sublayers = children
@@ -1225,14 +1271,29 @@ public final class LayerRenderer {
         decoration.shadow.removeFromSuperlayer()
     }
 
+    private func visibleStrokeWidth(of node: ResolvedLayer) -> CGFloat {
+        guard node.kind == .view || node.kind == .ellipse else { return 0 }
+        let width = max(finite(node.value(.strokeWidth).numberValue), 0)
+        guard width > 0, node.origamiBorderPosition != nil, !node.hasValue(.shapePath) else { return width }
+        // StrokeSettingsIsVisible omits empty butt-cap trims entirely. An invisible
+        // border must not create a wrapper or replace a group's composite shadow.
+        let start = finite(node.value(.strokeStart).numberValue)
+        let end = finite(node.value(.strokeEnd).numberValue, or: 1)
+        guard width > 0.0001, node.value(.strokeColor).colorValue.alpha > 0.01,
+              abs(start - end) >= Double.ulpOfOne else { return 0 }
+        return width
+    }
+
     /// When an imported view clips and casts a shadow, Origami composites its fill with
     /// the clipped children, not the shadow wrapper. They differ at fractional offsets.
-    private func contentHost(of node: ResolvedLayer, key: Key, in layer: CALayer) -> CALayer {
+    private func contentHost(of node: ResolvedLayer, key: Key, in layer: CALayer, strokeWidth: CGFloat) -> CALayer {
         let shadowRadius = finite(node.value(.shadowRadius).numberValue).clampedFinite(0...LayerRenderer.maxShadowRadius)
         let corners = roundedCorners(of: node)
         let customPath = node.hasValue(.shapePath)
-        let clipsCorners = !customPath && node.clips && (corners.isPartial || (node.origamiRectangle && corners.radius > 0))
-        guard node.kind == .view, (node.clips && shadowRadius > 0) || clipsCorners else {
+        let clipsCorners = corners.masksContent
+            || (!customPath && node.clips && (corners.isPartial || (node.origamiRectangle && corners.radius > 0)))
+        let bordered = node.origamiBorderPosition != nil && !customPath && strokeWidth > 0
+        guard node.kind == .view, (node.clips && (shadowRadius > 0 || bordered)) || clipsCorners else {
             if let clipper = clippers.removeValue(forKey: key) {
                 if let shape = cornerMasks[key], clipper.mask === shape { clipper.mask = nil }
                 clipper.sublayers = nil
@@ -1242,15 +1303,15 @@ public final class LayerRenderer {
         }
         let clipper = clippers[key] ?? CALayer()
         if clippers[key] == nil {
-            clipper.masksToBounds = true
             clippers[key] = clipper
             layer.sublayers = [clipper]
         }
         clipper.frame = layer.bounds
+        clipper.masksToBounds = node.clips
         clipper.cornerCurve = layer.cornerCurve
         clipper.maskedCorners = CACornerMask(rawValue: 15)
-        if node.origamiTransform, node.clips, shadowRadius > 0 {
-            clipper.name = PerspectiveSnapshot.shadowContent
+        if corners.masksContent || (node.origamiTransform && node.clips && (shadowRadius > 0 || bordered)) {
+            clipper.name = shadowRadius > 0 ? PerspectiveSnapshot.shadowContent : nil
             clipper.backgroundColor = layer.backgroundColor
             layer.backgroundColor = nil
         } else {
@@ -1319,7 +1380,7 @@ public final class LayerRenderer {
         return transform
     }
 
-    private func apply(_ node: ResolvedLayer, to layer: CALayer) {
+    private func apply(_ node: ResolvedLayer, to layer: CALayer, strokeWidth: CGFloat) {
         let size = node.size
         let origin = node.origin
         let width = max(finite(size.width), 0)
@@ -1348,9 +1409,8 @@ public final class LayerRenderer {
             }
         }
 
-        let cornerRadius = max(min(finite(node.value(.cornerRadius).numberValue), min(width, height) / 2), 0)
-        let cornerMask = CACornerMask(rawValue: UInt(node.value(.cornerMask).numberValue.clampedFinite(0...15)))
-        let corners = Corners(radius: cornerRadius, mask: cornerMask, continuous: node.continuousCorners)
+        let corners = roundedCorners(of: node)
+        let cornerRadius = corners.radius
         let partialCorners = corners.isPartial
         let cornerCurve: CALayerCornerCurve = corners.continuous ? .continuous : .circular
         let nativeRadius: CGFloat = partialCorners ? 0 : cornerRadius
@@ -1410,31 +1470,39 @@ public final class LayerRenderer {
         case .view:
             guard let shape = layer as? CAShapeLayer else { break }
             let customPath = node.hasValue(.shapePath)
-            let trimmed = node.value(.strokeStart).numberValue != 0 || node.value(.strokeEnd).numberValue != 1
-            let strokeWidth = max(finite(node.value(.strokeWidth).numberValue), 0)
+            let separateBorder = node.origamiBorderPosition != nil && !customPath
+            let trimmed = !separateBorder && (node.value(.strokeStart).numberValue != 0 || node.value(.strokeEnd).numberValue != 1)
             let fill = node.value(.fill).colorValue.cgColor
             let stroke = node.value(.strokeColor).colorValue.cgColor
-            let drawsCornerPath = !customPath && (partialCorners || node.origamiRectangle)
-            let path: CGPath
+            let drawsCornerPath = !customPath && !corners.masksContent && (partialCorners || node.origamiRectangle)
+            // An imported group without a border casts from its composited alpha.
+            // A separate border supplies its own adjusted path when it is installed.
+            let compositeShadow = node.origamiTransform && !customPath && strokeWidth == 0 && !node.children.isEmpty
+            let borderShadow = separateBorder && strokeWidth > 0
+            let path: CGPath?
             if customPath {
                 path = origamiShapePath(node.value(.shapePath), fitting: node.value(.fitShape).boolValue ? bounds : nil)
+            } else if !drawsCornerPath && !trimmed && (compositeShadow || borderShadow) {
+                path = nil
             } else if drawsCornerPath || node.origamiTransform {
                 path = corners.path(in: bounds)
             } else {
                 path = CGPath(roundedRect: bounds, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
             }
             shape.path = customPath || trimmed || drawsCornerPath ? path : nil
+            // Origami appends Union contours unchanged and fills by parity.
+            shape.fillRule = customPath && node.origamiTransform ? .evenOdd : .nonZero
             shape.lineWidth = strokeWidth
             shape.strokeStart = finite(node.value(.strokeStart).numberValue).clampedFinite(0...1)
             shape.strokeEnd = finite(node.value(.strokeEnd).numberValue, or: 1).clampedFinite(0...1)
             layer.cornerCurve = cornerCurve
             layer.maskedCorners = CACornerMask(rawValue: 15)
             layer.borderColor = stroke
-            if drawsCornerPath {
-                shape.fillColor = fill
+            if drawsCornerPath || corners.masksContent {
+                shape.fillColor = corners.masksContent ? nil : fill
                 shape.strokeColor = nil
                 shape.lineCap = .butt
-                layer.backgroundColor = nil
+                layer.backgroundColor = corners.masksContent ? fill : nil
                 layer.cornerRadius = 0
                 layer.borderWidth = 0
             } else {
@@ -1443,26 +1511,21 @@ public final class LayerRenderer {
                 shape.lineCap = customPath ? .round : .butt
                 layer.backgroundColor = customPath ? nil : fill
                 layer.cornerRadius = partialCorners ? 0 : cornerRadius
-                layer.borderWidth = customPath || trimmed ? 0 : strokeWidth
+                layer.borderWidth = customPath || trimmed || separateBorder ? 0 : strokeWidth
             }
-            applyShadow(node, to: layer, path: path)
-            layer.masksToBounds = node.clips && layer.shadowOpacity == 0
-            // Origami uses a border's path if present, otherwise the composite
-            // alpha of a group, including the portions its children draw.
-            if node.origamiTransform, !customPath, strokeWidth == 0, !node.children.isEmpty {
-                layer.shadowPath = nil
-            }
+            applyShadow(node, to: layer, path: compositeShadow || borderShadow ? nil : path)
+            layer.masksToBounds = node.clips && layer.shadowOpacity == 0 && !borderShadow && !corners.masksContent
 
         case .ellipse:
             guard let shape = layer as? CAShapeLayer else { break }
             let path = CGPath(ellipseIn: bounds, transform: nil)
             shape.path = path
             shape.fillColor = node.value(.fill).colorValue.cgColor
-            let stroke = max(finite(node.value(.strokeWidth).numberValue), 0)
-            shape.lineWidth = stroke
+            shape.lineWidth = strokeWidth
             shape.strokeStart = finite(node.value(.strokeStart).numberValue).clampedFinite(0...1)
             shape.strokeEnd = finite(node.value(.strokeEnd).numberValue, or: 1).clampedFinite(0...1)
-            shape.strokeColor = stroke > 0 ? node.value(.strokeColor).colorValue.cgColor : nil
+            let centered = node.origamiBorderPosition == nil || node.origamiBorderPosition == .center
+            shape.strokeColor = centered && strokeWidth > 0 ? node.value(.strokeColor).colorValue.cgColor : nil
             applyShadow(node, to: layer, path: path)
 
         case .text:
@@ -1922,7 +1985,7 @@ public final class LayerRenderer {
         return rendered
     }
 
-    private func applyShadow(_ node: ResolvedLayer, to layer: CALayer, path: @autoclosure () -> CGPath) {
+    private func applyShadow(_ node: ResolvedLayer, to layer: CALayer, path: CGPath?) {
         let radius = finite(node.value(.shadowRadius).numberValue).clampedFinite(0...LayerRenderer.maxShadowRadius)
         guard radius > 0 else {
             layer.shadowOpacity = 0
@@ -1935,7 +1998,7 @@ public final class LayerRenderer {
         layer.shadowOpacity = Float(min(max(finite(color.alpha, or: 1), 0), 1))
         layer.shadowRadius = radius
         layer.shadowOffset = CGSize(width: finite(offset.x), height: finite(offset.y))
-        layer.shadowPath = path()
+        layer.shadowPath = path
     }
 
     private func fontWeight(_ value: Double) -> PlatformFont.Weight {
