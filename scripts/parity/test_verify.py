@@ -1,7 +1,9 @@
 import io
+import json
 import os
 from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -12,91 +14,359 @@ import zlib
 
 import compare
 import run
+from test_compare import DT0, build, fill, mark_unavailable, pixel, schedule, write
 import verify
 
 
 WORKERS = ('group-0', 'group-1', 'opening', 'android', 'movie')
+SANDBOX = Path('/usr/bin/sandbox-exec').exists()
+BINARIES = {'reference': b'#!/bin/sh\n# reference\nexit 1\n', 'tango': b'#!/bin/sh\n# tango\nexit 1\n'}
 
 
-def evidence(path, name, frames=2):
-    """A worker database as run.py and compare.py leave it for one passing project."""
-    path.parent.mkdir(parents=True)
-    with closing(sqlite3.connect(path)) as raw:
-        raw.executescript(run.SCHEMA)
-        raw.execute(compare.CASE_DDL)
-        raw.execute(compare.FRAME_DDL)
-        raw.execute('''INSERT INTO orchestrator_runs(run_id,reference_sha256,tango_sha256,color_mode,capture_mode,random_seed,status,exit_code)
-                       VALUES('run','reference','tango','srgb','composited',31,'passed',0)''')
-        raw.execute("INSERT INTO orchestrator_inputs(run_id,stem,origami_sha256,preview_sha256) VALUES('run',?,'source','preview')", (name,))
-        raw.execute('''INSERT INTO orchestrator_cases(run_id,case_id,stem,schedule_sha256,frame_count,origami_sha256,repeatable,tango_repeatable,status)
-                       VALUES('run',?,?,'schedule',?,'source',1,1,'pass')''', (name, name, frames))
-        raw.executemany('INSERT INTO invocations(case_id,side,exit_code) VALUES(?,?,0)', [(name, side) for side in run.CAPTURE_LABELS])
-        for frame in range(frames):
-            pixels = f'{name}:{frame}'.encode()
-            digest = run.sha256_bytes(pixels)
-            raw.execute('INSERT INTO images VALUES(?,?)', (digest, zlib.compress(pixels)))
-            raw.executemany('INSERT INTO captures VALUES(?,?,?,?,?)',
-                            [(name, side, frame, '{"events": []}', digest) for side in run.CAPTURE_LABELS])
-            raw.execute("INSERT INTO frames(case_id,frame,exact,status,pixel_mismatch_count,worst_error) VALUES(?,?,1,'exact',0,0)", (name, frame))
-        raw.commit()
+def evidence(path, name, frames=None, outputs=None):
+    """Run run.py on one project, as verify.py's workers do, with stand-in captures and the real comparator.
+
+    outputs maps a capture label to frames as test_compare.build makes them; other labels capture the schedule.
+    Returns run.py's exit code, which must not be blocked."""
+    frames = schedule(2) if frames is None else frames
+    outputs = outputs or {}
+
+    def child(exe, input_path, schedule_path, workdir, invocation, timeout, srgb=False, seed=None, composited=False):
+        out = invocation / 'out'
+        write(out, outputs.get(invocation.name) or build(frames))
+        return {'output_dir': str(out), 'identity': {'pid': 1}, 'error': None, 'timed_out': False,
+                'sandbox_profile': '(version 1)', 'stderr': '', 'ambiguous': False, 'returncode': 0}
+
+    umask = os.umask(0o077)
+    try:
+        with tempfile.TemporaryDirectory() as inputs:
+            inputs = Path(inputs)
+            (inputs / 'examples').mkdir()
+            (inputs / 'examples' / f'{name}.origami').write_bytes(name.encode())
+            (inputs / 'schedule.json').write_text(json.dumps(frames))
+            for binary, data in BINARIES.items():
+                (inputs / binary).write_bytes(data)
+                (inputs / binary).chmod(0o755)
+            argv = [str(inputs / 'examples'), str(inputs / 'reference'), str(inputs / 'tango'), str(path.parent),
+                    '--schedule', str(inputs / 'schedule.json'), '--expect-count', '1', '--srgb', '--composited', '--seed', '31']
+            with mock.patch.object(run, 'run_child', child), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                code = run.main(argv)
+    finally:
+        os.umask(umask)
+    if code not in (0, 1):
+        raise AssertionError(f'run.py blocked {name}')
+    return code
 
 
 def report(path, comparator='rules'):
     db = sqlite3.connect(path)
     db.executescript(verify.SCHEMA)
-    db.execute("INSERT INTO build VALUES('reference','tango','srgb','composited',31,?)", (comparator,))
+    db.execute("INSERT INTO build VALUES(?,?,'srgb','composited',31,?)",
+               (run.sha256_bytes(BINARIES['reference']), run.sha256_bytes(BINARIES['tango']), comparator))
     return db
 
 
+def set_text(side, frame, text):
+    return lambda raw: raw.execute('UPDATE captures SET metadata=? WHERE side=? AND frame=?', (text, side, frame))
+
+
+def edit(frame, *sides, **changes):
+    """Rewrite retained metadata as valid JSON with some fields replaced."""
+    def change(raw):
+        for side in sides:
+            text, = raw.execute('SELECT metadata FROM captures WHERE side=? AND frame=?', (side, frame)).fetchone()
+            data = json.loads(text)
+            data.update(changes)
+            set_text(side, frame, json.dumps(data, sort_keys=True))(raw)
+    return change
+
+
+def moved_layer(raw):
+    text, = raw.execute("SELECT metadata FROM captures WHERE side='ref1' AND frame=1").fetchone()
+    layer = dict(json.loads(text)['layers'][0], x=0.5)
+    edit(1, 'tango', 'tango2', layers=[layer])(raw)
+
+
+@unittest.skipUnless(SANDBOX, 'run.py refuses to run without sandbox-exec')
 class CollectionTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        path = Path(folder.name) / 'group-0' / 'evidence.sqlite3'
-        evidence(path, 'card')
-        self.raw = sqlite3.connect(path)
-        self.report = report(':memory:')
-        for db in (self.raw, self.report):
-            self.addCleanup(db.close)
-        self.report.commit()
-        self.task = ('group-0', 'original', {'card': 2}, [])
+        self.temp = Path(folder.name)
+        self.raw, self.task, self.code, self.folder = self.worker()
+        self.schedule = self.folder / 'schedules' / f"{run.safe_name('card')}.json"
 
-    def blocks(self, cases):
-        verify.collect(self.report, self.raw, self.task, 0)
-        self.report.rollback()
+    def connect(self, path):
+        raw = sqlite3.connect(path)
+        self.addCleanup(raw.close)
+        return raw
+
+    def worker(self, name='card', frames=None, outputs=None):
+        folder = self.temp / f'worker-{len(list(self.temp.iterdir()))}'
+        code = evidence(folder / 'evidence.sqlite3', name, frames, outputs)
+        task = ('group-0', 'original', {name: len(schedule(2) if frames is None else frames)}, [])
+        return self.connect(folder / 'evidence.sqlite3'), task, code, folder
+
+    def trial(self, change):
+        """A copy of the default worker folder whose schedule was changed on disk."""
+        folder = self.temp / f'trial-{len(list(self.temp.iterdir()))}'
+        shutil.copytree(self.folder, folder, symlinks=True)
+        change(folder / self.schedule.relative_to(self.folder))
+        return self.connect(folder / 'evidence.sqlite3')
+
+    def collect(self, raw=None, task=None, code=None):
+        db = report(':memory:')
+        self.addCleanup(db.close)
+        verify.collect(db, raw or self.raw, task or self.task, self.code if code is None else code)
+        return db
+
+    def blocks(self, cases, raw=None, task=None, code=None):
+        raw = raw or self.raw
         for change, reason in cases:
             with self.subTest(reason=reason):
-                change()
+                if isinstance(change, str):
+                    raw.execute(change)
+                else:
+                    change(raw)
                 with self.assertRaisesRegex(ValueError, reason):
-                    verify.collect(self.report, self.raw, self.task, 0)
-                self.raw.rollback()
-                self.report.rollback()
+                    self.collect(raw, task, code)
+                raw.rollback()
+
+    def digest(self, side, frame, raw=None):
+        return (raw or self.raw).execute('SELECT rgba_sha256 FROM captures WHERE side=? AND frame=?', (side, frame)).fetchone()[0]
+
+    def test_real_worker_evidence_is_collected(self):
+        self.assertEqual(self.code, 0)
+        db = self.collect()
+        self.assertEqual(db.execute('SELECT frame,ref_stable,tango_stable,exact,pixels,worst FROM samples ORDER BY frame').fetchall(),
+                         [(0, 1, 1, 1, 0, 0), (1, 1, 1, 1, 0, 0)])
+        self.assertEqual(db.execute('SELECT status,frames,events,schedule FROM projects').fetchall(),
+                         [('pass', 2, 0, run.sha256_file(self.schedule))])
+
+    def test_identical_repeats_are_parsed_once(self):
+        with mock.patch.object(verify, '_frame', wraps=compare._frame) as parse:
+            self.collect()
+        self.assertEqual(parse.call_count, 2)
 
     def replace_image(self, payload):
-        digest = run.sha256_bytes(b'card:1')
+        digest = self.digest('ref1', 1)
         original, = self.raw.execute('SELECT rgba_zlib FROM images WHERE sha256=?', (digest,)).fetchone()
-        return lambda: self.raw.execute('UPDATE images SET rgba_zlib=? WHERE sha256=?', (payload(original), digest))
+        return lambda raw: raw.execute('UPDATE images SET rgba_zlib=? WHERE sha256=?', (payload(original), digest))
 
     def test_corrupt_retained_images_block(self):
+        wide = fill(3, 2)
+
+        def resized(raw):
+            raw.execute('INSERT INTO images VALUES(?,?)', (run.sha256_bytes(wide), zlib.compress(wide)))
+            raw.execute("UPDATE captures SET rgba_sha256=? WHERE side='tango2' AND frame=1", (run.sha256_bytes(wide),))
+
         self.blocks([
             (self.replace_image(lambda data: b'\0' + data[1:]), 'corrupt image .*: Error'),
             (self.replace_image(lambda data: data[:-4]), 'corrupt image .*: truncated or trailing bytes'),
             (self.replace_image(lambda data: data + b'\0'), 'corrupt image .*: truncated or trailing bytes'),
-            (self.replace_image(lambda data: zlib.compress(b'card:0')), 'corrupt image .*: pixels hash to'),
+            (self.replace_image(lambda data: zlib.compress(fill(2, 2, (9, 9, 9, 255)))), 'corrupt image .*: pixels hash to'),
             (self.replace_image(lambda data: 'text'), 'corrupt image .*: a bytes-like object is required'),
+            (resized, 'card/1/tango2: byte length 24 != expected 16 for 2x2'),
         ])
 
-    def test_orphan_images_and_captures_block(self):
-        stray = run.sha256_bytes(b'stray')
-        image = run.sha256_bytes(b'card:0')
+    def test_orphan_images_captures_frames_and_comparisons_block(self):
+        stray = fill(1, 1)
+        image = self.digest('ref1', 0)
         self.blocks([
-            (lambda: self.raw.execute('INSERT INTO images VALUES(?,?)', (stray, zlib.compress(b'stray'))), f'orphan image {stray}'),
-            (lambda: self.raw.execute("INSERT INTO captures VALUES('card','ref1',2,'{}',?)", (image,)), 'captures outside'),
-            (lambda: self.raw.execute("INSERT INTO captures VALUES('ghost','tango',0,'{}',?)", (image,)), 'captures outside'),
-            (lambda: self.raw.execute("INSERT INTO captures VALUES('card','tango3',0,'{}',?)", (image,)), 'captures outside'),
+            (lambda raw: raw.execute('INSERT INTO images VALUES(?,?)', (run.sha256_bytes(stray), zlib.compress(stray))),
+             f'orphan image {run.sha256_bytes(stray)}'),
+            (lambda raw: raw.execute("INSERT INTO captures VALUES('card','ref1',2,'{}',?)", (image,)), 'captures outside'),
+            (lambda raw: raw.execute("INSERT INTO captures VALUES('ghost','tango',0,'{}',?)", (image,)), 'captures outside'),
+            (lambda raw: raw.execute("INSERT INTO captures VALUES('card','tango3',0,'{}',?)", (image,)), 'captures outside'),
+            ("INSERT INTO frames(case_id,frame,status,exact) VALUES('card',2,'exact',1)", 'frame records outside'),
+            ("INSERT INTO frames(case_id,frame,status,exact) VALUES('ghost',0,'exact',1)", 'frame records outside'),
+            ("INSERT INTO cases(case_id,status,exact) VALUES('ghost','exact',1)", 'comparisons outside'),
+            ('DELETE FROM cases', 'comparisons outside'),
+            ('DELETE FROM frames WHERE frame=0', 'card: missing frame 0'),
+            ('DELETE FROM frames WHERE frame=1', 'card: incomplete or inconsistent repeats'),
         ])
 
+    def test_corrupt_retained_metadata_blocks(self):
+        self.blocks([
+            (edit(0, 'ref2', extra=1), re.escape("card/0/ref2: invalid metadata: frame: extra ['extra']")),
+            (set_text('tango', 1, '{"width": 2, "width": 2}'), "card/1/tango: invalid metadata: duplicate key 'width'"),
+            (set_text('tango2', 0, '{"width": NaN}'), 'card/0/tango2: invalid metadata: non-finite JSON constant NaN'),
+            (set_text('ref1', 1, '{"width": 2'), 'card/1/ref1: invalid metadata'),
+            (set_text('ref1', 0, b'{}'), 'card/0/ref1: metadata is not text'),
+            (edit(1, 'tango2', width=3), 'card/1/tango2: byte length 16 != expected 24 for 3x2'),
+            (edit(0, 'tango', events=[{'kind': 'submit'}]), 'card/0: tango events do not match schedule'),
+            # Valid metadata the comparison never saw, in both Tango repeats.
+            (edit(1, 'tango', 'tango2', layers=[]), 'card/1: frame metrics do not match'),
+            (moved_layer, re.escape("card/1: frame status 'exact' does not match the retained captures (different)")),
+        ])
 
+    def test_corrupt_comparison_records_block(self):
+        self.blocks([
+            ('UPDATE frames SET exact=0 WHERE frame=1', "card/1: frame status 'exact' does not match"),
+            ("UPDATE frames SET status='different',exact=0 WHERE frame=1", "card/1: frame status 'different' does not match"),
+            ("UPDATE frames SET status='invalid',exact=0 WHERE frame=0", "card/0: frame status 'invalid' does not match"),
+            ("UPDATE frames SET status='unavailable',exact=0 WHERE frame=0", "card/0: frame status 'unavailable' does not match"),
+            ("UPDATE frames SET status='unavailable',exact=0,unavailable=1 WHERE frame=0", 'card/0: frame metrics do not match'),
+            ('UPDATE frames SET pixel_mismatch_count=NULL WHERE frame=1', 'card/1: pixel metrics do not match'),
+            ('UPDATE frames SET worst_error=NULL WHERE frame=0', 'card/0: pixel metrics do not match'),
+            ('UPDATE frames SET pixels_equal=0,pixel_mismatch_count=1,worst_error=1 WHERE frame=1', 'card/1: pixel metrics'),
+            ('UPDATE frames SET bytes_tango=12 WHERE frame=1', 'card/1: frame metrics do not match'),
+            ('UPDATE frames SET dt_reference=0.02 WHERE frame=1', 'card/1: frame metrics'),
+            ('UPDATE frames SET tango_present=0 WHERE frame=0', 'card/0: frame metrics'),
+            ("UPDATE frames SET error='late' WHERE frame=0", 'card/0: frame metrics'),
+            ("UPDATE cases SET status='unavailable',exact=0", 'card: comparison record does not match'),
+            ('UPDATE cases SET pixel_mismatch_frames=1', 'card: comparison record'),
+            ('UPDATE cases SET frames_compared=1', 'card: comparison record'),
+            ('UPDATE cases SET repeatability=1', 'card: comparison record'),
+            ("UPDATE cases SET reference_dir=replace(reference_dir,'/ref1/','/ref2/')", 'card: inconsistent provenance'),
+            ("UPDATE cases SET tango_dir=replace(tango_dir,'/tango/','/tango2/')", 'card: inconsistent provenance'),
+            ("UPDATE cases SET schedule=schedule || '.old'", 'card: inconsistent provenance'),
+            ("UPDATE orchestrator_cases SET schedule_path='/elsewhere/card.json'", 'card: inconsistent provenance'),
+            ("UPDATE orchestrator_inputs SET origami_sha256='other'", 'card: inconsistent provenance'),
+            ("UPDATE orchestrator_runs SET run_id='other'", 'inconsistent provenance: cases or inputs outside run other'),
+            ("INSERT INTO orchestrator_inputs(run_id,stem) SELECT run_id,'ghost' FROM orchestrator_runs", 'cases or inputs outside run'),
+            ('UPDATE orchestrator_cases SET json_repeatable=0', 'card: incomplete or inconsistent repeats'),
+            ('UPDATE orchestrator_cases SET tango_rgba_repeatable=NULL', 'card: incomplete or inconsistent repeats'),
+            ('UPDATE orchestrator_cases SET parity=0', 'card: inconsistent status'),
+            ("UPDATE orchestrator_cases SET parity_status='unavailable'", 'card: inconsistent status'),
+            ("UPDATE orchestrator_cases SET schedule_sha256='0'", 'card: schedule .* does not match its recorded hash'),
+        ])
+
+    def test_schedule_is_read_beside_the_evidence_not_at_its_recorded_path(self):
+        moved = self.temp / 'moved'
+        shutil.copytree(self.folder, moved)
+        self.schedule.parent.rename(self.temp / 'elsewhere')
+        raw = self.connect(moved / 'evidence.sqlite3')
+        recorded, = raw.execute('SELECT schedule_path FROM orchestrator_cases').fetchone()
+        self.assertFalse(Path(recorded).exists())
+        self.collect(raw)
+
+    def test_local_schedule_must_be_the_recorded_one(self):
+        def link(path):
+            path.rename(path.with_name('held.json'))
+            path.symlink_to(path.with_name('held.json'))
+
+        def link_folder(path):
+            path.parent.rename(path.parent.with_name('held'))
+            path.parent.symlink_to(path.parent.with_name('held'))
+
+        for change, reason in [
+            (lambda path: path.write_bytes(b' ' + path.read_bytes()), 'card: schedule .* does not match its recorded hash'),
+            (lambda path: path.unlink(), 'missing schedule .*schedules'),
+            (lambda path: path.parent.rename(path.parent.with_name('held')), 'missing schedule .*schedules'),
+            (link, 'schedule must be a file, not a link'),
+            (link_folder, 'schedule must be a directory, not a link'),
+        ]:
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                self.collect(self.trial(change))
+
+    def test_all_four_streams_follow_a_rewritten_schedule(self):
+        keyed, slower = schedule(2), schedule(2)
+        keyed[1]['events'] = [{'kind': 'keyDown', 'key': 'a'}]
+        slower[1]['dt'] = 0.02
+        for frames, reason in [(keyed, 'card/1: ref1 events do not match schedule'),
+                               (slower, re.escape('card/1: ref1 dt 0.016666667 != schedule 0.02')),
+                               (schedule(3), 'card: schedule has 3 frames, not 2')]:
+            data = json.dumps(frames).encode()
+            raw = self.trial(lambda path: path.write_bytes(data))
+            raw.execute('UPDATE orchestrator_cases SET schedule_sha256=?', (run.sha256_bytes(data),))
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                self.collect(raw)
+
+    def test_android_schedules_bind_to_rounded_steps(self):
+        # verify.py's Android control repeats 1/60 on every frame; captures report every later step rounded to 1e-9.
+        frames = [{'dt': DT0, 'events': []} for _ in range(3)]
+        frames[1]['events'] = [{'kind': 'down', 'id': 1, 'x': 80, 'y': 616}]
+        frames[2]['events'] = [{'kind': 'up', 'id': 1, 'x': 80, 'y': 616}]
+        raw, task, code, _ = self.worker('Android', frames)
+        self.assertEqual(code, 0)
+        text, = raw.execute("SELECT metadata FROM captures WHERE side='tango' AND frame=1").fetchone()
+        self.assertEqual(json.loads(text)['dt'], 0.016666667)
+        db = self.collect(raw, task, code)
+        self.assertEqual(db.execute('SELECT status,frames,events FROM projects').fetchall(), [('pass', 3, 2)])
+        self.blocks([
+            (edit(1, 'tango2', dt=DT0), re.escape(f'Android/1: tango2 dt {DT0!r} != schedule 0.016666667')),
+            (edit(2, 'ref2', events=[]), 'Android/2: ref2 events do not match schedule'),
+        ], raw, task, code)
+
+    def test_a_mismatch_cannot_be_republished_as_a_match(self):
+        changed = build(schedule(2))
+        changed[1] = changed[1][0], pixel(changed[1][1], 2, 0, 0, (255, 0, 0, 255))
+        raw, task, code, _ = self.worker(outputs={'tango': changed, 'tango2': changed})
+        self.assertEqual(code, 1)
+        db = self.collect(raw, task, code)
+        self.assertEqual(db.execute('SELECT frame,exact,pixels,worst FROM samples ORDER BY frame').fetchall(),
+                         [(0, 1, 0, 0), (1, 0, 1, 254)])
+        self.assertEqual(db.execute('SELECT status FROM projects').fetchall(), [('mismatch',)])
+
+        self.blocks([
+            ('UPDATE frames SET pixel_mismatch_count=2 WHERE frame=1', 'card/1: pixel metrics do not match'),
+            ('UPDATE frames SET worst_error=253 WHERE frame=1', 'card/1: pixel metrics do not match'),
+        ], raw, task, code)
+
+        def forge(raw):
+            raw.execute("UPDATE frames SET exact=1,status='exact',pixels_equal=1,pixel_mismatch_count=0,worst_error=0 WHERE frame=1")
+            raw.execute("UPDATE cases SET status='exact',exact=1,pixel_mismatch_frames=0")
+            raw.execute("UPDATE orchestrator_cases SET status='pass',parity=1,parity_status='exact'")
+            raw.execute("UPDATE orchestrator_runs SET status='passed',exit_code=0")
+
+        def alias(raw):
+            raw.execute("UPDATE captures SET rgba_sha256=? WHERE side IN ('tango','tango2') AND frame=1", (self.digest('ref1', 1, raw),))
+            raw.execute('DELETE FROM images WHERE sha256 NOT IN (SELECT rgba_sha256 FROM captures)')
+
+        self.blocks([(forge, re.escape("card/1: frame status 'exact' does not match the retained captures (different)"))], raw, task, 0)
+        self.blocks([(alias, re.escape("card/1: frame status 'different' does not match the retained captures (exact)"))], raw, task, code)
+
+    def test_unavailable_only_frames_stay_nonexact(self):
+        frames = build(schedule(2))
+        mark_unavailable(frames, ['1:0'])
+        raw, task, code, _ = self.worker(outputs=dict.fromkeys(run.CAPTURE_LABELS, frames))
+        self.assertEqual(code, 1)
+        db = self.collect(raw, task, code)
+        self.assertEqual(db.execute('SELECT frame,exact,pixels FROM samples ORDER BY frame').fetchall(), [(0, 0, 0), (1, 0, 0)])
+        self.assertEqual(db.execute('SELECT status FROM projects').fetchall(), [('unavailable',)])
+        self.assertEqual(db.execute('SELECT DISTINCT category,field FROM issues ORDER BY 1').fetchall(),
+                         [('unavailable_reference', '1:0'), ('unavailable_tango', '1:0')])
+        self.blocks([
+            ("UPDATE frames SET exact=1,status='exact' WHERE frame=0",
+             re.escape("card/0: frame status 'exact' does not match the retained captures (unavailable)")),
+            ("UPDATE frames SET status='different' WHERE frame=1",
+             re.escape("card/1: frame status 'different' does not match the retained captures (unavailable)")),
+            ('UPDATE frames SET unavailable=0 WHERE frame=1', 'card/1: frame metrics do not match'),
+            ("UPDATE cases SET status='exact',exact=1", 'card: comparison record does not match'),
+        ], raw, task, code)
+
+    def test_nested_gap_does_not_hide_a_measured_difference(self):
+        left, right = build(schedule(2)), build(schedule(2))
+        for frame in range(2):
+            left[frame][0]['ports']['9.1:8'] = [4]
+            right[frame][0]['unavailable'] = ['9.1:8']
+        right[1][0]['ports']['1:0'] = [False]
+        raw, task, code, _ = self.worker(outputs={'ref1': left, 'ref2': left, 'tango': right, 'tango2': right})
+        db = self.collect(raw, task, code)
+        self.assertEqual(db.execute('SELECT frame,category,field FROM issues ORDER BY 1,2').fetchall(),
+                         [(0, 'unavailable_tango', '9.1:8'), (1, 'ports', 'changed:1:0'), (1, 'unavailable_tango', '9.1:8')])
+        self.blocks([
+            ("UPDATE frames SET status='different' WHERE frame=0", "card/0: frame status 'different' does not match"),
+            ("UPDATE frames SET status='unavailable' WHERE frame=1", "card/1: frame status 'unavailable' does not match"),
+        ], raw, task, code)
+
+    def test_different_dimensions_have_no_pixel_metrics(self):
+        wide = build(schedule(2), 3, 2)
+        raw, task, code, _ = self.worker(outputs={'tango': wide, 'tango2': wide})
+        self.assertEqual(code, 1)
+        db = self.collect(raw, task, code)
+        self.assertEqual(db.execute('SELECT frame,exact,pixels,worst FROM samples ORDER BY frame').fetchall(),
+                         [(0, 0, None, None), (1, 0, None, None)])
+        self.assertIn(('dimensions', 'width'), db.execute('SELECT category,field FROM issues WHERE frame=0').fetchall())
+        self.blocks([
+            ('UPDATE frames SET pixel_mismatch_count=0 WHERE frame=0', 'card/0: pixel metrics for images of different sizes'),
+            ('UPDATE frames SET pixels_equal=0 WHERE frame=1', 'card/1: pixel metrics for images of different sizes'),
+            ("UPDATE frames SET status='unavailable' WHERE frame=1", "card/1: frame status 'unavailable' does not match"),
+        ], raw, task, code)
+
+
+@unittest.skipUnless(SANDBOX, 'run.py refuses to run without sandbox-exec')
 class BaselineEvidenceTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -180,6 +450,24 @@ class BaselineEvidenceTests(unittest.TestCase):
                 folder = self.trial(change)
                 with self.assertRaisesRegex(ValueError, reason):
                     verify.check_baseline(folder, self.report)
+
+    def test_moved_baseline_needs_its_own_schedules_and_digest(self):
+        rules = verify.comparator_hash()
+        moved = self.trial(lambda folder: None)
+        path = moved / 'report.sqlite3'
+        verify.check_report(path, rules)
+        schedule_path = moved / 'movie' / 'schedules' / f"{run.safe_name('movie')}.json"
+        schedule_path.write_text('[]')
+        with self.assertRaisesRegex(ValueError, 'movie/movie: schedule .*recorded hash'):
+            verify.check_report(path, rules)
+        schedule_path.unlink()
+        with self.assertRaisesRegex(ValueError, 'missing schedule'):
+            verify.check_report(path, rules)
+        seal = path.with_suffix('.sha256')
+        seal.unlink()
+        seal.symlink_to(self.folder / seal.name)
+        with self.assertRaisesRegex(ValueError, 'report digest must be a file'):
+            verify.check_report(path, rules)
 
     def test_report_worker_records_must_cover_the_evidence(self):
         for sql, reason in [

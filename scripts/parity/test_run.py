@@ -2,7 +2,9 @@
 import io
 import json
 import os
+import signal
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -87,20 +89,19 @@ class OrchestratorTests(unittest.TestCase):
         label, stem = invocation.name, Path(input_path).stem
         self.assertEqual(Path(exe), self.exes[0 if label.startswith("ref") else 1].resolve())
         self.calls.append((stem, label))
-        (invocation / "sandbox.sb").write_text("(version 1)")
         out = invocation / "out"
         write(out, build(self.frames))
         result = {"output_dir": str(out), "identity": {"pid": len(self.calls)}, "error": None, "timed_out": False,
-                  "stderr": "", "ambiguous": False, "returncode": 0}
+                  "sandbox_profile": "(version 1)", "stderr": "", "ambiguous": False, "returncode": 0}
         for hook in self.hooks.get((stem, label), ()):
             hook(out, result)
         return result
 
-    def run_main(self, *extra):
+    def run_main(self, *extra, child=None):
         stdout, stderr = io.StringIO(), io.StringIO()
         argv = [str(self.examples), str(self.exes[0]), str(self.exes[1]), str(self.dest),
                 "--schedule", str(self.schedule), "--expect-count", "2", *extra]
-        with mock.patch.object(orchestrator, "run_child", self.fake_child), redirect_stdout(stdout), redirect_stderr(stderr):
+        with mock.patch.object(orchestrator, "run_child", child or self.fake_child), redirect_stdout(stdout), redirect_stderr(stderr):
             code = orchestrator.main(argv)
         return code, stdout.getvalue(), stderr.getvalue()
 
@@ -265,6 +266,138 @@ class OrchestratorTests(unittest.TestCase):
         self.assertIn("capture-frames: tango2 has 0 of 2", a["blocked_reason"])
         self.assertIn("ref2-incomplete-capture", b["blocked_reason"])
         self.assertIn('reference-missing-capture: {"file": "1.rgba", "frame": 1, "missing": true}', b["blocked_reason"])
+
+    def test_unsafe_outputs_block_before_capture_or_difference_reads(self):
+        def replace(out, result):
+            path = out if kind == "directory" else out / "1.rgba"
+            target = out.parent / "original"
+            path.rename(target)
+            if kind == "fifo":
+                os.mkfifo(path)
+            elif kind == "hardlink":
+                os.link(target, path)
+            else:
+                path.symlink_to(target)
+
+        for kind in ("directory", "symlink", "hardlink", "fifo"):
+            with self.subTest(kind=kind):
+                self.dest = self.root / kind
+                self.hooks[("a", "ref1")] = [replace]
+                # Never open a real FIFO even if the intake check regresses.
+                with mock.patch.object(orchestrator, "record_capture", side_effect=AssertionError("unsafe capture read")) as record:
+                    code, _, _ = self.run_main("--case", "a")
+                self.assertEqual(code, 2)
+                self.assertIn("unsafe capture", self.case("a")["blocked_reason"])
+                record.assert_not_called()
+
+    def test_stderr_and_profile_use_parent_originals(self):
+        decoy = self.root / "decoy"
+        decoy.write_text("replacement")
+        profiles = []
+
+        def spawn(command, **kwargs):
+            profile = Path(command[2])
+            profiles.append(profile.read_text())
+            stderr = kwargs["stderr"]
+            os.write(stderr.fileno(), b"original stderr")
+            for path in (profile, Path(stderr.name)):
+                path.unlink()
+                path.symlink_to(decoy)
+            write(Path(command[-1]), build(self.frames))
+            proc = mock.Mock(pid=123)
+            proc.wait.return_value = 0
+            return proc
+
+        identity = {"pid": 123, "uid": os.getuid(), "ppid": os.getpid(), "pgid": 123, "sid": 123, "birth": "registered"}
+        with mock.patch.object(subprocess, "Popen", side_effect=spawn), \
+             mock.patch.object(orchestrator, "ps_identity", return_value=identity):
+            code, out, _ = self.run_main("--case", "a", child=orchestrator.run_child)
+        self.assertEqual(code, 0, out)
+        rows = self.query("SELECT sandbox_profile, stderr FROM invocations ORDER BY rowid")
+        self.assertEqual([row["sandbox_profile"] for row in rows], profiles)
+        self.assertEqual([row["stderr"] for row in rows], ["original stderr"] * 4)
+
+    def test_ambiguous_timeout_does_not_consume_child_files(self):
+        proc = mock.Mock(pid=123)
+        proc.wait.side_effect = subprocess.TimeoutExpired("capture", 1)
+        proc.poll.return_value = None
+        with mock.patch.object(subprocess, "Popen", return_value=proc), \
+             mock.patch.object(orchestrator, "ps_identity", return_value={"error": "unknown"}), \
+             mock.patch.object(orchestrator, "tail_bytes") as tail:
+            code, _, _ = self.run_main(child=orchestrator.run_child)
+        self.assertEqual(code, 2)
+        self.assertIn("ambiguous-child", self.case("a")["blocked_reason"])
+        tail.assert_not_called()
+        self.assertEqual(self.query("SELECT * FROM invocations"), [])
+
+    def interrupted_capture(self, signum, *, registering=False, ambiguous=False, timed_out=False):
+        # Dispatch the installed callbacks directly; never send a signal or launch a process.
+        proc = mock.Mock(pid=123)
+        proc.poll.return_value = None
+        identity = {"pid": proc.pid, "uid": os.getuid(), "ppid": os.getpid(), "pgid": proc.pid,
+                    "sess": proc.pid, "sid": proc.pid, "birth": "registered"}
+        signals = (signal.SIGINT, signal.SIGTERM, signal.SIGQUIT, signal.SIGHUP)
+        original = {sig: signal.getsignal(sig) for sig in signals}
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+
+        def dispatch(sig):
+            handler = signal.getsignal(sig)
+            self.assertIsNot(handler, original[sig])
+            handler(sig, None)
+
+        def register(pid):
+            if registering:
+                dispatch(signum)
+            return {"error": "unknown"} if ambiguous else identity
+
+        def wait(timeout):
+            if not proc.terminate.called:
+                if timed_out:
+                    raise subprocess.TimeoutExpired("capture", timeout)
+                dispatch(signum)
+                self.fail("capture wait continued after interrupt")
+            dispatch(signum)
+            dispatch(signal.SIGINT)
+            return -signal.SIGTERM
+
+        proc.wait.side_effect = wait
+        with mock.patch.object(subprocess, "Popen", return_value=proc) as spawn, \
+             mock.patch.object(orchestrator, "ps_identity", side_effect=register):
+            if ambiguous:
+                code, _, _ = self.run_main(child=orchestrator.run_child)
+                self.assertEqual(code, 2)
+                self.assertTrue(Path(self.case("a")["workdir"]).is_dir())
+                proc.terminate.assert_not_called()
+                proc.wait.assert_not_called()
+            else:
+                with self.assertRaises(SystemExit) as exit:
+                    self.run_main(child=orchestrator.run_child)
+                self.assertEqual(exit.exception.code, 128 + signum)
+                proc.terminate.assert_called_once_with()
+                if registering:
+                    proc.wait.assert_called_once_with(timeout=2)
+                else:
+                    proc.wait.assert_called_with(timeout=2)
+                self.assertFalse(any((self.dest / ".work").iterdir()))
+            spawn.assert_called_once()
+            proc.kill.assert_not_called()
+        self.assertEqual({sig: signal.getsignal(sig) for sig in signals}, original)
+        self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, ()), mask)
+
+    def test_termination_reaps_child_and_aborts_run(self):
+        for sig in (signal.SIGTERM, signal.SIGQUIT, signal.SIGHUP):
+            with self.subTest(signal=sig):
+                self.dest = self.root / sig.name
+                self.interrupted_capture(sig)
+
+    def test_interrupt_during_registration_waits_for_identity(self):
+        self.interrupted_capture(signal.SIGQUIT, registering=True)
+
+    def test_interrupt_during_timeout_cleanup_aborts_after_reaping(self):
+        self.interrupted_capture(signal.SIGTERM, timed_out=True)
+
+    def test_interrupt_with_ambiguous_identity_retains_workdir(self):
+        self.interrupted_capture(signal.SIGTERM, registering=True, ambiguous=True)
 
     def test_ambiguous_child_aborts_and_reports_missing_cases(self):
         self.hooks[("a", "tango")] = [ambiguous]

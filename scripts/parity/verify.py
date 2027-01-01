@@ -15,8 +15,9 @@ import zipfile
 import zlib
 from contextlib import closing
 
+from compare import _check_size, _frame, _pairs, _pixels, _reject, _schedule_errors, observation_mismatch, read_schedule
 from observations import differences
-from run import CAPTURE_LABELS, FILE_LIMIT, SCRIPT_DIR, corpus_schedule, sha256_bytes, sha256_file
+from run import CAPTURE_LABELS, FILE_LIMIT, SCRIPT_DIR, corpus_schedule, safe_name, sha256_bytes, sha256_file
 
 
 SCHEMA = """
@@ -119,26 +120,114 @@ def capture(args, task):
 
 
 FRAMES = """
-SELECT f.frame,f.exact,f.pixel_mismatch_count,f.worst_error,
-       r.metadata,t.metadata,r.rgba_sha256,t.rgba_sha256,
-       r.metadata=r2.metadata AND r.rgba_sha256=r2.rgba_sha256,
-       t.metadata=t2.metadata AND t.rgba_sha256=t2.rgba_sha256
+SELECT f.frame,f.exact,f.status,f.pixels_equal,f.pixel_mismatch_count,f.worst_error,
+       f.reference_present,f.tango_present,f.width_reference,f.height_reference,f.width_tango,f.height_tango,
+       f.bytes_reference,f.bytes_tango,f.dt_reference,f.dt_tango,f.layers_reference,f.layers_tango,
+       f.ports_reference,f.ports_tango,f.gestures_reference,f.gestures_tango,f.animations_reference,
+       f.animations_tango,f.unavailable,f.error,
+       r.metadata,r.rgba_sha256,r2.metadata,r2.rgba_sha256,t.metadata,t.rgba_sha256,t2.metadata,t2.rgba_sha256
 FROM frames f
 JOIN captures r USING(case_id,frame) JOIN captures r2 USING(case_id,frame)
 JOIN captures t USING(case_id,frame) JOIN captures t2 USING(case_id,frame)
-WHERE f.case_id=? AND f.status!='invalid' AND r.side='ref1' AND r2.side='ref2'
-    AND t.side='tango' AND t2.side='tango2' ORDER BY f.frame
+WHERE f.case_id=? AND r.side='ref1' AND r2.side='ref2' AND t.side='tango' AND t2.side='tango2' ORDER BY f.frame
+"""
+COMPARISONS = """
+SELECT case_id,schedule,reference_dir,tango_dir,repeatability,status,exact,unavailable,schedule_frames,
+       reference_frames,tango_frames,frames_compared,pixel_mismatch_frames,error FROM cases
 """
 
 
+def check_real(path, what):
+    """Require a regular file in a real directory: links could point outside the folder being checked."""
+    for item, kind, test in [(path.parent, 'directory', stat.S_ISDIR), (path, 'file', stat.S_ISREG)]:
+        try:
+            info = os.lstat(item)
+        except FileNotFoundError:
+            raise ValueError(f'missing {what} {item}') from None
+        require(test(info.st_mode), f'{what} must be a {kind}, not a link or special file: {item}')
+
+
+def evidence_folder(raw):
+    file = next((file for _, name, file in raw.execute('PRAGMA database_list') if name == 'main'), '')
+    require(file, 'worker evidence must be a database file')
+    return Path(file).parent
+
+
+def checked_schedule_path(folder, name, recorded, where):
+    # A moved baseline's recorded absolute paths point at the old directory.
+    path = folder / 'schedules' / f'{safe_name(name)}.json'
+    check_real(path, 'schedule')
+    require(sha256_file(path) == recorded, f'{where}: schedule {path} does not match its recorded hash')
+    return path
+
+
+def local_schedule(folder, name, recorded, where):
+    path = checked_schedule_path(folder, name, recorded, where)
+    try:
+        return read_schedule(path)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f'{where}: schedule: {error}') from None
+
+
+def image_bytes(raw, worker, digest):
+    payload, = raw.execute('SELECT rgba_zlib FROM images WHERE sha256=?', (digest,)).fetchone()
+    inflate = zlib.decompressobj()
+    try:
+        pixels = inflate.decompress(payload, FILE_LIMIT + 1)
+    except (TypeError, zlib.error) as error:
+        raise ValueError(f'{worker}: corrupt image {digest}: {error}') from None
+    require(len(pixels) <= FILE_LIMIT, f'{worker}: oversized image {digest}')
+    require(inflate.eof and not inflate.unused_data, f'{worker}: corrupt image {digest}: truncated or trailing bytes')
+    actual = sha256_bytes(pixels)
+    require(actual == digest, f'{worker}: corrupt image {digest}: pixels hash to {actual}')
+    return pixels
+
+
+def frame_captures(where, step, lengths, streams):
+    """Validate one frame's four retained streams against the normalized schedule step and their own dimensions.
+
+    Repeats with identical metadata share one parse and one schedule check."""
+    parsed, norms = {}, []
+    for side, (text, digest) in zip(CAPTURE_LABELS, streams):
+        require(isinstance(text, str), f'{where}/{side}: metadata is not text')
+        norm = parsed.get(text)
+        if norm is None:
+            try:
+                norm = _frame(json.loads(text, object_pairs_hook=_pairs, parse_constant=_reject))
+            except (RecursionError, TypeError, ValueError) as error:
+                raise ValueError(f'{where}/{side}: invalid metadata: {error}') from None
+            problems = '; '.join(_schedule_errors(norm, step, side))
+            require(not problems, f'{where}: {problems}')
+            parsed[text] = norm
+        try:
+            _check_size(norm, lengths[digest])
+        except ValueError as error:
+            raise ValueError(f'{where}/{side}: {error}') from None
+        norms.append(norm)
+    return norms
+
+
 def collect(db, raw, task, code):
+    """Bind a successful worker's verdicts to the captures, images and schedules it retained, then copy them into the report."""
     worker, suite, expected, _ = task
+    folder = evidence_folder(raw)
     build, = db.execute('SELECT reference,tango,color,compositor,seed FROM build')
-    run, = raw.execute('SELECT reference_sha256,tango_sha256,color_mode,capture_mode,random_seed,status,exit_code FROM orchestrator_runs')
-    require(run == (*build, 'failed' if code else 'passed', code), f'{worker}: mixed binaries, settings or exit status')
+    (run_id, *run), = raw.execute('''SELECT run_id,reference_sha256,tango_sha256,color_mode,capture_mode,random_seed,status,exit_code
+                                      FROM orchestrator_runs''')
+    require(tuple(run) == (*build, 'failed' if code else 'passed', code), f'{worker}: mixed binaries, settings or exit status')
     cases = raw.execute('''SELECT case_id,frame_count,c.origami_sha256,i.preview_sha256,schedule_sha256,status,
-                                  repeatable,tango_repeatable FROM orchestrator_cases c JOIN orchestrator_inputs i USING(run_id,stem)''').fetchall()
+                                  json_repeatable,rgba_repeatable,repeatable,tango_json_repeatable,tango_rgba_repeatable,
+                                  tango_repeatable,parity,parity_status,schedule_path,i.origami_sha256
+                           FROM orchestrator_cases c JOIN orchestrator_inputs i USING(run_id,stem)''').fetchall()
     require({name: count for name, count, *_ in cases} == expected, f'{worker}: wrong projects or schedule lengths')
+    # Every plan case is one document under its own stem, so case, stem and input line up one to one within the run.
+    require(set(raw.execute('SELECT run_id,case_id,stem FROM orchestrator_cases')) == {(run_id, name, name) for name in expected}
+            and set(raw.execute('SELECT run_id,stem FROM orchestrator_inputs')) == {(run_id, name) for name in expected},
+            f'{worker}: inconsistent provenance: cases or inputs outside run {run_id}')
+    comparisons = raw.execute(COMPARISONS).fetchall()
+    compared = {name: row for name, *row in comparisons}
+    require(len(comparisons) == len(compared) and compared.keys() == expected.keys(),
+            f'{worker}: comparisons outside the expected projects')
     invocations = {(name, side) for name in expected for side in CAPTURE_LABELS}
     for name, side, exit_code, error in raw.execute('SELECT case_id,side,exit_code,error FROM invocations'):
         require((name, side) in invocations and exit_code == 0 and error is None,
@@ -150,16 +239,70 @@ def collect(db, raw, task, code):
             f'{worker}: missing image data')
     orphan = raw.execute('SELECT sha256 FROM images EXCEPT SELECT rgba_sha256 FROM captures LIMIT 1').fetchone()
     require(orphan is None, f'{worker}: orphan image {orphan and orphan[0]} has no capture')
-    for name, count, source, preview, schedule, status, ref_repeat, tango_repeat in cases:
-        n = events = 0
-        ref_ok = tango_ok = exact = True
-        for frame, same, pixels, worst, left, right, image, tango_image, r_ok, t_ok in raw.execute(FRAMES, (name,)):
-            require(frame == n, f'{worker}/{name}: missing frame {n}')
-            ref, tango = json.loads(left), json.loads(right)
+    # Remember measurements, not the decoded movie. Only a new pair needs a pixel scan.
+    lengths, measurements = {}, {}
+    for (name, count, source, preview, schedule, status, *repeats, parity, parity_status, schedule_path, input_source) in cases:
+        where = f'{worker}/{name}'
+        safe = safe_name(name)
+        record = compared[name]
+        # run.py lays a case out as <destination>/schedules/<safe>.json and <destination>/.work/<run>-<safe>/inv/<side>/out.
+        plan = Path(schedule_path) if isinstance(schedule_path, str) else None
+        require(plan is not None and plan.is_absolute() and plan.parts[-2:] == ('schedules', f'{safe}.json')
+                and record[:3] == [schedule_path, *(str(plan.parent.parent / '.work' / f'{run_id}-{safe}' / 'inv' / side / 'out')
+                                                    for side in ('ref1', 'tango'))]
+                and source == input_source,
+                f'{where}: inconsistent provenance')
+        steps = local_schedule(folder, name, schedule, where)
+        require(len(steps) == count, f'{where}: schedule has {len(steps)} frames, not {count}')
+        n = events = pixel_frames = 0
+        ref_json = ref_rgba = tango_json = tango_rgba = True
+        different = unavailable = False
+        for (frame, same, recorded_status, equal, pixels, worst, *recorded,
+             left, image, left2, image2, right, tango_image, right2, tango_image2) in raw.execute(FRAMES, (name,)):
+            require(frame == n and n < count, f'{where}: missing frame {n}')
+            at = f'{where}/{frame}'
+            pair = image, tango_image
+            decoded = {}
+            for digest in dict.fromkeys((image, tango_image, image2, tango_image2)):
+                if digest not in lengths or (digest in pair and image != tango_image and pair not in measurements):
+                    data = image_bytes(raw, worker, digest)
+                    lengths[digest] = len(data)
+                    if digest in pair:
+                        decoded[digest] = data
+                    del data
+            ref, _, tango, _ = frame_captures(at, steps[frame], lengths, ((left, image), (left2, image2),
+                                                                           (right, tango_image), (right2, tango_image2)))
+            observed = set(ref['unavailable']) | set(tango['unavailable'])
+            require(recorded == [1, 1, ref['width'], ref['height'], tango['width'], tango['height'],
+                                 lengths[image], lengths[tango_image], ref['dt'], tango['dt'],
+                                 *(len(side[field]) for field in ('layers', 'ports', 'gestures', 'animations') for side in (ref, tango)),
+                                 int(bool(observed)), None],
+                    f'{at}: frame metrics do not match the retained captures')
+            sized = (ref['width'], ref['height']) == (tango['width'], tango['height'])
+            changed = image != tango_image or observation_mismatch(ref, tango) is not None
+            expected_status = 'different' if changed else 'unavailable' if observed else 'exact'
+            require(recorded_status == expected_status and same == int(expected_status == 'exact'),
+                    f'{at}: frame status {recorded_status!r} does not match the retained captures ({expected_status})')
+            if sized:
+                if image == tango_image:
+                    metrics = (1, 0, 0)
+                else:
+                    if pair not in measurements:
+                        diff = _pixels(decoded[image], decoded[tango_image], ref['width'], ref['height'])
+                        measurements[pair] = (0, diff['pixel_mismatch_count'], diff['worst_error'])
+                    metrics = measurements[pair]
+                    pixel_frames += 1
+                require((equal, pixels, worst) == metrics, f'{at}: pixel metrics do not match the retained images')
+            else:
+                # compare.py never compares pixels of differently sized images.
+                require(equal is None and pixels is None and worst is None, f'{at}: pixel metrics for images of different sizes')
+            r_ok = int(left == left2 and image == image2)
+            t_ok = int(right == right2 and tango_image == tango_image2)
+            ref_json, ref_rgba = ref_json and left == left2, ref_rgba and image == image2
+            tango_json, tango_rgba = tango_json and right == right2, tango_rgba and tango_image == tango_image2
+            different = different or recorded_status == 'different'
+            unavailable = unavailable or bool(observed)
             events += len(ref['events'])
-            ref_ok = ref_ok and r_ok
-            tango_ok = tango_ok and t_ok
-            exact = exact and same
             key = suite, name, frame
             db.execute('INSERT INTO samples VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
                        (*key, sha256_bytes(left.encode()), image, r_ok, t_ok, same and r_ok and t_ok,
@@ -168,35 +311,29 @@ def collect(db, raw, task, code):
                 issues = differences(ref, tango)
                 db.executemany('INSERT INTO issues VALUES(?,?,?,?,?)', ((*key, *issue) for issue in issues))
             n += 1
-        require(n == count and (ref_ok, tango_ok) == (ref_repeat, tango_repeat), f'{worker}/{name}: incomplete or inconsistent repeats')
-        require(status != 'blocked' and (status == 'pass') == bool(exact and ref_ok and tango_ok), f'{worker}/{name}: inconsistent status')
+        flags = [int(value) for value in (ref_json, ref_rgba, ref_json and ref_rgba, tango_json, tango_rgba, tango_json and tango_rgba)]
+        require(n == count and repeats == flags, f'{where}: incomplete or inconsistent repeats')
+        compared_status = 'different' if different else 'unavailable' if unavailable else 'exact'
+        require(record[3:] == [0, compared_status, int(compared_status == 'exact'), int(unavailable), count, count, count, count,
+                               pixel_frames, None],
+                f'{where}: comparison record does not match the retained frames')
+        # run.py's case verdict: either side unrepeatable first, then unavailable, then any difference.
+        outcome = ('nonrepeatable' if not (flags[2] and flags[5]) else 'unavailable' if compared_status == 'unavailable'
+                   else 'mismatch' if compared_status == 'different' else 'pass')
+        require((status, parity, parity_status) == (outcome, int(outcome == 'pass'), compared_status), f'{where}: inconsistent status')
         db.execute('INSERT INTO projects VALUES(?,?,?,?,?,?,?,?,?)', (suite, name, source, preview, schedule, count, events, worker, status))
     # The frame join above already required every expected primary key on all four sides.
     total, = raw.execute('SELECT count(*) FROM captures').fetchone()
     require(total == len(CAPTURE_LABELS) * sum(expected.values()),
             f'{worker}: captures outside the expected projects, sides or frames')
-    # Every retained image is unique by primary key, so each payload is inflated once.
-    for digest, payload in raw.execute('SELECT sha256,rgba_zlib FROM images'):
-        inflate = zlib.decompressobj()
-        try:
-            pixels = inflate.decompress(payload, FILE_LIMIT + 1)
-        except (TypeError, zlib.error) as error:
-            raise ValueError(f'{worker}: corrupt image {digest}: {error}') from None
-        require(len(pixels) <= FILE_LIMIT, f'{worker}: oversized image {digest}')
-        require(inflate.eof and not inflate.unused_data, f'{worker}: corrupt image {digest}: truncated or trailing bytes')
-        actual = sha256_bytes(pixels)
-        require(actual == digest, f'{worker}: corrupt image {digest}: pixels hash to {actual}')
+    total, = raw.execute('SELECT count(*) FROM frames').fetchone()
+    require(total == sum(expected.values()), f'{worker}: frame records outside the expected projects or frames')
     require(bool(code) == any(row[5] != 'pass' for row in cases), f'{worker}: inconsistent verdict')
 
 
 def evidence_digest(path):
     """Hash a worker database SQLite reads from this one file: rollback-journal format and no sidecars."""
-    for item, kind, test in [(path.parent, 'directory', stat.S_ISDIR), (path, 'file', stat.S_ISREG)]:
-        try:
-            info = os.lstat(item)
-        except FileNotFoundError:
-            raise ValueError(f'missing worker evidence {item}') from None
-        require(test(info.st_mode), f'worker evidence must be a {kind}, not a link or special file: {item}')
+    check_real(path, 'worker evidence')
     for suffix in ('-journal', '-wal', '-shm'):
         require(not os.path.lexists(f'{path}{suffix}'), f'worker evidence has a pending {suffix[1:]} file: {path}{suffix}')
     digest = hashlib.sha256()
@@ -238,6 +375,8 @@ def check_baseline(folder, report):
     require(projects == set(names), f'incomplete baseline: projects were collected from {sorted(map(str, projects))}')
     for worker, digest in rows:
         require(evidence_digest(folder / worker / 'evidence.sqlite3') == digest, f'incomplete baseline: {worker} evidence changed')
+    for worker, name, schedule in report.execute('SELECT worker,name,schedule FROM projects'):
+        checked_schedule_path(folder / worker, name, schedule, f'{worker}/{name}')
 
 
 def check_report(path, rules, expected=None):
@@ -245,7 +384,9 @@ def check_report(path, rules, expected=None):
     with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as old:
         require(old.execute('SELECT comparator FROM build').fetchall() == [(rules,)],
                 'incompatible baseline: comparison rules changed; rerun with --initial')
-        require(digest == path.with_suffix('.sha256').read_text().strip(),
+        seal = path.with_suffix('.sha256')
+        check_real(seal, 'report digest')
+        require(digest == seal.read_text().strip(),
                 'baseline report changed since publication')
         require(expected is None or digest == expected, 'baseline report replaced during replay')
         check_baseline(path.parent, old)

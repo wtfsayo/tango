@@ -258,12 +258,140 @@ class CompareTests(unittest.TestCase):
         self.assertIn("unavailable fields: ['1:0', 'gestures', 'layers.0.name']", case["first_mismatch"])
         self.write_pair(schedule(2), unavailable, build(schedule(2)), "mixed")
         self.assertFalse(self.compare("mixed", repeat=True))
-        self.assertEqual(self.case("mixed")["status"], "nonrepeatable")
+        self.assertEqual(self.case("mixed")["status"], "unavailable")
+        changed = build(schedule(2))
+        changed[1][0]["layers"][0]["x"] = 1.0
+        self.write_pair(schedule(2), unavailable, changed, "mixed-changed")
+        self.assertFalse(self.compare("mixed-changed", repeat=True))
+        self.assertEqual(self.case("mixed-changed")["status"], "nonrepeatable")
         self.write_pair(schedule(2), copy.deepcopy(unavailable), copy.deepcopy(unavailable), "repeat")
         self.assertFalse(self.compare("repeat", repeat=True))
         self.assertEqual(self.case("repeat")["status"], "unavailable")
         self.pair("exact2", count=2)
         self.assertTrue(self.compare("exact2", repeat=True))
+
+    def judge(self, name, reference, tango):
+        frames = schedule(1)
+        left, right = build(frames), build(frames)
+        left[0][0].update(copy.deepcopy(reference))
+        right[0][0].update(copy.deepcopy(tango))
+        self.write_pair(frames, left, right, name)
+        exact = self.compare(name)
+        frame = self.frame(name)
+        self.assertEqual(exact, frame["status"] == "exact")
+        return frame
+
+    def test_nested_port_paths_are_strict(self):
+        root, nested = {"1:0": [1.0]}, {"1:0": [1.0], "9.3:0": [2], "9.3.3:0": [3], "9.4:0": [True],
+                                       "18446744073709551615.0:18446744073709551615": ["x"]}
+        self.assertEqual(self.judge("nested-exact", {"ports": nested}, {"ports": nested})["status"], "exact")
+        bad = ("9.:0", ".9:0", "9..3:0", "09.3:0", "9.03:0", "9.3:00", "9.3", "9.3:0:1", "9.3:", "-1.3:0",
+               "9.3:0 ", " 9.3:0", "9.3:0\n", "9.\u0663:0", "\u0661:0", "+9.3:0", "9,3:0", "9.3.:0",
+               "18446744073709551616.1:0", "9.18446744073709551616:0", "9.3:18446744073709551616",
+               "9" * 4400 + ".3:0", "gestures.1", "layers.0.name.1", "layers.00.name", "layers.1.name")
+        for key in bad:
+            with self.subTest(key=key):
+                if not key.startswith("layers"):
+                    frame = self.judge("bad-port", {}, {"ports": {key: [1]}})
+                    self.assertEqual(frame["status"], "invalid")
+                    self.assertIn("binding key", frame["error"])
+                frame = self.judge("bad-unavailable", {}, {"ports": root, "unavailable": [key]})
+                self.assertEqual(frame["status"], "invalid")
+                self.assertIn("unavailable:", frame["error"])
+        nested_state = [{"source": "9", "kind": "5", "state": {"9.3:0": [1]}}]
+        frame = self.judge("nested-state", {}, {"gestures": nested_state})
+        self.assertEqual(frame["status"], "invalid")
+        self.assertIn("must be a root decimal patch:port", frame["error"])
+        for field in ("gestures", "animations"):
+            with self.subTest(overlap=field):
+                record = [{"source": "1", "kind": "5", "state": {"1:0": [1.0]}}]
+                frame = self.judge("state-overlap", {}, {"ports": {}, field: record, "unavailable": ["1:0"]})
+                self.assertEqual(frame["status"], "invalid")
+                self.assertIn(f"also present in {field}[0].state", frame["error"])
+        frame = self.judge("nested-overlap", {}, {"ports": nested, "unavailable": ["9.3.3:0"]})
+        self.assertEqual(frame["status"], "invalid")
+        self.assertIn("also present in ports ['9.3.3:0']", frame["error"])
+
+    def test_equal_but_misattributed_state_is_not_evidence(self):
+        for source, key, value, reason in [
+            ("01", "1:0", [True], "decimal patch id"),
+            ("18446744073709551616", "1:0", [True], "decimal patch id"),
+            ("2", "1:0", [True], "belongs to another patch"),
+            ("1", "1:1", [True], "does not match the captured port"),
+            ("1", "1:0", [1], "does not match the captured port"),
+        ]:
+            with self.subTest(source=source, key=key, value=value):
+                capture = {"ports": {"1:0": [True]},
+                           "animations": [{"source": source, "kind": "4004", "state": {key: value}}]}
+                frame = self.judge("misattributed", capture, capture)
+                self.assertEqual(frame["status"], "invalid")
+                self.assertIn(reason, frame["error"])
+
+    def test_marked_absence_is_a_coverage_gap(self):
+        reference = {"ports": {"1:0": [1.0], "9.3:0": [2], "9.3.3:0": [3]}}
+        partial = {"ports": {"1:0": [1.0], "9.3:0": [2]}, "unavailable": ["9.3.3:0"]}
+        frame = self.judge("gap-tango", reference, partial)
+        self.assertEqual((frame["status"], frame["unavailable"], frame["exact"]), ("unavailable", 1, 0))
+        self.assertEqual(frame["first_mismatch"], "unavailable fields: reference [], tango ['9.3.3:0']")
+        self.assertEqual(self.case("gap-tango")["unavailable_fields"], '["9.3.3:0"]')
+        frame = self.judge("gap-reference", partial, reference)
+        self.assertEqual(frame["status"], "unavailable")
+        self.assertEqual(frame["first_mismatch"], "unavailable fields: reference ['9.3.3:0'], tango []")
+        cases = {
+            "unmarked-missing": ({"ports": {"1:0": [1.0], "9.3:0": [2]}}, "ports: missing in tango ['9.3.3:0']"),
+            "unmarked-extra": ({"ports": dict(reference["ports"], **{"9.4:0": [1]})}, "ports: extra in tango ['9.4:0']"),
+            "other-key-marked": ({"ports": {"1:0": [1.0], "9.3:0": [2]}, "unavailable": ["9.3:3"]},
+                                 "ports: missing in tango ['9.3.3:0']"),
+            "sibling-marked": ({"ports": {"1:0": [1.0], "9.3:0": [2]}, "unavailable": ["9.3.4:0"]},
+                               "ports: missing in tango ['9.3.3:0']"),
+            "category-marked": ({"ports": {"1:0": [1.0], "9.3:0": [2]}, "unavailable": ["gestures", "animations"]},
+                                "ports: missing in tango ['9.3.3:0']"),
+            "changed-beside-gap": ({"ports": {"1:0": [1.0], "9.3:0": [2.5]}, "unavailable": ["9.3.3:0"]},
+                                   "ports.9.3:0[0]: reference 2 != tango 2.5"),
+            "bool-beside-gap": ({"ports": {"1:0": [True], "9.3:0": [2]}, "unavailable": ["9.3.3:0"]},
+                                "ports.1:0[0]: reference 1.0 != tango True"),
+        }
+        for name, (tango, expected) in cases.items():
+            with self.subTest(name=name):
+                frame = self.judge(name, reference, tango)
+                self.assertEqual((frame["status"], frame["first_mismatch"]), ("different", expected))
+        shared = {"ports": {"1:0": [1.0]}, "unavailable": ["9.3:0", "9.3.3:0"]}
+        frame = self.judge("gap-shared", shared, shared)
+        self.assertEqual((frame["status"], frame["first_mismatch"]), ("unavailable", "unavailable fields: ['9.3.3:0', '9.3:0']"))
+
+    def test_gesture_state_and_target_gaps(self):
+        def record(state, layer=None):
+            out = {"source": "1", "kind": "5", "state": state}
+            return out if layer is None else dict(out, layer=layer)
+
+        full = {"ports": {"1:0": [1.0], "1:1": [True]}, "gestures": [record({"1:0": [1.0], "1:1": [True]}, "2")]}
+        frame = self.judge("gesture-exact", full, full)
+        self.assertEqual(frame["status"], "exact")
+        state_gap = {"ports": {"1:0": [1.0]}, "gestures": [record({"1:0": [1.0]}, "2")],
+                     "unavailable": ["1:1", "gestures"]}
+        self.assertEqual(self.judge("gesture-state-gap", full, state_gap)["status"], "unavailable")
+        target_gap = dict(full, gestures=[record(full["gestures"][0]["state"])], unavailable=["gestures"])
+        self.assertEqual(self.judge("gesture-target-gap", full, target_gap)["status"], "unavailable")
+        self.assertEqual(self.judge("gesture-target-gap-reference", target_gap, full)["status"], "unavailable")
+        cases = {
+            "target-unmarked": (dict(target_gap, unavailable=[]), "gestures[0]: missing in tango ['layer']"),
+            "target-wrong-category": (dict(target_gap, unavailable=["animations"]), "gestures[0]: missing in tango ['layer']"),
+            "target-changed": (dict(full, gestures=[record(full["gestures"][0]["state"], "3")], unavailable=["gestures"]),
+                               "gestures[0].layer: reference '2' != tango '3'"),
+            "state-unmarked": (dict(state_gap, ports=full["ports"], unavailable=["gestures"]),
+                               "gestures[0].state: missing in tango ['1:1']"),
+            "record-missing": (dict(full, gestures=[], unavailable=["gestures"]), "gestures: length reference 1 != tango 0"),
+            "state-bool": (dict(full, ports={"1:0": [1.0], "1:1": [1]},
+                                gestures=[record({"1:0": [1.0], "1:1": [1]}, "2")]),
+                           "ports.1:1[0]: reference True != tango 1"),
+        }
+        for name, (tango, expected) in cases.items():
+            with self.subTest(name=name):
+                frame = self.judge(name, full, tango)
+                self.assertEqual((frame["status"], frame["first_mismatch"]), ("different", expected))
+        animation = {"ports": {}, "animations": [record({}, "2")]}
+        frame = self.judge("animation-target", animation, {"ports": {}, "animations": [record({})], "unavailable": ["animations"]})
+        self.assertEqual((frame["status"], frame["first_mismatch"]), ("different", "animations[0]: missing in tango ['layer']"))
 
     def test_stale_evidence_replaced(self):
         frames, reference, tango = schedule(3), build(schedule(3)), build(schedule(3))

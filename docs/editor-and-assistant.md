@@ -710,7 +710,7 @@ Exit `0` means every frame matched with complete observations. `1` means differe
 
 Open `report.sqlite3` in the result directory for `projects`, `samples`, `issues` and `changes`. Check `changed_outputs` for comparable frames where Tango’s pixels or metadata changed, even within an existing mismatch. These changes can be improvements or regressions.
 
-Keep the whole baseline directory, including `report.sha256`. Each project’s `worker` names the folder with its raw captures in `evidence.sqlite3`. A missing or changed report or worker database blocks comparison. A malformed second capture also blocks the run, rather than counting as unstable playback. Keep these files private: they contain the prototype’s text, pictures and recorded inputs.
+Keep the whole baseline directory, including `report.sha256`. Each project’s `worker` names the folder with its `schedules` and raw captures in `evidence.sqlite3`. A missing or changed report, schedule or worker database blocks comparison. The verifier checks all four captures against the schedule and recomputes pixel counts and worst channel errors from the saved images. A malformed repeat blocks the run rather than counting as unstable playback. Keep these files private: they contain the prototype’s text, pictures and recorded inputs.
 
 Claude Code, Codex or any MCP client can do what the built-in assistant does, on the documents open in the running app. Not in the product spec.
 

@@ -77,13 +77,11 @@ def safe_name(value):
     return f"{base}-{hashlib.sha1(value.encode()).hexdigest()[:8]}"
 
 
-def tail_bytes(path, limit=STDERR_LIMIT):
+def tail_bytes(handle, limit=STDERR_LIMIT):
     try:
-        with open(path, "rb") as handle:
-            handle.seek(0, 2)
-            size = handle.tell()
-            handle.seek(max(0, size - limit))
-            return handle.read().decode("utf-8", "replace")
+        size = handle.seek(0, os.SEEK_END)
+        handle.seek(max(0, size - limit))
+        return handle.read(limit).decode("utf-8", "replace")
     except OSError:
         return ""
 
@@ -132,11 +130,29 @@ def raw_diff(dir_a, dir_b, frames, revalidate=None):
 
 
 def complete(directory, frames):
-    want = {f"{i}.{e}" for i in range(frames) for e in ("json", "rgba")}
+    # Fork is denied and the child has stopped. Validate the entire tree once,
+    # even for failed or partial captures used later for difference diagnostics.
+    directory = Path(directory)
+    if not stat.S_ISDIR(directory.parent.lstat().st_mode):
+        raise ValueError("unsafe capture invocation")
     try:
-        return {p.name for p in Path(directory).iterdir()} == want
-    except OSError:
+        mode = directory.lstat().st_mode
+    except FileNotFoundError:
         return False
+    if not stat.S_ISDIR(mode):
+        raise ValueError("unsafe capture directory")
+    want = {f"{i}.{e}" for i in range(frames) for e in ("json", "rgba")}
+    extra = False
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            info = entry.stat(follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError(f"unsafe capture file: {entry.name!r}")
+            if entry.name not in want:
+                extra = True
+            else:
+                want.remove(entry.name)
+    return not want and not extra
 
 
 def preserve_frame(pair_dir, tag, source_dir, frame):
@@ -177,8 +193,11 @@ def build_profile(exe, workdir, invocation):
     return SBPL_TEMPLATE.format(invocation=quote(invocation), inputs=quote(os.path.join(workdir, "inputs")), schedule=quote(os.path.join(workdir, "schedule.json")), exe=quote(exe), exe_dir=quote(exe_dir), extra_reads=extra_reads, deny_reads=deny_reads, deny_mach=deny_mach)
 
 
+CHILD_INTERRUPTS = (signal.SIGINT, signal.SIGTERM, signal.SIGQUIT, signal.SIGHUP)
+
+
 def child_limits():
-    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGQUIT})
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, CHILD_INTERRUPTS)
     resource.setrlimit(resource.RLIMIT_FSIZE, (FILE_LIMIT, FILE_LIMIT))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
@@ -243,7 +262,8 @@ def stop_owned(proc, ident, identity_ok):
 def run_child(exe, input_path, schedule_path, workdir, invocation, timeout, srgb=False, seed=None, composited=False):
     output_dir = invocation / "out"
     profile = invocation / "sandbox.sb"
-    profile.write_text(build_profile(exe, workdir, invocation), encoding="utf-8")
+    profile_text = build_profile(exe, workdir, invocation)
+    profile.write_text(profile_text, encoding="utf-8")
     os.chmod(profile, 0o600)
     environment = child_environment(invocation)
     if seed is not None:
@@ -254,31 +274,48 @@ def run_child(exe, input_path, schedule_path, workdir, invocation, timeout, srgb
         command.append("--srgb")
     if composited:
         command.append("--composited")
-    result = {"output_dir": str(output_dir), "identity": None, "error": None, "timed_out": False, "stderr": "", "ambiguous": False}
+    result = {"output_dir": str(output_dir), "sandbox_profile": profile_text, "identity": None, "error": None, "timed_out": False, "stderr": "", "ambiguous": False}
     proc = ident = None
     identity_ok = False
-    spawn_error = None
-    with open(stdout_path, "wb") as stdout_handle, open(stderr_path, "wb") as stderr_handle:
+    pending = None
+    waiting = False
+
+    def interrupt(signum, frame):
+        nonlocal pending
+        # Only break the ordinary wait. Registration and both cleanup paths must
+        # finish even if another interrupt arrives during ownership checks.
+        if pending is None:
+            pending = KeyboardInterrupt() if signum == signal.SIGINT else SystemExit(128 + signum)
+            if waiting:
+                raise pending
+
+    with open(stdout_path, "wb") as stdout_handle, open(stderr_path, "w+b") as stderr_handle:
+        handlers = {}
+        previous = signal.pthread_sigmask(signal.SIG_BLOCK, CHILD_INTERRUPTS)
         try:
-            previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGQUIT})
+            for signum in CHILD_INTERRUPTS:
+                handlers[signum] = signal.signal(signum, interrupt)
             try:
                 proc = subprocess.Popen(command, cwd=str(invocation / "cwd"), env=environment, stdin=subprocess.DEVNULL, stdout=stdout_handle, stderr=stderr_handle, start_new_session=True, preexec_fn=child_limits)
-                ident = ps_identity(proc.pid)
-                expected = {"pid": proc.pid, "uid": os.getuid(), "ppid": os.getpid(), "pgid": proc.pid}
-                identity_ok = (not ident.get("error") and bool(ident.get("birth")) and ident.get("sid") in (0, proc.pid) and all(ident.get(k) == v for k, v in expected.items()))
             except OSError as exc:
-                spawn_error = f"spawn-failed: {exc}"
-            finally:
-                signal.pthread_sigmask(signal.SIG_SETMASK, previous)
-            if spawn_error:
-                result["error"] = spawn_error
+                result["error"] = f"spawn-failed: {exc}"
                 return result
+            ident = ps_identity(proc.pid)
+            expected = {"pid": proc.pid, "uid": os.getuid(), "ppid": os.getpid(), "pgid": proc.pid}
+            identity_ok = (not ident.get("error") and bool(ident.get("birth")) and ident.get("sid") in (0, proc.pid) and all(ident.get(k) == v for k, v in expected.items()))
             result["identity"] = ident
             if not identity_ok:
                 result["ambiguous"] = True
                 result["error"] = "ambiguous-identity"
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
             try:
-                returncode = proc.wait(timeout=timeout)
+                try:
+                    waiting = True
+                    if pending is not None:
+                        raise pending
+                    returncode = proc.wait(timeout=timeout)
+                finally:
+                    waiting = False
             except subprocess.TimeoutExpired:
                 result["timed_out"] = True
                 stop = stop_owned(proc, ident, identity_ok)
@@ -292,12 +329,21 @@ def run_child(exe, input_path, schedule_path, workdir, invocation, timeout, srgb
             if result["error"] is None and returncode != 0:
                 result["error"] = f"exit-{returncode}"
         except BaseException:
-            if proc is not None and proc.poll() is None:
+            if proc is not None:
                 stop = stop_owned(proc, ident, identity_ok)
-                if stop["ambiguous"] or not stop["stopped"]:
-                    raise AmbiguousChild(f"child {proc.pid} could not be stopped after interrupt") from None
+                if not identity_ok or stop["ambiguous"] or not stop["stopped"]:
+                    raise AmbiguousChild(f"child {proc.pid} could not be confirmed stopped after interrupt") from None
             raise
-    result["stderr"] = tail_bytes(stderr_path)
+        finally:
+            for signum, handler in handlers.items():
+                signal.signal(signum, handler)
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+        if pending is not None:
+            if result["ambiguous"]:
+                raise AmbiguousChild(f"child {proc.pid}: {result['error']}")
+            raise pending
+        if not result["ambiguous"]:
+            result["stderr"] = tail_bytes(stderr_handle)
     return result
 
 
@@ -324,15 +370,15 @@ def remove_workdir(path, token):
     return True, None
 
 
-def record_capture(connection, case_id, label, invocation, result, frames):
+def record_capture(connection, case_id, label, result, frames, is_complete):
     with connection:
         connection.execute(
             "INSERT INTO invocations VALUES (?, ?, ?, ?, ?, ?)",
-            (case_id, label, (invocation / "sandbox.sb").read_text(), result.get("returncode"),
+            (case_id, label, result["sandbox_profile"], result.get("returncode"),
              result["stderr"], result["error"]),
         )
         output = Path(result["output_dir"])
-        if result["error"] or not complete(output, frames):
+        if result["error"] or not is_complete:
             return
         for frame in range(frames):
             metadata = (output / f"{frame}.json").read_text()
@@ -653,10 +699,11 @@ def main(argv=None):
                         row[f"{label}_identity"] = json.dumps(identity, sort_keys=True) if identity is not None else None
                         if results[label]["ambiguous"]:
                             raise AmbiguousChild(f"{label}: {results[label]['error']}")
-                        record_capture(connection, case_id, label, invocation, results[label], frames)
+                        is_complete = complete(results[label]["output_dir"], frames)
+                        record_capture(connection, case_id, label, results[label], frames, is_complete)
                         if results[label]["error"]:
                             blocked.append(f"{label}-{results[label]['error']}")
-                        elif not complete(results[label]["output_dir"], frames):
+                        elif not is_complete:
                             blocked.append(f"{label}-incomplete-capture")
                     blocked.extend(audit_case(connection, case_id, frames))
                     ref1, ref2, tango_run, tango2 = (results[label] for label in CAPTURE_LABELS)

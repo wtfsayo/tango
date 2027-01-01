@@ -3,10 +3,18 @@
 
 Validates schedule, counts, metadata, inputs, finite values, fields and
 dimensions, then compares dt, events, layers, ports, gestures, animations and
-raw RGBA exactly; returns True only for exact fully observed parity. Metrics go
+raw RGBA exactly; returns True only for exact fully observed parity.
+
+Port keys are `<patch>:<port>` at the root or `<root>.<local>[.<local>...]:<port>`
+for outputs inside component instances, every ID a canonical unsigned 64-bit
+decimal. Gesture and animation records hold root keys only. A value one side
+lacks is a coverage gap (status unavailable) only when that side lists the same
+key in `unavailable`; a gesture target one side lacks is a gap only when that
+side lists `gestures`. Any other missing or extra key is a difference. Metrics go
 to own SQLite tables `cases`/`frames` (column `case_id`), replaced atomically
 per case. Status: exact, different (ref vs Tango), nonrepeatable (ref vs ref),
-unavailable (matching unavailable still fails exact), invalid.
+unavailable (no observed difference, but either side lists unavailable evidence,
+which always fails exact), invalid.
 """
 import argparse
 import json
@@ -28,8 +36,12 @@ EVENT_KEYS = {"down": frozenset(("kind", "id", "x", "y")), "move": frozenset(("k
               "microphone": frozenset(("kind", "level", "peak", "spectrum")),
               "location": frozenset(("kind", "latitude", "longitude")),
               "text": frozenset(("kind", "text")), "submit": frozenset(("kind",))}
-BINDING = re.compile(r"^(0|[1-9]\d*):(0|[1-9]\d*)$")
-UNAVAILABLE = re.compile(r"^(?:gestures|animations|layers\.(?:0|[1-9]\d*)\.name|(?:0|[1-9]\d*):(?:0|[1-9]\d*))$")
+_ID = r"(?:0|[1-9][0-9]*)"
+_U64 = (1 << 64) - 1
+SOURCE = re.compile(_ID)
+BINDING = re.compile(rf"{_ID}:{_ID}")
+PORT_PATH = re.compile(rf"{_ID}(?:\.{_ID})*:{_ID}")
+LAYER_NAME = re.compile(rf"layers\.({_ID})\.name")
 FRAME_FILE = re.compile(r"^(0|[1-9]\d*)\.(json|rgba)$")
 CASE_DEF = ("case_id TEXT PRIMARY KEY,schedule TEXT,reference_dir TEXT,tango_dir TEXT,repeatability INTEGER,exact INTEGER,"
             "status TEXT,unavailable INTEGER,unavailable_fields TEXT,schedule_frames INTEGER,reference_frames INTEGER,"
@@ -77,6 +89,11 @@ def _num(value):
 
 def _int(value):
     return type(value) is int
+
+def _key(key, pattern):
+    """Whole-string match of ASCII decimal IDs that each fit an unsigned 64-bit integer."""
+    return (isinstance(key, str) and pattern.fullmatch(key) is not None
+            and all(len(part) <= 20 and int(part) <= _U64 for part in re.split(r"[.:]", key)))
 
 def _fields(obj, required, allowed, where):
     missing, extra = sorted(required - set(obj)), sorted(set(obj) - allowed)
@@ -175,12 +192,13 @@ def _state(entries, where):
         place = f"{where}[{index}]"
         _need(isinstance(entry, dict), f"{place}: must be an object")
         _fields(entry, {"source", "kind", "state"}, {"source", "kind", "state", "layer"}, place)
-        _need(isinstance(entry["source"], str) and re.fullmatch(r"\d+", entry["source"]), f"{place}: source must be a decimal patch id")
+        _need(_key(entry["source"], SOURCE), f"{place}: source must be a decimal patch id")
         _need(isinstance(entry["kind"], str) and entry["kind"], f"{place}: kind must be a non-empty string")
         _need("layer" not in entry or isinstance(entry["layer"], str), f"{place}: layer must be a string")
         _need(isinstance(entry["state"], dict), f"{place}: state must be an object")
         for key, values in entry["state"].items():
-            _need(isinstance(key, str) and BINDING.fullmatch(key), f"{place}: state key {key!r} must be decimal patch:port")
+            _need(_key(key, BINDING), f"{place}: state key {key!r} must be a root decimal patch:port")
+            _need(key.partition(":")[0] == entry["source"], f"{place}: {key} belongs to another patch")
             _values(values, f"{place}.state.{key}")
 
 def read_schedule(path):
@@ -216,27 +234,85 @@ def _frame(raw):
         _need(isinstance(layer, dict), f"layers[{index}] must be an object")
         _fields(layer, LAYER_KEYS, LAYER_KEYS, f"layers[{index}]")
         _need(isinstance(layer["name"], str), f"layers[{index}].name must be a string")
-        _need(isinstance(layer["source"], str) and re.fullmatch(r"[0-9]*", layer["source"]),
+        _need(layer["source"] == "" or _key(layer["source"], SOURCE),
               f"layers[{index}].source must be a decimal patch id or empty for an internal layer")
         _need(_int(layer["instance"]) and layer["instance"] >= 0, f"layers[{index}].instance must be a nonnegative integer")
         _need(all(_num(layer[key]) for key in LAYER_NUMBERS), f"layers[{index}]: values must be finite numbers")
     _need(isinstance(raw["ports"], dict), "ports must be an object")
     for key, values in raw["ports"].items():
-        _need(isinstance(key, str) and BINDING.fullmatch(key), f"ports: binding key {key!r} must be decimal patch:port")
+        _need(_key(key, PORT_PATH), f"ports: binding key {key!r} must be decimal patch:port or root.local[.local...]:port")
         _values(values, f"ports.{key}")
     _state(raw["gestures"], "gestures")
     _state(raw["animations"], "animations")
     _need(isinstance(raw["unavailable"], list), "unavailable must be a list")
     unavailable = set()
     for key in raw["unavailable"]:
-        _need(isinstance(key, str) and UNAVAILABLE.fullmatch(key),
-              f"unavailable: {key!r} must be gestures, animations, layers.<index>.name or patch:port")
+        name = LAYER_NAME.fullmatch(key) if isinstance(key, str) else None
+        _need(key in ("gestures", "animations") or _key(key, PORT_PATH) or
+              (name is not None and len(name[1]) <= 20 and int(name[1]) < len(raw["layers"])),
+              f"unavailable: {key!r} must be gestures, animations, layers.<index>.name of a captured layer, "
+              "patch:port or root.local[.local...]:port")
         _need(key not in unavailable, f"unavailable: duplicate key {key!r}")
         unavailable.add(key)
-    overlap = {k for k in unavailable if ":" in k} & set(raw["ports"])
+    overlap = unavailable & set(raw["ports"])
     _need(not overlap, f"unavailable: keys also present in ports {sorted(overlap)}")
+    for field in ("gestures", "animations"):
+        for index, entry in enumerate(raw[field]):
+            overlap = unavailable & set(entry["state"])
+            _need(not overlap, f"unavailable: keys also present in {field}[{index}].state {sorted(overlap)}")
+            for key, values in entry["state"].items():
+                _need(key in raw["ports"] and not _diff(values, raw["ports"][key], key),
+                      f"{field}[{index}]: {key} does not match the captured port")
     return {"width": width, "height": height, "dt": raw["dt"], "events": raw["events"], "layers": raw["layers"],
             "ports": raw["ports"], "gestures": raw["gestures"], "animations": raw["animations"], "unavailable": sorted(unavailable)}
+
+def _bindings(reference, tango, path, reference_gaps, tango_gaps):
+    """First measured difference; a key one side lacks but lists as unavailable is a gap, not a difference."""
+    missing = sorted(k for k in reference if k not in tango and k not in tango_gaps)
+    extra = sorted(k for k in tango if k not in reference and k not in reference_gaps)
+    if missing or extra:
+        return f"{path}: " + ", ".join(([f"missing in tango {missing}"] if missing else []) +
+                                       ([f"extra in tango {extra}"] if extra else []))
+    for key in sorted(reference.keys() & tango.keys()):
+        if found := _diff(reference[key], tango[key], f"{path}.{key}"):
+            return found
+    return None
+
+def _records(reference, tango, category, reference_gaps, tango_gaps):
+    """First measured difference between root gesture or animation records, in order."""
+    if len(reference) != len(tango):
+        return f"{category}: length reference {len(reference)} != tango {len(tango)}"
+    for index, (left, right) in enumerate(zip(reference, tango)):
+        place = f"{category}[{index}]"
+        for field in ("source", "kind"):
+            if found := _diff(left[field], right[field], f"{place}.{field}"):
+                return found
+        if "layer" in left and "layer" in right:
+            if found := _diff(left["layer"], right["layer"], f"{place}.layer"):
+                return found
+        elif "layer" in left or "layer" in right:
+            # A gesture target has no port key; only the category word can mark it unobserved.
+            gaps = tango_gaps if "layer" in left else reference_gaps
+            if not (category == "gestures" and "gestures" in gaps):
+                return f"{place}: {'missing' if 'layer' in left else 'extra'} in tango ['layer']"
+        if found := _bindings(left["state"], right["state"], f"{place}.state", reference_gaps, tango_gaps):
+            return found
+    return None
+
+def observation_mismatch(ref, tan):
+    """First difference in measured values. The caller checks the schedule, pixels and coverage separately."""
+    if (ref["width"], ref["height"]) != (tan["width"], tan["height"]):
+        return f"dimensions: reference {ref['width']}x{ref['height']} != tango {tan['width']}x{tan['height']}"
+    for field in ("events", "layers"):
+        if found := _diff(ref[field], tan[field], field):
+            return found
+    ru, tu = set(ref["unavailable"]), set(tan["unavailable"])
+    if found := _bindings(ref["ports"], tan["ports"], "ports", ru, tu):
+        return found
+    for field in ("gestures", "animations"):
+        if found := _records(ref[field], tan[field], field, ru, tu):
+            return found
+    return None
 
 def _partial(raw, side, metrics):
     if not isinstance(raw, dict):
@@ -355,7 +431,7 @@ def validate_repeat(directory, index, schedule, side):
 def _frame_row(index, schedule, count, reference_dir, tango_dir, repeatability):
     row = {c: None for c in FRAME_COLS}
     row.update(frame=index, reference_present=0, tango_present=0, unavailable=0, exact=0, status="invalid")
-    errors, mismatches, matching, unavailable = [], [], [], set()
+    errors, mismatches, coverage, unavailable = [], [], None, set()
     dirs = {"reference": Path(reference_dir), "tango": Path(tango_dir)}
     if schedule is None:
         for side in dirs:
@@ -414,19 +490,14 @@ def _frame_row(index, schedule, count, reference_dir, tango_dir, repeatability):
     if ref and tan:
         if ref["dt"] != tan["dt"]:
             mismatches.append(f"dt: reference {ref['dt']!r} != tango {tan['dt']!r}")
-        if (ref["width"], ref["height"]) != (tan["width"], tan["height"]):
-            mismatches.append(f"dimensions: reference {ref['width']}x{ref['height']} != tango {tan['width']}x{tan['height']}")
-        for field in ("events", "layers", "ports", "gestures", "animations"):
-            found = _diff(ref[field], tan[field], field)
-            if found:
-                mismatches.append(found)
+        if found := observation_mismatch(ref, tan):
+            mismatches.append(found)
         ru, tu = set(ref["unavailable"]), set(tan["unavailable"])
+        # Unequal unavailable lists are coverage gaps, never observed differences.
         if ru != tu:
-            missing, extra = sorted(ru - tu), sorted(tu - ru)
-            mismatches.append("unavailable fields: " + ", ".join(
-                ([f"missing in tango {missing}"] if missing else []) + ([f"extra in tango {extra}"] if extra else [])))
-        else:
-            matching = sorted(ru)
+            coverage = f"unavailable fields: reference {sorted(ru)}, tango {sorted(tu)}"
+        elif ru:
+            coverage = f"unavailable fields: {sorted(ru)}"
         if ref["width"] == tan["width"] and ref["height"] == tan["height"] and "reference" in bytes_data and "tango" in bytes_data:
             pixel = _pixels(bytes_data["reference"], bytes_data["tango"], ref["width"], ref["height"])
             row.update(pixel)
@@ -441,8 +512,8 @@ def _frame_row(index, schedule, count, reference_dir, tango_dir, repeatability):
         row["first_mismatch"], row["error"], row["status"] = errors[0], "; ".join(errors), "invalid"
     elif mismatches:
         row["first_mismatch"], row["status"] = mismatches[0], "nonrepeatable" if repeatability else "different"
-    elif matching:
-        row["first_mismatch"], row["status"] = f"unavailable fields: {matching}", "unavailable"
+    elif coverage:
+        row["first_mismatch"], row["status"] = coverage, "unavailable"
     else:
         row["status"], row["exact"] = "exact", 1
     return row
