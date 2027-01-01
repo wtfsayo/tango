@@ -1,6 +1,5 @@
 import Foundation
 import PaperModel
-import simd
 
 // Origami stores TL, TR, BL, BR in a VEC4. A missing BR follows BL, not TR.
 package struct OrigamiCornerRadii {
@@ -72,41 +71,43 @@ extension StandardPatches {
     ]
 }
 
-/// Coordinate readers use the last laid-out tree, just like view frame outputs.
+/// Convert Position walks both paths only as far as their common ancestor.
 public enum OrigamiSpatialConversion {
-    private typealias M = simd_double4x4
+
+    /// One level below the root: which child of its parent the layer is, and the layer.
+    private struct Step {
+        let index: Int
+        let layer: ResolvedLayer
+    }
     private struct Target {
-        let world: M
+        /// From the root's child down to the layer itself; empty for the root.
+        let steps: [Step]
         let width: Double
         let height: Double
     }
-    private static func translation(_ x: Double, _ y: Double, _ z: Double) -> M {
-        var m = matrix_identity_double4x4
-        m.columns.3 = SIMD4(x, y, z, 1)
-        return m
-    }
-    private static func local(_ layer: ResolvedLayer) -> M {
-        let x = layer.rotationX * .pi / 180, y = layer.rotationY * .pi / 180, z = layer.rotation * .pi / 180
-        let cx = cos(x), sx = sin(x), cy = cos(y), sy = sin(y), cz = cos(z), sz = sin(z), s = layer.scale
-        let matrix = M(columns: (
-            SIMD4(s * (cy * cz + sy * sx * sz), s * cx * sz, s * (-sy * cz + cy * sx * sz), 0),
-            SIMD4(s * (-cy * sz + sy * sx * cz), s * cx * cz, s * (sy * sz + cy * sx * cz), 0),
-            SIMD4(s * sy * cx, -s * sx, s * cy * cx, 0), SIMD4(0, 0, 0, 1)))
-        // Convert Position resolves the pivot against (width, height, 0), so pivot Z
-        // never participates in the transform, even for a layer with depth.
-        let px = layer.pivot.x * layer.size.width, py = layer.pivot.y * layer.size.height
-        return translation(layer.origin.x + px, layer.origin.y + py, layer.positionZ)
-            * matrix * translation(-px, -py, 0)
-    }
-    private static func find(_ id: UUID, instance: Int?, in layer: ResolvedLayer, world: M) -> (ResolvedLayer, M)? {
-        if layer.id == id, instance == nil || layer.instance == instance { return (layer, world) }
-        for child in layer.children {
-            if let result = find(id, instance: instance, in: child, world: world * local(child)) { return result }
+
+    private static func transform(_ steps: ArraySlice<Step>, screenWidth: Double) -> OrigamiTouchLocation.Mat4 {
+        var running = OrigamiTouchLocation.identity
+        for step in steps.reversed() {
+            OrigamiTouchLocation.accumulate(step.layer, screenWidth: screenWidth, into: &running)
         }
-        return nil
+        return running
     }
-    private static func target(_ layer: ResolvedLayer, _ world: M) -> Target {
-        Target(world: world, width: layer.size.width, height: layer.size.height)
+
+    private static func find(_ id: UUID, instance: Int?, in root: ResolvedLayer) -> Target? {
+        var steps: [Step] = []
+        func visit(_ layer: ResolvedLayer) -> Target? {
+            if layer.id == id, instance == nil || layer.instance == instance {
+                return Target(steps: steps, width: layer.size.width, height: layer.size.height)
+            }
+            for (index, child) in layer.children.enumerated() {
+                steps.append(Step(index: index, layer: child))
+                defer { steps.removeLast() }
+                if let result = visit(child) { return result }
+            }
+            return nil
+        }
+        return visit(root)
     }
     private static func maxInstance(of id: UUID, in layer: ResolvedLayer) -> Int? {
         var result: Int?
@@ -130,36 +131,49 @@ public enum OrigamiSpatialConversion {
     private static func resolve(fromID: UUID?, toID: UUID?, in root: ResolvedLayer) -> Matches {
         var matches = Matches()
         guard fromID != nil || toID != nil else { return matches }
-        func visit(_ layer: ResolvedLayer, _ world: M) {
+        var steps: [Step] = []
+        func visit(_ layer: ResolvedLayer) {
             if let id = fromID, layer.id == id {
-                let value = target(layer, world)
+                let value = Target(steps: steps, width: layer.size.width, height: layer.size.height)
                 if matches.firstAny == nil { matches.firstAny = value }
                 if matches.byInstance[layer.instance] == nil { matches.byInstance[layer.instance] = value }
                 let instance = min(layer.instance, 9_999)
                 if instance > (matches.maxInstance ?? -1) { matches.maxInstance = instance }
             }
             if let id = toID, layer.id == id {
-                let value = target(layer, world)
+                let value = Target(steps: steps, width: layer.size.width, height: layer.size.height)
                 if matches.destinationAny == nil { matches.destinationAny = value }
                 if layer.instance == 0, matches.destinationZero == nil { matches.destinationZero = value }
             }
-            for child in layer.children {
-                visit(child, world * local(child))
+            for (index, child) in layer.children.enumerated() {
+                steps.append(Step(index: index, layer: child))
+                visit(child)
+                steps.removeLast()
             }
         }
-        visit(root, matrix_identity_double4x4)
+        visit(root)
         return matches
     }
-    private static func convert(_ inputs: [Value], from: Target, to: Target) -> [Value] {
-        let zero: [Value] = [.array([.number(0), .number(0), .number(0)]), .bool(true)]
-        guard abs(simd_determinant(to.world)) > 1e-12 else { return zero }
+    private static func convert(_ inputs: [Value], from: Target, to: Target, screenWidth: Double) -> [Value] {
+        var shared = 0
+        while shared < from.steps.count, shared < to.steps.count,
+              from.steps[shared].index == to.steps[shared].index {
+            shared += 1
+        }
+        let fromToAncestor = transform(from.steps[shared...], screenWidth: screenWidth)
+        let toToAncestor = transform(to.steps[shared...], screenWidth: screenWidth)
         let values = inputs[1].arrayValue
         func number(_ i: Int) -> Double { values.indices.contains(i) ? values[i].numberValue : 0 }
         let a = inputs[2].pointValue, b = inputs[4].pointValue
-        let p = SIMD4(number(0) + a.x * from.width, number(1) + a.y * from.height, number(2), 1)
-        let result = simd_inverse(to.world) * from.world * p
-        return [.array([.number((result.x - b.x * to.width).clampedFinite),
-                        .number((result.y - b.y * to.height).clampedFinite), .number(result.z.clampedFinite)]), .bool(false)]
+        var position = SIMD3(number(0), number(1), number(2))
+        position.x += from.width * a.x
+        position.y += from.height * a.y
+        position = OrigamiTouchLocation.apply(fromToAncestor, position)
+        position = OrigamiTouchLocation.apply(OrigamiTouchLocation.invert(toToAncestor), position)
+        position.x -= to.width * b.x
+        position.y -= to.height * b.y
+        return [.array([.number(position.x.clampedFinite), .number(position.y.clampedFinite),
+                        .number(position.z.clampedFinite)]), .bool(false)]
     }
     /// One row per repetition of the `from` layer, or per input loop, as Origami's
     /// Convert Position patch does. On the first frame there is no laid-out tree yet,
@@ -170,7 +184,8 @@ public enum OrigamiSpatialConversion {
         let zero: [Value] = [.array([.number(0), .number(0), .number(0)]), .bool(true)]
         if firstFrame { return Array(repeating: zero, count: count) }
         guard inputs.count >= 5 else { return Array(repeating: zero, count: count) }
-        let rootTarget = Target(world: matrix_identity_double4x4, width: root.size.width, height: root.size.height)
+        let screenWidth = root.size.width
+        let rootTarget = Target(steps: [], width: root.size.width, height: root.size.height)
         if inputs[0].count == 1, inputs[3].count == 1 {
             let fromText = inputs[0][0].textValue
             let toText = inputs[3][0].textValue
@@ -187,7 +202,7 @@ public enum OrigamiSpatialConversion {
             return (0..<rows).map { row in
                 let from: Target? = fromRoot ? rootTarget : (matches.byInstance[row] ?? matches.firstAny)
                 guard let from, let to else { return zero }
-                return convert(inputs.map { $0[row % $0.count] }, from: from, to: to)
+                return convert(inputs.map { $0[row % $0.count] }, from: from, to: to, screenWidth: screenWidth)
             }
         }
         var rows = count
@@ -204,18 +219,15 @@ public enum OrigamiSpatialConversion {
     ) -> [Value] {
         let zero: [Value] = [.array([.number(0), .number(0), .number(0)]), .bool(true)]
         if firstFrame { return zero }
-        func target(_ text: String, instance: Int) -> (ResolvedLayer, M)? {
-            if text.isEmpty { return (root, matrix_identity_double4x4) }
+        func target(_ text: String, instance: Int) -> Target? {
+            if text.isEmpty { return Target(steps: [], width: root.size.width, height: root.size.height) }
             guard let id = UUID(uuidString: text) else { return nil }
-            return find(id, instance: instance, in: root, world: matrix_identity_double4x4)
-                ?? find(id, instance: nil, in: root, world: matrix_identity_double4x4)
+            return find(id, instance: instance, in: root) ?? find(id, instance: nil, in: root)
         }
         guard inputs.count >= 5, let from = target(inputs[0].textValue, instance: instance),
               let to = target(inputs[3].textValue, instance: 0) else {
             return zero
         }
-        let fromTarget = Target(world: from.1, width: from.0.size.width, height: from.0.size.height)
-        let toTarget = Target(world: to.1, width: to.0.size.width, height: to.0.size.height)
-        return convert(inputs, from: fromTarget, to: toTarget)
+        return convert(inputs, from: from, to: to, screenWidth: root.size.width)
     }
 }

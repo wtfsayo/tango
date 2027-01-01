@@ -106,41 +106,6 @@ nonisolated extension OrigamiGraph {
                 }
                 generated.append(map)
             }
-            if source.prototype == "ios.Slider", var layer = layers[id], let view = nodes[id] {
-                var track = Layer(name: "Track", kind: .view)
-                track.set(.size, .size(.init(width: 300, height: 4)))
-                track.set(.fill, .color(ColorValue(white: 0.75)))
-                track.set(.cornerRadius, .number(2))
-                track.set(.absolute, .bool(true))
-                var thumb = Layer(name: "Thumb", kind: .ellipse)
-                let size = setting("Thumb Size", on: id)?.numberValue ?? 28
-                thumb.set(.size, .size(.init(width: size, height: size)))
-                thumb.set(.fill, .color(ColorValue(white: 1)))
-                thumb.set(.absolute, .bool(true))
-                layer.children += [track, thumb]
-                layers[id] = layer
-                let trackNode = PatchNode.view(of: track.id)
-                let thumbNode = PatchNode.view(of: thumb.id)
-                var slider = PatchNode(kind: "origamiSlider", position: view.position)
-                for input in source.inputs {
-                    let port: String?
-                    switch input.name {
-                    case "Progress": port = "input"
-                    case "Disabled": port = "disabled"
-                    case "Thumb Size": port = "thumbSize"
-                    default: port = nil
-                    }
-                    if let port {
-                        routedInputs[id, default: [:]][input.id] = .init(node: slider.id, port: port)
-                        if let value = values[input.id] ?? input.defaultValue { slider.inputs[port] = value }
-                    }
-                }
-                for output in source.outputs {
-                    if output.name == "Progress" { routedOutputs[id, default: [:]][output.id] = .init(node: slider.id, port: "progress") }
-                    if output.name == "Scrubbing" { routedOutputs[id, default: [:]][output.id] = .init(node: slider.id, port: "scrubbing") }
-                }
-                generated += [trackNode, thumbNode, slider]
-            }
             let kind: String
             switch source.prototype {
             case "builtin.microphone": kind = "origamiMicrophone"
@@ -169,8 +134,8 @@ nonisolated extension OrigamiGraph {
                 outputs = ["Image": "image"]
                 node.inputs["identity"] = .text(node.id.uuidString)
             default:
-                inputs = ["Capture Image": "capture"]
-                outputs = ["Image": "photo", "Stream": "stream"]
+                inputs = [:]
+                outputs = ["Image": "photo"]
             }
             for port in source.inputs {
                 guard let name = inputs[port.name] else { continue }
@@ -181,6 +146,30 @@ nonisolated extension OrigamiGraph {
                 } else if let value = values[port.id] ?? port.defaultValue { node.inputs[name] = value }
             }
             for port in source.outputs { if let name = outputs[port.name] { mapped[port.id] = name } }
+            if source.prototype == "builtin.camera" {
+                // Origami's Stream always names a stream, a placeholder while Enable is off or
+                // Camera is not 0 or 1 (CameraPatch's Ports: Enable 1, CameraType 2, Stream 10,
+                // in Engine/builtins/media_capture_patches.cpp).
+                var stream = PatchNode(kind: "origamiCameraStream", position: .init(x: node.position.x + 300, y: node.position.y))
+                for port in source.inputs {
+                    let name: String
+                    if port.tag == 1 || (port.tag == 0 && port.name == "Enable") {
+                        name = "enable"
+                    } else if port.tag == 2 || (port.tag == 0 && port.name == "Camera") {
+                        name = "camera"
+                    } else if port.tag == 4 || (port.tag == 0 && port.name == "Capture Image") {
+                        name = "capture"
+                    } else {
+                        continue
+                    }
+                    routedInputs[id, default: [:]][port.id] = .init(node: stream.id, port: name)
+                    if let value = values[port.id] ?? port.defaultValue { stream.inputs[name] = value }
+                }
+                for port in source.outputs where port.tag == 10 || (port.tag == 0 && port.name == "Stream") {
+                    routedOutputs[id, default: [:]][port.id] = .init(node: stream.id, port: "stream")
+                }
+                generated.append(stream)
+            }
             nodes[id] = node
             ports[id] = mapped
         }
@@ -211,24 +200,100 @@ nonisolated extension OrigamiGraph {
         }
     }
 
+    // ios.Slider measures the padded track, not the outer view. Keep the track, fill,
+    // touch target and thumb as separate editable layers, as in the component graph.
+    mutating func prepareSliders(cables: inout [Connection]) {
+        for id in patchOrder {
+            guard let source = patches[id], source.prototype == "ios.Slider",
+                  var layer = layers[id], let view = nodes[id] else { continue }
+            func part(_ name: String, width: Double, height: Double) -> Layer {
+                var child = Layer(name: name, kind: .view)
+                child.origamiTransform = true
+                child.set(.anchor, .point(.init(x: 0.5, y: 0.5)))
+                child.set(.size, .size(.init(width: width, height: height)))
+                return child
+            }
+            let height = setting("Track Height", on: id)?.numberValue ?? 4
+            let diameter = setting("Thumb Size", on: id)?.numberValue ?? 28
+            var rail = part("Slider Track", width: 0, height: 44)
+            rail.set(.widthMode, .text("Grow"))
+            rail.set(.heightMode, .text("Grow"))
+            var track = part("Track", width: 0, height: height)
+            track.set(.absolute, .bool(true))
+            track.set(.widthMode, .text("Grow"))
+            track.set(.cornerRadius, .number(99999))
+            track.set(.fill, setting("Track Color", on: id) ?? .color(ColorValue(white: 0.75)))
+            var fill = part("Fill", width: 0, height: height)
+            fill.set(.anchor, .point(.init(x: 0, y: 0.5)))
+            fill.set(.cornerRadius, .number(99999))
+            fill.set(.fill, setting("Track Tint", on: id) ?? .color(ColorValue(white: 1)))
+            var target = part("Thumb Touch Target", width: 44, height: 44)
+            var shadow = part("Thumb Shadow", width: diameter, height: diameter)
+            var thumb = part("Thumb", width: diameter, height: diameter)
+            thumb.set(.fill, setting("Thumb Color", on: id) ?? .color(ColorValue(white: 1)))
+            func style(_ child: inout Layer, radius: Double, alpha: Double) {
+                child.set(.cornerRadius, .number(999999))
+                child.set(.strokeWidth, .number(0.5))
+                child.set(.strokeColor, .color(ColorValue(white: 0, alpha: 0.04)))
+                child.set(.shadowColor, .color(ColorValue(white: 0, alpha: alpha)))
+                child.set(.shadowRadius, .number(radius))
+                child.set(.shadowOffset, .point(.init(x: 0, y: 3)))
+            }
+            style(&shadow, radius: 8, alpha: 0.15)
+            style(&thumb, radius: 1, alpha: 0.06)
+            shadow.children = [thumb]
+            target.children = [shadow]
+            rail.children = [track, fill, target]
+            layer.set(.layout, .text("Stack"))
+            layer.set(.axis, .text("Horizontal"))
+            layer.set(.paddingHorizontal, .number(16))
+            layer.children.append(rail)
+            layers[id] = layer
+
+            let railNode = PatchNode.view(of: rail.id), trackNode = PatchNode.view(of: track.id)
+            let fillNode = PatchNode.view(of: fill.id), targetNode = PatchNode.view(of: target.id)
+            let shadowNode = PatchNode.view(of: shadow.id), thumbNode = PatchNode.view(of: thumb.id)
+            let touch = PatchNode.interaction(on: target.id)
+            var slider = PatchNode(kind: "origamiSlider", position: view.position)
+            for input in source.inputs {
+                let destination: PortRef
+                switch input.name {
+                case "Track Color": destination = .init(node: trackNode.id, port: "fill")
+                case "Track Tint": destination = .init(node: fillNode.id, port: "fill")
+                case "Thumb Color": destination = .init(node: thumbNode.id, port: "fill")
+                case "Progress": destination = .init(node: slider.id, port: "input")
+                case "Disabled": destination = .init(node: slider.id, port: "disabled")
+                case "Thumb Size": destination = .init(node: slider.id, port: "thumbSize")
+                case "Track Height": destination = .init(node: slider.id, port: "trackHeight")
+                default: continue
+                }
+                routedInputs[id, default: [:]][input.id] = destination
+                if destination.node == slider.id {
+                    slider.inputs[destination.port] = values[input.id] ?? input.defaultValue
+                }
+            }
+            for output in source.outputs where output.name == "Progress" || output.name == "Scrubbing" {
+                routedOutputs[id, default: [:]][output.id] = .init(node: slider.id, port: output.name.lowercased())
+            }
+            generated += [railNode, trackNode, fillNode, targetNode, shadowNode, thumbNode, touch, slider]
+            func wire(_ from: PatchNode, _ out: String, _ to: PatchNode, _ input: String) {
+                cables.append(.init(from: .init(node: from.id, port: out), to: .init(node: to.id, port: input)))
+            }
+            wire(touch, "down", slider, "down")
+            wire(touch, "drag", slider, "drag")
+            wire(railNode, "frameWidth", slider, "width")
+            wire(slider, "thumbX", targetNode, "x")
+            wire(slider, "fillSize", fillNode, "size")
+            wire(slider, "height", trackNode, "height")
+            wire(slider, "thumb", shadowNode, "size")
+            wire(slider, "thumb", thumbNode, "size")
+        }
+    }
+
     mutating func connectMedia(screen: Layer, cables: inout [Connection]) throws {
         for id in patchOrder {
             guard let source = patches[id], let node = nodes[id] else { continue }
             switch source.prototype {
-            case "ios.Slider":
-                guard let layer = layers[id], layer.children.count >= 2,
-                      let output = source.outputs.first(where: { $0.name == "Progress" }),
-                      let slider = routedOutputs[id]?[output.id]?.node,
-                      let track = generated.first(where: { $0.layerID == layer.children[layer.children.count - 2].id }),
-                      let thumb = generated.first(where: { $0.layerID == layer.children.last?.id }) else { continue }
-                let touch = PatchNode(kind: "interaction", position: .init(x: node.position.x - 300, y: node.position.y), layerID: layer.id)
-                generated.append(touch)
-                for name in ["down", "drag"] {
-                    cables.append(Connection(from: .init(node: touch.id, port: name), to: .init(node: slider, port: name)))
-                }
-                cables.append(Connection(from: .init(node: node.id, port: "frameWidth"), to: .init(node: slider, port: "width")))
-                cables.append(Connection(from: .init(node: node.id, port: "frameWidth"), to: .init(node: track.id, port: "width")))
-                cables.append(Connection(from: .init(node: slider, port: "thumbX"), to: .init(node: thumb.id, port: "x")))
             case "builtin.microphone":
                 let device = PatchNode(kind: "microphone", position: .init(x: node.position.x - 300, y: node.position.y))
                 generated.append(device)
@@ -252,6 +317,12 @@ nonisolated extension OrigamiGraph {
                 generated.append(device)
                 for name in ["latitude", "longitude"] {
                     cables.append(Connection(from: .init(node: device.id, port: name), to: .init(node: node.id, port: name)))
+                }
+            case "builtin.camera":
+                for port in source.outputs {
+                    guard let stream = routedOutputs[id]?[port.id]?.node else { continue }
+                    cables.append(Connection(from: .init(node: node.id, port: "stream"), to: .init(node: stream, port: "frame")))
+                    break
                 }
             default: break
             }

@@ -13,9 +13,12 @@ enum PerspectiveSnapshot {
     private static let defaultColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
     private static let context = CIContext(options: [.cacheIntermediates: false])
 
+    static let shadowContent = "Origami shadow content"
+
     private static func needsShadowPlate(_ layer: CALayer) -> Bool {
-        guard layer.shadowOpacity > 0, layer.shadowPath != nil, layer.opacity == 1,
-              let alpha = layer.backgroundColor?.alpha else { return false }
+        guard layer.shadowOpacity > 0, layer.shadowPath != nil, layer.opacity == 1 else { return false }
+        let fill = layer.backgroundColor ?? layer.sublayers?.first(where: { $0.name == shadowContent })?.backgroundColor
+        guard let alpha = fill?.alpha else { return false }
         return alpha > 0 && alpha < 1
     }
 

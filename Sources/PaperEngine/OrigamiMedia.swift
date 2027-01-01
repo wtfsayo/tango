@@ -67,6 +67,38 @@ private enum OrigamiAudioMetering {
     }
 }
 
+/// An imported Origami Camera patch's Stream. Origami's Stream is never empty: it names the
+/// live feed while Enable is on and Camera is 0 or 1, and otherwise a placeholder stream
+/// (`CameraPatch::evaluate` in xplat/diamond/Engine/Engine/builtins/media_capture_patches.cpp;
+/// the ids in xplat/diamond/foundation/foundation/media_capture.h). Tango's camera names its
+/// latest frame, and nothing before one arrives, so a feed without a frame is a placeholder too.
+enum OrigamiCameraStream {
+    static let disabled = "capture:stream:origami-disabled"
+    static let invalidDirection = "capture:stream:origami-invalid-direction"
+    static let live = "capture:stream:origami-live"
+
+    /// What a Video File layer showing a camera stream reports as its Natural Size when the
+    /// stream has no frame or the layer is paused (`DRVideoLayer`'s
+    /// `updateForStream:streamController:freeze:scale:` in
+    /// Apps/Diamond/Renderer/Renderer/CoreAnimation/DRVideoLayer.mm).
+    static let defaultSize = Size2(width: 1920, height: 1080)
+
+    static func isPlaceholder(_ name: String) -> Bool {
+        name == disabled || name == invalidDirection || name == live
+    }
+
+    static func stream(enabled: Bool, camera: Double, frame: String) -> String {
+        guard enabled else { return disabled }
+        // Value's Integer conversion (dconversion.cpp `floatToInteger`).
+        guard camera.isFinite else { return invalidDirection }
+        let accuracy = camera > 1000 ? 0.0001 : 0.00001
+        let type = ((camera / accuracy).rounded() * accuracy).rounded(.towardZero)
+        // CameraType: 0 Front-Facing, 1 Rear-Facing; Tango has one camera for both.
+        guard type == 0 || type == 1 else { return invalidDirection }
+        return frame.isEmpty ? live : frame
+    }
+}
+
 extension StandardPatches {
     struct OrigamiSliderState: Sendable {
         var value: Double
@@ -103,7 +135,10 @@ extension StandardPatches {
                      PortSpec("reset", "Reset", .pulse), PortSpec("identity", "Identity", .text)],
             outputs: [PortSpec("value", "Value", .text)]
         ) { ctx in
-            if ctx.bool(1), !ctx.text(0).isEmpty {
+            if ctx.bool(1), OrigamiCameraStream.isPlaceholder(ctx.text(0)) {
+                // Sample and Hold keeps the stream itself; a placeholder has no frame to freeze.
+                ctx.outputs[0] = .text(ctx.text(0))
+            } else if ctx.bool(1), !ctx.text(0).isEmpty {
                 let count = (ctx.state(as: Int.self) ?? 0) + 1
                 ctx.state = count
                 let name = "ai:camera-sample:\(ctx.text(3)):\(count)"
@@ -112,6 +147,16 @@ extension StandardPatches {
             } else if ctx.bool(1) || ctx.pulse(2) {
                 ctx.outputs[0] = .text("")
             }
+        },
+        PatchDefinition(
+            kind: "origamiCameraStream", name: "Camera Stream", category: .media,
+            summary: "An imported Origami Camera's Stream: the live camera while enabled, otherwise the placeholder stream Origami shows.",
+            inputs: [PortSpec("enable", "Enable", .bool), PortSpec("camera", "Camera", .number),
+                     PortSpec("frame", "Live Stream", .text), PortSpec("capture", "Capture Image", .pulse)],
+            outputs: [PortSpec("stream", "Stream", .text)]
+        ) { ctx in
+            ctx.outputs[0] = .text(OrigamiCameraStream.stream(enabled: ctx.bool(0), camera: ctx.number(1), frame: ctx.text(2)))
+            if ctx.bool(0), ctx.pulse(3) { ctx.effects.append(.capturePhoto) }
         },
         PatchDefinition(
             kind: "origamiMap", name: "Map", category: .media,
@@ -149,23 +194,34 @@ extension StandardPatches {
             summary: "Tracks a slider's input and a drag on its track.",
             inputs: [PortSpec("input", "Progress", .number, .number(0.5)), PortSpec("disabled", "Disabled", .bool),
                      PortSpec("down", "Down", .bool), PortSpec("drag", "Drag", .point),
-                     PortSpec("width", "Width", .number, .number(300)), PortSpec("thumbSize", "Thumb Size", .number, .number(28))],
+                     PortSpec("width", "Width", .number, .number(300)), PortSpec("thumbSize", "Thumb Size", .number, .number(28)),
+                     PortSpec("trackHeight", "Track Height", .number, .number(4))],
             outputs: [PortSpec("progress", "Progress", .number), PortSpec("scrubbing", "Scrubbing", .bool),
-                      PortSpec("thumbX", "Thumb X", .number)]
+                      PortSpec("thumbX", "Thumb X", .number), PortSpec("fillSize", "Fill Size", .size),
+                      PortSpec("height", "Track Height", .number), PortSpec("thumb", "Thumb Size", .size)]
         ) { ctx in
             let input = ctx.number(0).clampedFinite(0...1)
-            var state = ctx.state(as: OrigamiSliderState.self) ?? OrigamiSliderState(value: input, lastInput: input, base: input, wasDown: false)
-            let down = ctx.bool(2)
+            let width = max(0, ctx.number(4)), diameter = max(0, ctx.number(5)), height = max(0, ctx.number(6))
+            let travel = max(0, width - diameter)
+            let previous = ctx.state(as: OrigamiSliderState.self)
+            var state = previous ?? OrigamiSliderState(value: input, lastInput: input, base: input, wasDown: false)
+            let down = ctx.bool(2) && !ctx.bool(1)
             if input != state.lastInput { state.value = input; state.lastInput = input }
-            if down && !ctx.bool(1) {
+            if down && travel > 0 {
                 if !state.wasDown { state.base = state.value }
-                let travel = max(1, ctx.number(4) - ctx.number(5))
                 state.value = (state.base + ctx.inputs[3].pointValue.x / travel).clampedFinite(0...1)
             }
             state.wasDown = down
             ctx.state = state
-            ctx.outputs = [.number(state.value), .bool(down),
-                           .number((state.value - 0.5) * max(0, ctx.number(4) - ctx.number(5)))]
+            // Layer Info has no size on the first tick. The component resets the drag
+            // one tick later, after layout supplies the track width.
+            let first = previous == nil
+            ctx.wantsNextFrame = first
+            let progress = first ? 0 : state.value
+            let offset = first ? diameter / 2 : (progress - 0.5) * travel
+            ctx.outputs = [.number(progress), .bool(down), .number(offset),
+                           .size(.init(width: width * progress, height: height)), .number(height),
+                           .size(.init(width: diameter, height: diameter))]
         },
         PatchDefinition(
             kind: "origamiLocation", name: "Location Override", category: .device,

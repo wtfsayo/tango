@@ -48,6 +48,65 @@ import Testing
         #expect(result[0].arrayValue[2] == .number(0.1))
     }
 
+    /// Loop_Pile: a card pivoted off its centre and pushed back in depth. Origami builds
+    /// the card's transform about the pivot and adds its place in the parent afterwards,
+    /// so the pivot never rounds the position (102 + 106.42… − 106.42… is 102.00000000000001).
+    @Test func conversionAddsThePlaceInTheParentAfterThePivotTransform() {
+        var card = Layer(name: "Frame", kind: .view)
+        card.set(.size, .size(Size2(width: 320, height: 576)))
+        card.set(.position, .point(Point2(x: 102, y: 0)))
+        card.set(.pivot, .point(Point2(x: 0.33256358584842166, y: 0.5)))
+        card.set(.positionZ, .number(-22.664894788174998))
+        var scroll = Layer(name: "Scroll View", kind: .view, children: [card])
+        scroll.set(.size, .size(Size2(width: 648, height: 576)))
+        scroll.set(.position, .point(Point2(x: -79.372459411621094, y: 0)))
+        var screen = Layer(name: "Screen", kind: .screen, children: [scroll])
+        screen.set(.size, .size(Size2(width: 375, height: 667)))
+        let root = ResolvedLayer(screen).laidOut()
+        let result = OrigamiSpatialConversion.convert([
+            .text(card.id.uuidString), .array([.number(0), .number(0), .number(0)]), .point(Point2(x: 0, y: 0.5)),
+            .text(""), .point(.zero),
+        ], in: root)
+        #expect(result[0] == .array([.number(22.627540588378906), .number(288), .number(-22.664894788174998)]))
+        #expect(result[1] == .bool(false))
+    }
+
+    /// Both sides walk up only to the layers' common ancestor, so a rotated, scaled parent
+    /// shared by both never enters the arithmetic.
+    @Test func conversionStopsAtTheCommonAncestor() {
+        var a = Layer(name: "A", kind: .view)
+        a.set(.position, .point(Point2(x: 10, y: 20)))
+        var b = Layer(name: "B", kind: .view)
+        b.set(.position, .point(Point2(x: 70, y: 90)))
+        var parent = Layer(name: "Parent", kind: .view, children: [a, b])
+        parent.set(.size, .size(Size2(width: 200, height: 200)))
+        parent.set(.scale, .number(1.5))
+        parent.set(.rotation, .number(30))
+        let root = ResolvedLayer(Layer(name: "Screen", kind: .screen, children: [parent])).laidOut()
+        let result = OrigamiSpatialConversion.convert([
+            .text(a.id.uuidString), .array([.number(0), .number(0), .number(0)]), .point(.zero),
+            .text(b.id.uuidString), .point(.zero),
+        ], in: root)
+        #expect(result[0] == .array([.number(-60), .number(-70), .number(0)]))
+        #expect(result[1] == .bool(false))
+    }
+
+    /// Origami inverts a singular destination to identity and reports no error.
+    @Test func conversionIntoAZeroScaleViewUsesTheIdentity() {
+        var source = Layer(name: "Source", kind: .view)
+        source.set(.position, .point(Point2(x: 30, y: 40)))
+        var flat = Layer(name: "Flat", kind: .view)
+        flat.set(.position, .point(Point2(x: 10, y: 0)))
+        flat.set(.scale, .number(0))
+        let root = ResolvedLayer(Layer(name: "Screen", kind: .screen, children: [source, flat])).laidOut()
+        let result = OrigamiSpatialConversion.convert([
+            .text(source.id.uuidString), .array([.number(0), .number(0), .number(0)]), .point(.zero),
+            .text(flat.id.uuidString), .point(.zero),
+        ], in: root)
+        #expect(result[0] == .array([.number(30), .number(40), .number(0)]))
+        #expect(result[1] == .bool(false))
+    }
+
     @Test func conversionTracksDrivenViewPosition() {
         var view = Layer(name: "Moving", kind: .view)
         view.set(.size, .size(Size2(width: 100, height: 100)))

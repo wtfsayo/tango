@@ -58,6 +58,22 @@ import PaperModel
         #expect(transition(2, 0, .greatestFiniteMagnitude) == .number(.greatestFiniteMagnitude))
     }
 
+    @Test func vectorTransitionsRoundBeforeAddingTheStart() throws {
+        let transition = try #require(PatchRegistry.standard.definition("origamiTransition"))
+        var point = EvalContext(inputs: [.number(0.7511111064888889), .point(.init(x: 150, y: 150)),
+                                         .point(.init(x: 375, y: 667))],
+                                outputs: [.point(.zero)], state: nil, dt: 0, time: 0, valueType: .point)
+        transition.evaluate(&point)
+        #expect(point.outputs[0] == .point(.init(x: 318.99999895999997, y: 538.3244420547555)))
+
+        let spatial = try #require(PatchRegistry.standard.definition("transition3D"))
+        let zero = Value.array([.number(0), .number(0), .number(0)])
+        var position = EvalContext(inputs: [.number(0.8711111086222223), .array([.number(25.5), .number(84.5), .number(0)]), zero],
+                                   outputs: [zero], state: nil, dt: 0, time: 0, valueType: .array)
+        spatial.evaluate(&position)
+        #expect(position.outputs[0] == .array([.number(3.28666673013333), .number(10.891111321422215), .number(0)]))
+    }
+
     // MARK: Pop Animation
 
     @Test func popSpringMatchesOrigamisConversion() {
@@ -66,6 +82,8 @@ import PaperModel
         #expect(abs(a.tension - 342.10058823529414) < 1e-9 && abs(a.friction - 30.486979648244255) < 1e-9)
         let b = OrigamiAnimation.popSpring(speed: 3, bounciness: 0)
         #expect(abs(b.tension - 150.93264705882353) < 1e-9 && abs(b.friction - 21.435387287591595) < 1e-9)
+        let dismissal = OrigamiAnimation.popSpring(speed: 11.5, bounciness: 0)
+        #expect(dismissal.friction == 36.32561992581812)
         let inverse = OrigamiAnimation.popSettings(tension: a.tension, friction: a.friction)
         #expect(abs(inverse.bounciness - 4) < 1e-9 && abs(inverse.speed - 12) < 1e-9)
     }
@@ -323,6 +341,16 @@ import PaperModel
         }
         // An unknown curve is linear.
         #expect(OrigamiAnimation.ease(13, 0, 1, 0.3) == 0.3 && OrigamiAnimation.ease(-1, 0, 1, 0.3) == 0.3)
+    }
+
+    @Test func classicQuadraticInFusesOnlyTheFinalScalarProduct() throws {
+        var classic = try Driver("origamiClassicAnimation")
+        classic.frame([.number(0.7), .number(1), .number(1)], dt: 0)
+        let target: [Value] = [.number(0), .number(1), .number(1)]
+        classic.frame(target, dt: 0)
+        // (total * percent) is rounded before the fused multiply-add in easeQuadraticIn.
+        #expect(classic.frame(target, dt: 0.9).numberValue == 0.13299999999999992)
+        #expect(OrigamiAnimation.ease(1, 0.7, 0, 0.9) == 0.1329999999999999)
     }
 
     @Test func classicAnimationRestartsOnItsFirstFrameAndEasesOverTheDuration() throws {

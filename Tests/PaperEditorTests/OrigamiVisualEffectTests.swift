@@ -142,13 +142,13 @@ struct OrigamiVisualEffectExampleTests {
         try tap("Night")
         var material = try #require(named("Material", in: runtime.resolved))
         #expect(material.opacity > 0.99)
-        #expect(material.value(.fill) == .color(ColorValue(red: 0.094, green: 0.094, blue: 0.094, alpha: 0.35)))
+        #expect(material.value(.fill) == .color(ColorValue(white: 24 / 255, alpha: 0.35)))
         #expect(material.value(.backgroundBlur) == .number(25))
 
         try tap("Day")
         material = try #require(named("Material", in: runtime.resolved))
         #expect(material.opacity > 0.99)
-        #expect(material.value(.fill) == .color(ColorValue(red: 0.929, green: 0.929, blue: 0.929, alpha: 0.40)))
+        #expect(material.value(.fill) == .color(ColorValue(white: 237 / 255, alpha: 0.40)))
         #expect(material.value(.backgroundBlur) == .number(25))
     }
 }

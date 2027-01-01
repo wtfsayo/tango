@@ -122,6 +122,39 @@ struct OrigamiExampleTests {
         #expect(runtime.resolved.size == Size2(width: width, height: height))
     }
 
+    @Test func sliderMeasuresItsTrackBeforeResettingAndDragsOverTheUsableWidth() throws {
+        let imported = try open("Component_Video")
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: imported.document.encoded()))
+        let slider = try #require(runtime.document.graph.nodes.first { $0.kind == "origamiSlider" })
+        let progress = PortRef(node: slider.id, port: "progress")
+        let tick = 1.0 / 60
+        runtime.tick(dt: tick)
+        #expect(runtime.outputValue(progress) == .number(0))
+        func part(_ name: String, in layer: ResolvedLayer) -> ResolvedLayer? {
+            if layer.name == name { return layer }
+            for child in layer.children {
+                if let match = part(name, in: child) { return match }
+            }
+            return nil
+        }
+        #expect(part("Thumb Touch Target", in: runtime.resolved)?.origin.x == 126)
+        runtime.tick(dt: tick)
+        #expect(runtime.outputValue(progress) == .number(0.5))
+        let rail = try #require(part("Slider Track", in: runtime.resolved))
+        #expect(rail.origin.x == 16)
+        #expect(rail.size == Size2(width: 268, height: 44))
+        #expect(part("Fill", in: rail)?.size == Size2(width: 134, height: 4))
+        let target = try #require(part("Thumb Touch Target", in: rail))
+        #expect(target.origin.x == 112)
+        let center = try #require(ViewerSnapshot.center(of: target.id, in: runtime.resolved))
+        runtime.send(.touchDown(center))
+        runtime.tick(dt: tick)
+        runtime.send(.touchMoved(Point2(x: center.x + 60, y: center.y)))
+        runtime.tick(dt: tick)
+        #expect(runtime.outputValue(progress) == .number(0.75))
+        #expect(part("Fill", in: runtime.resolved)?.size.width == 201)
+    }
+
     @Test func loopSwitchSelectsInitiallyTrueRowsAfterReopening() throws {
         let file = try examples().appendingPathComponent("Loop_Switch.origami")
         let document = try OrigamiImport.load(Data(contentsOf: file)).package.document
@@ -349,6 +382,19 @@ struct OrigamiExampleTests {
                 let expected = hover.id == active.first?.id ? Point2(x: 0, y: y - 450) : .zero
                 #expect(runtime.outputValue(.init(node: hover.id, port: "position")) == .point(expected))
             }
+            if row == 1 {
+                // Leaving the middle row and entering the bottom one together pulses
+                // both reset and select. The first input (reset) wins in Origami.
+                runtime.send(.hover(.init(x: 720, y: 740)))
+                runtime.tick(dt: 1 / 60)
+                #expect(runtime.takeEffects().contains {
+                    if case .mouseCursor(2, _, _) = $0 { return true }
+                    return false
+                })
+            }
+            runtime.send(.hover(nil))
+            runtime.tick(dt: 1 / 60)
+            _ = runtime.takeEffects()
         }
     }
 

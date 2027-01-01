@@ -210,6 +210,85 @@ import PaperModel
         #expect(runtime.takeEffects().isEmpty)
     }
 
+    /// Origami's Camera Stream is never empty (`CameraPatch::evaluate`): the live feed while
+    /// enabled with Camera 0 or 1, and otherwise a placeholder that Sample and Hold keeps as is.
+    @Test func importedCameraStreamAlwaysNamesAStream() {
+        var graph = Graph()
+        let camera = graph.add(PatchNode(kind: "camera"))
+        let stream = graph.add(PatchNode(kind: "origamiCameraStream"))
+        let sample = graph.add(PatchNode(kind: "origamiCameraSample", inputs: [
+            "sample": .bool(true), "identity": .text("sample"),
+        ]))
+        graph.connect(from: .init(node: camera, port: "stream"), to: .init(node: stream, port: "frame"))
+        graph.connect(from: .init(node: stream, port: "stream"), to: .init(node: sample, port: "value"))
+        var document = Document(graph: graph)
+        let runtime = Runtime(document: document)
+        runtime.tick(dt: 0)
+        #expect(runtime.outputValue(.init(node: stream, port: "stream")) == .text(OrigamiCameraStream.disabled))
+        #expect(runtime.outputValue(.init(node: sample, port: "value")) == .text(OrigamiCameraStream.disabled))
+        #expect(runtime.takeEffects().isEmpty)
+
+        func streamed(camera direction: Double, frame: String) -> Value? {
+            document.graph.update(stream) { $0.inputs = ["enable": .bool(true), "camera": .number(direction)] }
+            let runtime = Runtime(document: document)
+            runtime.setDevice("camera.stream", .text(frame))
+            runtime.tick(dt: 0)
+            return runtime.outputValue(.init(node: stream, port: "stream"))
+        }
+        #expect(streamed(camera: 0, frame: "") == .text(OrigamiCameraStream.live))
+        #expect(streamed(camera: 0.999999, frame: "capture:stream:4") == .text("capture:stream:4"))
+        #expect(streamed(camera: 1, frame: "capture:stream:4") == .text("capture:stream:4"))
+        #expect(streamed(camera: 2, frame: "capture:stream:4") == .text(OrigamiCameraStream.invalidDirection))
+        #expect(streamed(camera: -1, frame: "capture:stream:4") == .text(OrigamiCameraStream.invalidDirection))
+    }
+
+    /// A Video File layer showing a camera stream reports Origami's renderer size a frame
+    /// later: the latest frame's pixels while it plays, otherwise 1920 × 1080 (`DRVideoLayer`).
+    @Test func importedVideoOfACameraStreamReportsOrigamisNaturalSize() {
+        func setup(origami: Bool, enabled: Bool, playing: Bool = true) -> (runtime: Runtime, time: NodeID) {
+            var video = Layer.new(.video, name: "Viewfinder")
+            video.origamiTransform = origami
+            video.set(.playing, .bool(playing))
+            var graph = Graph()
+            let camera = graph.add(PatchNode(kind: "camera"))
+            let stream = graph.add(PatchNode(kind: "origamiCameraStream", inputs: ["enable": .bool(enabled)]))
+            let view = graph.add(.view(of: video.id))
+            let time = graph.add(PatchNode(kind: PatchKind.videoTime, layerID: video.id))
+            graph.connect(from: .init(node: camera, port: "stream"), to: .init(node: stream, port: "frame"))
+            graph.connect(from: .init(node: stream, port: "stream"), to: .init(node: view, port: LayerProperty.video.rawValue))
+            let runtime = Runtime(document: Document(screen: Layer(kind: .screen, children: [video]), graph: graph))
+            runtime.pictureMetadata = { name in
+                name == "capture:stream:7" ? PictureMetadata(size: Size2(width: 640, height: 480), scale: 1) : nil
+            }
+            return (runtime, time)
+        }
+        let hd = Value.size(OrigamiCameraStream.defaultSize)
+        for enabled in [false, true] {
+            let (runtime, time) = setup(origami: true, enabled: enabled)
+            runtime.tick(dt: 1 / 60)
+            #expect(runtime.outputValue(.init(node: time, port: "size")) == .size(.zero))
+            runtime.tick(dt: 1 / 60)
+            #expect(runtime.outputValue(.init(node: time, port: "size")) == hd)
+        }
+
+        for playing in [true, false] {
+            let (runtime, time) = setup(origami: true, enabled: true, playing: playing)
+            runtime.setDevice("camera.stream", .text("capture:stream:6"))
+            runtime.tick(dt: 1 / 60)
+            // The view drew frame 6; the feed has moved on to frame 7, which the layer shows.
+            runtime.setDevice("camera.stream", .text("capture:stream:7"))
+            runtime.tick(dt: 1 / 60)
+            // A paused (frozen) stream reports the default size.
+            #expect(runtime.outputValue(.init(node: time, port: "size")) == (playing ? .size(Size2(width: 640, height: 480)) : hd))
+        }
+
+        // Tango's own videos report no size for a camera stream.
+        let native = setup(origami: false, enabled: true)
+        native.runtime.tick(dt: 1 / 60)
+        native.runtime.tick(dt: 1 / 60)
+        #expect(native.runtime.outputValue(.init(node: native.time, port: "size")) == .size(.zero))
+    }
+
     @Test func snapshotRequestsSelectedViewOnlyOnPulse() {
         var graph = Graph()
         let start = graph.add(PatchNode(kind: "startPulse"))

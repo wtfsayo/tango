@@ -1225,8 +1225,8 @@ public final class LayerRenderer {
         decoration.shadow.removeFromSuperlayer()
     }
 
-    /// The layer a view's children go in: the view's own, or the clipping layer inside it
-    /// when the view both clips and casts a shadow.
+    /// When an imported view clips and casts a shadow, Origami composites its fill with
+    /// the clipped children, not the shadow wrapper. They differ at fractional offsets.
     private func contentHost(of node: ResolvedLayer, key: Key, in layer: CALayer) -> CALayer {
         let shadowRadius = finite(node.value(.shadowRadius).numberValue).clampedFinite(0...LayerRenderer.maxShadowRadius)
         let corners = roundedCorners(of: node)
@@ -1249,6 +1249,14 @@ public final class LayerRenderer {
         clipper.frame = layer.bounds
         clipper.cornerCurve = layer.cornerCurve
         clipper.maskedCorners = CACornerMask(rawValue: 15)
+        if node.origamiTransform, node.clips, shadowRadius > 0 {
+            clipper.name = PerspectiveSnapshot.shadowContent
+            clipper.backgroundColor = layer.backgroundColor
+            layer.backgroundColor = nil
+        } else {
+            clipper.name = nil
+            clipper.backgroundColor = nil
+        }
         if clipsCorners {
             clipper.cornerRadius = 0
             let shape = cornerMaskShape(for: key, path: corners.path(in: clipper.bounds), bounds: clipper.bounds)

@@ -171,7 +171,9 @@ nonisolated struct OrigamiGraph {
                 }
             }
         }
+        var cables: [Connection] = []
         try prepareMedia()
+        prepareSliders(cables: &cables)
         try prepareShapes()
         try prepareSignals()
         try applyDimensionModes()
@@ -215,7 +217,6 @@ nonisolated struct OrigamiGraph {
             for index in layer.children.indices { sizeNestedScreens(&layer.children[index], depth: depth + 1) }
         }
         sizeNestedScreens(&screen, depth: 0)
-        var cables: [Connection] = []
         attachInputs(to: screen, cables: &cables)
         attachNavigation(to: screen, cables: &cables)
         try expandOperators(cables: &cables)
@@ -920,15 +921,28 @@ nonisolated struct OrigamiGraph {
         for child in children { try collect(child, depth: depth + 1) }
     }
 
+    private func supportsScalarCombiner(_ source: SourcePatch) throws -> Bool {
+        guard source.inputs.count == 4, source.outputs.count == 1, let type = source.outputs.first?.type else { return false }
+        if type == 0 { return true }
+        guard type == 16 else { return false }
+        // Only fixed dimensions can be combined as numbers without losing layout modes.
+        for port in source.inputs where port.type == 16 {
+            if let raw = valueTables[port.id] ?? port.defaultTable,
+               try buffer.scalar(raw, 0, 1) == 16, let dimension = try buffer.table(raw, 11),
+               try buffer.scalar(dimension, 0, 1) != 0 { return false }
+        }
+        return true
+    }
+
     mutating func createNodes() throws {
         let registry = PatchRegistry.standard
         let kinds: [UInt64: String] = [
             1000: "add", 1001: "subtract", 1002: "multiply", 1003: "divide", 1004: "mod", 1005: "min", 1006: "max",
             1007: "origamiTransition", 1008: "progress", 1009: "clamp", 1017: "abs",
             2000: "or", 2001: "and", 2002: "not", 3000: "equal", 3001: "greater", 3002: "less", 3003: "greaterEqual", 3004: "lessEqual",
-            3005: "approximatelyEqual", 4018: "value",
+            3005: "approximatelyEqual",
             4000: "origamiOptionPicker", 4001: "value", 4003: "origamiSwitch", 4004: "origamiPopAnimation", 4005: "origamiPulse", 4006: "origamiSample", 4007: "counter",
-            4009: "origamiDelay", 4011: "origamiBouncyConverter", 4012: "optionSwitch", 4013: "origamiSmoothValue",
+            4009: "origamiDelay", 4011: "origamiBouncyConverter", 4012: "origamiOptionSwitch", 4013: "origamiSmoothValue",
             4014: "origamiClassicAnimation", 4015: "origamiRepeatingAnimation", 4008: "origamiRepeatingPulse", 4020: "optionRoute",
             4021: "startPulse", 4027: "origamiSpringAnimation", 4028: "origamiSpringConverter", 4063: "origamiFluidSpring",
             4064: "origamiFluidSpringConverter",
@@ -1256,6 +1270,7 @@ nonisolated struct OrigamiGraph {
                 else if source.builtin == 1000 && source.outputs.first?.type == 2 { kind = "add3D" }
                 else if source.builtin == 1000 && first?.type == .text { kind = "joinText" }
                 else if source.builtin == 1007 && source.outputs.first?.type == 2 { kind = "transition3D" }
+                else if source.builtin == 4018 { kind = try supportsScalarCombiner(source) ? "origamiCombiner" : "value" }
                 else if source.builtin == 8000 && source.outputs.first?.signalType == .size { kind = "makeSize" }
                 else if pulseCounts[id] == source.inputs.count { kind = "mergePulses" }
                 else { kind = kinds[source.builtin] ?? components[source.prototype] }
@@ -1270,7 +1285,7 @@ nonisolated struct OrigamiGraph {
                 if let bounds = source.valueBounds {
                     patch.inputs["min"] = .number(bounds.lowerBound)
                     patch.inputs["max"] = .number(bounds.upperBound)
-                } else if source.builtin == 4018 {
+                } else if source.builtin == 4018 && kind == "value" {
                     patch.valueType = .number
                     warnings.append("“\(source.name)” uses the bound property directly. Check its blend and start value.")
                 } else if (1001...1006).contains(source.builtin), source.outputs.first?.type == 2 {
@@ -1358,6 +1373,16 @@ nonisolated struct OrigamiGraph {
                     case ("counter", "maximumcount"): alias = "modulus"
                     case ("counter", "jumptonumber"): alias = "jumpTo"
                     case ("clamp", _) where source.valueBounds != nil: alias = input ? "value" : "result"
+                    case ("origamiCombiner", _):
+                        // Value takes the bound property’s name. Tags survive renaming and
+                        // the serialized order (Progress, Value, Type, Start Value) differs from tag order.
+                        switch port.tag {
+                        case 1: alias = "progress"
+                        case 2: alias = "start"
+                        case 3, 100: alias = "value"
+                        case 4: alias = "type"
+                        default: alias = nativePorts[index].id
+                        }
                     case ("value", _) where input && source.builtin == 4018 && index != 1: continue
                     case ("value", _): alias = "value"
                     case ("makePoint", "w"): alias = "x"

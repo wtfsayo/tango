@@ -295,6 +295,43 @@ def printPageTraces : IO Unit := do
         for i in [:count] do
           IO.println (decide (owner = some i))
 
+def selectedOption (previous index : Nat) : List Bool → Nat
+  | [] => previous
+  | true :: _ => index
+  | false :: rest => selectedOption previous (index + 1) rest
+
+theorem firstPulseWins (previous index quiet : Nat) (rest : List Bool) :
+    selectedOption previous index (List.replicate quiet false ++ true :: rest) = index + quiet := by
+  induction quiet generalizing index with
+  | zero => rfl
+  | succ n ih =>
+    simp only [List.replicate_succ, List.cons_append, selectedOption, ih]
+    omega
+
+theorem quietKeepsOption (previous index count : Nat) :
+    selectedOption previous index (List.replicate count false) = previous := by
+  induction count generalizing index with
+  | zero => rfl
+  | succ n ih => simp [List.replicate_succ, selectedOption, ih]
+
+def nativeOption (previous index : Nat) : List Bool → Nat
+  | [] => previous
+  | pulse :: rest => nativeOption (if pulse then index else previous) (index + 1) rest
+
+theorem simultaneousPulsesDiffer :
+    nativeOption 1 0 [true, false, true] = 2 ∧ selectedOption 1 0 [true, false, true] = 0 := by decide
+
+#print axioms firstPulseWins
+#print axioms quietKeepsOption
+#print axioms simultaneousPulsesDiffer
+
+def printOptionTraces : IO Unit := do
+  for count in [2:9] do
+    for previous in [:count] do
+      for mask in [:(2 ^ count)] do
+        let pulses := (List.range count).map fun i => mask.testBit i
+        IO.println (selectedOption previous 0 pulses)
+
 def main : IO Unit := do
   for d in [:5] do
     for mask in [:256] do
@@ -333,3 +370,4 @@ def main : IO Unit := do
           printDrag lock [a, b, c]
   printFocusTraces
   printPageTraces
+  printOptionTraces

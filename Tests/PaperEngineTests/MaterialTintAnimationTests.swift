@@ -25,7 +25,8 @@ import PaperModel
         // Halfway through normalized Exponential Out, (1 − 2⁻⁵) / (1 − 2⁻¹⁰) = 32/33.
         let halfway = frame(1.25, material: 3, fade: 0.5)
         let tint = halfway.outputs[0].colorValue
-        #expect(abs(tint.red - (0.929 + (0.980 - 0.929) * 32 / 33)) < 1e-9)
+        let interpolatedByte = 237.0 + 13.0 * 32 / 33
+        #expect(abs(tint.red * 255 - interpolatedByte) < 1e-9)
         #expect(abs(tint.alpha - (0.80 + 0.13 * 32 / 33) * 0.5) < 1e-9)
         #expect(abs(halfway.outputs[1].numberValue - (50.0 - 30.0 * 32 / 33) * 0.5) < 1e-9)
 
@@ -36,7 +37,7 @@ import PaperModel
         #expect(radiusSettled.outputs[1] == .number(20))
         #expect(radiusSettled.wantsNextFrame)
         let settled = frame(1.875, material: 3, appearance: 2)
-        #expect(settled.outputs[0].colorValue.red == 0.082)
+        #expect(settled.outputs[0].colorValue.red == 21.0 / 255)
         #expect(settled.outputs[0].colorValue.alpha == 0.85)
         #expect(!settled.wantsNextFrame)
     }

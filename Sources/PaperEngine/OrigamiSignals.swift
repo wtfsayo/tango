@@ -86,6 +86,17 @@ extension StandardPatches {
             else if ctx.pulse(1) { ctx.outputs[0] = .bool(true) }
             else if ctx.pulse(2) { ctx.outputs[0] = .bool(false) }
         },
+        PatchDefinition(kind: "origamiOptionSwitch", name: "Option Switch", category: .state,
+            summary: "Remembers the selected option. When several inputs pulse together, the first wins.",
+            inputs: [PortSpec("set", "Set to", .pulse)],
+            outputs: [PortSpec("option", "Option", .number)],
+            variableInputs: VariableInputs(standard: 3, range: 2...100)
+        ) { ctx in
+            for index in ctx.inputs.indices where ctx.pulse(index) {
+                ctx.outputs[0] = .number(Double(index))
+                break
+            }
+        },
         PatchDefinition(kind: "origamiOptionPicker", name: "Option Picker", category: .state,
             summary: "Chooses a value by option, keeping the selected loop’s length as Origami does.",
             inputs: [PortSpec("option", "Option", .number), .generic("value", "Value")],
@@ -156,6 +167,17 @@ extension StandardPatches {
             ctx.outputs[0] = .number((scaled.rounded() / factor).clampedFinite)
             ctx.outputs[1] = .number((floor(scaled) / factor).clampedFinite)
             ctx.outputs[2] = .number((ceil(scaled) / factor).clampedFinite)
+        },
+        PatchDefinition(kind: "origamiCombiner", name: "Property Combiner", category: .math,
+            summary: "Moves a property toward a target or adds an offset as progress changes.",
+            inputs: [PortSpec("progress", "Progress", .number), PortSpec("value", "Value", .number),
+                     PortSpec("type", "Type", .number), PortSpec("start", "Start Value", .number)],
+            outputs: [PortSpec("value", "Value", .number)]
+        ) { ctx in
+            let start = ctx.number(3), value = ctx.number(1)
+            let delta = ctx.number(2) == 1 ? value : value - start
+            // Unlike Transition, the combiner evaluates the multiply-add even at progress 1.
+            ctx.outputs[0] = .number(start.addingProduct(delta, ctx.number(0)).clampedFinite)
         },
         PatchDefinition(kind: "origamiReverseProgress", name: "Reverse Progress", category: .math,
             summary: "Subtracts progress from one.", inputs: [PortSpec("progress", "Progress", .number)],

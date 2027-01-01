@@ -43,12 +43,12 @@ public struct PatchRegistry: Sendable {
 
     /// Definitions a person can insert from the Patch Library.
     /// The Scroll patch still runs in documents that have one, but a Scroll View replaced it.
-    /// Origami Layer Info, Hover and Image Info are only for imported documents.
+    /// Imported layers and switches keep their source behavior outside the library.
     /// Nor is a patch whose extension is missing or switched off offered.
     public var library: [PatchDefinition] {
         ordered.filter {
             $0.kind != "scroll" && $0.kind != "origamiLayerInfo" && $0.kind != "origamiHover" && $0.kind != "origamiImageInfo"
-                && $0.isAvailable
+                && $0.kind != "origamiOptionSwitch" && $0.isAvailable
         }
     }
 

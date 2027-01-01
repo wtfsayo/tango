@@ -45,11 +45,15 @@ private struct ShimmerAnimationState: Sendable {
 private enum MaterialTintPalette {
     static let absent = -10000.0
     typealias Entry = (gray: Double, alpha: Double, radius: Double)
+    // The Light Colors and Dark Colors multiplexers store exact byte fractions.
+    // Keep them unrounded through animation and compositing.
     static let light: [Entry] = [
-        (0.890, 0.42, 30), (0.890, 0.65, 50), (0.929, 0.80, 50), (0.980, 0.93, 20), (0.976, 0.94, 50),
+        (227 / 255, 0.42, 30), (227 / 255, 0.65, 50), (237 / 255, 0.80, 50),
+        (250 / 255, 0.93, 20), (249 / 255, 0.94, 50),
     ]
     static let dark: [Entry] = [
-        (0.165, 0.45, 30), (0.067, 0.65, 50), (0.094, 0.70, 50), (0.082, 0.85, 20), (0.114, 0.94, 20),
+        (42 / 255, 0.45, 30), (17 / 255, 0.65, 50), (24 / 255, 0.70, 50),
+        (21 / 255, 0.85, 20), (29 / 255, 0.94, 20),
     ]
 
     /// Truncated and clamped like Origami's `clamp(v, lo, hi)`.
@@ -102,33 +106,36 @@ private struct MaterialTintAnimation: Sendable {
 }
 
 extension StandardPatches {
-    /// TransitionPatch passes through endpoints before clamping color inputs. Its
-    /// dmath multiply and add round once, even when progress overshoots the range.
+    /// TransitionPatch passes through endpoints before clamping color inputs.
+    /// FloatVec operators round the product before adding; scalars and dimensions fuse it.
     private static func origamiTransition(_ start: Value, _ end: Value, _ progress: Double) -> Value {
         if abs(progress) < Double.ulpOfOne || progress.isNaN { return start }
         if abs(progress - 1) < Double.ulpOfOne * abs(progress + 1) { return end }
 
         func mix(_ a: Double, _ b: Double) -> Double {
             if a == b { return a.clampedFinite }
-            let result = a.addingProduct(b - a, progress)
-            return result.isFinite ? result : result.clampedFinite
+            return a.addingProduct(b - a, progress).clampedFinite
+        }
+        func vector(_ a: Double, _ b: Double) -> Double {
+            if a == b { return a.clampedFinite }
+            return (a + (b - a) * progress).clampedFinite
         }
         switch (start, end) {
         case let (.number(a), .number(b)):
             return .number(mix(a, b))
         case let (.point(a), .point(b)):
-            return .point(Point2(x: mix(a.x, b.x), y: mix(a.y, b.y)))
+            return .point(Point2(x: vector(a.x, b.x), y: vector(a.y, b.y)))
         case let (.size(a), .size(b)):
             return .size(Size2(width: mix(a.width, b.width), height: mix(a.height, b.height)))
         case let (.color(a), .color(b)):
             func channel(_ x: Double, _ y: Double) -> Double {
-                mix(x.clampedFinite(0...1), y.clampedFinite(0...1))
+                vector(x.clampedFinite(0...1), y.clampedFinite(0...1))
             }
             return .color(ColorValue(red: channel(a.red, b.red), green: channel(a.green, b.green),
                                      blue: channel(a.blue, b.blue), alpha: channel(a.alpha, b.alpha)))
         case (.array, .array):
             let a = SpatialPatches.read(start), b = SpatialPatches.read(end)
-            return SpatialPatches.pack(.init(mix(a.x, b.x), mix(a.y, b.y), mix(a.z, b.z)))
+            return SpatialPatches.pack(.init(vector(a.x, b.x), vector(a.y, b.y), vector(a.z, b.z)))
         default:
             return Value.lerp(start, end, progress)
         }

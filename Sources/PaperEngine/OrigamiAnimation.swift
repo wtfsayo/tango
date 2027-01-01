@@ -19,24 +19,26 @@ public enum OrigamiAnimation {
     }
 
     private static func project(_ n: Double, _ start: Double, _ end: Double) -> Double {
-        start + (n * (end - start))
+        start.addingProduct(n, end - start)
     }
 
     private static func quadraticOut(_ t: Double, _ start: Double, _ end: Double) -> Double {
         let u = 2 * t - t * t
-        return u * end + (1 - u) * start
+        return ((1 - u) * start).addingProduct(u, end)
     }
 
     /// `b3_nobounce`: the friction that just stops a spring of this tension from bouncing.
     /// A tension that is not a number matches none of the source's ranges and gives 0.
     private static func noBounce(_ tension: Double) -> Double {
-        if tension <= 18 {
-            return (0.0007 * pow(tension, 3)) - (0.031 * pow(tension, 2)) + 0.64 * tension + 1.28
-        } else if tension > 18 && tension <= 44 {
-            return (0.000044 * pow(tension, 3)) - (0.006 * pow(tension, 2)) + 0.36 * tension + 2.0
-        } else if tension > 44 {
-            return (0.00000045 * pow(tension, 3)) - (0.000332 * pow(tension, 2)) + 0.1078 * tension + 5.84
+        // Clang contracts the cubic and linear products in pop_extras.cpp.
+        // A one-ulp friction change persists through a screen's dismissal.
+        func friction(_ a: Double, _ b: Double, _ c: Double, _ d: Double) -> Double {
+            let quadratic = b * pow(tension, 2)
+            return quadratic.addingProduct(a, pow(tension, 3)).addingProduct(c, tension) + d
         }
+        if tension <= 18 { return friction(0.0007, -0.031, 0.64, 1.28) }
+        if tension <= 44 { return friction(0.000044, -0.006, 0.36, 2) }
+        if tension > 44 { return friction(0.00000045, -0.000332, 0.1078, 5.84) }
         return 0
     }
 
@@ -47,8 +49,8 @@ public enum OrigamiAnimation {
         let s = normalize(speed / normalizationScale, 0, normalizationRange)
         let qcTension = project(s, speedNormalizedMin, speedNormalizedMax)
         let qcFriction = quadraticOut(b, noBounce(qcTension), frictionInterpolationMax)
-        let tension = 194.0 + (((qcTension - 30.0) / 50.0) * (375.0 - 194.0))
-        let friction = 25.0 + (((qcFriction - 8.0) / 2.0) * (25.0 - 19.0))
+        let tension = 194.0.addingProduct((qcTension - 30) / 50, 375 - 194)
+        let friction = 25.0.addingProduct((qcFriction - 8) / 2, 25 - 19)
         return (tension, friction)
     }
 
@@ -172,14 +174,14 @@ public enum OrigamiAnimation {
     static func ease(_ curve: Int, _ start: Double, _ end: Double, _ percent: Double,
                      classicScalar: Bool = false) -> Double {
         let total = end - start
-        // Classic Animation's scalar C++ quadratic-out and sinusoidal-out expressions
+        // Classic Animation's scalar C++ quadratic-in, quadratic-out and sinusoidal-out
         // fuse the final multiply and add. Vector operators and other patches stay separate.
         func offset(_ a: Double, _ b: Double) -> Double {
             classicScalar ? start.addingProduct(a, b) : a * b + start
         }
         switch curve {
         case 1:
-            return total * percent * percent + start
+            return offset(total * percent, percent)
         case 2:
             return offset(-total * percent, percent - 2)
         case 3:

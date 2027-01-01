@@ -2740,7 +2740,14 @@ public final class Runtime {
             if node.id == layer {
                 let source = node.value(.video).textValue
                 let duration = node.kind.hasPlayhead ? videoDurations[source] ?? 0 : 0
-                let size = node.kind.hasPlayhead ? videoSizes[source] ?? .zero : .zero
+                let size: Size2
+                if !node.kind.hasPlayhead {
+                    size = .zero
+                } else if node.origamiTransform, ResolvedLayer.isCameraFrame(source) {
+                    size = origamiStreamSize(source, playing: node.value(.playing).boolValue)
+                } else {
+                    size = videoSizes[source] ?? .zero
+                }
                 let time = node.playhead?.time ?? 0
                 let ended = videos[ResolvedLayer.Hit(layer: layer, instance: node.instance)]?.endedFrame == frame - 1
                 rows.append([
@@ -2753,6 +2760,23 @@ public final class Runtime {
         walk(resolved)
         if rows.isEmpty { rows = [[.number(0), .number(0), .number(0), .bool(false), .pulse(false), .size(.zero)]] }
         return rows
+    }
+
+    /// The Natural Size an imported Origami Video File layer showing a camera stream reports,
+    /// as Origami's renderer does (`-[DRVideoLayer updateForStream:streamController:freeze:scale:]`
+    /// in Apps/Diamond/Renderer/Renderer/CoreAnimation/DRVideoLayer.mm, read back through
+    /// `_extractLayerOutputs` in xplat/diamond/Engine/Engine/builtins/video_patches.cpp): the
+    /// pixel size of the stream's latest frame while the layer plays (its Play input is
+    /// `VideoSettings.playing`), and 1920 × 1080 while it is paused, for a placeholder stream
+    /// and before a frame arrives.
+    private func origamiStreamSize(_ source: String, playing: Bool) -> Size2 {
+        guard playing, !OrigamiCameraStream.isPlaceholder(source) else { return OrigamiCameraStream.defaultSize }
+        var frame = source
+        // A live feed names a new frame each time one arrives; the layer draws the latest.
+        if source.hasPrefix("capture:stream:"), let latest = device["camera.stream"]?.textValue, !latest.isEmpty {
+            frame = latest
+        }
+        return pictureMetadata?(frame)?.size ?? OrigamiCameraStream.defaultSize
     }
 
     /// Per input port, every value arriving on it this frame: one for a literal or a plain

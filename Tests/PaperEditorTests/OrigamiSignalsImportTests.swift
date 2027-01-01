@@ -19,6 +19,48 @@ import PaperEngine
         return graph
     }
 
+    @Test func propertyCombinerInterpolatesAtFullProgress() throws {
+        let source = try imported([
+            1: .init(builtin: 4018, prototype: "builtin.combiner", name: "Position",
+                     inputs: [Port(id: 11, name: "Progress", defaultValue: .number(0), type: 0, tag: 1),
+                              Port(id: 12, name: "Position X", type: 0, tag: 3),
+                              Port(id: 13, name: "Type", defaultValue: .number(0), type: 6, tag: 4),
+                              Port(id: 14, name: "Start Value", defaultValue: .number(100), type: 0, tag: 2)],
+                     outputs: [Port(id: 15, name: "", type: 0, tag: 100)]),
+        ], values: [11: .number(1), 12: .number(0.1)])
+        let combiner = try #require(source.nodes[1])
+        let output = try #require(source.ports[1]?[15])
+        #expect(source.warnings.isEmpty)
+        let runtime = Runtime(document: PaperModel.Document(graph: Graph(nodes: [combiner])))
+        runtime.tick(dt: 0)
+        // The subtraction rounds before adding the start back, unlike returning 0.1 directly.
+        #expect(runtime.outputValue(.init(node: combiner.id, port: output)) == .number(0.09999999999999432))
+    }
+
+    @Test func fixedDimensionCombinerKeepsEditableOffsetAndProgress() throws {
+        let source = try imported([
+            1: .init(builtin: 4018, prototype: "builtin.combiner", name: "Size",
+                     inputs: [Port(id: 11, name: "Progress", type: 0, tag: 1),
+                              Port(id: 12, name: "Start Value", type: 16, tag: 2),
+                              Port(id: 13, name: "Size H", type: 16, tag: 3),
+                              Port(id: 14, name: "Type", type: 6, tag: 4)],
+                     outputs: [Port(id: 15, name: "", type: 16, tag: 100)]),
+        ], values: [12: .number(40), 13: .number(12), 14: .number(0)])
+        var combiner = try #require(source.nodes[1])
+        let mode = try #require(source.ports[1]?[14])
+        let progress = try #require(source.ports[1]?[11])
+        let output = try #require(source.ports[1]?[15])
+        combiner.inputs[mode] = .number(1)
+        var graph = Graph(nodes: [combiner])
+        let driver = graph.add(PatchNode(kind: "value", inputs: ["value": .number(1.5)]))
+        graph.connect(from: .init(node: driver, port: "value"), to: .init(node: combiner.id, port: progress))
+        let document = PaperModel.Document(graph: graph)
+        let reopened = try JSONDecoder().decode(PaperModel.Document.self, from: JSONEncoder().encode(document))
+        let runtime = Runtime(document: reopened)
+        runtime.tick(dt: 0)
+        #expect(runtime.outputValue(.init(node: combiner.id, port: output)) == .number(58))
+    }
+
     @Test func gameControllerSignalsRemainEditableAfterReopening() throws {
         let outputs = [
             Port(id: 11, name: "L1", type: 5), Port(id: 12, name: "R1", type: 5),
@@ -51,6 +93,38 @@ import PaperEngine
         runtime.setDevice(HardwareRequest.key(controller.id, acceleration), reading)
         runtime.tick(dt: 0)
         #expect(runtime.outputValues(.init(node: split.id, port: "z")) == [.number(-1.5)])
+    }
+
+    @Test func simultaneousPulsesSelectFirstImportedOptionButLastNativeOption() throws {
+        let source = try imported([
+            1: .init(builtin: 4012, prototype: "builtin.indexSwitch", name: "Option Switch",
+                     inputs: (0..<4).map { Port(id: UInt64(11 + $0), name: "Set to \($0)", type: 5, subtype: 1) },
+                     outputs: [Port(id: 15, name: "Option", type: 6)]),
+        ])
+        let selection = try #require(source.nodes[1])
+        let option = try #require(source.ports[1]?[15])
+        var graph = Graph(nodes: [selection])
+        let native = graph.add(PatchNode(kind: "optionSwitch", inputCount: 4))
+        let single = graph.add(PatchNode(kind: "keyboard", inputs: ["key": .text("a")]))
+        let simultaneous = graph.add(PatchNode(kind: "keyboard", inputs: ["key": .text("b")]))
+        for index in 1...3 {
+            let port = try #require(source.ports[1]?[UInt64(11 + index)])
+            let pulse = PortRef(node: index == 3 ? single : simultaneous, port: "pressed")
+            graph.connect(from: pulse, to: .init(node: selection.id, port: port))
+            graph.connect(from: pulse, to: .init(node: native, port: "set\(index)"))
+        }
+        let runtime = Runtime(document: PaperModel.Document(graph: graph))
+        runtime.tick(dt: 0)
+        runtime.send(.keyDown("a"))
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(.init(node: selection.id, port: option)) == .number(3))
+        runtime.send(.keyUp("a"))
+        runtime.send(.keyDown("b"))
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(.init(node: selection.id, port: option)) == .number(1))
+        #expect(runtime.outputValue(.init(node: native, port: "option")) == .number(2))
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(.init(node: selection.id, port: option)) == .number(1))
     }
 
     @Test func optionPickerAndRepeatingPulseImportAsTheirOrigamiPatches() throws {

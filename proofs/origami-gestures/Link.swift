@@ -126,6 +126,22 @@ import PaperGallery
         }
         printFocusTraces()
         printPageTraces()
+        printOptionTraces()
+    }
+
+    static func printOptionTraces() {
+        let selection = PatchRegistry.standard.definition("origamiOptionSwitch")!
+        for count in 2...8 {
+            for previous in 0..<count {
+                for mask in 0..<(1 << count) {
+                    let pulses = (0..<count).map { Value.pulse(mask & (1 << $0) != 0) }
+                    var context = EvalContext(inputs: pulses, outputs: [.number(Double(previous))],
+                                              state: nil, dt: 0, time: 0, valueType: .number)
+                    selection.evaluate(&context)
+                    print(Int(context.outputs[0].numberValue))
+                }
+            }
+        }
     }
 
     static func printPageTraces() {
