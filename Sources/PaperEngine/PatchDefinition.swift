@@ -58,7 +58,7 @@ public struct PortSpec: Sendable {
     public let type: PortTypeSpec
     /// nil uses the neutral value of the resolved type.
     public let defaultValue: Value?
-    /// For text inputs that pick from a fixed list.
+    /// Literal text choices, or labels for numeric codes starting at zero.
     public let options: [String]
 
     public init(_ id: String, _ name: String, _ type: PortType, _ defaultValue: Value? = nil, options: [String] = []) {

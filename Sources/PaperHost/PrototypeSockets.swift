@@ -19,7 +19,7 @@ public final class PrototypeSockets {
     /// Sockets whose name is being looked up before they are opened (`refusesLocal`), by the
     /// attempt's token, and what was sent on each meanwhile.
     private var resolving: [UUID: UUID] = [:]
-    private var waiting: [UUID: [String]] = [:]
+    private var waiting: [UUID: [URLSessionWebSocketTask.Message]] = [:]
     /// The most that may wait on one socket while its name is looked up, which can take the
     /// resolver many seconds: a prototype that sends every frame would otherwise queue
     /// without end. Past either, the socket fails.
@@ -67,24 +67,39 @@ public final class PrototypeSockets {
                 connect(request.id, to: url, headers: headers)
             }
         case let .send(text):
-            if resolving[request.id] != nil {
-                let id = request.id
-                let held = waiting[id] ?? []
-                if held.count >= Self.mostWaiting || held.reduce(text.utf8.count, { $0 + $1.utf8.count }) > Self.mostWaitingBytes {
-                    resolving[id] = nil
-                    waiting[id] = nil
-                    // Told after the runtime's own call has returned, as every other report is.
-                    Task { [weak self] in self?.report?(id, .failed("Too much was sent before the connection opened.")) }
-                } else {
-                    waiting[id] = held + [text]
-                }
-            } else {
-                send(text, on: request.id)
-            }
+            deliver(.string(text), on: request.id)
+        case let .sendData(bytes):
+            deliver(.data(bytes), on: request.id)
         case .close:
             resolving[request.id] = nil
             waiting[request.id] = nil
             open.removeValue(forKey: request.id)?.cancel(with: .normalClosure, reason: nil)
+        }
+    }
+
+    /// Sends a message, or holds it while the socket's name is looked up.
+    private func deliver(_ message: URLSessionWebSocketTask.Message, on id: UUID) {
+        guard resolving[id] != nil else {
+            send(message, on: id)
+            return
+        }
+        let held = waiting[id] ?? []
+        if held.count >= Self.mostWaiting || held.reduce(Self.size(of: message), { $0 + Self.size(of: $1) }) > Self.mostWaitingBytes {
+            resolving[id] = nil
+            waiting[id] = nil
+            // Told after the runtime's own call has returned, as every other report is.
+            Task { [weak self] in self?.report?(id, .failed("Too much was sent before the connection opened.")) }
+        } else {
+            waiting[id] = held + [message]
+        }
+    }
+
+    /// The bytes a message carries.
+    nonisolated static func size(of message: URLSessionWebSocketTask.Message) -> Int {
+        switch message {
+        case let .string(text): text.utf8.count
+        case let .data(bytes): bytes.count
+        @unknown default: 0
         }
     }
 
@@ -111,7 +126,7 @@ public final class PrototypeSockets {
                 return
             }
             self.connect(id, to: address, headers: headers)
-            for text in sent { self.send(text, on: id) }
+            for message in sent { self.send(message, on: id) }
         }
     }
 
@@ -155,9 +170,9 @@ public final class PrototypeSockets {
         listen(id, task)
     }
 
-    private func send(_ text: String, on id: UUID) {
+    private func send(_ message: URLSessionWebSocketTask.Message, on id: UUID) {
         guard let task = open[id] else { return }
-        Self.send(text, on: task) { [weak self] problem in self?.end(id, .failed(problem)) }
+        Self.send(message, on: task) { [weak self] problem in self?.end(id, .failed(problem)) }
     }
 
     /// Takes the next message, and only once it is handed over waits for another, so they
@@ -169,10 +184,11 @@ public final class PrototypeSockets {
                 self.listen(id, task)
                 return
             }
-            if case .message = event {
+            switch event {
+            case .message, .data, .connected:
                 self.listen(id, task)
                 self.report?(id, event)
-            } else {
+            case .closed, .failed:
                 self.end(id, event)
             }
         }
@@ -189,7 +205,7 @@ public final class PrototypeSockets {
             let event: WebSocketEvent?
             switch result {
             case let .success(.string(text)): event = .message(text)
-            case let .success(.data(data)): event = .message(String(decoding: data, as: UTF8.self))
+            case let .success(.data(data)): event = .data(data)
             case .success: event = nil
             case let .failure(error):
                 event = ending(code: task.closeCode, reason: task.closeReason, status: (task.response as? HTTPURLResponse)?.statusCode, error: error)
@@ -216,8 +232,9 @@ public final class PrototypeSockets {
         return .failed(error.localizedDescription)
     }
 
-    private nonisolated static func send(_ text: String, on task: URLSessionWebSocketTask, failed: @escaping @MainActor @Sendable (String) -> Void) {
-        task.send(.string(text)) { error in
+    private nonisolated static func send(_ message: URLSessionWebSocketTask.Message, on task: URLSessionWebSocketTask,
+                                         failed: @escaping @MainActor @Sendable (String) -> Void) {
+        task.send(message) { error in
             guard let error else { return }
             let problem = error.localizedDescription
             Task { @MainActor in failed(problem) }

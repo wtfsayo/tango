@@ -5,8 +5,8 @@ import PaperModel
 /// Origami's layer Effects: every layer's Effects port (LayerPorts::ContentLayerEffects, tag
 /// 39), the LayerEffects values stored on it and on the value patches that relay it (Type
 /// LAYER_EFFECTS, 26), the effect patches that make one and the Layer Effect Combiner that
-/// chains them (Engine/builtins/layer_effect_patches.cpp). The seven Core Image effects import
-/// as drawable effects. Diamond filters carry editable values but are not drawn.
+/// chains them (Engine/builtins/layer_effect_patches.cpp). Even filters Tango cannot draw
+/// keep their values and cables.
 nonisolated extension OrigamiGraph.SourcePort {
     /// A layer's Effects port; before ports had tags, the only LAYER_EFFECTS input of a layer.
     var isLayerEffects: Bool { tag == OrigamiGraph.layerEffectsTag || (tag == 0 && type == OrigamiGraph.layerEffectsType) }
@@ -57,7 +57,7 @@ nonisolated extension OrigamiGraph {
                 warnings.append("“\(owner)” has a nonfinite value in \(effect.kind?.name ?? effect.filter), so that effect was left out.")
                 return nil
             }
-            if effect.kind == nil {
+            if !effect.canDraw {
                 warnings.append("“\(owner)” uses the \(effect.filter) effect. Tango keeps its settings but does not draw it.")
             }
             return effect.stored
@@ -107,7 +107,9 @@ nonisolated extension OrigamiGraph {
         }
         var mapped: [UInt64: String] = [:]
         if let diamond {
-            warnings.append("“\(title)” produces a \(diamond.filter) effect. Tango keeps the patch and its cables but does not draw the filter.")
+            if diamond.drawing == nil {
+                warnings.append("“\(title)” produces a \(diamond.filter) effect. Tango keeps the patch and its cables but does not draw the filter.")
+            }
             for port in source.inputs {
                 guard let input = diamond.inputs.first(where: { port.tag == 0 ? $0.port.name == port.name : $0.tag == port.tag }) else {
                     warnings.append("“\(title)” has an unknown input “\(port.name)”, which was left out.")

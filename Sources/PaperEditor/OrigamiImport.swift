@@ -256,7 +256,9 @@ nonisolated struct OrigamiGraph {
         try prepareBezier()
         try prepareStructure()
         try prepareBase64()
+        preparePhotoLibrary()
         try prepareNetworkRequest()
+        try prepareWebSocket()
         try prepareTextSize()
         try applyDimensionModes()
         var children: [Layer] = []
@@ -1312,7 +1314,8 @@ nonisolated struct OrigamiGraph {
         7205: "origamiTextTransform", 7208: "origamiTextReplace", 7209: "origamiTextSplitByToken",
         5006: "origamiBrowserChrome", 5007: "origamiBrowserButtons", 5008: "origamiMotion",
         5010: "origamiDeviceTime", 5016: "origamiDeviceIdentifier",
-        7108: "origamiHapticPlayer", 7116: "origamiQRDetection",
+        7106: "origamiFaceDetection", 7108: "origamiHapticPlayer", 7116: "origamiQRDetection",
+        7117: "origamiSaliencyDetection", 7121: "origamiSpeechSynthesis", 7125: "origamiHandDetection",
         5009: "origamiDateTimeFormatter", 5014: "stopwatch", 7502: "scroll", 7120: "keyboardInfo", 7206: "textStyle", 7207: "textStyles",
         5000: "time", 5002: "origamiDeviceInfo", 5004: "origamiKeyboard", 7100: "origamiLayerInfo", 7101: "videoTime", 7107: "textInputInfo",
         7201: "textLength", 7500: "interaction", 7501: "origamiHover",
@@ -1338,7 +1341,7 @@ nonisolated struct OrigamiGraph {
             || handlesSignals(source) || handlesTouches(source) || handlesVirtualTouch(source) || handlesGesture(source)
             || handlesColor(source) || handlesGradient(source) || handlesBezier(source)
             || handlesStructure(source) || handlesBase64(source) || handlesNetworkRequest(source) || handlesSoundPlayers(source)
-            || handlesTextSize(source) || source.isScript
+            || handlesWebSocket(source) || handlesPhotoLibrary(source) || handlesTextSize(source) || source.isScript
     }
 
     mutating func createNodes(deviceKey: String? = nil) throws {
@@ -1903,6 +1906,14 @@ nonisolated struct OrigamiGraph {
                     switch (node.kind, normal) {
                     case ("origamiQRDetection", _):
                         alias = Self.qrDetectionPort(tag: port.tag, input: input)
+                    case ("origamiFaceDetection", _):
+                        alias = Self.faceDetectionPort(tag: port.tag, input: input)
+                    case ("origamiHandDetection", _):
+                        alias = Self.handDetectionPort(tag: port.tag, input: input)
+                    case ("origamiSaliencyDetection", _):
+                        alias = Self.saliencyDetectionPort(tag: port.tag, input: input)
+                    case ("origamiSpeechSynthesis", _):
+                        alias = Self.speechSynthesisPort(tag: port.tag, input: input)
                     case ("origamiHapticPlayer", _):
                         switch port.tag {
                         case 1: alias = "type"
@@ -2138,7 +2149,7 @@ nonisolated struct OrigamiGraph {
                     } else if input, node.kind == "value", match.type == .number, case let .color(radii)? = values[port.id] ?? port.defaultValue {
                         mutable.inputs[match.id] = .number(radii.red)
                     } else if input, !isLayer, let value = values[port.id] ?? port.defaultValue, let coerced = value.coerced(to: match.type) {
-                        if !match.options.isEmpty, !match.options.contains(coerced.textValue) {
+                        if match.type == .text, !match.options.isEmpty, !match.options.contains(coerced.textValue) {
                             warnings.append("“\(source.name)” uses an unsupported \(port.name) setting. Tango’s default was used.")
                         } else {
                             mutable.inputs[match.id] = coerced

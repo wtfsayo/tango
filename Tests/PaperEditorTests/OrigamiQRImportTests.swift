@@ -57,16 +57,16 @@ import Testing
         }
         let runtime = Runtime(document: doc)
         runtime.tick(dt: 0)
-        let initial = try #require(runtime.qrDetection.requests[scan.id])
+        let initial = try #require(runtime.imageDetection.requests[scan.id])
         #expect(initial.layer == poster.id)
-        #expect(initial.highQuality)
+        #expect(initial.settings == 1)
         doc.graph.disconnect(input: .init(node: scan.id, port: "layer"))
         doc.graph.update(scan.id) { $0.inputs["quality"] = .number(0) }
         runtime.update(document: try PaperModel.Document.decode(from: doc.encoded()))
         runtime.tick(dt: 0)
-        let edited = try #require(runtime.qrDetection.requests[scan.id])
+        let edited = try #require(runtime.imageDetection.requests[scan.id])
         #expect(edited.layer == label.id)
-        #expect(!edited.highQuality)
+        #expect(edited.settings == 0)
 
         let text = PatchNode(kind: "value", inputs: ["value": .text(poster.id.uuidString)], valueType: .text)
         let relay = try #require(doc.graph.nodes.first { $0.name == "Target" })

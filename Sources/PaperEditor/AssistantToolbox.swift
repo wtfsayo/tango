@@ -1287,10 +1287,11 @@ public struct AssistantToolbox {
         }
         if let text = any as? String {
             if !options.isEmpty {
-                guard let match = options.first(where: { $0.lowercased() == text.lowercased() }) else {
+                guard let index = options.firstIndex(where: { $0.caseInsensitiveCompare(text) == .orderedSame }) else {
+                    if type == .number, let code = Double(text) { return .number(code) }
                     throw Problem("\"\(text)\" is not one of: \(options.joined(separator: ", ")).")
                 }
-                return .text(match)
+                return type == .number ? .number(Double(index)) : .text(options[index])
             }
             guard let value = PatchEditorView.parse(text, as: type) else { throw fail() }
             return value

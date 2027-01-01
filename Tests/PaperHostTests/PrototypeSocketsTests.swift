@@ -40,6 +40,26 @@ import Testing
         }
     }
 
+    @Test func waitingBinaryIsBoundedByBytes() async throws {
+        let slow = PrototypeSockets()
+        defer { slow.closeAll() }
+        var failed: WebSocketEvent?
+        slow.report = { _, event in failed = event }
+        slow.resolver = { _ in
+            try? await Task.sleep(for: .seconds(30))
+            return ["93.184.216.34"]
+        }
+        let id = UUID()
+        slow.handle(WebSocketRequest(id: id, action: .connect(url: "wss://example.com/", headers: [:])), refusesLocal: true)
+        slow.handle(WebSocketRequest(id: id, action: .sendData(Data(count: PrototypeSockets.mostWaitingBytes))))
+        #expect(slow.count == 1)
+        slow.handle(WebSocketRequest(id: id, action: .sendData(Data([1]))))
+        #expect(slow.count == 0)
+        try await waitFor { failed != nil }
+        #expect(failed == .failed("Too much was sent before the connection opened."))
+        #expect(PrototypeSockets.size(of: .string("héllo")) == 6)
+    }
+
     @Test(.timeLimit(.minutes(5))) func aSocketTalksToARealServerAndEndsQuietly() async throws {
         let server = try EchoServer()
         let port = try await server.start()
@@ -57,6 +77,12 @@ import Testing
         sockets.handle(WebSocketRequest(id: id, action: .send("hi")))
         try await waitFor { log.texts(id).count == 4 }
         #expect(log.texts(id).last == "echo: hi")
+
+        let bytes = Data([0, 1, 2, 255])
+        sockets.handle(WebSocketRequest(id: id, action: .sendData(bytes)))
+        try await waitFor { log.has(id, .data(bytes)) || log.ended(id) }
+        try #require(log.has(id, .data(bytes)))
+        #expect(sockets.count == 1)
 
         // A real empty text frame still delivers an empty message.
         sockets.handle(WebSocketRequest(id: id, action: .send("empty")))
@@ -134,8 +160,15 @@ private nonisolated final class EchoServer: @unchecked Sendable {
     }
 
     private func receive(on connection: NWConnection) {
-        connection.receiveMessage { [self] data, _, _, error in
+        connection.receiveMessage { [self] data, context, _, error in
             guard error == nil, let data else { return }
+            let metadata = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+            if metadata?.opcode == .binary {
+                let reply = NWConnection.ContentContext(identifier: "binary", metadata: [NWProtocolWebSocket.Metadata(opcode: .binary)])
+                connection.send(content: data, contentContext: reply, isComplete: true, completion: .contentProcessed { _ in })
+                receive(on: connection)
+                return
+            }
             let text = String(decoding: data, as: UTF8.self)
             let reply = switch text {
             case "big": String(repeating: "x", count: 1_100_000)

@@ -862,6 +862,38 @@ def printTraces : IO Unit := do
 
 end Transfer
 
+namespace Socket
+
+-- Command on a valid connection with a host slot. Frame one only publishes its ID.
+def step (first active connect allow : Bool) : Bool × Nat :=
+  if first then (active, 0)
+  else
+    let wanted := connect && allow
+    (wanted, if wanted == active then 0 else if wanted then 1 else 2)
+
+theorem noUnapprovedOpen (first active connect : Bool) :
+    (step first active connect false).2 ≠ 1 := by
+  cases first <;> cases active <;> cases connect <;> decide
+
+theorem revoke (connect : Bool) : step false true connect false = (false, 2) := by
+  cases connect <;> decide
+
+theorem oneOpen : step false false true true = (true, 1) ∧ step false true true true = (true, 0) := by decide
+
+#print axioms noUnapprovedOpen
+#print axioms revoke
+#print axioms oneOpen
+
+def printTraces : IO Unit := do
+  for mask in [:256] do
+    let mut active := false
+    for i in [:4] do
+      let (next, command) := step (i == 0) active (mask.testBit i) (mask.testBit (i + 4))
+      IO.println command
+      active := next
+
+end Socket
+
 def main : IO Unit := do
   for d in [:5] do
     for mask in [:256] do
@@ -911,3 +943,4 @@ def main : IO Unit := do
   Append.printTraces
   Restart.printTraces
   Transfer.printTraces
+  Socket.printTraces

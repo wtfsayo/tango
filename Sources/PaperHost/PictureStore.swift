@@ -84,6 +84,8 @@ public final class PictureStore {
     /// themselves (the Mac's `DeviceServices`). A host can keep them here instead
     /// (`keepPhoto`), so they last as long as the prototype rather than the view showing it.
     public var libraryPhoto: ((String) -> CGImage?)?
+    /// Outer nil means this isn't a movie. A pending poster must not fall through to image decoding.
+    var moviePoster: ((String) -> CGImage??)?
     public var captured: ((String) -> CGImage?)?
     weak var generated: OrigamiBase64Resources?
 
@@ -107,6 +109,7 @@ public final class PictureStore {
 
     /// The picture `name` stands for, or nil.
     public func picture(named name: String, assets: [String: Data], registry: PatchRegistry?) -> CGImage? {
+        if let poster = moviePoster?(name) { return poster }
         // Photos taken by the Camera patch live with the host, not in the document.
         if name.hasPrefix("capture:") { return photos[name] ?? captured?(name) }
         // So do pictures a Network Request fetched or an AI patch made.

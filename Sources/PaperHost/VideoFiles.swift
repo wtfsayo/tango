@@ -37,10 +37,10 @@ public enum VideoFiles {
     /// How many names are remembered at most; past it they are forgotten and found again.
     static let mostKnown = 64
     /// Files in the folder untouched for this long are deleted, once a run.
-    static let keptFor: TimeInterval = 7 * 24 * 60 * 60
-    private static var pruned = false
+    nonisolated static let keptFor: TimeInterval = 7 * 24 * 60 * 60
+    private nonisolated static let pruned: Void = prune()
 
-    public static var folder: URL {
+    public nonisolated static var folder: URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("Tango Videos", isDirectory: true)
     }
 
@@ -74,7 +74,7 @@ public enum VideoFiles {
 
     /// The name a file of these bytes is written under: their digest, and the asset's
     /// extension, which tells a player (or Model I/O) what it is.
-    static func fileName(digest: String, for name: String) -> String {
+    nonisolated static func fileName(digest: String, for name: String) -> String {
         let suffix = (name as NSString).pathExtension.filter { $0.isLetter || $0.isNumber }
         return suffix.isEmpty ? digest : "\(digest).\(suffix)"
     }
@@ -99,20 +99,8 @@ public enum VideoFiles {
         if let made = written[key], FileManager.default.fileExists(atPath: made.path) {
             url = made
         } else {
-            prune()
-            url = folder.appendingPathComponent(key)
-            let files = FileManager.default
-            if files.fileExists(atPath: url.path) {
-                // Written by an earlier run: it is in use again, so it is not old.
-                try? files.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
-            } else {
-                do {
-                    try files.createDirectory(at: folder, withIntermediateDirectories: true)
-                    try data.write(to: url, options: .atomic)
-                } catch {
-                    return nil
-                }
-            }
+            guard let staged = try? stage(data, key: key) else { return nil }
+            url = staged
             written[key] = url
         }
         if known.count >= mostKnown, known[name] == nil { known.removeAll() }
@@ -122,11 +110,23 @@ public enum VideoFiles {
         return url
     }
 
+    /// Both the player and the background album reader use the same content-addressed file.
+    nonisolated static func stage(_ data: Data, key: String) throws -> URL {
+        _ = pruned
+        let url = folder.appendingPathComponent(key)
+        let files = FileManager.default
+        if files.fileExists(atPath: url.path) {
+            try? files.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        } else {
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            try data.write(to: url, options: .atomic)
+        }
+        return url
+    }
+
     /// Deletes files earlier runs wrote and nothing has used for `keptFor`, so the folder
     /// does not grow with every movie ever played.
-    static func prune(now: Date = Date()) {
-        guard !pruned else { return }
-        pruned = true
+    nonisolated static func prune(now: Date = Date()) {
         let files = FileManager.default
         guard let contents = try? files.contentsOfDirectory(
             at: folder, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]
@@ -137,12 +137,11 @@ public enum VideoFiles {
         }
     }
 
-    /// Forgets what this run wrote and pruned; for tests.
+    /// Forgets the player's cache for tests.
     static func forget() {
         known.removeAll()
         recent.removeAll()
         hashes = 0
         written.removeAll()
-        pruned = false
     }
 }

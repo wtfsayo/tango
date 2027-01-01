@@ -8,7 +8,7 @@ import PaperEngine
 
 /// Origami's Effects: a layer's stored LayerEffects (port 39), the effect patches and the
 /// Layer Effect Combiner (Engine/builtins/layer_effect_patches.cpp) import as editable
-/// patches and stored chains, in order, live after reopening. Diamond filters are not drawn.
+/// patches and stored chains, in order, live after reopening.
 @Suite struct OrigamiLayerEffectsImportTests {
     private typealias Port = OrigamiGraph.SourcePort
 
@@ -112,14 +112,14 @@ import PaperEngine
         #expect(graph.warnings.contains { $0.contains("Meteor Effect") && $0.contains("does not draw") })
     }
 
-    @Test func diamondSettingsAndCablesSurviveReopeningWithoutChangingThePicture() throws {
+    @Test func supportedDiamondSettingsAndCablesDrawAfterReopening() throws {
         let mask = LayerEffect(filter: "DiamondVariableBlur", input: "", amount: 9, parameters: [
             "inputDither": .bool(true),
             "inputMaskImage": .object(["type": .number(7), "id": .text("18446744073709551610")]),
         ])
         let (package, warnings) = try OrigamiImport.load(EffectsFixture.graph(extra: mask), sourceProfile: .sRGB)
         #expect(warnings.contains { $0.contains("DiamondVariableBlur") && $0.contains("does not draw") })
-        #expect(warnings.contains { $0.contains("DiamondAlphaSmoothThreshold") && $0.contains("does not draw") })
+        #expect(!warnings.contains { $0.contains("DiamondAlphaSmoothThreshold") })
         var document = try JSONDecoder().decode(PaperModel.Document.self, from: JSONEncoder().encode(package.document))
         let card = try #require(document.screen.flattened.first { $0.name == "Card" })
         #expect(LayerEffect.chain(card.value(.effects)) == [Self.invert, mask])
@@ -138,7 +138,7 @@ import PaperEngine
                 "inputColor": .object(["X": .number(1), "Y": .number(0), "Z": .number(0.5), "W": .number(0.5)]),
             ])
             #expect(LayerEffect.chain(chain) == [LayerEffect.Kind.brightness.effect(0.5), expected, Self.invert])
-            #expect(LayerEffect.drawn(chain, on: .view) == [LayerEffect.Kind.brightness.effect(0.5), Self.invert])
+            #expect(LayerEffect.drawn(chain, on: .view) == [LayerEffect.Kind.brightness.effect(0.5), expected, Self.invert])
         }
         document.graph.update(threshold.id) { $0.inputs["start"] = .number(0.4) }
         let edited = try JSONDecoder().decode(PaperModel.Document.self, from: JSONEncoder().encode(document))
@@ -147,7 +147,7 @@ import PaperEngine
         let chain = LayerEffect.chain(try #require(runtime.resolvedLayer(tile.id)).value(.effects))
         #expect(chain.first { $0.filter == "DiamondAlphaSmoothThreshold" }?.parameters["inputStart"] == .number(0.4))
         let tinted = color(edited, at: Point2(x: 150, y: 50))
-        #expect(tinted.green < 0.2 && tinted.red > 0.35 && tinted.blue > 0.35)
+        #expect(tinted.green > tinted.red && tinted.green > tinted.blue, "\(tinted)")
     }
 
     /// A video keeps no Effects, and says so; an empty stored chain says nothing.

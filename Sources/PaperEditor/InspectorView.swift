@@ -488,6 +488,15 @@ struct ValueEditor: View {
 
     var body: some View {
         switch type {
+        case .number where !options.isEmpty:
+            let code = value.numberValue
+            Picker(name, selection: Binding(get: { code }, set: { set(.number($0), false) })) {
+                ForEach(options.indices, id: \.self) { Text(options[$0]).tag(Double($0)) }
+                if Int(exactly: code).map(options.indices.contains) != true {
+                    Text(code.formatted(.number.precision(.significantDigits(1...17)))).tag(code)
+                }
+            }
+            .labelsHidden()
         case .number:
             NumberField(label: nil, value: value.numberValue) { set(.number($0), false) }
         case .point:
@@ -1409,7 +1418,7 @@ struct PatchInputRow: View {
                         PatchPortValue.shown(store.liveInputValues(of: ref), type: type)
                     }
                 }
-            } else if node.kind == "origamiQRDetection" && port.id == OrigamiLayerTarget.port {
+            } else if port.id == OrigamiLayerTarget.port && OrigamiImageDetection.Kind(rawValue: node.kind) != nil {
                 let layers = store.document.screen.flattened.filter { $0.kind == .image || $0.kind == .video }
                 let current = store.literal(for: port, of: node).textValue
                 Picker(port.name, selection: Binding(get: { current }, set: {
@@ -1426,7 +1435,7 @@ struct PatchInputRow: View {
                 .labelsHidden()
             } else if port.type == .json && (node.kind == "origamiJSONValue" || node.kind == "origamiOptionPicker"
                         || node.kind == "origamiBase64Encode" || node.kind == OrigamiNetworkRequest.kind
-                        || node.kind == OrigamiSoundPlayback.kind) {
+                        || node.kind == OrigamiSoundPlayback.kind || OrigamiWebSocket.kinds.contains(node.kind)) {
                 OrigamiJSONEditor(value: store.literal(for: port, of: node)) {
                     store.setLiteral($0, node: node.id, port: port.id)
                 }

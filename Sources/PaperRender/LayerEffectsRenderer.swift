@@ -61,7 +61,8 @@ final class LayerEffectsHost {
         guard let content = wrapper.sublayers?.first, content !== output else { return }
         // A blur without hard edges spreads three of its radii past what it blurs.
         let spread = chain.reduce(0.0) { reach, effect in
-            effect.kind == .blur && !effect.hardEdges ? reach + max(effect.amount, 0) * 3 : reach
+            if effect.kind == .blur && !effect.hardEdges { return reach + max(effect.amount, 0) * 3 }
+            return reach + Self.diamondChannelsReach(effect)
         }
         let area = Self.extent(of: content).insetBy(dx: -CGFloat(spread).rounded(.up), dy: -CGFloat(spread).rounded(.up))
         let side = max(area.width, area.height)
@@ -98,7 +99,14 @@ final class LayerEffectsHost {
     static func apply(_ chain: [LayerEffect], to image: CIImage, pixelsPerPoint: CGFloat) -> CIImage {
         var image = image
         for effect in chain where effect.isDrawn {
-            guard let kind = effect.kind else { continue }
+            guard let kind = effect.kind else {
+                switch LayerEffect.Diamond.Drawing(effect.filter) {
+                case .color: image = diamondColor(effect, to: image, pixelsPerPoint: pixelsPerPoint)
+                case .channels: image = diamondChannels(effect, to: image, pixelsPerPoint: pixelsPerPoint)
+                case nil: break
+                }
+                continue
+            }
             switch kind {
             case .blur:
                 let radius = effect.amount * Double(pixelsPerPoint)

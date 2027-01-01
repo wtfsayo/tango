@@ -200,7 +200,8 @@ public struct PatchGuide: Sendable {
                       origamiPresentation, origamiSpatial, origamiScroll, origamiSignals, origamiTouches, origamiVirtualTouch, origamiGesture,
                       origamiShapes, origamiMedia, origamiDevice, origamiSoundPlayers,
                       origamiAnimation, origamiColor, origamiGradient, origamiTextOperations, origamiTextSize, origamiStructure,
-                      origamiBase64, origamiNetworkRequest, origamiQRDetection,
+                      origamiBase64, origamiNetworkRequest, origamiWebSocket, origamiSpeechSynthesis,
+                      origamiQRDetection, origamiFaceDetection, origamiHandDetection, origamiSaliencyDetection, origamiPhotoLibrary,
                       origamiTextCasts, origamiVectors, origamiArithmetic, origamiComparisons, origamiTextInputInfo,
                       origamiLayerEffects] {
             all.merge(group) { first, _ in first }

@@ -50,6 +50,25 @@ import PaperModel
         #expect(abs(runtime.resolved.children[0].size.height - 520) < 1)
     }
 
+    @Test func numericMenuLabelsAndUnknownCodesSurviveAgentEdits() throws {
+        let store = DocumentStore()
+        let result = AssistantToolbox(store: store).call("edit_document", input: ["operations": [
+            ["op": "add_patch", "kind": "origamiPhotoLibrary", "inputs": ["sortBy": "duration", "mediaType": "Videos", "order": 255]],
+            ["op": "add_patch", "kind": "origamiFaceDetection", "inputs": ["quality": "High", "positioning": "1"]],
+            ["op": "add_patch", "kind": "origamiSpeechSynthesis", "inputs": ["language": "French (Canada)"]]
+        ]])
+        #expect(parsed(result)["errors"] == nil)
+        let graph = try Document.decode(from: store.document.encoded()).graph
+        let library = try #require(graph.nodes.first { $0.kind == "origamiPhotoLibrary" })
+        #expect(library.inputs["sortBy"] == .number(3))
+        #expect(library.inputs["mediaType"] == .number(2))
+        #expect(library.inputs["order"] == .number(255))
+        let face = try #require(graph.nodes.first { $0.kind == "origamiFaceDetection" })
+        #expect(face.inputs["quality"] == .number(1))
+        #expect(face.inputs["positioning"] == .number(1))
+        #expect(graph.nodes.first { $0.kind == "origamiSpeechSynthesis" }?.inputs["language"] == .number(7))
+    }
+
     @Test func newPatchesAreLaidOutLeftToRightWithoutOverlap() {
         let store = DocumentStore()
         _ = AssistantToolbox(store: store).call("edit_document", input: ["operations": Self.cardBatch])

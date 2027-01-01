@@ -1,9 +1,23 @@
 import PaperModel
 
 extension LayerEffect {
-    /// These patches produce real LayerEffects but aren't drawable filters. Keep them out of
-    /// Kind, which is also the renderer's allowlist and the Inspector's Add Effect menu.
     package struct Diamond: Sendable {
+        package enum Drawing: Sendable {
+            case color, channels
+
+            package init?(_ filter: String) {
+                switch filter {
+                case "DiamondMultiplyColor", "DiamondColorAdd", "DiamondColorSubtract", "DiamondLuminanceToAlpha":
+                    self = .color
+                case "DiamondChromaticAberration", "DiamondAlphaThreshold", "DiamondAlphaSmoothThreshold":
+                    self = .channels
+                default: return nil
+                }
+            }
+        }
+
+        package var drawing: Drawing? { Drawing(filter) }
+        package static let drawable = all.filter { $0.drawing != nil }
         package struct Input: Sendable {
             package let tag: UInt64
             package let port: PortSpec
@@ -59,22 +73,36 @@ extension LayerEffect {
             self.maximum = maximum
         }
 
+        package func set(_ value: Value, for input: Input, on effect: inout LayerEffect) {
+            if input.tag == 1103 {
+                let amount = value.numberValue
+                effect.amount = maximum.map { min(max(amount, 0), $0) } ?? amount
+            } else {
+                effect.parameters[input.key] = input.parameter(value)
+            }
+        }
+
+        package var initialEffect: LayerEffect {
+            var effect = LayerEffect(filter: filter, input: maximum == nil ? "" : "inputAmount", amount: 0)
+            for input in inputs {
+                if let value = input.port.defaultValue { set(value, for: input, on: &effect) }
+            }
+            return effect
+        }
+
         var definition: PatchDefinition {
             PatchDefinition(
                 kind: patchKind, name: name, category: .utility,
-                summary: "Builds Origami’s \(name) value. Tango keeps the settings but does not draw this filter.",
+                summary: drawing == nil
+                    ? "Builds Origami’s \(name) value. Tango keeps the settings but does not draw this filter."
+                    : "Applies \(name) to a view when connected to Effects.",
                 inputs: inputs.map(\.port), outputs: [PortSpec("effect", "Layer Effect", .array, .array([]))]
             ) { ctx in
                 // Only the four metadata-driven patches use initializeLayerEffectsForEvaluation.
                 // The others set currentValue directly and leave filterInputKey empty.
                 var effect = LayerEffect(filter: filter, input: maximum == nil ? "" : "inputAmount", amount: 0)
                 for (index, input) in inputs.enumerated() {
-                    if input.tag == 1103 {
-                        let amount = ctx.number(index)
-                        effect.amount = maximum.map { min(max(amount, 0), $0) } ?? amount
-                    } else if let parameter = input.parameter(ctx.inputs[index]) {
-                        effect.parameters[input.key] = parameter
-                    }
+                    set(ctx.inputs[index], for: input, on: &effect)
                 }
                 ctx.outputs[0] = .array([effect.stored])
             }

@@ -23,7 +23,7 @@ nonisolated extension OrigamiGraph {
                       native.input(name)?.type == .text, node.inputs[name] == nil else { continue }
                 if let layer = layers[target] {
                     node.inputs[name] = .text(layer.id.uuidString)
-                    if node.kind != "origamiQRDetection" {
+                    if OrigamiImageDetection.Kind(rawValue: node.kind) == nil {
                         if node.origamiLayerInputs == nil { node.origamiLayerInputs = [] }
                         node.origamiLayerInputs?.append(name)
                     }

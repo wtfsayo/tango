@@ -210,10 +210,20 @@ public final class Runtime {
     /// Supplied by the player. Sampled once per frame, only when a Device Time patch is enabled.
     package var origamiDeviceTime: (() -> OrigamiDeviceTime)?
     package private(set) var usesOrigamiDeviceInfo = false
+    package private(set) var usesOrigamiPhotos = false
+    package var origamiPhotoLibrary = OrigamiPhotoLibrary.unavailable {
+        didSet {
+            photoRevision &+= 1
+            needsFrame = true
+        }
+    }
+    private var photoRevision = 0
+    package var onPickedPhotos: (([String]) -> Void)?
     package private(set) var origamiMotionSources: Set<OrigamiMotionSource> = []
     package private(set) var browserChrome: OrigamiBrowserChrome?
     package let base64Resources = OrigamiBase64Resources()
-    package let qrDetection = OrigamiQRDetection()
+    package let imageDetection = OrigamiImageDetection()
+    package let speechSynthesis = OrigamiSpeechSynthesis()
     package private(set) var soundPlayback: [SoundPlayback] = []
     private var soundStatus: [OrigamiSoundPlayer: SoundStatus] = [:]
 
@@ -333,6 +343,7 @@ public final class Runtime {
 
     private func publishPickedPhotos(_ names: [String], node: NodeID) {
         pickedPhotos[node] = names
+        onPickedPhotos?(names)
         needsFrame = true
         onWake?()
     }
@@ -588,8 +599,10 @@ public final class Runtime {
         /// Outputs come from the player's hardware; the definition may also ask for effects.
         case device(PatchDefinition, keys: [String])
         case photoLibrary
+        case origamiPhoto(OrigamiPhotoKind)
         case network
         case webSocket
+        case origamiWebSocket
         /// An AI patch: the host makes the call (`aiHandler`) and reports back.
         case ai(AIRequest.Task)
         /// Reads the input of the Broadcast patch with the same name (nil when there is none).
@@ -600,7 +613,7 @@ public final class Runtime {
         case origamiDeviceButtons
         case origamiMotion
         case origamiBrowserChrome
-        case qrDetection
+        case imageDetection(OrigamiImageDetection.Kind)
         /// Reads Origami's text input status as the last frame left it (`OrigamiTextInputStatus`).
         case textInputInfo
         case origamiMouse
@@ -635,8 +648,13 @@ public final class Runtime {
         let trigger: (node: Int, output: Int)?
         let script: String?
         let origamiScript: OrigamiScript?
+        var columnar: Bool {
+            if case .imageDetection(.saliency) = role { return true }
+            if case .origamiPhoto = role { return true }
+            return origamiScript != nil
+        }
         var initialOutputs: [[Value]] {
-            if origamiScript != nil { return ports.outputs.map { [$0.defaultValue] } }
+            if columnar { return ports.outputs.map { [$0.defaultValue] } }
             return [ports.outputs.map(\.defaultValue)]
         }
         /// Set on a component's published input fed by a cable: a loop arriving there
@@ -1213,6 +1231,7 @@ public final class Runtime {
         hardwareRequests = [:]
         soundPlayback = []
         soundStatus = [:]
+        speechSynthesis.reset()
         origamiMotionSources.removeAll(keepingCapacity: true)
         browserChrome = nil
         keyboardStatus = nil
@@ -1229,7 +1248,7 @@ public final class Runtime {
 
     private func compile(keepingState: Bool) {
         let graph = expanded.graph
-        qrDetection.reset()
+        imageDetection.reset()
         let liveHardware = Set(graph.nodes.filter { HardwareRequest.isHardware(kind: $0.kind) }.map { "hardware.\($0.id.uuidString)." })
         device = device.filter { key, _ in
             !key.hasPrefix("hardware.") || liveHardware.contains { key.hasPrefix($0) }
@@ -1355,6 +1374,7 @@ public final class Runtime {
         })
 
         usesOrigamiDeviceInfo = false
+        usesOrigamiPhotos = false
         usesTrackpad = false
         nodes = order.map { id in
             let node = byID[id]!
@@ -1414,14 +1434,19 @@ public final class Runtime {
                 role = .origamiGesture(attached: node.layerID, layer: layer, enabled: enabled)
             } else if node.kind == "photoLibrary" {
                 role = .photoLibrary
+            } else if let kind = OrigamiPhotoKind(rawValue: node.kind) {
+                usesOrigamiPhotos = true
+                role = .origamiPhoto(kind)
             } else if node.kind == "networkRequest" {
                 role = .network
             } else if node.kind == StandardPatches.webSocket.kind {
                 role = .webSocket
+            } else if OrigamiWebSocket.kinds.contains(node.kind) {
+                role = .origamiWebSocket
             } else if let task = StandardPatches.aiTasks[node.kind] {
                 role = .ai(task)
-            } else if node.kind == StandardPatches.origamiQRDetection.kind {
-                role = .qrDetection
+            } else if let detector = OrigamiImageDetection.Kind(rawValue: node.kind) {
+                role = .imageDetection(detector)
             } else if node.kind == "origamiMotion" {
                 role = .origamiMotion
             } else if node.kind == "origamiBrowserChrome" {
@@ -1764,7 +1789,7 @@ public final class Runtime {
         var gestures: [LayerID: [Listener]] = [:]
     }
 
-    /// An imported script can write a different number of values to each port. Keep those
+    /// Scripts and Object Detection can write different numbers of values per port. Keep those
     /// loops as columns; expose the same view over ordinary rows without transposing them.
     private struct OutputLoop: RandomAccessCollection {
         let data: [[Value]]
@@ -1776,7 +1801,7 @@ public final class Runtime {
     }
 
     private func outputLoop(_ node: Int, _ port: Int) -> OutputLoop {
-        OutputLoop(data: outputs[node], port: port, columnar: nodes[node].origamiScript != nil)
+        OutputLoop(data: outputs[node], port: port, columnar: nodes[node].columnar)
     }
 
     /// What an input of a patch holds now: its stored value, or what its cable last brought.
@@ -2371,7 +2396,8 @@ public final class Runtime {
         pendingDeviceEvents = []
         let previousHardwareRequests = hardwareRequests
         hardwareRequests.removeAll(keepingCapacity: true)
-        qrDetection.beginFrame()
+        imageDetection.beginFrame()
+        speechSynthesis.beginFrame()
         soundPlayback.removeAll(keepingCapacity: true)
         origamiMotionSources.removeAll(keepingCapacity: true)
         browserChrome = nil
@@ -2455,7 +2481,7 @@ public final class Runtime {
             // A pulse lasts one frame: it is cleared here, at the emitting patch's own turn,
             // so patches later in the order saw it this frame and back-edge readers see it
             // exactly once on the next.
-            if node.origamiScript != nil {
+            if node.columnar {
                 for output in node.pulseOutputs {
                     for row in outputs[index][output].indices { outputs[index][output][row] = .pulse(false) }
                 }
@@ -2823,6 +2849,10 @@ public final class Runtime {
                 if evaluateNetwork(at: index, inputs: single) { stillActive = true }
             case .webSocket:
                 if evaluateWebSocket(inputs, node.ports.inputs, rows: &outputs[index], states: &states[index]) { stillActive = true }
+            case .origamiWebSocket:
+                if evaluateOrigamiWebSocket(node.kind, inputs, node.ports, rows: &outputs[index], states: &states[index]) {
+                    stillActive = true
+                }
             case let .ai(task):
                 // Lifted over loops like any patch: one request, state and row of outputs per
                 // index, so each card of a repeated list asks for its own. The longest loop
@@ -2938,9 +2968,14 @@ public final class Runtime {
                 if !origamiMotionSources.isEmpty { stillActive = true }
             case .origamiBrowserChrome:
                 browserChrome = OrigamiBrowserChrome(inputs)
-            case .qrDetection:
-                outputs[index] = qrDetection.rows(node: node.id, inputs: inputs, in: resolved)
-                if qrDetection.isEnabled { stillActive = true }
+            case let .origamiPhoto(kind):
+                if states[index].first as? Int != photoRevision || lastInputs[index] != inputs {
+                    outputs[index] = origamiPhotoLibrary.columns(kind, inputs: inputs)
+                    states[index] = [photoRevision]
+                }
+            case let .imageDetection(kind):
+                outputs[index] = imageDetection.evaluate(kind, node: mediaID(at: index), inputs: inputs, in: resolved)
+                if imageDetection.isEnabled { stillActive = true }
             case .origamiDeviceTime:
                 let enabled = inputs[0].contains(where: \.boolValue)
                 let reading = enabled ? deviceTime : nil
@@ -2961,8 +2996,12 @@ public final class Runtime {
                     if down { stillActive = true }
                 }
             case let .patch(definition):
+                if node.kind == StandardPatches.origamiSpeechSynthesis.kind {
+                    outputs[index] = speechSynthesis.rows(node: mediaID(at: index), inputs: inputs)
+                    break
+                }
                 if node.kind == OrigamiSoundPlayback.kind {
-                    let frame = OrigamiSoundPlayback.evaluate(inputs, node: node.id, status: soundStatus)
+                    let frame = OrigamiSoundPlayback.evaluate(inputs, node: mediaID(at: index), status: soundStatus)
                     outputs[index] = frame.rows
                     soundPlayback += frame.playback
                     wantsFrame[index] = frame.wantsNextFrame
@@ -3624,8 +3663,11 @@ public final class Runtime {
         // repeats it runs once, as part of the body around it.
         let chains: [[Int]] = nodes.map { node in byID[node.id]?.origamiBodies?.compactMap { bodyIndex[$0] } ?? [] }
         func perCopy(_ node: Int) -> Bool {
-            guard !chains[node].isEmpty, case .patch = nodes[node].role else { return false }
-            return true
+            guard !chains[node].isEmpty else { return false }
+            switch nodes[node].role {
+            case .patch, .imageDetection, .origamiPhoto: return true
+            default: return false
+            }
         }
         func run(_ body: Int, _ members: [Int], depth: Int) -> CopyRun {
             var seen = Set(members)
@@ -3695,6 +3737,16 @@ public final class Runtime {
             }
         }
         return result
+    }
+
+    /// Explicit component copies share a node ID, but their host sessions belong to
+    /// their individual state slots. Dropping a slot also retires its session.
+    private func mediaID(at index: Int) -> NodeID {
+        guard copyContext != nil else { return nodes[index].id }
+        if let id = states[index][0] as? NodeID { return id }
+        let id = NodeID()
+        states[index][0] = id
+        return id
     }
 
     /// Starts a run's first copy: as many copies as the longest loop on an input that
@@ -3775,7 +3827,7 @@ public final class Runtime {
             let id = nodes[node].id
             if run.frames.count == 1 {
                 guard let slot = run.frames[0].slots[id] else { continue }
-                if nodes[node].origamiScript == nil, slot.outputs.count > StandardPatches.origamiLoopLimit {
+                if !nodes[node].columnar, slot.outputs.count > StandardPatches.origamiLoopLimit {
                     outputs[node] = Array(slot.outputs.prefix(StandardPatches.origamiLoopLimit))
                 } else {
                     outputs[node] = slot.outputs
@@ -3784,7 +3836,7 @@ public final class Runtime {
                 wantsFrame[node] = slot.wants
                 continue
             }
-            let columnar = nodes[node].origamiScript != nil
+            let columnar = nodes[node].columnar
             var rows: [[Value]] = columnar ? Array(repeating: [], count: nodes[node].ports.outputs.count) : []
             var seen = run.frames.first?.slots[id]?.lastInputs
             var wants = false

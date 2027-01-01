@@ -139,6 +139,35 @@ import PaperGallery
         printAppendTraces()
         printRestartTraces()
         printTransferTraces()
+        printSocketTraces()
+    }
+
+    static func printSocketTraces() {
+        final class Commands: @unchecked Sendable { var values: [Int] = [] }
+        for mask in 0..<256 {
+            let node = PatchNode(kind: OrigamiWebSocket.connect, inputs: ["url": .text("wss://example.invalid/")])
+            var document = Document(screen: Layer(kind: .screen), graph: Graph(nodes: [node]))
+            let runtime = Runtime(document: document)
+            let commands = Commands()
+            runtime.webSocketHandler = { request in
+                switch request.action {
+                case .connect: commands.values.append(1)
+                case .close: commands.values.append(2)
+                default: preconditionFailure()
+                }
+            }
+            for i in 0..<4 {
+                document.graph.update(node.id) {
+                    $0.inputs["connect"] = .bool(mask & (1 << i) != 0)
+                    $0.inputs[OrigamiWebSocket.consentPort] = .bool(mask & (1 << (i + 4)) != 0)
+                }
+                runtime.update(document: document)
+                runtime.tick(dt: 1 / 60)
+                precondition(commands.values.count <= 1)
+                print(commands.values.first ?? 0)
+                commands.values.removeAll(keepingCapacity: true)
+            }
+        }
     }
 
     static func printTransferTraces() {

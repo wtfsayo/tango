@@ -6,6 +6,8 @@ import SwiftUI
 enum LayerEffectsEdit: Equatable {
     /// One more effect, last, at its patch's default.
     case add(LayerEffect.Kind)
+    case addDiamond(String)
+    case parameter(Int, String, Value)
     /// An effect's value port setting (degrees for Hue-Rotate), held as its patch holds it.
     case setting(Int, Double)
     case hardEdges(Int, Bool)
@@ -22,6 +24,14 @@ enum LayerEffectsEdit: Equatable {
         switch self {
         case let .add(kind):
             chain.append(kind.effect(kind.control?.standard ?? 0))
+        case let .addDiamond(filter):
+            guard let diamond = LayerEffect.Diamond.drawable.first(where: { $0.filter == filter }) else { return value }
+            chain.append(diamond.initialEffect)
+        case let .parameter(index, id, new):
+            guard chain.indices.contains(index), let diamond = chain[index].diamond,
+                  let input = diamond.inputs.first(where: { $0.port.id == id }),
+                  input.port.type == .fixed(new.type), new.isFinite else { return value }
+            diamond.set(new, for: input, on: &chain[index])
         case let .setting(index, setting):
             guard chain.indices.contains(index), let kind = chain[index].kind else { return value }
             chain[index].amount = kind.effect(setting).amount
@@ -51,8 +61,20 @@ struct LayerEffectsEditor: View {
     let store: DocumentStore
     let layer: Layer
 
-    private func apply(_ edit: LayerEffectsEdit) {
-        store.setProperty(.effects, of: layer.id, to: edit.applied(to: layer.value(.effects)))
+    private func apply(_ edit: LayerEffectsEdit, interactive: Bool = false) {
+        store.setProperty(.effects, of: layer.id, to: edit.applied(to: layer.value(.effects)), interactive: interactive)
+        if interactive { store.endInteractiveSoon("Change Effects") }
+    }
+
+    private func setting(_ input: LayerEffect.Diamond.Input, on effect: LayerEffect) -> Value {
+        if input.key.isEmpty { return .number(effect.amount) }
+        let fallback = input.port.defaultValue ?? .number(0)
+        guard let stored = effect.parameters[input.key] else { return fallback }
+        guard case let .object(fields) = stored else { return stored.type == fallback.type ? stored : fallback }
+        guard case let .number(x) = fields["X"], case let .number(y) = fields["Y"] else { return fallback }
+        if fallback.type == .point { return .point(.init(x: x, y: y)) }
+        guard case let .number(z) = fields["Z"], case let .number(w) = fields["W"] else { return fallback }
+        return .color(.init(red: x, green: y, blue: z, alpha: w))
     }
 
     var body: some View {
@@ -61,12 +83,12 @@ struct LayerEffectsEditor: View {
             ForEach(Array(chain.enumerated()), id: \.offset) { index, effect in
                 HStack(spacing: 6) {
                     Toggle(isOn: Binding(get: { effect.enabled }, set: { apply(.enabled(index, $0)) })) {
-                        Text(effect.kind?.name ?? effect.filter)
+                        Text(effect.kind?.name ?? effect.diamond?.name ?? effect.filter)
                             .lineLimit(1)
-                            .foregroundStyle(effect.enabled && effect.kind != nil ? Color.primary : Color.secondary)
+                            .foregroundStyle(effect.isDrawn ? Color.primary : Color.secondary)
                     }
                     .toggleStyle(.checkbox)
-                    .help(effect.kind == nil ? "Tango does not draw the \(effect.filter) filter."
+                    .help(!effect.canDraw ? "Tango does not draw the \(effect.filter) filter."
                           : effect.enabled ? "Switch this effect off" : "Switch this effect on")
                     if let kind = effect.kind, kind.control != nil {
                         NumberField(label: nil, value: kind.setting(of: effect), width: 52) { apply(.setting(index, $0)) }
@@ -87,11 +109,28 @@ struct LayerEffectsEditor: View {
                     .menuIndicator(.hidden)
                     .fixedSize()
                 }
+                if let diamond = effect.diamond {
+                    ForEach(diamond.inputs, id: \.tag) { input in
+                        let value = setting(input, on: effect)
+                        HStack(spacing: 6) {
+                            Text(input.port.name).foregroundStyle(.secondary)
+                            ValueEditor(value: value, type: value.type, options: [], name: input.port.name) { new, interactive in
+                                apply(.parameter(index, input.port.id, new), interactive: interactive)
+                            }
+                            .accessibilityLabel(input.port.name)
+                        }
+                        .help(input.help)
+                    }
+                }
             }
             HStack(spacing: 6) {
                 Menu("Add Effect") {
                     ForEach(LayerEffect.Kind.allCases) { kind in
                         Button(kind.name) { apply(.add(kind)) }
+                    }
+                    Divider()
+                    ForEach(LayerEffect.Diamond.drawable, id: \.builtin) { diamond in
+                        Button(diamond.name) { apply(.addDiamond(diamond.filter)) }
                     }
                 }
                 .fixedSize()

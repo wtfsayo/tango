@@ -60,12 +60,13 @@ extension PatchNode {
             inputs[port] = .text(target.uuidString)
         }
         switch kind {
-        case "origamiQRDetection", "origamiSnapshot", "origamiGesture":
+        case "origamiSnapshot", "origamiGesture":
             remap(OrigamiLayerTarget.port)
         case "origamiConvertPosition":
             remap("from")
             remap("to")
         default:
+            if OrigamiImageDetection.Kind(rawValue: kind) != nil { remap(OrigamiLayerTarget.port) }
             if let origamiLayerInputs { for port in origamiLayerInputs { remap(port) } }
         }
     }

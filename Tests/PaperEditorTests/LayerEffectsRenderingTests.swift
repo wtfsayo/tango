@@ -70,6 +70,16 @@ import PaperModel
         }
     }
 
+    @Test func shiftedChannelCanLeaveTheOriginalViewBounds() {
+        let shift = LayerEffect(filter: "DiamondChromaticAberration", input: "", amount: 0,
+                                parameters: ["inputRedOffset": .object(["X": .number(20), "Y": .number(0)])])
+        let made = document([shift]).document
+        let fringe = color(made, at: .init(x: 110, y: 25))
+        #expect(fringe.red > 0.95 && fringe.green < 0.9 && fringe.blue < 0.9, "\(fringe)")
+        let outside = color(made, at: .init(x: 125, y: 25))
+        #expect(outside.green > 0.95 && outside.blue > 0.95)
+    }
+
     @Test func saturationZeroIsGray() {
         let top = color(document([LayerEffect.Kind.saturation.effect(0)]).document, at: Point2(x: 50, y: 25))
         #expect(abs(top.red - top.green) < 0.04 && abs(top.red - top.blue) < 0.04 && top.red > 0.05, "\(top)")
@@ -124,6 +134,23 @@ import PaperModel
 /// The Inspector's changes to a chain: add at the default, set a value as the patch holds it,
 /// switch off, move, remove and clear; an index past the chain changes nothing.
 @Suite struct LayerEffectsEditTests {
+    @Test func storedDiamondEditsKeepDisabledStateAndUneditedInputs() throws {
+        var value = LayerEffectsEdit.addDiamond("DiamondAlphaThreshold").applied(to: .array([]))
+        value = LayerEffectsEdit.enabled(0, false).applied(to: value)
+        value = LayerEffectsEdit.parameter(0, "amount", .number(0.75)).applied(to: value)
+        value = LayerEffectsEdit.parameter(0, "color", .color(.white)).applied(to: value)
+        value = LayerEffectsEdit.addDiamond("DiamondChromaticAberration").applied(to: value)
+        value = LayerEffectsEdit.parameter(1, "redOffset", .point(.init(x: -2, y: 3))).applied(to: value)
+        let saved = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(value))
+        let chain = LayerEffect.chain(saved)
+        try #require(chain.count == 2)
+        #expect(!chain[0].enabled && chain[0].amount == 0.75)
+        #expect(chain[0].parameters["inputColor"] == .object(["X": .number(1), "Y": .number(1), "Z": .number(1), "W": .number(1)]))
+        #expect(chain[1].parameters["inputRedOffset"] == .object(["X": .number(-2), "Y": .number(3)]))
+        #expect(chain[1].parameters["inputBlueOffset"] == .object(["X": .number(0), "Y": .number(0)]))
+        #expect(LayerEffect.drawn(saved, on: .view) == [chain[1]])
+    }
+
     @Test func editsKeepEveryOtherEntry() {
         var value = LayerEffectsEdit.add(.blur).applied(to: .array([]))
         value = LayerEffectsEdit.add(.hueRotate).applied(to: value)

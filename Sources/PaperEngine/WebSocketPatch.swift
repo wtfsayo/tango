@@ -12,6 +12,8 @@ public struct WebSocketRequest: Sendable, Hashable {
         case connect(url: String, headers: [String: String])
         /// Send a text message on it.
         case send(String)
+        /// Send a binary message on it.
+        case sendData(Data)
         /// Close it. Nothing more is reported for it.
         case close
     }
@@ -29,8 +31,11 @@ public struct WebSocketRequest: Sendable, Hashable {
 /// What the host reports about a socket.
 public enum WebSocketEvent: Sendable, Hashable {
     case connected
-    /// A message came. A binary one arrives as its bytes read as UTF-8.
+    /// A text message came.
     case message(String)
+    /// A binary message came. The WebSocket patch reads its bytes as UTF-8; of the Origami
+    /// WebSocket Receives, only Raw Data ones see it, as Base64.
+    case data(Data)
     /// The server closed the socket.
     case closed
     /// It could not connect, or it broke.
@@ -44,11 +49,21 @@ struct WebSocketBook {
     var open: Set<UUID> = []
     /// What the host reported, by socket, handed to the patch at its next turns.
     var events: [UUID: WebSocketQueue] = [:]
+    /// Origami WebSocket Connections' sockets (`OrigamiWebSocket`), by socket, from the
+    /// connect until their Connection closes them. What the host reports for these goes
+    /// here rather than to `events`.
+    var links: [UUID: OrigamiWebSocketLink] = [:]
+    /// The socket of each Origami connection, by the text its Connection output carries.
+    var connections: [String: UUID] = [:]
+    /// What Origami WebSocket Sends could not send, by connection, for its Connection.
+    var refusals: [String: OrigamiWebSocketRefusal] = [:]
 
     /// Sockets a document may have open or opening at once, so components or many patches
     /// connecting on start cannot open without end.
     static let mostOpen = 16
     static let tooMany = "Only \(mostOpen) WebSockets can be open at once."
+    /// What a socket asked of a runtime with no `webSocketHandler` reports.
+    static let noHandler = "This player cannot open WebSockets."
 }
 
 /// What the host reported about one socket, waiting for its patch to take it a frame at a
@@ -80,7 +95,11 @@ struct WebSocketQueue {
     }
 
     private static func size(of event: WebSocketEvent) -> Int {
-        if case let .message(text) = event { text.utf8.count } else { 0 }
+        switch event {
+        case let .message(text): text.utf8.count
+        case let .data(bytes): bytes.count
+        case .connected, .closed, .failed: 0
+        }
     }
 }
 
@@ -88,6 +107,8 @@ struct WebSocketQueue {
 struct WebSocketState: Sendable {
     var socket: UUID?
     var started = false
+    /// An Origami WebSocket Connection's own state; nil for a WebSocket patch.
+    var origami: OrigamiWebSocketConnection?
 }
 
 extension StandardPatches {
@@ -128,11 +149,15 @@ extension Runtime {
     /// tick the runtime again.
     public func update(webSocket id: UUID, _ event: WebSocketEvent) {
         guard webSockets.open.contains(id) else { return }
-        webSockets.events[id, default: WebSocketQueue()].append(event)
         switch event {
         case .closed, .failed: webSockets.open.remove(id)
-        case .connected, .message: break
+        case .connected, .message, .data: break
         }
+        if webSockets.links[id] != nil {
+            if reportOrigami(webSocket: id, event) { setNeedsFrame() }
+            return
+        }
+        webSockets.events[id, default: WebSocketQueue()].append(event)
         setNeedsFrame()
     }
 
@@ -144,12 +169,18 @@ extension Runtime {
         let handler = webSockets.handler
         if webSockets.open.remove(id) != nil { handler?(WebSocketRequest(id: id, action: .close)) }
         webSockets.events[id] = nil
+        if let link = webSockets.links.removeValue(forKey: id), webSockets.connections[link.connection] == id {
+            webSockets.connections[link.connection] = nil
+        }
     }
 
     /// Closes every socket, as `restart()` does.
     func closeWebSockets() {
         for id in webSockets.open { closeWebSocket(id) }
         webSockets.events = [:]
+        webSockets.links = [:]
+        webSockets.connections = [:]
+        webSockets.refusals = [:]
     }
 
     /// Runs a WebSocket patch for a frame. Like Network Request it is not lifted over loops:
@@ -171,6 +202,13 @@ extension Runtime {
             row[5] = .pulse(true)
             row[6] = .text(problem)
             changed = true
+        }
+        func receive(_ text: String) {
+            row[0] = .bool(false)
+            row[1] = .bool(true)
+            row[2] = Value.parseJSON(text) ?? .text(text)
+            row[3] = .text(text)
+            row[4] = .pulse(true)
         }
 
         if inputs[5].pulseValue, let socket = state.socket {
@@ -201,7 +239,7 @@ extension Runtime {
                 handler(WebSocketRequest(id: id, action: .connect(url: url, headers: headers)))
             } else {
                 state.socket = nil
-                fail(webSockets.handler == nil ? "This player cannot open WebSockets." : WebSocketBook.tooMany)
+                fail(webSockets.handler == nil ? WebSocketBook.noHandler : WebSocketBook.tooMany)
             }
         }
 
@@ -212,11 +250,10 @@ extension Runtime {
                     row[0] = .bool(false)
                     row[1] = .bool(true)
                 case let .message(text):
-                    row[0] = .bool(false)
-                    row[1] = .bool(true)
-                    row[2] = Value.parseJSON(text) ?? .text(text)
-                    row[3] = .text(text)
-                    row[4] = .pulse(true)
+                    receive(text)
+                    break taking
+                case let .data(bytes):
+                    receive(String(decoding: bytes, as: UTF8.self))
                     break taking
                 case .closed:
                     state.socket = nil

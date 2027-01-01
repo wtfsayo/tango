@@ -18,13 +18,16 @@ public final class PrototypeHost {
     public let renderer = LayerRenderer()
     public let pictures = PictureStore()
     public let photoPicker = LibraryPhotoPicker()
+    let photoSource = PrototypePhotoSource()
+    private var confirmedPhotos: [String: URL] = [:]
     /// Apple's models on this device: the only AI patches that run here.
     public let apple = AppleIntelligence()
     /// WebSocket patches' sockets.
     public let sockets = PrototypeSockets()
     public let hardware = PrototypeHardware()
     private let maps = OrigamiMapSnapshots()
-    private let qrScanner = OrigamiQRScanner()
+    private let imageScanner = OrigamiImageScanner()
+    let speechPlayers = OrigamiSpeechPlayers()
     package internal(set) var sounds = SoundPlayers()
     /// Only the visible player opts in. Snapshots and background previews stay silent.
     package var playsSound = false {
@@ -36,6 +39,7 @@ public final class PrototypeHost {
     }
 
     private func silenceSounds() {
+        speechPlayers.stop(runtime: runtime)
         sounds.stop()
         runtime.setSoundStatus([:])
     }
@@ -118,6 +122,9 @@ public final class PrototypeHost {
 
     private func cancelRequests() {
         photoPicker.cancel()
+        photoSource.cancel()
+        confirmedPhotos.removeAll()
+        if runtime.usesOrigamiPhotos { runtime.origamiPhotoLibrary = .unavailable }
         maps.cancel()
         for task in inFlight.values { task.cancel() }
         inFlight.removeAll()
@@ -193,9 +200,21 @@ public final class PrototypeHost {
             guard let self else { return }
             self.apple.stopAll()
             self.cancelRequests()
-            self.qrScanner.stop(runtime: self.runtime)
+            self.imageScanner.stop(runtime: self.runtime)
             self.silenceSounds()
             self.hardware.sync([:])
+            self.refreshPhotos()
+        }
+        runtime.onPickedPhotos = { [weak self] names in
+            guard let self, !isStopped else { return }
+            for name in names where confirmedPhotos.count < 512 {
+                if let file = photoPicker.files[name] { confirmedPhotos[name] = file }
+            }
+            refreshPhotos()
+        }
+        photoSource.wake = { [weak self] in
+            self?.runtime.setNeedsFrame()
+            self?.onWake?()
         }
         hardware.report = { [weak self] key, value in
             guard let self else { return }
@@ -208,6 +227,7 @@ public final class PrototypeHost {
             self.onWake?()
         }
         pictures.libraryPhoto = { [photoPicker] name in photoPicker.image(named: name) }
+        pictures.moviePoster = { [weak photoSource] name in photoSource?.poster(named: name) ?? nil }
         pictures.generated = runtime.base64Resources
         runtime.base64Resources.asset = { [weak self] name in self?.assets[name] }
         runtime.sceneHeightField = { [weak self, pictures] name in
@@ -227,6 +247,7 @@ public final class PrototypeHost {
             guard let self else { return nil }
             let generated = self.runtime.base64Resources.decoded
             if generated[source] != nil { return VideoFiles.assetURL(for: source, assets: generated) }
+            if let url = self.photoSource.movieURL(named: source) { return url }
             let url = VideoFiles.url(for: source, assets: self.assets)
             // A shared prototype plays only the videos it carries. One from the web is loaded
             // by AVFoundation, whose redirects and playlist segments (an HLS playlist names any
@@ -405,10 +426,23 @@ public final class PrototypeHost {
         return plain
     }
 
+    private func refreshPhotos() {
+        guard started, !isStopped, runtime.usesOrigamiPhotos else { return }
+        photoSource.refresh(assets: assets, selected: confirmedPhotos) { [weak self] library in
+            guard let self else { return }
+            runtime.origamiPhotoLibrary = library
+            onWake?()
+        }
+        if photoSource.scan != nil, runtime.origamiPhotoLibrary.authorized {
+            runtime.origamiPhotoLibrary = .unavailable
+        }
+    }
+
     /// Runs the first frame and draws it, once. A host made with `startsAtOnce` on has.
     public func start() {
         guard !started else { return }
         started = true
+        refreshPhotos()
         runtime.tick(dt: 0)
         syncSounds()
         runtime.discardOpeningHaptics()
@@ -440,7 +474,7 @@ public final class PrototypeHost {
     /// icons. For a host whose view closed for good.
     public func stop() {
         isStopped = true
-        qrScanner.stop(runtime: runtime)
+        imageScanner.stop(runtime: runtime)
         silenceSounds()
         if let arrivalObserver {
             NotificationCenter.default.removeObserver(arrivalObserver)
@@ -469,11 +503,18 @@ public final class PrototypeHost {
             self.registry = registry
             runtime.update(registry: registry)
         }
+        let usedPhotos = runtime.usesOrigamiPhotos
         runtime.update(document: document)
+        if usedPhotos && !runtime.usesOrigamiPhotos {
+            photoSource.cancel()
+            runtime.origamiPhotoLibrary = .unavailable
+        }
         if let restartToken, restartToken != self.restartToken {
             self.restartToken = restartToken
             runtime.startPage = startScreen
             runtime.restart()
+        } else {
+            refreshPhotos()
         }
         onWake?()
     }
@@ -554,6 +595,7 @@ public final class PrototypeHost {
             runtime.tick(dt: dt)
             hardware.sync(runtime.hardwareRequests)
             syncSounds()
+            if playsSound && isOnScreen && !isStopped { speechPlayers.sync(runtime: runtime) }
         }
         profiler?.tickMS = (CACurrentMediaTime() - start) * 1000
         for effect in runtime.takeEffects() {
@@ -586,7 +628,7 @@ public final class PrototypeHost {
             }
         }
         if isOnScreen && !isStopped {
-            qrScanner.sync(runtime: runtime, scale: Double(renderer.contentsScale), video: { [renderer] layer, source in
+            imageScanner.sync(runtime: runtime, scale: Double(renderer.contentsScale), video: { [renderer] layer, source in
                 renderer.videoFrame(layer: layer, source: source)
             }) { [self] name in
                 pictures.picture(named: name, assets: assets, registry: registry)
@@ -644,7 +686,7 @@ public final class PrototypeHost {
             guard isOnScreen != oldValue else { return }
             playsVideo = isOnScreen
             if !isOnScreen {
-                qrScanner.stop(runtime: runtime)
+                imageScanner.stop(runtime: runtime)
                 silenceSounds()
             }
             if isOnScreen { apple.hidden = false } else { apple.quiet() }

@@ -1414,10 +1414,11 @@ public final class PatchEditorView: NSView, NSTextFieldDelegate {
             } else if port.type != .pulse {
                 // On a view's patch this is the view's own value: editing it here is the
                 // same as editing it in the Inspector.
-                drawValue(
-                    node.kind == PatchKind.view && port.id == ShaderUse.codePort ? .text("Edit…") : store.literal(for: port, of: node),
-                    in: valueRect, editable: isEditable(node, port), type: port.type, onColoredCard: onColored, leading: dualSided
-                )
+                var literal = node.kind == PatchKind.view && port.id == ShaderUse.codePort ? Value.text("Edit…") : store.literal(for: port, of: node)
+                if port.type == .number, !port.options.isEmpty, let index = Int(exactly: literal.numberValue), port.options.indices.contains(index) {
+                    literal = .text(port.options[index])
+                }
+                drawValue(literal, in: valueRect, editable: isEditable(node, port), type: port.type, onColoredCard: onColored, leading: dualSided)
             }
         }
 
@@ -1645,6 +1646,8 @@ public final class PatchEditorView: NSView, NSTextFieldDelegate {
             }
             let literal = store.literal(for: port, of: node)
             switch port.type {
+            case .number where !port.options.isEmpty, .text where !port.options.isEmpty:
+                showOptions(node: nodeID, port: port, current: literal, event: event)
             case .number:
                 let start = literal.numberValue
                 let step = start == start.rounded() ? 1.0 : 0.01
@@ -1653,8 +1656,6 @@ public final class PatchEditorView: NSView, NSTextFieldDelegate {
                 store.setLiteral(.bool(!literal.boolValue), node: nodeID, port: port.id)
             case .color:
                 pickColor(node: nodeID, port: port, current: literal.colorValue)
-            case .text where !port.options.isEmpty:
-                showOptions(node: nodeID, port: port, current: literal.textValue, event: event)
             default:
                 drag = .pendingEdit(node: nodeID, port: port)
             }
@@ -2289,12 +2290,13 @@ public final class PatchEditorView: NSView, NSTextFieldDelegate {
         return false
     }
 
-    private func showOptions(node: NodeID, port: PaperEngine.Port, current: String, event: NSEvent) {
+    private func showOptions(node: NodeID, port: PaperEngine.Port, current: Value, event: NSEvent) {
         let menu = NSMenu()
         let options = graph.node(node).map { store.options(for: port, of: $0) } ?? port.options
-        for option in options {
-            menu.addAction(option, checked: option == current) { [store] in
-                store.setLiteral(.text(option), node: node, port: port.id)
+        for (index, option) in options.enumerated() {
+            let value: Value = port.type == .number ? .number(Double(index)) : .text(option)
+            menu.addAction(option, checked: value == current) { [store] in
+                store.setLiteral(value, node: node, port: port.id)
             }
         }
         NSMenu.popUpContextMenu(menu, with: event, for: self)

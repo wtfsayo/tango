@@ -78,6 +78,56 @@ import PaperModel
         })
     }
 
+    @Test func eachCopyOwnsItsDetectorVoiceAndSoundUntilItLeavesTheLoop() throws {
+        let body = UUID()
+        let picture = Layer(kind: .image, properties: [.size: .size(Size2(width: 100, height: 100)), .contentMode: .text("Stretch")])
+        var graph = Graph()
+        let driver = graph.add(PatchNode(kind: "origamiLoop", inputs: ["count": .number(2)]))
+        let input = graph.add(repeatingInput(in: body))
+        let scan = graph.add(PatchNode(kind: "origamiSaliencyDetection", inputs: ["layer": .text(picture.id.uuidString)]))
+        let speech = graph.add(PatchNode(kind: "origamiSpeechSynthesis", inputs: ["text": .text("First second")]))
+        let audio = graph.add(PatchNode(kind: OrigamiSoundPlayback.kind, inputs: ["sound": .text("tone.wav")]))
+        for id in [scan, speech, audio] { graph.update(id) { $0.origamiBodies = [body] } }
+        graph.connect(from: .init(node: driver, port: "index"), to: .init(node: input, port: "value"))
+        graph.connect(from: .init(node: input, port: "value"), to: .init(node: scan, port: "type"))
+        graph.connect(from: .init(node: input, port: "value"), to: .init(node: speech, port: "language"))
+        var doc = PaperModel.Document(screen: Layer(kind: .screen, children: [picture]), graph: graph)
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: doc.encoded()))
+        runtime.tick(dt: 0)
+        let requests = runtime.imageDetection.requests.values.sorted { $0.settings < $1.settings }
+        try #require(requests.map(\.settings) == [0, 1])
+        let pixels = Size2(width: 200, height: 200)
+        let region = OrigamiSaliencyDetection.Feature(position: .zero, size: .init(x: 50, y: 12))
+        requests[0].apply(.saliency([region, region]), pixels: pixels, scanned: pixels, screenScale: 1)
+        requests[1].apply(.saliency([.init(error: "Unavailable")]), pixels: pixels, scanned: pixels, screenScale: 1)
+        let voices = runtime.speechSynthesis.order.compactMap { runtime.speechSynthesis.requests[$0] }
+        try #require(voices.count == 2)
+        voices[0].highlight(NSRange(location: 0, length: 5))
+        voices[1].highlight(NSRange(location: 6, length: 6))
+        let players = runtime.soundPlayback.map(\.player)
+        try #require(players.count == 2 && players[0] != players[1])
+        runtime.setSoundStatus([players[1]: .init(currentTime: 2, duration: 4, playing: true)])
+        runtime.tick(dt: 0)
+        func values(_ id: NodeID, _ port: String) -> [Value] { runtime.outputValues(.init(node: id, port: port)) }
+        #expect(values(scan, "size") == [.point(.init(x: 25, y: 6)), .point(.init(x: 25, y: 6)), .point(.zero)])
+        #expect(values(scan, "detected") == [.bool(true), .bool(false)])
+        #expect(values(scan, "errorDescription") == [.text(""), .text("Unavailable")])
+        #expect(values(speech, "currentText") == [.text("First"), .text("second")])
+        #expect(values(audio, "currentTime") == [.number(0), .number(2)])
+
+        for count in [1.0, 2.0] {
+            doc.graph.update(driver) { $0.inputs["count"] = .number(count) }
+            runtime.update(document: doc)
+            runtime.tick(dt: 0)
+            #expect(runtime.soundPlayback.first?.player == players[0])
+            #expect(!runtime.soundPlayback.contains { $0.player == players[1] })
+            #expect(runtime.imageDetection.requests.values.contains { $0 === requests[0] })
+            #expect(!runtime.imageDetection.requests.values.contains { $0 === requests[1] })
+        }
+        #expect(values(scan, "error") == [.bool(false), .bool(false)])
+        #expect(values(speech, "currentText") == [.text("First"), .text("")])
+        #expect(values(audio, "currentTime") == [.number(0), .number(0)])
+    }
     @Test func anEmptyLoopKeepsOneLayerCopyWithoutInventingAnInputRow() throws {
         let box = Layer(name: "Box", kind: .view)
         var graph = Graph()

@@ -51,14 +51,16 @@ public struct LayerEffect: Sendable, Hashable {
 
     public static func stored(_ chain: [LayerEffect]) -> Value { .array(chain.map(\.stored)) }
 
-    /// The effect Tango draws this entry as, or nil for a filter it does not draw.
+    /// A built-in Core Image filter. Diamond filters use their own parameter schema.
     public var kind: Kind? { Kind(filter: filter, input: input) }
+    package var diamond: Diamond? { Diamond.drawable.first { $0.filter == filter } }
+    package var canDraw: Bool { kind != nil || Diamond.Drawing(filter) != nil }
 
     /// A Blur Effect's Hard Edges: `inputHardEdges` true in its parameters.
     public var hardEdges: Bool { parameters["inputHardEdges"] == .bool(true) }
 
     /// Whether the renderer applies it: switched on, a filter Tango draws and a finite amount.
-    public var isDrawn: Bool { enabled && kind != nil && amount.isFinite }
+    public var isDrawn: Bool { enabled && canDraw && amount.isFinite }
 
     /// The entries of an Effects value the renderer applies to a view of `kind`, in order.
     /// Empty for a kind whose picture cannot be filtered (`LayerProperty.properties(for:)`
@@ -74,9 +76,7 @@ public struct LayerEffect: Sendable, Hashable {
 
 extension LayerEffect {
     /// Origami's seven Core Image layer effects (`layer_effect_patches.cpp`), each with its
-    /// patch and the value port `LayerEffectsDefaults` declares for it. Origami's other
-    /// effects (EDR Gain, Meteor, Color Add, LUT, Curves…) are Meta's own filters, which its
-    /// open-source renderer does not apply either; Tango does not draw them.
+    /// patch and the value port `LayerEffectsDefaults` declares for it.
     public enum Kind: String, CaseIterable, Sendable, Identifiable {
         case blur, brightness, contrast, saturation, hueRotate, invert, sepia
 

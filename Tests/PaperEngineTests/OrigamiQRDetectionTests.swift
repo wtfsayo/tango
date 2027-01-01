@@ -34,9 +34,9 @@ import Testing
         }
         runtime.tick(dt: 0)
         expectEmpty()
-        let request = try #require(runtime.qrDetection.requests[scan.id])
-        #expect(request.layer == view.id && !request.highQuality)
-        request.apply([code("first"), code("second", x: 100)], pixels: pixels, screenScale: 2)
+        let request = try #require(runtime.imageDetection.requests[scan.id])
+        #expect(request.layer == view.id && request.settings == 0)
+        request.apply(.qr([code("first"), code("second", x: 100)]), pixels: pixels, scanned: pixels, screenScale: 2)
         runtime.tick(dt: 0)
         #expect(values("detected") == [.bool(true), .bool(true)])
         #expect(values("message") == [.text("first"), .text("second")])
@@ -48,27 +48,27 @@ import Testing
         runtime.update(document: doc)
         runtime.tick(dt: 0)
         expectEmpty()
-        #expect(!runtime.qrDetection.isEnabled)
-        request.apply([code("late")], pixels: pixels, screenScale: 1)
+        #expect(!runtime.imageDetection.isEnabled)
+        request.apply(.qr([code("late")]), pixels: pixels, scanned: pixels, screenScale: 1)
         doc.graph.update(enabled) { $0.inputs["value0"] = .bool(true) }
         runtime.update(document: doc)
         runtime.tick(dt: 0)
         expectEmpty()
-        #expect(runtime.qrDetection.requests[scan.id] !== request)
+        #expect(runtime.imageDetection.requests[scan.id] !== request)
     }
 
     @Test func fitFillStretchAndAutoSizeUseCurrentGeometry() throws {
-        let detector = OrigamiQRDetection(), node = UUID()
+        let detector = OrigamiImageDetection(), node = UUID()
         var view = Layer(kind: .image, properties: [.scale: .number(2), .anchor: .point(.zero), .position: .point(.zero)])
         let inputs: [[Value]] = [[.bool(true)], [.text(view.id.uuidString)], [.number(1)]]
-        _ = detector.rows(node: node, inputs: inputs, in: ResolvedLayer(view))
+        _ = detector.evaluate(.qr, node: node, inputs: inputs, in: ResolvedLayer(view))
         let request = try #require(detector.requests[node])
-        request.apply([code("qr")], pixels: pixels, screenScale: 2)
+        request.apply(.qr([code("qr")]), pixels: pixels, scanned: pixels, screenScale: 2)
         func check(_ mode: String, _ width: Double, _ height: Double, _ start: Point2, _ end: Point2) {
             view.set(.size, .size(Size2(width: width, height: height)))
             view.set(.contentMode, .text(mode))
             detector.beginFrame()
-            let row = detector.rows(node: node, inputs: inputs, in: ResolvedLayer(view))[0]
+            let row = detector.evaluate(.qr, node: node, inputs: inputs, in: ResolvedLayer(view))[0]
             #expect(row[2] == .point(start))
             #expect(row[5] == .point(end))
         }

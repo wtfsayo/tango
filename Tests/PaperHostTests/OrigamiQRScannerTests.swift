@@ -29,7 +29,7 @@ import Testing
 
     @Test func actualCodeDecodesOnceAndLosingThePictureClearsIt() async throws {
         let (document, node) = fixture()
-        let image = try picture(), scanner = OrigamiQRScanner()
+        let image = try picture(), scanner = OrigamiImageScanner()
         let runtime = Runtime(document: document)
         func output(_ port: String) -> Value? { runtime.outputValue(.init(node: node, port: port)) }
         runtime.tick(dt: 0)
@@ -56,12 +56,14 @@ import Testing
         #expect(runtime.hardwareRequests.isEmpty)
     }
 
-    @Test func inFlightVideoResultCannotReviveRemovedDisabledOrStoppedDetector() async throws {
+    @Test(arguments: ["origamiQRDetection", "origamiFaceDetection", "origamiHandDetection", "origamiSaliencyDetection"])
+    func inFlightVideoResultCannotReviveRemovedDisabledOrStoppedDetector(kind: String) async throws {
         let image = try picture()
         for change in ["remove", "disable", "stop", "restart"] {
             let (document, node) = fixture(movie: true)
             var doc = document
-            let runtime = Runtime(document: doc), scanner = OrigamiQRScanner()
+            doc.graph.update(node) { $0.kind = kind }
+            let runtime = Runtime(document: doc), scanner = OrigamiImageScanner()
             runtime.tick(dt: 0)
             var wakes = 0
             runtime.onWake = { wakes += 1 }
@@ -82,7 +84,9 @@ import Testing
             #expect(wakes == 0)
             runtime.tick(dt: 0)
             if change == "remove" {
-                #expect(runtime.qrDetection.requests.isEmpty)
+                #expect(runtime.imageDetection.requests.isEmpty)
+            } else if kind == "origamiHandDetection" {
+                #expect(runtime.outputValue(.init(node: node, port: "hands")) == .array([]))
             } else {
                 #expect(runtime.outputValue(.init(node: node, port: "detected")) == .bool(false))
             }
