@@ -136,7 +136,6 @@ struct TangoCapture {
         // This package is new. Atomic replacement would stage it outside the private directory.
         try loaded.package.fileWrapper().write(to: packageURL, options: [], originalContentsURL: nil)
         let package = try DocumentPackage(contentsOf: packageURL)
-        try FileManager.default.removeItem(at: packageURL)
         guard package.document.graph.connections == loaded.package.document.graph.connections else {
             throw CaptureError.roundtrip("reopening the document package changed its connections")
         }
@@ -144,6 +143,13 @@ struct TangoCapture {
             package: package, registry: parityRegistry(for: package, seed: seed),
             sendsRequests: false, reachesLocalNetwork: false, startsAtOnce: false
         )
+        // Foundation can ignore TMPDIR under sandbox-exec. Render from the private
+        // package instead of writing another copy of the movie to the host cache.
+        let assets = packageURL.appendingPathComponent(DocumentPackage.assetsDirectoryName, isDirectory: true)
+        host.renderer.videoURL = { source in
+            guard package.assets[source] != nil else { return nil }
+            return assets.appendingPathComponent(source)
+        }
         let runtime = host.runtime
         let bindings = makePortBindings(
             source: source, document: package.document, registry: host.registry
@@ -233,6 +239,7 @@ struct TangoCapture {
                 try json.write(to: outputDirectory.appendingPathComponent("\(index).json"), options: .withoutOverwriting)
             }
         }
+        try FileManager.default.removeItem(at: packageURL)
     }
 
     private static func paritySeedFromEnvironment() throws -> UInt32? {
