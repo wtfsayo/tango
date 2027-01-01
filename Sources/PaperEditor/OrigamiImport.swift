@@ -852,6 +852,7 @@ nonisolated struct OrigamiGraph {
         index(screen)
         let views = layerViews()
         var drags: [LayerID: (touch: NodeID, split: NodeID)] = [:]
+        var firstTouchAxes: NodeID?
         var twoFinger: NodeID?
         for id in patchOrder {
             guard let source = patches[id], var node = nodes[id] else { continue }
@@ -888,19 +889,68 @@ nonisolated struct OrigamiGraph {
                 let rawGesture = setting("Gesture", on: id)?.numberValue ?? 1
                 let gesture = Int((rawGesture.isFinite ? min(max(rawGesture, 0), 6) : 1).rounded(.towardZero))
                 let x = node.position.x, y = node.position.y
-                if gesture >= 3 {
-                    // Origami's Pop Switch reads two-finger gestures from the whole screen
-                    // (and the Mac trackpad), from the first touch down and without Enable
-                    // or Layer gating. One input serves every such switch on the screen.
-                    let input: NodeID
-                    if let existing = twoFinger {
-                        input = existing
-                    } else {
-                        let shared = PatchNode(kind: "origamiTwoFinger", position: .init(x: x - 312, y: y), layerID: screen.id)
-                        generated.append(shared)
-                        twoFinger = shared.id
-                        input = shared.id
+                let mode = source.inputs.first { $0.name == "Gesture" }
+                let target = source.inputs.first { $0.name == "Layer" }
+                let wiredLayer = connections.contains { $0.2 == id && $0.3 == target?.id }
+                let selectable = wiredLayer || connections.contains { $0.2 == id && $0.3 == mode?.id }
+                // Two-finger gestures are global, independent of Layer and Enable.
+                if twoFinger == nil, selectable || gesture >= 3 {
+                    let shared = PatchNode(kind: "origamiTwoFinger",
+                                           position: .init(x: x - (selectable ? 624 : 312), y: y), layerID: screen.id)
+                    generated.append(shared)
+                    twoFinger = shared.id
+                }
+                if selectable, let input = twoFinger {
+                    // The stock body uses Interaction only for Down. Swipe distances come
+                    // from Global First Touch, not from the target's local coordinates.
+                    if firstTouchAxes == nil {
+                        let first = PatchNode(kind: "origamiSingleTouch", position: .init(x: x - 936, y: y - 216))
+                        let axes = PatchNode(kind: "splitPoint", position: .init(x: x - 624, y: y - 216))
+                        generated += [first, axes]
+                        cables.append(.init(from: .init(node: first.id, port: "location"), to: .init(node: axes.id, port: "point")))
+                        firstTouchAxes = axes.id
                     }
+                    let reference = target.flatMap { targets[$0.id] } ?? 0
+                    let layer = reference == 0 ? (wiredLayer ? nil : screen.id) : layers[reference]?.id
+                    if layer == nil && !wiredLayer {
+                        warnings.append("“\(source.name)” has no gesture target. Swipe gestures are unbound.")
+                    }
+                    var touch = PatchNode(kind: PatchKind.interaction, position: .init(x: x - 624, y: y + 288), layerID: layer)
+                    touch.origamiInteraction = true
+                    touch.observesDescendantTouches = true
+                    if let target, wiredLayer {
+                        routedInputs[id, default: [:]][target.id] = .init(node: touch.id, port: OrigamiLayerTarget.port)
+                    }
+                    if let enable = source.inputs.first(where: { $0.name == "Enable" }) {
+                        touch.inputs["enabled"] = node.inputs.removeValue(forKey: "enabled")
+                        routedInputs[id, default: [:]][enable.id] = .init(node: touch.id, port: "enabled")
+                        nodes[id] = node
+                    }
+                    let selector = PatchNode(kind: "origamiValueIndex", position: .init(x: x - 624, y: y - 408),
+                                             name: "Gesture", inputs: ["value": .number(Double(gesture))])
+                    if let mode {
+                        routedInputs[id, default: [:]][mode.id] = .init(node: selector.id, port: "value")
+                    }
+                    let drag = PatchNode(kind: "origamiOptionPicker", position: .init(x: x - 312, y: y - 360),
+                                         name: "Value Source", valueType: .number, inputCount: 7)
+                    let hold = PatchNode(kind: "origamiOptionPicker", position: .init(x: x - 312, y: y + 72),
+                                         name: "Gesture Active", valueType: .bool, inputCount: 7)
+                    generated += [touch, selector, drag, hold]
+                    for picker in [drag, hold] {
+                        cables.append(.init(from: .init(node: selector.id, port: "value"), to: .init(node: picker.id, port: "option")))
+                    }
+                    // Option zero leaves both pickers at their defaults: no gesture.
+                    for (index, axis) in ["x", "y", "scale", "rotation", "x", "y"].enumerated() {
+                        let slot = "value\(index + 1)"
+                        let swipe = index < 2
+                        cables.append(.init(from: .init(node: swipe ? firstTouchAxes! : input, port: axis),
+                                            to: .init(node: drag.id, port: slot)))
+                        cables.append(.init(from: .init(node: swipe ? touch.id : input, port: swipe ? "down" : "active"),
+                                            to: .init(node: hold.id, port: slot)))
+                    }
+                    cables.append(.init(from: .init(node: drag.id, port: "value"), to: .init(node: node.id, port: "drag")))
+                    cables.append(.init(from: .init(node: hold.id, port: "value"), to: .init(node: node.id, port: "hold")))
+                } else if gesture >= 3, let input = twoFinger {
                     cables.append(Connection(from: .init(node: input, port: "active"), to: .init(node: node.id, port: "hold")))
                     let value: String
                     switch gesture {

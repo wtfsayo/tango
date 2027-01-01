@@ -6,6 +6,92 @@ import PaperEngine
 
 @MainActor
 @Suite struct OrigamiPopSwitchTouchTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TANGO_ORIGAMI_SYSTEM_PATCHES"] != nil))
+    func stockGestureAndLayerFollowEditedDriversAfterReopening() throws {
+        let folder = try #require(try OrigamiFixture.stockFolders()["origami.PopSwitch"])
+        let (source, imported) = try OrigamiFixture.stock(in: folder, drivingInputs: true)
+        let pop = try #require(imported.graph.nodes.first { $0.kind == "origamiPopSwitch" })
+        let card = Layer(name: "Card", kind: .view, properties: [
+            .anchor: .point(.zero), .position: .point(.zero), .size: .size(Size2(width: 150, height: 150)),
+        ])
+        let frame = 1.0 / 60
+        var document = imported
+        document.screen.children.append(card)
+        func edit(_ index: Int, _ value: Value) throws {
+            let driver = try #require(source.nodes[OrigamiFixture.stockDriver(index).patch])
+            document.graph.update(driver.id) { $0.inputs["value"] = value }
+        }
+        func reopen() throws -> Runtime {
+            let runtime = Runtime(document: try PaperModel.Document.decode(from: document.encoded()))
+            runtime.tick(dt: frame)
+            return runtime
+        }
+        func value(_ runtime: Runtime) throws -> Double {
+            try #require(runtime.outputValue(.init(node: pop.id, port: "value"))?.numberValue)
+        }
+        try edit(3, .number(0))
+        try edit(4, .number(100))
+        let inside = Point2(x: 40, y: 40), outside = Point2(x: 200, y: 250)
+        let cases: [(Double, String, Point2, Bool, Double)] = [
+            (0, "", inside, true, 0),
+            (1, "", outside, true, 40),
+            (1, "missing", inside, true, 0),
+            (1, card.id.uuidString, outside, true, 0),
+            (1, card.id.uuidString, inside, false, 0),
+            (2, card.id.uuidString, inside, true, 60),
+        ]
+        for (gesture, layer, point, enabled, expected) in cases {
+            try edit(0, .bool(enabled))
+            try edit(1, .text(layer))
+            try edit(2, .number(gesture))
+            let runtime = try reopen()
+            runtime.send(.touchDown(point))
+            runtime.tick(dt: frame)
+            let moved = point + Point2(x: 40, y: 60)
+            runtime.send(.touchMoved(moved))
+            runtime.tick(dt: frame)
+            #expect(try value(runtime) == expected)
+            runtime.send(.touchUp(moved))
+            runtime.tick(dt: frame)
+            #expect(runtime.outputValue(.init(node: pop.id, port: "on")) == .bool(expected > 0))
+        }
+
+        // A live retarget releases the old layer while the finger is still down.
+        try edit(0, .bool(true))
+        try edit(1, .text(card.id.uuidString))
+        try edit(2, .number(2))
+        let tracking = try reopen()
+        tracking.send(.touchDown(inside))
+        tracking.tick(dt: frame)
+        tracking.send(.touchMoved(Point2(x: 40, y: 90)))
+        tracking.tick(dt: frame)
+        #expect(try value(tracking) == 50)
+        try edit(1, .text("missing"))
+        tracking.update(document: try PaperModel.Document.decode(from: document.encoded()))
+        tracking.tick(dt: frame)
+        #expect(tracking.outputValue(.init(node: pop.id, port: "on")) == .bool(true))
+
+        // Only Down is gated: all four two-finger modes still work outside a disabled target.
+        try edit(0, .bool(false))
+        let pinches: [(Double, Double)] = [(3, 0.2), (4, -358), (5, 12), (6, 7)]
+        for (mode, expected) in pinches {
+            try edit(2, .number(mode))
+            let runtime = try reopen()
+            let arm = Point2(x: 50, y: 0)
+            runtime.send(.touchBegan(id: 0, outside - arm))
+            runtime.send(.touchBegan(id: 1, outside + arm))
+            runtime.tick(dt: frame)
+            let angle = 2.0 * Double.pi / 180
+            let rotated = Point2(x: cos(angle) * 60, y: sin(angle) * 60)
+            let center = outside + Point2(x: 12, y: 7)
+            runtime.send(.touchChanged(id: 0, center - rotated))
+            runtime.send(.touchChanged(id: 1, center + rotated))
+            runtime.tick(dt: frame)
+            let actual = try value(runtime)
+            #expect(abs(actual - expected) < 1e-6)
+        }
+    }
+
     @Test(arguments: [nil, 0, 99] as [UInt64?])
     func secondPressOnChildInterruptsScreenSwitchOnlyForScreenTargets(target: UInt64?) throws {
         let card = Layer(name: "Card", kind: .view, properties: [

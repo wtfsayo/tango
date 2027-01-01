@@ -156,6 +156,7 @@ extension StandardPatches {
         var lastInput: Double
         var base: Double
         var wasDown: Bool
+        var tap: (start: Double, target: Double, time: Double)?
     }
 
     // LocationPatch.cpp stores only the presets as floats. Override zero uses live device values.
@@ -264,7 +265,8 @@ extension StandardPatches {
             inputs: [PortSpec("input", "Progress", .number, .number(0.5)), PortSpec("disabled", "Disabled", .bool),
                      PortSpec("down", "Down", .bool), PortSpec("drag", "Drag", .point),
                      PortSpec("width", "Width", .number, .number(300)), PortSpec("thumbSize", "Thumb Size", .number, .number(28)),
-                     PortSpec("trackHeight", "Track Height", .number, .number(4))],
+                     PortSpec("trackHeight", "Track Height", .number, .number(4)),
+                     PortSpec("tap", "Track Tap", .pulse), PortSpec("tapPosition", "Tap Position", .point)],
             outputs: [PortSpec("progress", "Progress", .number), PortSpec("scrubbing", "Scrubbing", .bool),
                       PortSpec("thumbX", "Thumb X", .number), PortSpec("fillSize", "Fill Size", .size),
                       PortSpec("height", "Track Height", .number), PortSpec("thumb", "Thumb Size", .size)]
@@ -275,17 +277,36 @@ extension StandardPatches {
             let previous = ctx.state(as: OrigamiSliderState.self)
             var state = previous ?? OrigamiSliderState(value: input, lastInput: input, base: input, wasDown: false)
             let down = ctx.bool(2) && !ctx.bool(1)
-            if input != state.lastInput { state.value = input; state.lastInput = input }
+            if input != state.lastInput {
+                state.tap = nil
+                state.value = input
+                state.lastInput = input
+            }
             if down && travel > 0 {
+                state.tap = nil
                 if !state.wasDown { state.base = state.value }
                 state.value = (state.base + ctx.inputs[3].pointValue.x / travel).clampedFinite(0...1)
+            } else if ctx.pulse(7), !ctx.bool(1), travel > 0 {
+                let target = (0.5 + ctx.inputs[8].pointValue.x / travel).clampedFinite(0...1)
+                state.tap = (state.value, target, ctx.time)
+            }
+            // The stock Classic Animation (curve 8, half a second) drives both
+            // the thumb position and the Progress patch that reads that position.
+            if let tap = state.tap {
+                let fraction = (ctx.time - tap.time) / 0.5
+                if fraction >= 1 {
+                    state.value = tap.target
+                    state.tap = nil
+                } else {
+                    state.value = OrigamiAnimation.ease(8, tap.start, tap.target, fraction)
+                }
             }
             state.wasDown = down
             ctx.state = state
             // Layer Info has no size on the first tick. The component resets the drag
             // one tick later, after layout supplies the track width.
             let first = previous == nil
-            ctx.wantsNextFrame = first
+            ctx.wantsNextFrame = first || state.tap != nil
             let progress = first ? 0 : state.value
             let offset = first ? diameter / 2 : (progress - 0.5) * travel
             ctx.outputs = [.number(progress), .bool(down), .number(offset),

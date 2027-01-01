@@ -230,8 +230,8 @@ nonisolated extension OrigamiGraph {
         for id in patchOrder {
             guard let source = patches[id], source.prototype == "ios.Slider",
                   var layer = layers[id], let view = nodes[id] else { continue }
-            func part(_ name: String, width: Double, height: Double) -> Layer {
-                var child = Layer(name: name, kind: .view)
+            func part(_ name: String, width: Double, height: Double, kind: LayerKind = .view) -> Layer {
+                var child = Layer(name: name, kind: kind)
                 child.origamiTransform = true
                 child.set(.anchor, .point(.init(x: 0.5, y: 0.5)))
                 child.set(.size, .size(.init(width: width, height: height)))
@@ -271,13 +271,31 @@ nonisolated extension OrigamiGraph {
             layer.set(.layout, .text("Stack"))
             layer.set(.axis, .text("Horizontal"))
             layer.set(.paddingHorizontal, .number(16))
+            layer.set(.alignment, .text("Center"))
+            layer.set(.spacing, .number(8))
+            // Imported stacks flow in reverse paint order. An empty image is disabled
+            // in the source, removing both its 24 points and the adjacent gap.
             layer.children.append(rail)
-            layers[id] = layer
 
             let railNode = PatchNode.view(of: rail.id), trackNode = PatchNode.view(of: track.id)
             let fillNode = PatchNode.view(of: fill.id), targetNode = PatchNode.view(of: target.id)
             let shadowNode = PatchNode.view(of: shadow.id), thumbNode = PatchNode.view(of: thumb.id)
-            let touch = PatchNode.interaction(on: target.id)
+            var touch = PatchNode.interaction(on: target.id)
+            touch.origamiInteraction = true
+            var tap = PatchNode.interaction(on: rail.id)
+            tap.origamiInteraction = true
+            func at(_ column: Double, _ row: Double) -> Point2 {
+                .init(x: view.position.x + column * 300, y: view.position.y + row * 264)
+            }
+            touch.position = at(-2, 0)
+            tap.position = at(-2, 1)
+            let disabled = PatchNode(kind: "value", position: at(-5, 0), name: "Disabled",
+                                     inputs: ["value": setting("Disabled", on: id) ?? .bool(false)], valueType: .bool)
+            let enabled = PatchNode(kind: "not", position: at(-4, 0))
+            let tapEnabled = PatchNode(kind: "and", position: at(-3, 1), name: "Tap to Set",
+                                       inputs: ["a": setting("Tap to Set", on: id) ?? .bool(false)])
+            // Interaction resets its centred position to zero on the tap frame.
+            let position = PatchNode(kind: "origamiDelayOne", position: at(-1, 1), valueType: .point)
             var slider = PatchNode(kind: "origamiSlider", position: view.position)
             for input in source.inputs {
                 let destination: PortRef
@@ -286,7 +304,25 @@ nonisolated extension OrigamiGraph {
                 case "Track Tint": destination = .init(node: fillNode.id, port: "fill")
                 case "Thumb Color": destination = .init(node: thumbNode.id, port: "fill")
                 case "Progress": destination = .init(node: slider.id, port: "input")
-                case "Disabled": destination = .init(node: slider.id, port: "disabled")
+                case "Disabled": destination = .init(node: disabled.id, port: "value")
+                case "Tap to Set": destination = .init(node: tapEnabled.id, port: "a")
+                case "Min Glyph", "Max Glyph":
+                    var image = part(input.name, width: 24, height: 24, kind: .image)
+                    image.set(.contentMode, .text("Fit"))
+                    let minimum = input.name == "Min Glyph"
+                    if minimum { layer.children.append(image) } else { layer.children.insert(image, at: 0) }
+                    let row = minimum ? 2.0 : 3.0
+                    let glyph = PatchNode.view(of: image.id, position: at(0, row))
+                    let picture = PatchNode(kind: "value", position: at(-3, row), name: input.name,
+                                            inputs: ["value": values[input.id] ?? input.defaultValue ?? .text("")], valueType: .text)
+                    let length = PatchNode(kind: "textLength", position: at(-2, row))
+                    let present = PatchNode(kind: "not", position: at(-1, row))
+                    generated += [glyph, picture, length, present]
+                    wire(picture, "value", glyph, "image")
+                    wire(picture, "value", length, "text")
+                    wire(length, "empty", present, "value")
+                    wire(present, "result", glyph, "visible")
+                    destination = .init(node: picture.id, port: "value")
                 case "Thumb Size": destination = .init(node: slider.id, port: "thumbSize")
                 case "Track Height": destination = .init(node: slider.id, port: "trackHeight")
                 default: continue
@@ -296,13 +332,23 @@ nonisolated extension OrigamiGraph {
                     slider.inputs[destination.port] = values[input.id] ?? input.defaultValue
                 }
             }
+            layers[id] = layer
             for output in source.outputs where output.name == "Progress" || output.name == "Scrubbing" {
                 routedOutputs[id, default: [:]][output.id] = .init(node: slider.id, port: output.name.lowercased())
             }
-            generated += [railNode, trackNode, fillNode, targetNode, shadowNode, thumbNode, touch, slider]
+            generated += [railNode, trackNode, fillNode, targetNode, shadowNode, thumbNode,
+                          disabled, enabled, tapEnabled, touch, tap, position, slider]
             func wire(_ from: PatchNode, _ out: String, _ to: PatchNode, _ input: String) {
                 cables.append(.init(from: .init(node: from.id, port: out), to: .init(node: to.id, port: input)))
             }
+            wire(disabled, "value", slider, "disabled")
+            wire(disabled, "value", enabled, "value")
+            wire(enabled, "result", touch, "enabled")
+            wire(enabled, "result", tapEnabled, "b")
+            wire(tapEnabled, "result", tap, "enabled")
+            wire(tap, "tap", slider, "tap")
+            wire(tap, "position", position, "value")
+            wire(position, "value", slider, "tapPosition")
             wire(touch, "down", slider, "down")
             wire(touch, "drag", slider, "drag")
             wire(railNode, "frameWidth", slider, "width")

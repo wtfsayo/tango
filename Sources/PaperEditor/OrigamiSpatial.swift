@@ -61,6 +61,8 @@ nonisolated extension OrigamiGraph {
             guard let source = patches[id] else { continue }
             if layers[id] != nil, let view = nodes[id] {
                 for port in source.inputs where ["position", "rotation", "pivot"].contains(port.name.lowercased()) {
+                    // Slider publishes Position as a Point, already mapped to the view.
+                    if source.prototype == "ios.Slider", port.name == "Position", port.type == 1 { continue }
                     guard connections.contains(where: { $0.2 == id && $0.3 == port.id }) else { continue }
                     let name = port.name.lowercased()
                     let split = PatchNode(kind: "split3D", position: .init(x: view.position.x - 300, y: view.position.y))
