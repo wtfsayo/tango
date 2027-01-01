@@ -1,5 +1,6 @@
 import Foundation
 import Compression
+import zlib
 
 /// A bounded reader for the stored and deflated ZIP entries used by Origami documents.
 nonisolated struct OrigamiArchive {
@@ -63,12 +64,10 @@ nonisolated struct OrigamiArchive {
                 guard written == length else { throw OrigamiImport.Error.invalidArchive }
                 bytes = output
             }
-            var checksum: UInt32 = 0xffffffff
-            for byte in bytes {
-                checksum ^= UInt32(byte)
-                for _ in 0..<8 { checksum = (checksum >> 1) ^ (checksum & 1 == 0 ? 0 : 0xedb88320) }
+            let checksum = bytes.withUnsafeBytes { buffer in
+                crc32_z(0, buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count)
             }
-            guard Int(checksum ^ 0xffffffff) == crc else { throw OrigamiImport.Error.invalidArchive }
+            guard Int(checksum) == crc else { throw OrigamiImport.Error.invalidArchive }
             entries[name] = bytes
             total += length
             offset += 46 + nameLength + extra + comment
