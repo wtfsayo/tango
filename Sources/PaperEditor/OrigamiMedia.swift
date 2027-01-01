@@ -411,7 +411,11 @@ nonisolated extension OrigamiGraph {
                 cables.append(Connection(from: .init(node: node.id, port: "frameHeight"), to: .init(node: map, port: "height")))
                 cables.append(Connection(from: .init(node: map, port: "image"), to: .init(node: node.id, port: "image")))
             }
-            guard source.builtin == 7007 || source.builtin == 7019 || source.builtin == 7021,
+            if source.builtin == 7013 {
+                try connectKeyframes1(id, source: source, node: node, cables: &cables)
+                continue
+            }
+            guard source.builtin == 7007 || source.builtin == 7012 || source.builtin == 7019 || source.builtin == 7021,
                   let layer = layers[id] else { continue }
             // Fill Style (LayerPorts::ContentMode, tag 26) is a number in Origami and a named
             // Content Mode in Tango: a cable reaches the view through the adapter that names it.
@@ -428,6 +432,10 @@ nonisolated extension OrigamiGraph {
             guard layer.kind.hasPlayhead else { continue }
             let time = PatchNode(kind: "videoTime", position: .init(x: node.position.x + 300, y: node.position.y), layerID: layer.id)
             generated.append(time)
+            if source.builtin == 7012 {
+                connectVideoStream(id, source: source, node: node, layer: layer, time: time, cables: &cables)
+                continue
+            }
             // Playback (LayerPorts::PlaybackType, tag 147): 0 is Synchronous, where Origami's
             // engine keeps the time; the default, Asynchronous, follows the player, as Tango's
             // own videos do.
@@ -476,6 +484,44 @@ nonisolated extension OrigamiGraph {
             cables.append(Connection(from: .init(node: time.id, port: "duration"), to: .init(node: scrub.id, port: "duration")))
             cables.append(Connection(from: .init(node: scrub.id, port: "time"), to: .init(node: node.id, port: "time")))
         }
+    }
+
+    /// HLSLayerPatch (video_patches.cpp) never uses Video File’s prototype clock or
+    /// substitutes the scrub target for Current Time. All three outputs come from the player.
+    private mutating func connectVideoStream(
+        _ id: UInt64, source: SourcePatch, node: PatchNode, layer: Layer, time: PatchNode, cables: inout [Connection]
+    ) {
+        var stream = PatchNode(kind: "origamiVideoStream", position: .init(x: node.position.x - 300, y: node.position.y))
+        for input in source.inputs {
+            let port: String
+            switch (input.tag, input.name) {
+            case (148, _), (0, "URL"): port = "url"
+            case (142, _), (0, "Scrub"): port = "scrub"
+            case (143, _), (0, "Scrub Time"): port = "scrubTime"
+            case (141, _), (0, "Play"): ports[id, default: [:]][input.id] = "playing"; continue
+            case (144, _), (0, "Rate"): ports[id, default: [:]][input.id] = "playbackRate"; continue
+            case (145, _), (0, "Loop"): ports[id, default: [:]][input.id] = "loops"; continue
+            case (146, _), (0, "Volume"): ports[id, default: [:]][input.id] = "volume"; continue
+            default: continue
+            }
+            routedInputs[id, default: [:]][input.id] = .init(node: stream.id, port: port)
+            stream.inputs[port] = values[input.id] ?? input.defaultValue
+        }
+        generated.append(stream)
+        for port in ["video", "time"] {
+            cables.append(Connection(from: .init(node: stream.id, port: port), to: .init(node: node.id, port: port)))
+        }
+        for output in source.outputs {
+            let port: String
+            switch (output.tag, output.name) {
+            case (1001, _), (0, "Current Time"): port = "time"
+            case (1002, _), (0, "Duration"): port = "duration"
+            case (1004, _), (0, "Natural Size"): port = "size"
+            default: continue
+            }
+            routedOutputs[id, default: [:]][output.id] = .init(node: time.id, port: port)
+        }
+        warnings.append("“\(layer.name)” needs permission in the Video inspector for each public HTTPS stream. Shared players and snapshots don’t load streams. An invalid address stops playback. Speed is limited to 16×, and reverse playback and seeking depend on the stream.")
     }
 
     /// A synchronous Video File: an Origami Video Clock keeps its time as Origami's engine

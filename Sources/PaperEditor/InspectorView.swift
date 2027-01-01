@@ -43,6 +43,7 @@ let inspectorSections: [(title: String, symbol: String, rows: [InspectorRow])] =
         .one("positionZ"), .one("anchor"), .one("pivot"), .one("pivotZ"),
         .one("rotation"), .one("rotationX"), .one("rotationY"), .one("scale"),
     ]),
+    ("Clone", "rectangle.on.rectangle.dashed", [.one("cloneLayer")]),
     ("In a Stack or Grid", "rectangle.split.3x1", [.one("widthMode"), .one("heightMode"), .one("absolute")]),
     ("Children", "square.grid.2x2", [
         .one("layout"), .one("axis"), .one("columns"), .one("alignment"), .one("distribution"), .one("spacing"),
@@ -50,6 +51,7 @@ let inspectorSections: [(title: String, symbol: String, rows: [InspectorRow])] =
         .group("Sides", ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft"], ["T", "R", "B", "L"]),
         .one("sublayerStacking"), .one("capBaseline"),
     ]),
+    ("Perspective", "view.3d", [.one("perspective"), .one("cameraOrigin"), .one("cameraRotation")]),
     ("Scrolling", "scroll", [
         .one("pageSize"), .one("scrollPagePadding"), .one("scrollPageProjection"),
         .one("scrollDeceleration"), .one("scrollRubberBand"),
@@ -279,6 +281,9 @@ struct InspectorView: View {
                     }
                     if !rows.isEmpty {
                         Section(isExpanded: expanded(section.title == "Video" && layer.kind == .image ? "Image" : section.title)) {
+                            if section.title == "Video", layer.kind == .video {
+                                VideoStreamPermission(store: store, layer: layer)
+                            }
                             ForEach(rows, id: \.row) { item in
                                 if let label = item.row.label, item.inputs.count > 1 {
                                     InputGroupRow(store: store, layer: layer, label: label, inputs: item.inputs, suffixes: item.suffixes)
@@ -960,6 +965,8 @@ struct PropertyEditor: View {
                 SymbolField(symbol: value.textValue) { set(.text($0)) }
             } else if property == .video {
                 VideoField(store: store, layer: layer)
+            } else if property == .cloneLayer {
+                CloneSourcePicker(store: store, layer: layer)
             } else if let symbols = optionSymbols(for: property, in: layer) {
                 Picker(property.displayName, selection: Binding(get: { value.textValue }, set: { set(.text($0)) })) {
                     ForEach(layer.input(for: property).options, id: \.self) { option in
@@ -982,6 +989,8 @@ struct PropertyEditor: View {
             }
         case .array where property == .effects:
             LayerEffectsEditor(store: store, layer: layer)
+        case .array where property == .cameraOrigin || property == .cameraRotation:
+            ValueEditor(value: value, type: .array, options: [], name: property.displayName) { next, _ in set(next) }
         case .json where property == .reflectiveProps:
             OrigamiJSONEditor(value: value, commit: set)
         case .pulse, .array, .json:
@@ -1434,6 +1443,7 @@ struct PatchInputRow: View {
                 }
                 .labelsHidden()
             } else if port.type == .json && (node.kind == "origamiJSONValue" || node.kind == "origamiOptionPicker"
+                        || node.kind == "origamiKeyframes1"
                         || node.kind == "origamiBase64Encode" || node.kind == OrigamiNetworkRequest.kind
                         || node.kind == OrigamiSoundPlayback.kind || OrigamiWebSocket.kinds.contains(node.kind)) {
                 OrigamiJSONEditor(value: store.literal(for: port, of: node)) {

@@ -16,6 +16,7 @@ import QuartzCore
 public final class PrototypeHost {
     public let runtime: Runtime
     public let renderer = LayerRenderer()
+    package let videoStreams: VideoStreamAccess
     public let pictures = PictureStore()
     public let photoPicker = LibraryPhotoPicker()
     let photoSource = PrototypePhotoSource()
@@ -181,6 +182,7 @@ public final class PrototypeHost {
     ) {
         self.restartToken = restartToken
         self.allowsMapRequests = sendsRequests
+        videoStreams = VideoStreamAccess(enabled: sendsRequests && reachesLocalNetwork)
         self.reachesLocalNetwork = reachesLocalNetwork
         let registry = registry ?? Self.registry(for: package)
         self.registry = registry
@@ -245,6 +247,9 @@ public final class PrototypeHost {
         renderer.animationData = { [weak self] in self?.assets[$0] }
         renderer.videoURL = { [weak self] source in
             guard let self else { return nil }
+            if VideoStream.isSource(source) {
+                return self.videoStreams.url(for: source, playingVideo: self.playsVideo)
+            }
             let generated = self.runtime.base64Resources.decoded
             if generated[source] != nil { return VideoFiles.assetURL(for: source, assets: generated) }
             if let url = self.photoSource.movieURL(named: source) { return url }
@@ -254,6 +259,11 @@ public final class PrototypeHost {
             // address it likes) no check here sees, so it could reach this device's network.
             if !reachesLocalNetwork, let url, !url.isFileURL { return nil }
             return url
+        }
+        runtime.videoStreamReading = { [weak renderer] node in renderer?.streamReading(for: node) }
+        renderer.onStreamChange = { [weak self] in
+            self?.runtime.setNeedsFrame()
+            self?.onWake?()
         }
         SceneAssetClient(assets: { [weak self] in self?.assets ?? [:] }, fetches: sendsRequests).attach(to: renderer)
         // Fonts and Material glyphs come with the document; one a cable names that it does

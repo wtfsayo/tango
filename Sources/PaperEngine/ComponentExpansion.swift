@@ -79,11 +79,26 @@ public enum ComponentExpansion {
         var copied = 0
         /// The component nesting each Broadcast and Receive sits in, outermost first.
         var variableScopes: [NodeID: [String]] = [:]
+        /// For each component that holds a Clone Layer, the IDs of its views; empty for one
+        /// that holds none.
+        var cloneScopes: [ComponentID: Set<UUID>] = [:]
 
         mutating func expand(
             root: Layer, graph: Graph, map: (UUID) -> UUID, scope: [String], depth: Int, component: ComponentID? = nil
         ) -> Layer {
-            let layer = expand(layer: root, map: map, scope: scope, depth: depth)
+            // A Clone Layer inside a component names a view of that component, which each
+            // instance copies under its own IDs; one outside it keeps its name. Worked out
+            // once a component, and only for one that holds a clone.
+            var local: Set<UUID> = []
+            if depth > 0, let component {
+                if let known = cloneScopes[component] {
+                    local = known
+                } else {
+                    local = root.containsClone ? Set(root.flattened.map(\.id)) : []
+                    cloneScopes[component] = local
+                }
+            }
+            let layer = expand(layer: root, map: map, local: local, scope: scope, depth: depth)
 
             // An instance's patch carries two kinds of cable: those on the component's
             // published ports, which go to the patches inside, and those on its own view
@@ -165,7 +180,7 @@ public enum ComponentExpansion {
             return layer
         }
 
-        private mutating func expand(layer: Layer, map: (UUID) -> UUID, scope: [String], depth: Int) -> Layer {
+        private mutating func expand(layer: Layer, map: (UUID) -> UUID, local: Set<UUID>, scope: [String], depth: Int) -> Layer {
             let id = map(layer.id)
             guard layer.kind == .component, let use = layer.component,
                   let definition = document.component(use.id), depth < ComponentExpansion.depthLimit,
@@ -174,7 +189,10 @@ public enum ComponentExpansion {
             else {
                 var copy = layer
                 copy.id = id
-                copy.children = layer.children.map { expand(layer: $0, map: map, scope: scope, depth: depth) }
+                if copy.isClone, !local.isEmpty {
+                    copy.remapCloneSources { local.contains($0) ? map($0) : nil }
+                }
+                copy.children = layer.children.map { expand(layer: $0, map: map, local: local, scope: scope, depth: depth) }
                 return copy
             }
 
@@ -210,6 +228,7 @@ public enum ComponentExpansion {
             result.shader = body.shader
             result.custom = body.custom
             result.scene = body.scene
+            result.origamiClone = body.origamiClone
             for property in LayerProperty.instanceOwned {
                 result.properties[property] = layer.properties[property]
             }

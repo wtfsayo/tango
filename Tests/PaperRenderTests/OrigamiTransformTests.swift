@@ -49,6 +49,42 @@ private func close(_ a: CATransform3D, _ b: CATransform3D, tolerance: Double = 1
         return renderer.layer(for: layer.id)!
     }
 
+    @Test func nestedPerspectiveSharesOneCameraForPaintingAndPicking() throws {
+        let card = view([.position: .point(.init(x: 60, y: 45)), .positionZ: .number(50),
+                         .size: .size(.init(width: 10, height: 10)), .fill: .color(.black)], imported: true)
+        var nested = view([.perspective: .number(25)], imported: true)
+        nested.children = [card]
+        var group = view([.perspective: .number(100), .rotation: .number(80)], imported: true)
+        group.children = [nested]
+        let renderer = LayerRenderer()
+        renderer.contentsScale = 1
+        func draw(_ group: Layer, black: Double, white: Double) throws {
+            let root = screen([group], width: 100, height: 100)
+            let tree = ResolvedLayer(root)
+            renderer.render(tree)
+            let container = try #require(renderer.layer(for: group.id))
+            let inner = try #require(renderer.layer(for: nested.id))
+            let content = try #require(renderer.layer(for: card.id))
+            #expect(container is CATransformLayer)
+            #expect(CATransform3DIsIdentity(container.transform))
+            #expect(CATransform3DIsIdentity(inner.sublayerTransform))
+            #expect(content.zPosition == 50 && CATransform3DIsIdentity(content.transform))
+            let image = try #require(renderer.snapshot(layer: root.id))
+            #expect(pixel(image, x: Int(black), y: 50).red < 15)
+            #expect(pixel(image, x: Int(white), y: 50).red > 240)
+            #expect(tree.hitTest(.init(x: black, y: 50)).first == card.id)
+            #expect(!tree.hitTest(.init(x: white, y: 50)).contains(card.id))
+            #expect(content.superlayer === inner && inner.superlayer === container)
+        }
+        try draw(group, black: 80, white: 65)
+        group.set(.cameraOrigin, .array([.number(10), .number(0), .number(0)]))
+        try draw(group, black: 55, white: 80)
+        group.set(.cameraRotation, .array([.number(0), .number(0), .number(180)]))
+        try draw(group, black: 35, white: 55)
+        group.set(.perspective, .number(0))
+        try draw(group, black: 65, white: 80)
+    }
+
     @Test func fractionalPivotIsPlacedDirectlyFromTheAnchor() throws {
         for imported in [false, true] {
             let card = view([

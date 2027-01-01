@@ -180,6 +180,8 @@ extension StandardPatches {
     }
 
     static let origamiMedia: [PatchDefinition] = [
+        VideoStream.definition,
+        OrigamiKeyframes1.definition,
         PatchDefinition(
             kind: "origamiCameraSample", name: "Sample Camera", category: .media,
             summary: "Samples the current camera frame while Sample is on and keeps it on release.",

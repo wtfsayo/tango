@@ -88,7 +88,7 @@ public final class LayerRenderer {
     private var pendingParticles: [(surface: OrigamiParticleSurface, settings: OrigamiParticleSettings, time: Double, image: String, layer: CALayer)] = []
     /// For video views: the layer showing the picture, a glyph for when there is none,
     /// what the view plays and, in a Viewer that plays video, its player.
-    private final class VideoEntry {
+    final class VideoEntry {
         let picture = CALayer()
         let glyph = CALayer()
         var source = ""
@@ -217,6 +217,7 @@ public final class LayerRenderer {
     /// Finds the file or web address a Video view's `video` names. Without one, or for a
     /// name it does not know, the view shows a placeholder.
     public var videoURL: ((String) -> URL?)?
+    package var onStreamChange: (() -> Void)?
     public var animationData: ((String) -> Data?)?
     /// Only live playback can choose a cheaper moving frame for Automatic.
     public var movingPreview = false
@@ -407,7 +408,8 @@ public final class LayerRenderer {
         var seen: Set<Key> = []
         // A page can lose its push or become a plain view without changing its ID or kind.
         for decoration in pushes.values { decoration.active = false }
-        let screen = sync(tree, seen: &seen)
+        // Each imported Clone Layer shows the view it names, found again every frame.
+        let screen = sync(tree.linkingClones(), seen: &seen)
         for (key, decoration) in pushes where !decoration.active {
             dropPushDecoration(for: key)
         }
@@ -919,6 +921,8 @@ public final class LayerRenderer {
 
     private func makeLayer(for node: ResolvedLayer, plainGroup: Bool) -> CALayer {
         switch node.kind {
+        case .view where node.isPerspectiveGroup:
+            return CATransformLayer()
         case .view where plainGroup:
             return CALayer()
         case .ellipse, .view:
@@ -1095,8 +1099,8 @@ public final class LayerRenderer {
 
     /// The layer showing `node`: its own, or, when it has Effects to draw, the layer that
     /// stands in its place and shows it filtered once the tree is in place.
-    private func sync(_ node: ResolvedLayer, seen: inout Set<Key>) -> CALayer {
-        let layer = syncContent(node, seen: &seen)
+    private func sync(_ node: ResolvedLayer, seen: inout Set<Key>, insideCamera: Bool = false) -> CALayer {
+        let layer = syncContent(node, seen: &seen, insideCamera: insideCamera)
         let key = Key(id: node.id, instance: node.instance)
         let chain = node.hasValue(.effects) ? LayerEffect.drawn(node.value(.effects), on: node.kind) : []
         guard !chain.isEmpty else {
@@ -1110,7 +1114,7 @@ public final class LayerRenderer {
         return host.wrapper
     }
 
-    private func syncContent(_ node: ResolvedLayer, seen: inout Set<Key>) -> CALayer {
+    private func syncContent(_ node: ResolvedLayer, seen: inout Set<Key>, insideCamera: Bool) -> CALayer {
         let key = Key(id: node.id, instance: node.instance)
         seen.insert(key)
         let order = visits
@@ -1121,9 +1125,10 @@ public final class LayerRenderer {
         let outline = node.kind == .view ? outline(of: node, corners: corners) : nil
         // Origami uses a plain layer for groups. A shape layer clips fractional
         // text bounds differently, even with no path.
-        let plainGroup = node.origamiTransform && node.shader == nil && outline?.drawsPath == false
+        let camera = node.isPerspectiveGroup
+        let plainGroup = camera || (node.origamiTransform && node.shader == nil && outline?.drawsPath == false)
         let swapsViewClass = node.kind == .view && kinds[key] == .view
-            && layers[key].map { ($0 is CAShapeLayer) == plainGroup } == true
+            && layers[key].map { ($0 is CAShapeLayer) == plainGroup || ($0 is CATransformLayer) != camera } == true
         if let existing = layers[key], kinds[key] == node.kind, (surfaces[key] == nil) == (surface == nil),
            (existing is OrigamiTextLayer) == (node.kind == .text && node.origamiTransform), !swapsViewClass {
             layer = existing
@@ -1155,7 +1160,16 @@ public final class LayerRenderer {
 
         surfaces[key] = surface
         let strokeWidth = visibleStrokeWidth(of: node)
-        apply(node, to: layer, strokeWidth: strokeWidth, corners: corners, outline: outline)
+        apply(node, to: layer, strokeWidth: strokeWidth, corners: corners, outline: outline, insideCamera: insideCamera)
+        if camera {
+            let children = node.paintOrder.map { sync($0, seen: &seen, insideCamera: true) }
+                .sorted { $0.zPosition < $1.zPosition }
+            let current = layer.sublayers ?? []
+            if current.count != children.count || !zip(current, children).allSatisfy({ $0 === $1 }) {
+                layer.sublayers = children
+            }
+            return layer
+        }
         if node.kind != .view {
             applyCornerMask(to: node, key: key, layer: layer)
         }
@@ -1223,7 +1237,9 @@ public final class LayerRenderer {
             return layer
         }
         var children: [CALayer] = []
-        children.reserveCapacity(node.children.count + (node.importedPush == nil ? 0 : 2))
+        children.reserveCapacity(node.children.count + node.cloneMirror.count + (node.importedPush == nil ? 0 : 2))
+        // What a Clone Layer mirrors fills it from its top-left corner, under its border.
+        for mirror in node.cloneMirror { children.append(sync(mirror, seen: &seen)) }
         // ios.Screen clips its backdrop, shadow and sliding placeholder together.
         // Keep all three in page coordinates so they share the page's transform and opacity.
         if node.isPage, let push = node.importedPush, let content = node.children.first(where: \.isScreenContent) {
@@ -1412,9 +1428,17 @@ public final class LayerRenderer {
                 }
                 border.strokeColor = node.value(.strokeColor).colorValue.cgColor
                 border.lineWidth = node.origamiBorderPosition == .inside ? inset * 2 : strokeWidth
-                applyStrokeStyle(node, to: border, inside: node.origamiBorderPosition == .inside)
-                border.strokeStart = finite(node.value(.strokeStart).numberValue).clampedFinite(0...1)
-                border.strokeEnd = finite(node.value(.strokeEnd).numberValue, or: 1).clampedFinite(0...1)
+                if node.isClone {
+                    // A Clone Layer's stroke is a plain border: its trim, cap and join are not drawn.
+                    border.lineCap = .butt
+                    border.lineJoin = .miter
+                    border.strokeStart = 0
+                    border.strokeEnd = 1
+                } else {
+                    applyStrokeStyle(node, to: border, inside: node.origamiBorderPosition == .inside)
+                    border.strokeStart = finite(node.value(.strokeStart).numberValue).clampedFinite(0...1)
+                    border.strokeEnd = finite(node.value(.strokeEnd).numberValue, or: 1).clampedFinite(0...1)
+                }
                 // Clip the content, never the part of a border outside the view.
                 if host === layer || node.origamiBorderPosition == nil {
                     children.append(border)
@@ -1560,7 +1584,8 @@ public final class LayerRenderer {
         return ViewOutline(
             customPath: customPath,
             separateBorder: separateBorder,
-            trimmed: !separateBorder && (node.value(.strokeStart).numberValue != 0 || node.value(.strokeEnd).numberValue != 1),
+            // A Clone Layer's stroke is a plain border whatever its Start and End.
+            trimmed: !separateBorder && !node.isClone && (node.value(.strokeStart).numberValue != 0 || node.value(.strokeEnd).numberValue != 1),
             drawsCornerPath: !customPath && !corners.masksContent && (corners.isPartial || node.origamiRectangle)
         )
     }
@@ -1581,6 +1606,15 @@ public final class LayerRenderer {
     private func visibleStrokeWidth(of node: ResolvedLayer) -> CGFloat {
         guard node.kind == .view || node.kind == .ellipse else { return 0 }
         let width = max(finite(node.value(.strokeWidth).numberValue), 0)
+        if node.isClone {
+            // DRViewRenderer draws a clone's stroke as its layer's border, in the first color
+            // at the width; of the trim, only Start equal to End with a Butt cap hides it.
+            let start = finite(node.value(.strokeStart).numberValue)
+            let end = finite(node.value(.strokeEnd).numberValue, or: 1)
+            guard width > 0, node.value(.strokeColor).colorValue.alpha > 0,
+                  abs(start - end) >= Double.ulpOfOne || ResolvedLayer.strokeCode(node.value(.lineCap)) != 0 else { return 0 }
+            return width
+        }
         guard width > 0, node.origamiBorderPosition != nil || (node.origamiTransform && node.hasValue(.lineCap)) else { return width }
         // StrokeSettingsIsVisible omits empty butt-cap trims entirely. An invisible
         // border must not create a wrapper or replace a group's composite shadow.
@@ -1664,16 +1698,13 @@ public final class LayerRenderer {
         }
         let x = finite(node.rotationX), y = finite(node.rotationY), z = finite(node.rotation)
         let positionZ = finite(node.positionZ)
-        let radians = Double.pi / 180
         let epsilon = Double.ulpOfOne
         var transform = CATransform3DIdentity
         // Origami opts into perspective before checking the individual rotation thresholds.
         if screenWidth > 0 && (x != 0 || y != 0 || positionZ != 0) {
             transform.m34 = -1.0 / screenWidth
         }
-        if abs(x) > epsilon { transform = CATransform3DRotate(transform, radians * x, 1, 0, 0) }
-        if abs(y) > epsilon { transform = CATransform3DRotate(transform, radians * y, 0, 1, 0) }
-        if abs(z) > epsilon { transform = CATransform3DRotate(transform, radians * z, 0, 0, 1) }
+        transform = ResolvedLayer.rotated(transform, by: .init(x, y, z))
         // Uniform scale includes depth even on a flat layer. Only software snapshots
         // need an affine substitute for this matrix.
         if abs(scale - 1) >= epsilon * abs(scale + 1) {
@@ -1684,7 +1715,7 @@ public final class LayerRenderer {
     }
 
     private func apply(
-        _ node: ResolvedLayer, to layer: CALayer, strokeWidth: CGFloat, corners: Corners, outline: ViewOutline?
+        _ node: ResolvedLayer, to layer: CALayer, strokeWidth: CGFloat, corners: Corners, outline: ViewOutline?, insideCamera: Bool
     ) {
         let size = node.size
         let width = max(finite(size.width), 0)
@@ -1710,8 +1741,14 @@ public final class LayerRenderer {
             layer.position = CGPoint(x: finite(finite(origin.x) + width * px), y: finite(finite(origin.y) + height * py))
         }
         layer.zPosition = finite(node.positionZ)
-        layer.transform = transform(for: node)
         layer.opacity = Float(min(max(finite(node.opacity, or: 1), 0), 1))
+        if layer is CATransformLayer {
+            layer.transform = insideCamera ? node.perspectiveChildTransform : CATransform3DIdentity
+            layer.sublayerTransform = insideCamera ? CATransform3DIdentity : node.perspectiveCamera
+            layer.contentsScale = scaleFactor
+            return
+        }
+        layer.transform = insideCamera ? node.perspectiveChildTransform : transform(for: node)
         #if os(macOS)
         // Reused layers must also forget a previous frame's filter.
         let filter = node.origamiTransform && node.hasValue(.blendMode)
@@ -1749,7 +1786,8 @@ public final class LayerRenderer {
             layer.cornerCurve = cornerCurve
             layer.maskedCorners = CACornerMask(rawValue: 15)
             layer.masksToBounds = true
-            if let live = cameraLayerProvider?() {
+            // The camera's one picture stays with the Camera view, not a mirror of it.
+            if !node.isMirrored, let live = cameraLayerProvider?() {
                 // The glyph shown until the camera came would stay under the picture.
                 if layer.contents != nil { layer.contents = nil }
                 if live.superlayer !== layer {
@@ -1798,7 +1836,9 @@ public final class LayerRenderer {
             let drawsCornerPath = parts.drawsCornerPath
             // An imported group without a border casts from its composited alpha.
             // A separate border supplies its own adjusted path when it is installed.
-            let compositeShadow = node.origamiTransform && !customPath && strokeWidth == 0 && !node.children.isEmpty
+            // So does a Clone Layer, from its mirror and its border.
+            let compositeShadow = node.isClone
+                || (node.origamiTransform && !customPath && strokeWidth == 0 && !node.children.isEmpty)
             let borderShadow = separateBorder && strokeWidth > 0
             let path: CGPath?
             if customPath {
@@ -1975,6 +2015,10 @@ public final class LayerRenderer {
             entry.player = nil
             entry.source = source
             entry.picture.contents = nil
+        }
+        if node.kind == .video, VideoStream.isSource(source) {
+            showStream(node, entry: entry)
+            return
         }
         if node.kind == .lottie {
             if sourceChanged { entry.inlineAnimation = OrigamiLottie(source) }

@@ -5,6 +5,8 @@ import Foundation
 /// a picture, and the shader decides every pixel from that picture, the time and its inputs.
 public struct ShaderUse: Codable, Hashable, Sendable {
     public var source: String
+    /// Original SkSL for re-export or recovery. Only `source` is compiled as Metal.
+    public var origamiSource: String?
     /// Values for the inputs the source declares, keyed by name. Missing ones use the
     /// value the source gives.
     public var inputs: [String: Value]

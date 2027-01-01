@@ -236,9 +236,27 @@ final class VideoPlayer {
     /// The last frames shown, kept so their surfaces are not reused while on screen.
     private var held: [CVPixelBuffer] = []
 
-    init(url: URL) {
+    // Unlike a local movie, HLS advances on AVPlayer's own clock. Chasing the
+    // prototype's time would continuously seek during buffering and on live streams.
+    private let streamSource: String?
+    private var streamSeek: Double?
+    private var streamLoops = false
+    private var streamEnd: NSObjectProtocol?
+    private var streamSize: NSKeyValueObservation?
+    private var streamDuration: NSKeyValueObservation?
+    private var endedDirection = 0.0
+    var onStreamChange: (() -> Void)?
+
+    init(url: URL, streamSource: String? = nil) {
         self.url = url
-        item = AVPlayerItem(url: url)
+        self.streamSource = streamSource
+        if streamSource != nil {
+            let restrictions: AVAssetReferenceRestrictions = [.forbidRemoteReferenceToLocal, .forbidLocalReferenceToRemote]
+            let asset = AVURLAsset(url: url, options: [AVURLAssetReferenceRestrictionsKey: restrictions.rawValue])
+            item = AVPlayerItem(asset: asset)
+        } else {
+            item = AVPlayerItem(url: url)
+        }
         output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferIOSurfacePropertiesKey as String: [String: Int](),
@@ -247,7 +265,26 @@ final class VideoPlayer {
         player = AVPlayer(playerItem: item)
         // The runtime decides what happens at the end.
         player.actionAtItemEnd = .none
-        player.automaticallyWaitsToMinimizeStalling = false
+        player.automaticallyWaitsToMinimizeStalling = streamSource != nil
+        if streamSource != nil {
+            // A paused stream can learn its dimensions after becoming ready.
+            streamSize = item.observe(\.presentationSize) { [weak self] _, _ in
+                Task { @MainActor in self?.onStreamChange?() }
+            }
+            streamDuration = item.observe(\.duration) { [weak self] _, _ in
+                Task { @MainActor in self?.onStreamChange?() }
+            }
+            streamEnd = NotificationCenter.default.addObserver(
+                forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, !self.stopped, self.playing, self.streamSeek == nil else { return }
+                    self.endedDirection = self.rate
+                    self.applyStream()
+                    self.onStreamChange?()
+                }
+            }
+        }
         let changed: @Sendable (AVPlayerItem, NSKeyValueObservedChange<AVPlayerItem.Status>) -> Void = { [weak self] _, _ in
             Task { @MainActor in self?.statusChanged() }
         }
@@ -264,6 +301,7 @@ final class VideoPlayer {
 
     private func statusChanged() {
         guard !stopped else { return }
+        if streamSource != nil { onStreamChange?() }
         if item.status == .failed { onFailure?() }
         guard item.status == .readyToPlay else { return }
         let seconds = item.duration.seconds
@@ -291,7 +329,52 @@ final class VideoPlayer {
         pullFrame()
     }
 
+    func reading(for source: String) -> VideoStream.Reading? {
+        guard !stopped, streamSource == source, isReady else { return nil }
+        let size = item.presentationSize
+        return VideoStream.Reading(time: player.currentTime().seconds, duration: item.duration.seconds,
+                                   size: Size2(width: size.width, height: size.height), ended: endedDirection != 0)
+    }
+
+    func followStream(_ node: ResolvedLayer) {
+        let requested = node.value(.time).numberValue
+        let seek = requested.isFinite && requested >= 0 ? requested : nil
+        if streamSeek != seek {
+            streamSeek = seek
+            lastSeek = nil
+            endedDirection = 0
+        }
+        streamLoops = node.value(.loops).boolValue
+        follow(time: seek ?? 0, playing: seek == nil && node.value(.playing).boolValue,
+               rate: node.value(.playbackRate).numberValue, muted: node.value(.muted).boolValue,
+               volume: node.value(.volume).numberValue)
+    }
+
+    private func applyStream() {
+        if let streamSeek {
+            if player.rate != 0 { player.pause() }
+            if lastSeek != streamSeek, wanted != streamSeek { seek(to: streamSeek) }
+            return
+        }
+        guard playing, rate != 0, rate > 0 || item.canPlayReverse else {
+            if player.rate != 0 { player.pause() }
+            return
+        }
+        if endedDirection != 0 {
+            if endedDirection.sign == rate.sign {
+                guard streamLoops else {
+                    if player.rate != 0 { player.pause() }
+                    return
+                }
+                seek(to: rate < 0 ? item.duration.seconds : 0)
+            }
+            endedDirection = 0
+        }
+        if player.rate != Float(rate) { player.rate = Float(rate) }
+    }
+
     private func apply() {
+        if streamSource != nil { applyStream(); return }
         let now = player.currentTime().seconds
         let canPlay = rate > 0 || (rate < 0 && item.canPlayReverse)
         if playing, canPlay {
@@ -314,7 +397,8 @@ final class VideoPlayer {
         seeking = true
         lastSeek = time
         let at = videoTime(time)
-        player.seek(to: at, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+        let tolerance = streamSource == nil ? CMTime.zero : CMTime(value: 1, timescale: 60)
+        player.seek(to: at, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] _ in
             Task { @MainActor in
                 guard let self, !self.stopped else { return }
                 self.seeking = false
@@ -322,6 +406,7 @@ final class VideoPlayer {
                     self.wanted = nil
                     self.seek(to: next)
                 } else {
+                    self.onStreamChange?()
                     self.showSoon()
                 }
             }
@@ -386,6 +471,11 @@ final class VideoPlayer {
         poll = nil
         observation?.invalidate()
         observation = nil
+        if let streamEnd { NotificationCenter.default.removeObserver(streamEnd) }
+        streamEnd = nil
+        streamSize = nil
+        streamDuration = nil
+        onStreamChange = nil
         wanted = nil
         seeking = false
         held.removeAll()

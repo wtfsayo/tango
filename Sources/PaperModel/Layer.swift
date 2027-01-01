@@ -88,6 +88,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     case scale
     case rotation
     case rotationX, rotationY, positionZ, pivot, pivotZ
+    case perspective, cameraOrigin, cameraRotation
     case fill
     /// A gradient painted where the fill would be, over it: a JSON object of `type`
     /// (linear or radial), `stops` (each a `position` and a `color`), `start`, `end` and
@@ -96,6 +97,10 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     case gradient
     // DRReflectiveLayer keeps its tint separately from the plain layer's fill.
     case reflectiveTint, reflectiveProps
+    /// What an imported Origami Clone Layer (`Layer.origamiClone`) mirrors: the ID of a
+    /// view as text, Origami's Layer port (LayerPorts::CloneSourceLayer, tag 175). Empty,
+    /// the default, is None and shows nothing.
+    case cloneLayer
     case cornerRadius
     case strokeColor
     case strokeWidth
@@ -245,11 +250,15 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .positionZ: "Position Z"
         case .pivot: "Pivot"
         case .pivotZ: "Pivot Z"
+        case .perspective: "Perspective"
+        case .cameraOrigin: "Camera Origin"
+        case .cameraRotation: "Camera Rotation"
         case .blendMode: "Blend Mode"
         case .fill: "Fill"
         case .gradient: "Gradient"
         case .reflectiveTint: "Tint Color"
         case .reflectiveProps: "Props"
+        case .cloneLayer: "Layer"
         case .cornerRadius: "Corner Radius"
         case .strokeColor: "Stroke Color"
         case .strokeWidth: "Stroke Width"
@@ -367,7 +376,8 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     public var type: PortType {
         switch self {
         case .position, .anchor, .shadowOffset, .pivot: .point
-        case .margin, .textStyles, .cornerRadii, .effects: .array
+        case .margin, .textStyles, .cornerRadii, .effects, .cameraOrigin, .cameraRotation: .array
+        case .perspective: .number
         case .gradient, .reflectiveProps: .json
         case .reflectiveTint: .color
         case .pageOffsetX, .shimmer, .shimmerWidth, .cornerMask, .shadowOpacity, .sublayerStacking: .number
@@ -386,7 +396,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
              .scrollJumpOffset: .number
         case .fill, .strokeColor, .shadowColor, .textColor, .placeholderColor, .cursorColor, .textBackground: .color
         case .text, .placeholder, .image, .symbol, .fontFamily, .video, .contentMode, .textAlignment, .layout, .axis, .alignment, .distribution,
-             .widthMode, .heightMode, .clearButton: .text
+             .widthMode, .heightMode, .clearButton, .cloneLayer: .text
         case .clips, .enabled, .visible, .absolute, .singleLine, .italic, .scrolls, .playing, .loops, .muted, .scrollJumpAnimated,
              .secureText: .bool
         case .scrollJump: .pulse
@@ -409,6 +419,8 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .opacity, .shadowOpacity: return .number(1)
         case .scale: return .number(1)
         case .rotation, .rotationX, .rotationY, .positionZ, .pivotZ: return .number(0)
+        case .perspective: return .number(500)
+        case .cameraOrigin, .cameraRotation: return .array([.number(0), .number(0), .number(0)])
         case .pivot: return .point(Point2(x: 0.5, y: 0.5))
         case .fill:
             switch kind {
@@ -421,6 +433,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
             }
         case .gradient, .reflectiveProps: return .object([:])
         case .reflectiveTint: return .color(ColorValue(white: 0.5, alpha: 0))
+        case .cloneLayer: return .text("")
         case .cornerRadius: return .number(kind == .textField ? 10 : 0)
         case .strokeColor: return .color(.black)
         case .strokeWidth: return .number(0)
@@ -512,6 +525,15 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         .scrollSnapResponse, .scrollSnapDamping, .scrollBoundaryResponse, .scrollBoundaryDamping,
         .scrollJumpOffset, .scrollJumpAnimated, .scrollJump,
     ]
+    /// What an imported Clone Layer shows, in Inspector order: Origami's ports for it
+    /// (special_layer_patches.cpp, CloneLayerPatch) and no fill, layout or scrolling, which
+    /// it has none of. Enable is `visible`, Position Type `absolute`.
+    static let cloneSettings: [LayerProperty] = geometry + [
+        .cloneLayer, .blendMode, .effects, .cornerRadius, .smoothing, .cornerMask,
+        .strokeColor, .strokeWidth, .strokeStart, .strokeEnd, .lineCap, .lineJoin,
+        .shadowColor, .shadowOpacity, .shadowRadius, .shadowOffset, .enabled,
+        .visible, .widthMode, .heightMode, .absolute,
+    ]
 
     /// The properties a type of view shows, in Inspector order. A stack, a grid and a
     /// scroll view are views with their own settings added.
@@ -547,7 +569,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
             return [.size, .fill, .gradient, .cornerRadius, .smoothing] + container
         case .view:
             return geometry + [.fill, .gradient, .backgroundBlur, .backgroundSaturation, .backgroundBlurScale, .effects, .cornerRadius, .smoothing, .strokeColor, .strokeWidth, .strokeStart, .strokeEnd, .lineCap, .lineJoin, .shapePath, .fitShape, .cornerMask] + shadow + [.clips, .enabled]
-                + container + [.scrolls] + scrollSettings + child
+                + container + [.scrolls] + scrollSettings + child + [.cloneLayer, .perspective, .cameraOrigin, .cameraRotation]
         case .ellipse:
             return geometry + [.fill, .gradient, .effects, .strokeColor, .strokeWidth, .strokeStart, .strokeEnd, .lineCap, .lineJoin] + shadow + [.enabled] + child
         case .text:
@@ -817,6 +839,10 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     package var origamiBorderPosition: BorderPosition?
     /// Origami fields keep focus until End Editing or another field takes it.
     package var origamiTextInput: Bool?
+    /// Set on a view imported from Origami's Clone Layer (builtin 7026): instead of a fill
+    /// and children it shows a live mirror of the view its `cloneLayer` names, one copy per
+    /// copy of that view.
+    public var origamiClone: Bool?
     /// Where this view came from when the screen was sketched from code: a note an agent
     /// writes, such as `ProfileHeader.swift:42`, and reads back when it carries changes home.
     public var source: String?
@@ -825,7 +851,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     /// which is right for a stack, a grid and a component's root.
     public static let viewFill = ColorValue(white: 0.85)
 
-    private enum CodingKeys: String, CodingKey { case id, name, kind, properties, children, component, shader, custom, scene, page, startsPresented, maskGroup, source, origamiTransform, origamiImageScales, origamiRectangle, screenContent, origamiRootChoices, origamiFallbackFace, origamiBorderPosition, origamiTextInput }
+    private enum CodingKeys: String, CodingKey { case id, name, kind, properties, children, component, shader, custom, scene, page, startsPresented, maskGroup, source, origamiTransform, origamiImageScales, origamiRectangle, screenContent, origamiRootChoices, origamiFallbackFace, origamiBorderPosition, origamiTextInput, origamiClone }
     private enum LegacyKeys: String, CodingKey { case smoothCorners }
 
     public init(from decoder: Decoder) throws {
@@ -854,6 +880,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         origamiFallbackFace = try container.decodeIfPresent(String.self, forKey: .origamiFallbackFace)
         origamiBorderPosition = try container.decodeIfPresent(BorderPosition.self, forKey: .origamiBorderPosition)
         origamiTextInput = try container.decodeIfPresent(Bool.self, forKey: .origamiTextInput)
+        origamiClone = try container.decodeIfPresent(Bool.self, forKey: .origamiClone)
         source = try container.decodeIfPresent(String.self, forKey: .source)
         // A version 2 rectangle was gray unless told otherwise.
         if try container.decode(String.self, forKey: .kind) == "rectangle", properties[.fill] == nil {
@@ -995,6 +1022,31 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     /// Whether this is one of the prototype's screens (see `page`).
     public var isPage: Bool { page == true && kind == .view }
 
+    /// Whether this is an imported Clone Layer (`origamiClone`).
+    public var isClone: Bool { origamiClone == true && kind == .view }
+
+    /// The view an imported Clone Layer names in `cloneLayer`; nil for None, a name that is
+    /// not an ID, and any other view.
+    public var cloneSource: LayerID? {
+        guard isClone else { return nil }
+        return UUID(uuidString: value(.cloneLayer).textValue.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Whether this tree holds a Clone Layer, found without copying the tree.
+    public var containsClone: Bool {
+        isClone || children.contains(where: \.containsClone)
+    }
+
+    /// Points each Clone Layer in this tree whose view `map` gives a new ID at that view
+    /// instead: a copy of a clone together with what it mirrors mirrors the copy. A view
+    /// `map` does not know keeps its clones pointing where they were.
+    public mutating func remapCloneSources(_ map: (LayerID) -> LayerID?) {
+        if let source = cloneSource, let target = map(source) {
+            properties[.cloneLayer] = .text(target.uuidString)
+        }
+        for index in children.indices { children[index].remapCloneSources(map) }
+    }
+
     /// A new screen: a plain view that fills the device, white like the root.
     public static func newPage(name: String) -> Layer {
         var layer = Layer(name: name, kind: .view, properties: [.fill: .color(.white), .clips: .bool(true)])
@@ -1047,7 +1099,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     /// The properties this view shows, in Inspector order.
     public var applicable: [LayerProperty] {
         var result = typeProperties
-        if origamiTransform == true, properties[.blendMode] != nil {
+        if origamiTransform == true, properties[.blendMode] != nil, !result.contains(.blendMode) {
             result.insert(.blendMode, at: result.firstIndex(of: .opacity).map { $0 + 1 } ?? 0)
         }
         // An imported Screen's content keeps its Stack and Cap & Baseline.
@@ -1072,9 +1124,17 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         // The device that holds screens only gives them its size, and shows its fill behind
         // them while they move.
         if kind == .screen, !pages.isEmpty { return [.size, .fill] }
+        // A Clone Layer has its own frame, stroke, shadow and filters, and the view it mirrors.
+        if isClone { return LayerProperty.cloneSettings }
         // A screen, a shader view, a scene view and a view an extension draws can arrange what is in them too.
         guard kind == .screen || type == .shader || type == .custom || type == .scene else {
             var properties = LayerProperty.properties(for: type)
+            if origamiTransform == true, kind == .view, self.properties[.perspective] != nil {
+                if let first = properties.firstIndex(of: .fill), let last = properties.firstIndex(of: .clips) {
+                    properties.replaceSubrange(first...last, with: [.perspective, .cameraOrigin, .cameraRotation, .sublayerStacking, .capBaseline, .effects])
+                }
+                return properties
+            }
             if origamiTransform == true, self.properties[.reflectiveProps] != nil,
                let fill = properties.firstIndex(of: .fill) {
                 properties.insert(contentsOf: [.reflectiveTint, .reflectiveProps], at: fill)

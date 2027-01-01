@@ -466,6 +466,7 @@ public final class Runtime {
     private var navigateNodes: [LayerID: [Int]] = [:]
 
     private var videos: [ResolvedLayer.Hit: VideoState] = [:]
+    package var videoStreamReading: ((ResolvedLayer) -> VideoStream.Reading?)?
     /// An Origami Video Clock always owns the playhead; Video Scrub owns it only during a seek.
     private enum VideoDriver {
         case clock(node: Int, ended: Int)
@@ -722,6 +723,11 @@ public final class Runtime {
     /// The layers that run, by id, for the stored half of a position or size driven in part.
     private var layersByID: [LayerID: Layer] = [:]
     private var indexByID: [NodeID: Int] = [:]
+    /// The imported Clone Layers that run, in tree order.
+    private var cloneLayers: [LayerID] = []
+    /// How many copies each Clone Layer had on the last frame: as many as the view it
+    /// mirrors. One whose view is not there keeps its last count, as Origami's does.
+    private var cloneCopies: [LayerID: Int] = [:]
 
     // Ordinary patches store outputs[node][row][port]. Imported scripts have independent
     // output lengths and use outputs[node][port][row]. Readers go through outputLoop.
@@ -1352,6 +1358,8 @@ public final class Runtime {
         for node in graph.nodes { visit(node.id) }
 
         layersByID = Dictionary(expanded.screen.flattened.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        cloneLayers = expanded.screen.containsClone ? expanded.screen.flattened.filter(\.isClone).map(\.id) : []
+        cloneCopies = keepingState ? cloneCopies.filter { layersByID[$0.key]?.isClone == true } : [:]
         let shaders = layersByID.values.compactMap(\.shader)
         hasShaders = !shaders.isEmpty
         hasCustomViews = layersByID.values.contains { $0.custom != nil }
@@ -3099,7 +3107,11 @@ public final class Runtime {
             }
         }
         for (layer, ports) in driven { apply(ports, to: layer, in: &overrides) }
+        for clone in cloneLayers { repeats[clone] = cloneCopies[clone] ?? 1 }
         var tree = ResolvedLayer(expanded.screen, loops: overrides, repeats: repeats)
+        if !cloneLayers.isEmpty {
+            countClones(in: &tree, loops: overrides, repeats: &repeats)
+        }
         if navigation.hasPages, !showsEveryScreen {
             // Presentation order can differ from the layer list after a second push.
             let drawn = navigation.drawnStack
@@ -3457,6 +3469,12 @@ public final class Runtime {
         resolved.eachVideo { node in
             let hit = ResolvedLayer.Hit(layer: node.id, instance: node.instance)
             let source = node.value(.video).textValue
+            if node.kind == .video, VideoStream.isSource(source) {
+                videos[hit] = nil
+                let reading = videoStreamReading?(node)
+                if VideoStream.advance(&node, reading: reading) { moving = true }
+                return
+            }
             let asked = finite(node.value(.time).numberValue)
             // As fast as a player goes (`VideoPlayer.maxRate`), so the playhead here keeps
             // with the picture, and a far rate does not overflow the time.
@@ -3571,6 +3589,10 @@ public final class Runtime {
         func walk(_ node: ResolvedLayer) {
             if node.id == layer {
                 let source = node.value(.video).textValue
+                if node.kind == .video, VideoStream.isSource(source) {
+                    rows.append(VideoStream.row(node, reading: videoStreamReading?(node)))
+                    return
+                }
                 let state = videos[ResolvedLayer.Hit(layer: layer, instance: node.instance)]
                 // An imported Origami video file's Duration and Natural Size are its player's
                 // (`-[DRAVPlayerLayer length]`, `naturalSize`: zero until `_readyToPlay`). The
@@ -3817,6 +3839,37 @@ public final class Runtime {
     private func appendCopy<T>(_ values: [T], to result: inout [T]) {
         let space = StandardPatches.origamiLoopLimit - result.count
         if space > 0 { result.append(contentsOf: values.prefix(space)) }
+    }
+
+    /// Gives each Clone Layer as many copies as the view it mirrors has in `tree`, and makes
+    /// the tree again while that changes any. The view is named by the first item of the
+    /// clone's Layer (CloneLayerPatch observes the LayerLoopCount of that layer). No view
+    /// keeps one copy; a view that is not there keeps the last count. A chain of clones
+    /// settles one link a pass, so there are at most as many passes as clones.
+    private func countClones(
+        in tree: inout ResolvedLayer, loops: [LayerID: [LayerProperty: [Value]]], repeats: inout [LayerID: Int]
+    ) {
+        for _ in 0...cloneLayers.count {
+            let counts = tree.instanceCounts()
+            var changed = false
+            for clone in cloneLayers {
+                let named = loops[clone]?[.cloneLayer]?.first ?? layersByID[clone]?.value(.cloneLayer) ?? .text("")
+                let count: Int
+                if let source = UUID(uuidString: named.textValue.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                    guard let shown = counts[source] else { continue }
+                    count = shown
+                } else {
+                    count = 1
+                }
+                if (cloneCopies[clone] ?? 1) != count {
+                    cloneCopies[clone] = count
+                    repeats[clone] = count
+                    changed = true
+                }
+            }
+            guard changed else { return }
+            tree = ResolvedLayer(expanded.screen, loops: loops, repeats: repeats)
+        }
     }
 
     /// After the last copy: what the run's patches show the rest of the graph is every copy's

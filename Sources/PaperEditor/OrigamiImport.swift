@@ -1412,7 +1412,7 @@ nonisolated struct OrigamiGraph {
                 switch source.builtin {
                 case 7000 where source.prototype == "ios.TextField": kind = .textField
                 case 7002: kind = .text
-                case 7007: kind = .video
+                case 7007, 7012: kind = .video
                 case 7010: kind = .textField
                 case 7015: kind = .ellipse
                 case 7019: kind = .image
@@ -1426,8 +1426,12 @@ nonisolated struct OrigamiGraph {
                 // Origami gives every layer perspective from the screen width; Tango's own
                 // views keep their affine transform, so only imported ones ask for it.
                 layer.origamiTransform = true
+                if source.builtin == 7024 { layer.set(.perspective, LayerProperty.perspective.defaultValue(for: .view)) }
                 if componentChildren[id]?.last?.choices == true { layer.origamiRootChoices = true }
                 if source.builtin == 7014 { layer.origamiRectangle = true }
+                // A Clone Layer shows a mirror of the view its Layer names (`initializeCloneSources`).
+                let clone = source.builtin == OrigamiClone.builtin
+                if clone { layer.origamiClone = true }
                 if kind == .textField { layer.origamiTextInput = true }
                 // Origami's Visual Effect is a Material component with no position or size
                 // ports: it fills the bounds of the layer it is placed in and is absolute,
@@ -1474,7 +1478,17 @@ nonisolated struct OrigamiGraph {
                     layer.set(.shadowOffset, .point(.zero))
                 }
                 for (index, port) in source.inputs.enumerated() {
+                    if source.builtin == 7025, port.isShaderSpecific { continue }
+                    if source.builtin == 7013, port.keyframes1Input != nil { continue }
+                    if source.builtin == 7024, let property = Self.perspectiveProperty(port.tag) {
+                        let vector = property.type == .array ? try arrayLiteral(port) : nil
+                        if let value = vector ?? values[port.id] ?? port.defaultValue { layer.set(property, value) }
+                        continue
+                    }
                     let name = port.name.lowercased()
+                    // Only the stream adapter may supply the address and scrub commands.
+                    if source.builtin == 7012, port.tag == 148 || port.tag == 142 || port.tag == 143
+                        || (port.tag == 0 && (name == "url" || name == "scrub" || name == "scrub time")) { continue }
                     if let property = source.reflectiveProperty(port) {
                         if property == .reflectiveProps {
                             layer.set(property, try jsonLiteral(port) ?? .object([:]))
@@ -1487,6 +1501,9 @@ nonisolated struct OrigamiGraph {
                         if let value = values[port.id] ?? port.defaultValue { layer.set(shadow, value) }
                         continue
                     }
+                    // Its Layer is a reference, read once every view is made. Its stroke's
+                    // Position (tag 29) does not move a clone's border, which is drawn plain.
+                    if clone, Self.isCloneSource(port) || (port.tag == 29 && name == "position") { continue }
                     if kind == .image || kind.hasPlayhead, port.isFillStyle,
                        case let .number(style)? = values[port.id] ?? port.defaultValue {
                         let mode = kind == .image ? OrigamiImageFillStyle.contentMode(style) : OrigamiVideoFillStyle.contentMode(style)
@@ -1652,6 +1669,7 @@ nonisolated struct OrigamiGraph {
                         case 141: playback = .playing
                         case 144: playback = .playbackRate
                         case 145: playback = .loops
+                        case 146 where kind == .video: playback = .volume
                         default: playback = nil
                         }
                         if let playback, let converted = value.coerced(to: playback.type) {
@@ -1776,7 +1794,7 @@ nonisolated struct OrigamiGraph {
                 node = .view(of: layer.id)
                 if source.builtin == 7022 {
                     warnings.append("“\(layer.name)” keeps its tint and Props, but the open-source Reflective Layer draws no glass or reflections.")
-                } else if ![7000, 7001, 7002, 7004, 7005, 7006, 7007, 7008, 7009, 7010, 7014, 7015, 7019, 7020, 7021].contains(source.builtin) {
+                } else if !clone, ![7000, 7001, 7002, 7004, 7005, 7006, 7007, 7008, 7009, 7010, 7012, 7013, 7014, 7015, 7019, 7020, 7021, 7024, 7025].contains(source.builtin) {
                     warnings.append("View “\(layer.name)” (\(source.prototype)) was approximated as a plain view.")
                 }
             } else {
@@ -1901,6 +1919,12 @@ nonisolated struct OrigamiGraph {
             var mapped: [UInt64: String] = [:]
             for (sourcePorts, nativePorts, input) in [(source.inputs, native.inputs, true), (source.outputs, native.outputs, false)] {
                 for (index, port) in sourcePorts.enumerated() {
+                    if source.builtin == 7025, port.isShaderSpecific { continue }
+                    if source.builtin == 7013, input, port.keyframes1Input != nil { continue }
+                    if source.builtin == 7024, input, let property = Self.perspectiveProperty(port.tag) {
+                        mapped[port.id] = property.rawValue
+                        continue
+                    }
                     let normal = port.name.lowercased().filter { $0.isLetter || $0.isNumber }
                     let alias: String?
                     switch (node.kind, normal) {
@@ -1983,6 +2007,9 @@ nonisolated struct OrigamiGraph {
                         alias = LayerProperty.effects.rawValue
                     case (PatchKind.view, _) where input && port.isLayerEffects: continue
                     case (PatchKind.view, _) where input && port.isBlendMode: alias = LayerProperty.blendMode.rawValue
+                    // A cable into a Clone Layer's Layer picks the view it mirrors each frame.
+                    case (PatchKind.view, _) where input && source.builtin == OrigamiClone.builtin && Self.isCloneSource(port):
+                        alias = LayerProperty.cloneLayer.rawValue
                     case (PatchKind.view, "blendmode") where input: continue
                     case (PatchKind.view, _) where input && source.reflectiveProperty(port) != nil:
                         alias = source.reflectiveProperty(port)?.rawValue
@@ -2191,6 +2218,9 @@ nonisolated struct OrigamiGraph {
                     else { continue }
                     routedInputs[id, default: [:]][port.id] = .init(node: content, port: property.rawValue)
                 }
+            }
+            if source.builtin == 7025 {
+                try applyShader(source, id: id, node: &mutable, mapped: &mapped)
             }
             nodes[id] = mutable
             ports[id] = mapped

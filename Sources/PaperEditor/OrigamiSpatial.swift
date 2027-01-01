@@ -3,6 +3,17 @@ import PaperModel
 import PaperEngine
 
 nonisolated extension OrigamiGraph {
+    // Both camera tilt and ordinary layer rotation are named "Rotation".
+    static func perspectiveProperty(_ tag: UInt64) -> LayerProperty? {
+        switch tag {
+        case 12100: .perspective
+        case 12101: .cameraOrigin
+        case 12102: .cameraRotation
+        case 41: .sublayerStacking
+        case 417: .capBaseline
+        default: nil
+        }
+    }
     func handlesSpatial(_ source: SourcePatch) -> Bool {
         source.prototype == "builtin.layer.convertPosition"
     }
@@ -35,6 +46,8 @@ nonisolated extension OrigamiGraph {
             }
             guard var layer = layers[id] else { continue }
             for port in source.inputs {
+                if source.builtin == 7025, port.isShaderSpecific { continue }
+                if source.builtin == 7024, Self.perspectiveProperty(port.tag) != nil { continue }
                 let name = port.name.lowercased()
                 guard ["position", "rotation", "pivot"].contains(name),
                       let raw = valueTables[port.id] ?? port.defaultTable,
@@ -61,6 +74,8 @@ nonisolated extension OrigamiGraph {
             guard let source = patches[id] else { continue }
             if layers[id] != nil, let view = nodes[id] {
                 for port in source.inputs where ["position", "rotation", "pivot"].contains(port.name.lowercased()) {
+                    if source.builtin == 7025, port.isShaderSpecific { continue }
+                    if source.builtin == 7024, Self.perspectiveProperty(port.tag) != nil { continue }
                     // Slider publishes Position as a Point, already mapped to the view.
                     if source.prototype == "ios.Slider", port.name == "Position", port.type == 1 { continue }
                     guard connections.contains(where: { $0.2 == id && $0.3 == port.id }) else { continue }

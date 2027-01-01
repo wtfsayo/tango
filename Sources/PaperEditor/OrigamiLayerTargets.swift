@@ -9,6 +9,8 @@ nonisolated extension OrigamiGraph {
     /// the view it names. An empty path stays empty, the root; a layer that is not in the
     /// document is named by no ID, so what reads it observes nothing.
     mutating func initializeLayerValues() {
+        // A Clone Layer's own Layer names the view it mirrors (`initializeCloneSources`).
+        initializeCloneSources()
         let registry = PatchRegistry.standard
         for id in patchOrder {
             guard let source = patches[id], var node = nodes[id], node.kind != PatchKind.view,

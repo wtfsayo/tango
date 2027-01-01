@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreImage
 import Foundation
 import QuartzCore
+import PaperEngine
 
 /// Draws layer trees the way snapshots need: Core Animation's offscreen `render(in:)`
 /// ignores perspective transforms, so imported Origami layers are projected with Core
@@ -42,6 +43,7 @@ enum PerspectiveSnapshot {
     }
 
     private static func needsProxies(_ layer: CALayer) -> Bool {
+        if layer is CATransformLayer { return true }
         if let mask = layer.mask, maskNeedsAffineScale(mask) { return true }
         for child in layer.sublayers ?? [] where !child.isHidden {
             if isProjected(child) || planarTransform(child) != nil || needsShadowPlate(child) || needsProxies(child) { return true }
@@ -70,8 +72,12 @@ enum PerspectiveSnapshot {
             session.restore()
             CATransaction.commit()
         }
-        session.installProxies(in: layer, scale: scale)
-        layer.render(in: context)
+        if layer is CATransformLayer {
+            session.cameraProxy(layer, scale: scale).render(in: context)
+        } else {
+            session.installProxies(in: layer, scale: scale)
+            layer.render(in: context)
+        }
     }
 
     /// The projected corners of `layer`'s bounds, in its superlayer's coordinates, from
@@ -190,7 +196,11 @@ enum PerspectiveSnapshot {
             var updated: [CALayer]?
             for (index, child) in children.enumerated() {
                 if !child.isHidden {
-                    if PerspectiveSnapshot.isProjected(child) {
+                    if child is CATransformLayer {
+                        if updated == nil { updated = Array(children.prefix(index)) }
+                        updated?.append(cameraProxy(child, scale: scale))
+                        continue
+                    } else if PerspectiveSnapshot.isProjected(child) {
                         if let proxy = projectedProxy(for: child, destinationScale: scale) {
                             if updated == nil { updated = Array(children.prefix(index)) }
                             updated?.append(proxy)
@@ -245,7 +255,39 @@ enum PerspectiveSnapshot {
             return plate
         }
 
-        private func projectedProxy(for layer: CALayer, destinationScale: CGFloat) -> CALayer? {
+        // render(in:) flattens a CATransformLayer before applying its camera. Project
+        // each leaf instead, stopping at ordinary groups, which really do flatten.
+        func cameraProxy(_ group: CALayer, scale: CGFloat) -> CALayer {
+            func pivot(_ layer: CALayer) -> CGPoint {
+                CGPoint(x: layer.bounds.minX + layer.bounds.width * layer.anchorPoint.x,
+                        y: layer.bounds.minY + layer.bounds.height * layer.anchorPoint.y)
+            }
+            let result = CALayer()
+            result.bounds = group.bounds
+            result.position = group.position
+            result.anchorPoint = group.anchorPoint
+            result.zPosition = group.zPosition
+            result.opacity = group.opacity
+            func append(_ parent: CALayer, camera: PerspectivePlane, opacity: Float) {
+                for child in parent.sublayers ?? [] where !child.isHidden {
+                    let plane = PerspectivePlane(transform: child.transform, anchor: pivot(child), anchorZ: child.anchorPointZ,
+                                                 position: child.position, depth: child.zPosition, parent: camera)
+                    if child is CATransformLayer {
+                        append(child, camera: plane, opacity: opacity * child.opacity)
+                    } else if let proxy = projectedProxy(for: child, destinationScale: scale, plane: plane) {
+                        proxy.opacity *= opacity
+                        proxy.zPosition = 0
+                        result.addSublayer(proxy)
+                    }
+                }
+            }
+            let anchor = pivot(group)
+            append(group, camera: PerspectivePlane(transform: group.sublayerTransform, anchor: anchor, anchorZ: 0,
+                                                   position: anchor, depth: 0), opacity: 1)
+            return result
+        }
+
+        private func projectedProxy(for layer: CALayer, destinationScale: CGFloat, plane: PerspectivePlane? = nil) -> CALayer? {
             let bounds = layer.bounds
             guard bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0, bounds.height > 0 else { return nil }
             let reach = PerspectiveSnapshot.margin(for: layer)
@@ -261,7 +303,8 @@ enum PerspectiveSnapshot {
             var projected: [CGPoint] = []
             projected.reserveCapacity(4)
             for corner in corners {
-                guard let point = PerspectiveSnapshot.project(corner, of: layer) else { return nil }
+                let point = if let plane { plane.project(corner) } else { PerspectiveSnapshot.project(corner, of: layer) }
+                guard let point else { return nil }
                 projected.append(point)
             }
             let xs = projected.map(\.x), ys = projected.map(\.y)

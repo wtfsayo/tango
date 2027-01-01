@@ -75,6 +75,7 @@ import PaperEngine
     /// A `ValueF` a port holds.
     enum Literal {
         case json(Constant), text(String), number(Double), integer(Int64), point(Double, Double), dataFile(UInt64), bool(Bool)
+        case vector(Double, Double, Double)
 
         func write(_ b: inout Builder) -> Int {
             switch self {
@@ -106,6 +107,13 @@ import PaperEngine
                 b.number(b.slot(t, 0), 6, 1)
                 b.number(b.slot(t, 7), UInt64(bitPattern: value), 8)
                 return t
+            case let .vector(x, y, z):
+                let t = b.table(6, [0, 3])
+                b.number(b.slot(t, 0), 2, 1)
+                for (index, value) in [x, y, z].enumerated() {
+                    b.number(b.slot(t, 3) + 8 * index, value.bitPattern, 8)
+                }
+                return t
             case let .point(x, y):
                 // FloatVec2F is a 16-byte struct in slot 2; slot 3 is left free for it.
                 let t = b.table(4, [0, 2])
@@ -115,6 +123,31 @@ import PaperEngine
                 return t
             }
         }
+    }
+
+    @Test func perspectiveCameraPortsStayDistinctFromLayerRotationAfterReopening() throws {
+        let bytes = Self.file([
+            .init(id: 1, builtin: 7024, name: "Stage", inputs: [
+                .init(id: 11, tag: 12100, type: 0, literal: .number(360)),
+                .init(id: 12, tag: 12101, type: 2, literal: .vector(3, 4, 5)),
+                .init(id: 13, tag: 12102, type: 2, literal: .vector(6, 7, 8)),
+            ], outputs: []),
+            .init(id: 2, builtin: 4001, name: "Lens", inputs: [.init(id: 21, tag: 1, type: 0, literal: .number(800))],
+                  outputs: [.init(id: 22, tag: 2, type: 0)]),
+        ], cables: [((2, 22), (1, 11))])
+        let imported = try OrigamiImport.load(bytes)
+        let store = DocumentStore(package: imported.package)
+        let stage = try #require(store.document.screen.children.first)
+        #expect(stage.applicable.contains(.cameraRotation) && !stage.applicable.contains(.fill))
+        #expect(stage.value(.cameraOrigin) == .array([.number(3), .number(4), .number(5)]))
+        #expect(stage.value(.cameraRotation) == .array([.number(6), .number(7), .number(8)]))
+        #expect(stage.value(.rotation) == .number(0))
+        store.setProperty(.cameraRotation, of: stage.id, to: .array([.number(0), .number(42), .number(0)]))
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: store.document.encoded()))
+        runtime.tick(dt: 0)
+        let resolved = try #require(runtime.resolved.find(stage.id))
+        #expect(resolved.value(.perspective) == .number(800))
+        #expect(resolved.value(.cameraRotation) == .array([.number(0), .number(42), .number(0)]))
     }
 
     struct SourcePort {

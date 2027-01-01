@@ -1,6 +1,7 @@
 import Foundation
 import PaperModel
 import PaperGallery
+import PaperHost
 @testable import PaperEngine
 @testable import PaperEditor
 
@@ -140,6 +141,26 @@ import PaperGallery
         printRestartTraces()
         printTransferTraces()
         printSocketTraces()
+        printStreamTraces()
+    }
+
+    @MainActor static func printStreamTraces() {
+        let patch = VideoStream.definition
+        var ctx = EvalContext(inputs: [.text("https://media.example.org/demo.m3u8"), .bool(false), .number(0)],
+                              outputs: [.text(""), .number(-1)], state: nil, dt: 0, time: 0, valueType: .text)
+        patch.evaluate(&ctx)
+        let source = ctx.outputs[0].textValue
+        // An empty screen exercises the actual host lookup without starting a player.
+        for mask in 0..<32 {
+            let host = PrototypeHost(package: .init(document: Document(), assets: [:]),
+                                     sendsRequests: mask & 1 != 0, reachesLocalNetwork: mask & 2 != 0,
+                                     startsAtOnce: false)
+            host.setStreamAllowed(true, for: source)
+            if mask & 4 == 0 { host.setStreamAllowed(false, for: source) }
+            host.playsVideo = mask & 16 != 0
+            let requested = mask & 8 != 0 ? source : source + "?other"
+            print(host.renderer.videoURL?(requested) == nil ? 0 : 1)
+        }
     }
 
     static func printSocketTraces() {

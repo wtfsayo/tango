@@ -277,6 +277,8 @@ extension DocumentStore {
             // One from elsewhere goes where new views go; a screen stays a screen.
             placements.append((clone, parent?.id ?? (layer.isPage ? screen.id : container)))
         }
+        // Resolve cross-tree sources only after every copied view has its new ID.
+        for index in placements.indices { placements[index].layer.remapCloneSources { layerIDs[$0] } }
 
         var nodeIDs: [NodeID: NodeID] = [:]
         var nodes: [PatchNode] = []

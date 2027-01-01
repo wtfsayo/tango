@@ -894,6 +894,29 @@ def printTraces : IO Unit := do
 
 end Socket
 
+namespace Stream
+
+-- One valid public address; approval belongs to the host, not the graph.
+def resolve (requests localNetwork approved sameAddress playing : Bool) : Bool :=
+  let stored := approved && requests && localNetwork
+  if playing then sameAddress && stored else false
+
+theorem access (r l a s p : Bool) :
+    resolve r l a s p = true ↔ r = true ∧ l = true ∧ a = true ∧ s = true ∧ p = true := by
+  cases r <;> cases l <;> cases a <;> cases s <;> cases p <;> decide
+
+theorem reachable : resolve true true true true true = true := by decide
+
+#print axioms access
+#print axioms reachable
+
+def printTraces : IO Unit := do
+  for mask in [:32] do
+    IO.println (resolve (mask.testBit 0) (mask.testBit 1) (mask.testBit 2)
+      (mask.testBit 3) (mask.testBit 4)).toNat
+
+end Stream
+
 def main : IO Unit := do
   for d in [:5] do
     for mask in [:256] do
@@ -944,3 +967,4 @@ def main : IO Unit := do
   Restart.printTraces
   Transfer.printTraces
   Socket.printTraces
+  Stream.printTraces

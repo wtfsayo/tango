@@ -5,7 +5,9 @@ import PaperModel
 /// A layer with every property resolved to its final value for one frame: the layer's own
 /// values, with graph-driven values on top.
 public struct ResolvedLayer: Sendable, Hashable, Identifiable {
-    public let id: LayerID
+    /// A mirror an imported Clone Layer shows (`linkingClones`) gives each of its views an
+    /// ID of its own, so the renderer draws it apart from the view it mirrors.
+    public internal(set) var id: LayerID
     /// Which repetition this is when a loop repeats the layer (or a group it is in); 0 otherwise.
     public let instance: Int
     public let kind: LayerKind
@@ -28,11 +30,22 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
     package let isScreenContent: Bool
     package let origamiFallbackFace: String?
     package let origamiBorderPosition: Layer.BorderPosition?
+    /// Whether this is an imported Origami Clone Layer (`Layer.origamiClone`).
+    public let isClone: Bool
+    /// What an imported Clone Layer shows this frame, once `linkingClones` has been over the
+    /// tree: the laid-out view its Layer names, at the clone's top-left corner. Empty for None,
+    /// itself, a chain of clones that comes back to it, and a view that is not there.
+    /// Only drawn: layout, hit testing and readers never see it.
+    public internal(set) var cloneMirror: [ResolvedLayer] = []
+    /// Set on every view of a mirror a Clone Layer shows, which shows the picture of a view
+    /// that is elsewhere: it takes no camera, no sound and no touches of its own.
+    public internal(set) var isMirrored = false
     public var overrides: [LayerProperty: Value]
     /// Layout writes points over the size input. Keep its fractions for a second
     /// placement (including a wrap's stretch pass) or a resize of this tree.
     var percentInput: Size2?
     private let stored: [LayerProperty: Value]
+    package var isPerspectiveGroup: Bool { origamiTransform && kind == .view && stored[.perspective] != nil }
     private let origamiTextInput: Bool
     public var children: [ResolvedLayer]
     /// Set on the text field the person is typing in.
@@ -158,7 +171,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         // An imported Screen's Stack set to Last On Top reverses the z-order it sends to
         // the render state, loop copies included, and not the order layout reads
         // (EvalLayerEnumerator.cpp, setReverseSublayerZIndex).
-        if isScreenContent, OrigamiAnimation.integer(value(.sublayerStacking).numberValue) != 0 {
+        if isScreenContent || isPerspectiveGroup, OrigamiAnimation.integer(value(.sublayerStacking).numberValue) != 0 {
             ordered.reverse()
         }
         return ordered
@@ -321,6 +334,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         isScreenContent = layer.screenContent == true
         origamiFallbackFace = layer.origamiFallbackFace
         origamiBorderPosition = layer.origamiBorderPosition
+        isClone = layer.isClone
         stored = layer.properties
         origamiTextInput = layer.origamiTextInput == true
         shader = layer.shader.map { ResolvedShader(source: $0.source, values: $0.inputs) }
@@ -332,7 +346,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
             children = []
         } else {
             children = layer.children.map { ResolvedLayer($0, overrides: overrides) }.filter(\.isThere)
-            if isScreenContent { markCapBaselineChildren() }
+            if isScreenContent || isPerspectiveGroup { markCapBaselineChildren() }
         }
     }
 
@@ -381,6 +395,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         isScreenContent = layer.screenContent == true
         origamiFallbackFace = layer.origamiFallbackFace
         origamiBorderPosition = layer.origamiBorderPosition
+        isClone = layer.isClone
         stored = layer.properties
         origamiTextInput = layer.origamiTextInput == true
         shader = layer.shader.map { ResolvedShader(source: $0.source, values: $0.inputs) }
@@ -402,7 +417,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         children = layer.children.flatMap { child in
             ResolvedLayer.instances(of: child, loops: loops, repeats: repeats, index: index, inherited: inside)
         }
-        if isScreenContent { markCapBaselineChildren() }
+        if isScreenContent || isPerspectiveGroup { markCapBaselineChildren() }
     }
 
     private static func instances(
@@ -413,10 +428,18 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
             return [ResolvedLayer(layer, loops: loops, repeats: repeats, index: index, inherited: true, isRoot: false)].filter(\.isThere)
         }
         // The longest loop decides how often the layer repeats; an empty loop removes it.
-        let driven = loops[layer.id] ?? [:]
-        var counts = driven.values.map(\.count)
-        if let extra = repeats[layer.id] { counts.append(extra) }
-        let count = counts.contains(0) ? 0 : (counts.max() ?? 1)
+        // A Clone Layer repeats once per copy of the view it mirrors, which the runtime
+        // puts in `repeats`, and reads every loop of its own one item per copy, wrapping
+        // (CloneLayerPatch::loopedByLayerPortTag).
+        let count: Int
+        if layer.isClone {
+            count = max(repeats[layer.id] ?? 1, 0)
+        } else {
+            let driven = loops[layer.id] ?? [:]
+            var counts = driven.values.map(\.count)
+            if let extra = repeats[layer.id] { counts.append(extra) }
+            count = counts.contains(0) ? 0 : (counts.max() ?? 1)
+        }
         return (0..<count).map {
             ResolvedLayer(layer, loops: loops, repeats: repeats, index: $0, inherited: false, isRoot: false)
         }.filter(\.isThere)
@@ -590,11 +613,28 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         return SceneSpace(scene).pick(Point2(x: p.x, y: p.y), size: view.layer.size, models: models).map { (scene, $0) }
     }
 
-    private func collectHits(_ pointInParent: CGPoint, options: HitOptions, into result: inout [Hit]) {
+    private func collectHits(_ pointInParent: CGPoint, options: HitOptions, into result: inout [Hit],
+                             camera: PerspectivePlane? = nil) {
         if options.interactiveOnly, !isEnabled || opacity <= 0 { return }
-        let transform = transformToParent
-        guard abs(transform.a * transform.d - transform.b * transform.c) > 1e-12 else { return }
-        let local = pointInParent.applying(transform.inverted())
+        let local: CGPoint
+        var nextCamera: PerspectivePlane?
+        var childPoint: CGPoint
+        if let camera {
+            let plane = projected(in: camera)
+            guard let p = plane.local(pointInParent) else { return }
+            local = p
+            if isPerspectiveGroup { nextCamera = plane }
+            childPoint = isPerspectiveGroup ? pointInParent : local
+        } else if isPerspectiveGroup {
+            local = CGPoint(x: pointInParent.x - origin.x, y: pointInParent.y - origin.y)
+            nextCamera = cameraPlane
+            childPoint = local
+        } else {
+            let transform = transformToParent
+            guard abs(transform.a * transform.d - transform.b * transform.c) > 1e-12 else { return }
+            local = pointInParent.applying(transform.inverted())
+            childPoint = local
+        }
         let size = self.size
         let inside = local.x >= 0 && local.y >= 0 && local.x <= size.width && local.y <= size.height
         if clips, !inside { return }
@@ -604,11 +644,11 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
             for (_, child) in paint.enumerated().sorted(by: {
                 $0.element.positionZ == $1.element.positionZ ? $0.offset > $1.offset : $0.element.positionZ > $1.element.positionZ
             }) {
-                child.collectHits(local, options: options, into: &result)
+                child.collectHits(childPoint, options: options, into: &result, camera: nextCamera)
             }
         } else {
             for child in paint.reversed() {
-                child.collectHits(local, options: options, into: &result)
+                child.collectHits(childPoint, options: options, into: &result, camera: nextCamera)
             }
         }
         if inside { result.append(Hit(layer: id, instance: instance)) }
