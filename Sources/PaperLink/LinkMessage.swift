@@ -56,6 +56,8 @@ public enum LinkMessage: Codable, Equatable, Sendable {
         public static let design = "design"
         public static let photoSheet = "photoSheet"
         public static let photoSelection = "photoSelection"
+        /// Reading how hard a phone's finger presses: `Input.Kind.touchForce`.
+        public static let touchForce = "touchForce"
     }
 
     public struct Hello: Codable, Equatable, Sendable {
@@ -206,6 +208,9 @@ public enum LinkMessage: Codable, Equatable, Sendable {
     public struct Input: Codable, Equatable, Sendable {
         public enum Kind: String, Codable, Sendable {
             case touchBegan, touchChanged, touchEnded, touchCancelled, keyDown, keyUp, text, deleteBackward, submit
+            /// How hard a finger presses now, in `force`. Sent only to a Mac that offers
+            /// `Feature.touchForce`.
+            case touchForce
         }
 
         public var prototype: String
@@ -220,8 +225,14 @@ public enum LinkMessage: Codable, Equatable, Sendable {
         /// The phone's screen in the prototype's points, which the Mac scales from.
         public var width: Double
         public var height: Double
+        /// How hard the finger presses, for `touchForce`, in UIKit's units (1 an ordinary
+        /// touch). Left out of every other input, which reads as it did before there was one.
+        public var force: Double?
 
-        public init(prototype: String, kind: Kind, id: Int? = nil, x: Double? = nil, y: Double? = nil, text: String? = nil, width: Double, height: Double) {
+        public init(
+            prototype: String, kind: Kind, id: Int? = nil, x: Double? = nil, y: Double? = nil, text: String? = nil,
+            width: Double, height: Double, force: Double? = nil
+        ) {
             self.prototype = prototype
             self.kind = kind
             self.id = id
@@ -230,6 +241,7 @@ public enum LinkMessage: Codable, Equatable, Sendable {
             self.text = text
             self.width = width
             self.height = height
+            self.force = force
         }
     }
 

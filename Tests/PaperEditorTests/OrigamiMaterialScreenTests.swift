@@ -44,25 +44,26 @@ import PaperEngine
         #expect(page.isPage)
         #expect(page.value(.fill) == .color(.clear))
 
-        let chrome = try #require(graph.materialScreenLayers[1])
-        #expect(chrome.pushBackground.name == "Push Background")
-        #expect(chrome.pushBackground.value(.fill) == .color(.black))
-        #expect(chrome.pushBackground.value(.opacity) == .number(0.8))
-        #expect(chrome.pushBackground.value(.widthMode) == .text("Grow"))
-        #expect(chrome.pushBackground.value(.heightMode) == .text("Grow"))
+        let chrome = try #require(graph.screenContainers[1])
+        let push = try #require(chrome.pushBackground)
+        #expect(push.name == "Push Background")
+        #expect(push.value(.fill) == .color(.black))
+        #expect(push.value(.opacity) == .number(0.8))
+        #expect(push.value(.widthMode) == .text("Grow"))
+        #expect(push.value(.heightMode) == .text("Grow"))
         #expect(chrome.sublayer.name == "Sublayer Placeholder")
         #expect(chrome.sublayer.value(.fill) == .color(.white))
         #expect(chrome.sublayer.value(.widthMode) == .text("Grow"))
         #expect(chrome.sublayer.value(.heightMode) == .text("Grow"))
-        #expect(graph.materialScreenViews[1] != nil)
+        #expect(graph.screenContainerViews[1]?.pushBackground != nil)
 
         let modalGraph = try makeGraph(transition: 0, startState: true)
-        let modal = try #require(modalGraph.materialScreenLayers[1])
-        #expect(modal.pushBackground.value(.opacity) == .number(0))
+        let modal = try #require(modalGraph.screenContainers[1]?.pushBackground)
+        #expect(modal.value(.opacity) == .number(0))
 
         let dismissedGraph = try makeGraph(transition: 1, startState: false)
-        let dismissed = try #require(dismissedGraph.materialScreenLayers[1])
-        #expect(dismissed.pushBackground.value(.opacity) == .number(0))
+        let dismissed = try #require(dismissedGraph.screenContainers[1]?.pushBackground)
+        #expect(dismissed.value(.opacity) == .number(0))
     }
 
     @Test func materialScreenNavigationOutputsAndBackdropFollowTransitionAndStartState() throws {
@@ -76,11 +77,12 @@ import PaperEngine
                 var graph = try makeGraph(transition: transition, startState: start)
                 graph.connections = [(2, 21, 1, 11), (2, 22, 1, 12)]
                 let page = try #require(graph.layers[1])
-                let chrome = try #require(graph.materialScreenLayers[1])
+                let chrome = try #require(graph.screenContainers[1])
+                let pushBackground = try #require(chrome.pushBackground)
                 var sublayer = chrome.sublayer
                 sublayer.children = []
                 var pageWithChildren = page
-                pageWithChildren.children = [chrome.pushBackground, sublayer]
+                pageWithChildren.children = [pushBackground, sublayer]
                 var children = [pageWithChildren]
                 if !start { children.insert(Layer.newPage(name: "Home"), at: 0) }
                 let screen = Layer(name: "Screen", kind: .screen,
@@ -120,10 +122,10 @@ import PaperEngine
                 #expect(runtime.outputValue(progress)?.numberValue == (start ? 1.0 : 0.0))
                 #expect(runtime.outputValue(presented)?.boolValue == start)
                 #expect(abs((runtime.outputValue(scale)?.numberValue ?? .nan) - (start ? expectedScale : 1.0)) < 1e-9)
-                let views = try #require(graph.materialScreenViews[1])
-                let opacity = PortRef(node: views.pushBackground, port: LayerProperty.opacity.rawValue)
+                let backdropView = try #require(graph.screenContainerViews[1]?.pushBackground)
+                let opacity = PortRef(node: backdropView, port: LayerProperty.opacity.rawValue)
                 #expect(runtime.inputValue(opacity) == .number(start ? expectedBackdrop : 0))
-                let resolvedBackdrop = runtime.resolved.find(chrome.pushBackground.id)
+                let resolvedBackdrop = runtime.resolved.find(pushBackground.id)
                 if start {
                     #expect(resolvedBackdrop?.opacity == expectedBackdrop)
                 } else {

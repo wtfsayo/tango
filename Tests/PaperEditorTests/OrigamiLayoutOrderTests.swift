@@ -36,6 +36,15 @@ struct OrigamiLayoutOrderTests {
         return nil
     }
 
+    /// The Sublayer Placeholder of an imported Screen, which holds the layers nested in it.
+    private func content(_ screen: ResolvedLayer?) throws -> ResolvedLayer {
+        try #require(screen?.children.first { $0.isScreenContent })
+    }
+
+    private func content(_ screen: Layer?) throws -> Layer {
+        try #require(screen?.children.first { $0.screenContent == true })
+    }
+
     private func contains(_ ancestor: ResolvedLayer, _ id: LayerID) -> Bool {
         if ancestor.id == id { return true }
         return ancestor.children.contains { contains($0, id) }
@@ -45,7 +54,7 @@ struct OrigamiLayoutOrderTests {
         // Origami keeps children back to front and hands them to Yoga reversed, so the
         // last child in the file is the first one laid out: the top of a column stack.
         let logic = try opened("Logic_Math")
-        let artboard = try #require(logic.resolved.children.first)
+        let artboard = try content(logic.resolved.children.first)
         let names = artboard.children.map(\.name)
         let controlsIndex = try #require(names.firstIndex(of: "Controls"))
         let cardIndex = try #require(names.firstIndex(of: "Card"))
@@ -55,7 +64,7 @@ struct OrigamiLayoutOrderTests {
         #expect(card.origin.y < controls.origin.y, "Card is laid out above Controls")
 
         let shimmer = try opened("Component_Shimmer")
-        let group = try #require(shimmer.resolved.children.first?.children.first)
+        let group = try #require(content(shimmer.resolved.children.first).children.first)
         #expect(group.children.map(\.name) == ["Button", "Frame"])
         let button = try #require(named("Button", in: group))
         let frame = try #require(named("Frame", in: group))
@@ -98,7 +107,7 @@ struct OrigamiLayoutOrderTests {
         // Layers_Layout: Nav Bar sits after Layout in the file and is not absolute; its
         // Menu is inside it.
         let layoutDocument = try load("Layers_Layout")
-        let artboard = try #require(layoutDocument.screen.children.first)
+        let artboard = try content(layoutDocument.screen.children.first)
         let names = artboard.children.map(\.name)
         let layoutIndex = try #require(names.firstIndex(of: "Layout"))
         let navIndex = try #require(names.firstIndex(of: "Nav Bar"))
@@ -109,7 +118,7 @@ struct OrigamiLayoutOrderTests {
 
         // Layer_Flip: Front is painted over Back and is the hit target in the middle.
         let flip = try opened("Layer_Flip")
-        let group = try #require(flip.resolved.children.first?.children.first)
+        let group = try #require(content(flip.resolved.children.first).children.first)
         #expect(group.children.map(\.name) == ["Back", "Front"])
         let front = try #require(named("Front", in: group))
         let back = try #require(named("Back", in: group))
@@ -124,7 +133,7 @@ struct OrigamiLayoutOrderTests {
         // Component_Shimmer: Frame is painted over Button; they do not overlap, so each
         // is hit at its own center.
         let shimmer = try opened("Component_Shimmer")
-        let shimmerGroup = try #require(shimmer.resolved.children.first?.children.first)
+        let shimmerGroup = try #require(content(shimmer.resolved.children.first).children.first)
         let button = try #require(named("Button", in: shimmerGroup))
         let frame = try #require(named("Frame", in: shimmerGroup))
         let frameCenter = try #require(ViewerSnapshot.center(of: frame.id, in: shimmer.resolved))
@@ -138,7 +147,7 @@ struct OrigamiLayoutOrderTests {
 
     @Test func shownNavBarIsLaidOutAboveLayout() throws {
         let document = try load("Layers_Layout")
-        let artboard = try #require(document.screen.children.first)
+        let artboard = try content(document.screen.children.first)
         let navBar = try #require(artboard.children.first { $0.name == "Nav Bar" })
         var resolved = ResolvedLayer(document.screen, overrides: [navBar.id: [.visible: .bool(true)]])
         resolved = resolved.laidOut()

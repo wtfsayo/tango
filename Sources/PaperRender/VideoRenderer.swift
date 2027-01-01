@@ -43,12 +43,16 @@ private actor StillGenerator {
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
-    init(asset: AVURLAsset) {
+    init(asset: AVURLAsset, origamiPreview: Bool = false) {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        generator.maximumSize = CGSize(width: 2048, height: 2048)
+        // DRAVPlayerLayer's _videoPreviewFromURL leaves the generator's time tolerances
+        // and size at their defaults, even after an exact seek on the live player.
+        if !origamiPreview {
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+            generator.maximumSize = CGSize(width: 2048, height: 2048)
+        }
         box = Box(generator)
     }
 
@@ -88,10 +92,8 @@ private actor StillGenerator {
     }
 }
 
-/// Pictures of local video files at exact times, made at once. This is how a video is drawn
-/// wherever nothing plays it: pictures for the assistant, `papertool`, recordings made
-/// without a window, the gallery and the Canvas. So a video shows the same frame for the
-/// same playhead every time.
+/// Local movie frames for the Canvas, gallery and offscreen rendering. Imported
+/// previews may show a nearby keyframe and must not seed the exact-frame cache.
 public final class VideoStills {
     public static let shared = VideoStills()
 
@@ -165,15 +167,25 @@ public final class VideoStills {
 
     /// The frame showing at `time` seconds. A time past the end shows the last frame.
     public func picture(of url: URL, at time: Double) -> CGImage? {
+        picture(of: url, at: time, origamiPreview: false)
+    }
+
+    func picture(of url: URL, at time: Double, origamiPreview: Bool) -> CGImage? {
         guard let entry = entry(for: url), time.isFinite else { return nil }
         // The last frame starts before the end, so the end itself has no picture.
         let last = max((entry.duration ?? .infinity) - 1.0 / 600, 0)
         let at = videoTime(min(time, last))
-        let key = "\(url.path)|\(at.value)"
+        let key = origamiPreview ? "\(url.path)|preview|\(at.value)" : "\(url.path)|\(at.value)"
         if let known = pictures[key] { return known }
         // A frame that could not be made is not tried again on every render.
         if missing.contains(key) { return nil }
-        let generator = entry.generator
+        let generator: StillGenerator
+        if origamiPreview {
+            let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            generator = StillGenerator(asset: asset, origamiPreview: true)
+        } else {
+            generator = entry.generator
+        }
         guard let image = waitFor(timeout: 2, { try await generator.image(at: at) }) else {
             if missing.count > 200 { missing.removeAll() }
             missing.insert(key)

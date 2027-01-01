@@ -22,6 +22,9 @@ public final class PlayerDevice {
         var stop: () -> Void
         var capture: () -> Void
         var tracking: (Bool, Bool) -> Void = { _, _ in }
+        /// The Quality imported Origami Camera patches ask for: kept, and applied to the
+        /// camera while it runs. It never starts the camera.
+        var quality: (Int?) -> Void = { _ in }
     }
 
     /// The phone's motion sensors: what starts them, handing each reading on (the attitude
@@ -53,6 +56,8 @@ public final class PlayerDevice {
     /// The phone's name, whether it is dark, and its pixels per point.
     var appearance: () -> (name: String, dark: Bool, scale: Double)
     var haptic: (String) -> Void
+    var playOrigamiHaptic: ((OrigamiHaptic, Data?) -> Void)?
+    var stopOrigamiHaptics: (() -> Void)?
     var sound: (String, Double) -> Void
     var camera: Camera?
     var motion: Motion?
@@ -65,6 +70,10 @@ public final class PlayerDevice {
 
     public private(set) var active: Set<DeviceCapability> = []
     private var clock: Timer?
+    #if canImport(UIKit)
+    private var orientationObserver: NSObjectProtocol?
+    private var lastOrientation: Double?
+    #endif
     public var isClockRunning: Bool { clock != nil }
 
     init(
@@ -85,6 +94,9 @@ public final class PlayerDevice {
 
     isolated deinit {
         clock?.invalidate()
+        #if canImport(UIKit)
+        stopOrientation()
+        #endif
     }
 
     /// Starts what the prototype needs and the player has, and stops what it no longer
@@ -112,16 +124,31 @@ public final class PlayerDevice {
 
     public func stop() {
         assetSounds.stop()
+        stopOrigamiHaptics?()
+        #if canImport(UIKit)
+        stopOrientation()
+        #endif
         sync([])
     }
 
     public func perform(_ effect: DeviceEffect, assets: [String: Data] = [:]) {
         switch effect {
         case let .haptic(style): haptic(style)
+        case let .origamiHaptic(type, pattern):
+            guard let playOrigamiHaptic, type != .alignment, type != .levelChange else { return }
+            if type == .custom {
+                guard let pattern, let data = Self.hapticPattern(pattern) else { return }
+                playOrigamiHaptic(type, data)
+            } else {
+                playOrigamiHaptic(type, nil)
+            }
         case let .sound(name, volume):
             if !assetSounds.play(name, volume: volume, assets: assets) { sound(name, volume) }
+        case let .origamiSound(player, request):
+            assetSounds.perform(request, for: player, assets: assets)
         // Only while the camera runs: off screen it does not.
         case .capturePhoto: if active.contains(.camera) { camera?.capture() }
+        case let .cameraQuality(quality): camera?.quality(quality)
         case .mouseCursor, .snapshot, .mapSnapshot, .freezeImage: break
         }
     }
@@ -140,6 +167,12 @@ public final class PlayerDevice {
         set("device.name", .text(now.name))
         set("device.dark", .bool(now.dark))
         set("device.scale", .number(now.scale))
+        onChange?()
+    }
+
+    /// DVRendererViewController sends window points in this order, without scaling by the viewport.
+    func reportSafeArea(top: Double, left: Double, bottom: Double, right: Double) {
+        set("device.safeArea", .array([.number(top), .number(left), .number(bottom), .number(right)]))
         onChange?()
     }
 
@@ -236,6 +269,44 @@ public final class PlayerDevice {
 
 #if canImport(UIKit)
 extension PlayerDevice {
+    /// The same appearance capability can be in use before an imported Device Info
+    /// is added or after the last one is removed. Observe only while one is present.
+    func syncOrientation(_ wanted: Bool, onStart: () -> Void) {
+        guard wanted != (orientationObserver != nil) else { return }
+        guard wanted else { stopOrientation(); return }
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        orientationObserver = NotificationCenter.default.addObserver(
+            forName: UIDevice.orientationDidChangeNotification, object: UIDevice.current, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reportOrientation() }
+        }
+        onStart()
+        reportOrientation()
+    }
+
+    private func stopOrientation() {
+        guard let orientationObserver else { return }
+        NotificationCenter.default.removeObserver(orientationObserver)
+        self.orientationObserver = nil
+        UIDevice.current.endGeneratingDeviceOrientationNotifications()
+    }
+
+    private func reportOrientation() {
+        guard orientationObserver != nil else { return }
+        let degrees: Double
+        switch UIDevice.current.orientation {
+        case .portrait: degrees = 0
+        case .landscapeRight: degrees = 90
+        case .portraitUpsideDown: degrees = 180
+        case .landscapeLeft: degrees = 270
+        default: degrees = lastOrientation ?? 0 // Face up/down keep the previous reading.
+        }
+        guard degrees != lastOrientation else { return }
+        lastOrientation = degrees
+        set("device.orientation", .number(degrees))
+        onChange?()
+    }
+
     /// The phone's own: its feedback generators, its system sounds, its appearance as
     /// `traits` says.
     convenience init(runtime: Runtime, camera: PlayerCamera?, traits: @escaping () -> UITraitCollection) {
@@ -250,10 +321,15 @@ extension PlayerDevice {
             sound: { name, _ in Self.playSound(name) },
             camera: camera.map { camera in
                 Camera(start: { camera.start() }, stop: { camera.stop() }, capture: { camera.capture() },
-                       tracking: { camera.setTracking(face: $0, hand: $1) })
+                       tracking: { camera.setTracking(face: $0, hand: $1) }, quality: { camera.setQuality($0) })
             },
             motion: Self.phoneMotion()
         )
+        #if !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
+        let haptics = PhoneHaptics()
+        playOrigamiHaptic = haptics.play
+        stopOrigamiHaptics = haptics.stop
+        #endif
     }
 
     /// Core Motion's device motion, sixty times a second, where the phone has it (the

@@ -3,12 +3,13 @@ import PaperEngine
 import PaperModel
 
 nonisolated enum OrigamiDimensionMode: Equatable, Hashable {
-    case fixed, auto, grow
+    case fixed, auto, grow, percent
 
     init(raw: UInt64) {
         switch raw {
         case 1: self = .auto
         case 2: self = .grow
+        case 3: self = .percent
         default: self = .fixed
         }
     }
@@ -18,6 +19,7 @@ nonisolated enum OrigamiDimensionMode: Equatable, Hashable {
         case .fixed: "Fixed"
         case .auto: "Auto"
         case .grow: "Grow"
+        case .percent: "Percent"
         }
     }
 }
@@ -30,6 +32,7 @@ nonisolated struct OrigamiSourceOutput: Equatable, Hashable {
 nonisolated struct OrigamiDimensionModeTable {
     enum Node: Equatable, Hashable {
         case constant(OrigamiDimensionMode)
+        case text(OrigamiSourceOutput)
         case select(option: OrigamiSourceOutput, choices: [Int])
         case unknown
     }
@@ -51,8 +54,10 @@ nonisolated struct OrigamiDimensionModeTable {
 
     func isDynamic(_ id: Int) -> Bool {
         guard let value = node(id) else { return false }
-        if case .select = value { return true }
-        return false
+        switch value {
+        case .select, .text: return true
+        case .constant, .unknown: return false
+        }
     }
 }
 
@@ -73,9 +78,31 @@ nonisolated struct OrigamiDimensionModeKey: Hashable {
     let axis: Int
 }
 
+nonisolated extension OrigamiGraph.SourcePort {
+    /// LayerPorts in layer_ports.h; older fields also publish these by name.
+    var textInputControl: String? {
+        switch tag {
+        case 301: return "focus"
+        case 302: return "dismiss"
+        case 303: return "setText"
+        case 304: return "keyboardType"
+        case 306: return "keyboardTheme"
+        default: break
+        }
+        switch name {
+        case "Begin Editing": return "focus"
+        case "End Editing": return "dismiss"
+        case "Set Text": return "setText"
+        case "Keyboard Type": return "keyboardType"
+        case "Keyboard Theme", "Appearance": return "keyboardTheme"
+        default: return nil
+        }
+    }
+}
+
 nonisolated extension OrigamiGraph {
     // Origami sizes are typed dimensions: each axis carries a layout mode (Fixed,
-    // Auto or Grow) beside its number. Tango's Size value is only two numbers, so
+    // Auto, Grow or Percent) beside its number. Tango's Size value is only two numbers, so
     // recover the modes from the source graph. Literal modes on a layer's Size port
     // are already read while creating it; modes that travel through bindings, Size
     // builders and Option Pickers are reproduced here, with a companion Option Picker
@@ -123,7 +150,7 @@ nonisolated extension OrigamiGraph {
                 return mode
             case let .select(_, choices):
                 pending.append(contentsOf: choices.reversed())
-            case .unknown:
+            case .unknown, .text:
                 continue
             }
         }
@@ -144,6 +171,9 @@ nonisolated extension OrigamiGraph {
               let output = patch.outputs.first(where: { $0.id == portID }) else { return table.intern(.unknown) }
         guard visiting.insert(key).inserted else { return table.intern(.unknown) }
         defer { visiting.remove(key) }
+        if output.type == 11 {
+            return table.intern(.text(.init(patch: patchID, port: portID)))
+        }
         // A plain number or point used as a dimension or size has no layout mode.
         if let type = output.type, type != 16, type != 17, patch.builtin != 7100 {
             let result = table.intern(.constant(.fixed))
@@ -167,6 +197,17 @@ nonisolated extension OrigamiGraph {
         case 8000:
             result = try sizeBuilderDimensionMode(patch: patch, axis: axis, incoming: incoming,
                                                   table: &table, cache: &cache, visiting: &visiting, depth: depth)
+        case 8003:
+            guard let input = patch.inputs.first, let index = patch.outputs.firstIndex(where: { $0.id == portID }),
+                  let component = patch.vectorIndex(tag: output.tag, input: false, index: index) else {
+                return table.intern(.unknown)
+            }
+            if let source = incoming[input.id] {
+                result = try dimensionModeExpr(patch: source.patch, port: source.port, axis: component,
+                                               incoming: incoming, table: &table, cache: &cache, visiting: &visiting, depth: depth + 1)
+            } else {
+                result = try literalDimensionMode(of: input, axis: component, table: &table)
+            }
         case 1000...1006:
             // Dimension arithmetic in Origami keeps only percentages; everything else is fixed.
             result = table.intern(.constant(.fixed))
@@ -267,9 +308,10 @@ nonisolated extension OrigamiGraph {
         if let first = choices.first, choices.allSatisfy({ $0 == first }) { return first }
         guard let option else { return table.intern(.unknown) }
         if let source = incoming[option.id] {
-            guard choices.count <= 24,
+            guard let range = PatchRegistry.standard.definition("origamiOptionPicker")?.variableInputs?.range,
+                  range.contains(choices.count),
                   let optionPort = patches[source.patch]?.outputs.first(where: { $0.id == source.port }),
-                  optionPort.signalType == .number else { return table.intern(.unknown) }
+                  optionPort.signalType == .number || optionPort.type == 11 else { return table.intern(.unknown) }
             return table.intern(.select(option: source, choices: choices))
         }
         guard let raw = values[option.id] ?? option.defaultValue, raw.type == .number else { return table.intern(.unknown) }
@@ -286,7 +328,9 @@ nonisolated extension OrigamiGraph {
         depth: Int
     ) throws -> Int {
         let input: SourcePort?
-        if axis == 0 {
+        if let tagged = patch.inputs.first(where: { $0.tag == UInt64(axis + 1) }) {
+            input = tagged
+        } else if axis == 0 {
             input = patch.inputs.first { $0.name.lowercased() == "w" } ?? patch.inputs.first
         } else {
             input = patch.inputs.first { $0.name.lowercased() == "h" } ?? (patch.inputs.count > 1 ? patch.inputs[1] : nil)
@@ -338,8 +382,16 @@ nonisolated extension OrigamiGraph {
         cache: inout [Int: PortRef]
     ) -> PortRef? {
         if let cached = cache[id] { return cached }
-        guard let value = table.node(id), case let .select(option, choices) = value,
-              let optionRef = resolvedSourceOutput(option) else { return nil }
+        guard let value = table.node(id) else { return nil }
+        if case let .text(source) = value {
+            guard let ref = resolvedSourceOutput(source), let cast = textCasts[ref] else { return nil }
+            return PortRef(node: cast, port: "mode")
+        }
+        guard case let .select(option, choices) = value,
+              var optionRef = resolvedSourceOutput(option) else { return nil }
+        if let cast = textCasts[optionRef] {
+            optionRef = PortRef(node: cast, port: "index")
+        }
         var node = PatchNode(kind: "origamiOptionPicker", position: position, name: "Size Mode", valueType: .text)
         node.inputCount = choices.count
         var nested: [(index: Int, ref: PortRef)] = []
@@ -348,7 +400,7 @@ nonisolated extension OrigamiGraph {
             switch choiceValue {
             case let .constant(mode):
                 node.inputs["value\(index)"] = .text(mode.text)
-            case .select:
+            case .select, .text:
                 let childPosition = Point2(x: position.x - 324, y: position.y + Double(index) * 180)
                 guard let ref = materializeDimensionMode(choice, table: table, at: childPosition, cables: &cables, cache: &cache) else {
                     return nil
@@ -376,7 +428,7 @@ nonisolated extension OrigamiGraph {
                 PatchNode(kind: kind, position: .init(x: view.position.x - 300, y: view.position.y))
             }
             func link(_ node: PatchNode, _ port: String, _ input: LayerProperty) {
-                let target = materialScreenViews[id]?.sublayer ?? view.id
+                let target = screenContainerViews[id]?.sublayer ?? view.id
                 cables.append(.init(from: .init(node: node.id, port: port), to: .init(node: target, port: input.rawValue)))
             }
             if let padding = patch.inputs.first(where: { $0.name == "Padding" && $0.subtype == 12 && connected.contains($0.id) }) {
@@ -388,12 +440,29 @@ nonisolated extension OrigamiGraph {
                 link(split, "bottom", .paddingBottom)
                 link(split, "left", .paddingLeft)
             }
-            if let direction = patch.inputs.first(where: { $0.name == "Direction" && connected.contains($0.id) }) {
+            var liveAxis: PortRef?
+            if let direction = patch.inputs.first(where: { ($0.tag == 401 || $0.name == "Direction") && connected.contains($0.id) }) {
                 let layout = helper("layoutDirection")
                 generated.append(layout)
                 routedInputs[id, default: [:]][direction.id] = .init(node: layout.id, port: "direction")
                 link(layout, "layout", .layout)
                 link(layout, "axis", .axis)
+                liveAxis = .init(node: layout.id, port: "axis")
+            }
+            if let spacing = patch.inputs.first(where: \.isLayoutSpacing), connected.contains(spacing.id) || liveAxis != nil {
+                var layout = helper("origamiSpacingLayout")
+                let content = screenContainers[id]?.sublayer ?? layer
+                layout.inputs["axis"] = content.value(.axis)
+                layout.inputs["alignment"] = .point(layoutAlignment(patch))
+                layout.inputs["value"] = values[spacing.id] ?? spacing.defaultValue
+                if let liveAxis {
+                    layout.position.y += 240
+                    cables.append(.init(from: liveAxis, to: .init(node: layout.id, port: "axis")))
+                }
+                generated.append(layout)
+                routedInputs[id, default: [:]][spacing.id] = .init(node: layout.id, port: "value")
+                link(layout, "amount", .spacing)
+                link(layout, "distribution", .distribution)
             }
             switch patch.prototype {
             case _ where layer.kind == .textField:
@@ -401,14 +470,7 @@ nonisolated extension OrigamiGraph {
                 field.layerID = layer.id
                 field.origamiTextInput = true
                 for port in patch.inputs {
-                    let input: String
-                    switch port.name {
-                    case "Begin Editing": input = "focus"
-                    case "End Editing": input = "dismiss"
-                    case "Keyboard Type": input = "keyboardType"
-                    case "Keyboard Theme", "Appearance": input = "keyboardTheme"
-                    default: continue
-                    }
+                    guard let input = port.textInputControl else { continue }
                     if input == "keyboardType" || input == "keyboardTheme" {
                         field.inputs[input] = (values[port.id] ?? port.defaultValue)?.coerced(to: .number)
                     }
@@ -442,9 +504,31 @@ nonisolated extension OrigamiGraph {
                 // The engine default is the absent sentinel that keeps older saved patches
                 // on the white or black tint; imported materials use the real table.
                 if tint.inputs["material"] == nil { tint.inputs["material"] = .number(2) }
+                // The open-source renderer draws the body's Blur Effect as a plain layer
+                // (DRViewRenderer.mm, PRIVATE_BLUR), so an import starts with the tint alone.
+                // Frosted Backdrop turns the working blur back on.
+                tint.inputs["frosted"] = .bool(false)
+                // Default reads Device Info; explicit Light and Dark override it.
+                var device = helper("deviceInfo")
+                device.position.x -= 300
+                generated.append(device)
+                cables.append(.init(from: .init(node: device.id, port: "dark"), to: .init(node: tint.id, port: "dark")))
                 generated.append(tint)
-                link(tint, "color", .fill)
-                link(tint, "blur", .backgroundBlur)
+                if let parts = visualEffectParts[id] {
+                    // The body's Blur Effect takes Blur and Saturation; its Color Fill takes the
+                    // tint with Fade as its own opacity, under the instance's group Opacity.
+                    let blur = PatchNode.view(of: parts.blur, position: .init(x: view.position.x, y: view.position.y + 180))
+                    let fill = PatchNode.view(of: parts.fill, position: .init(x: view.position.x, y: view.position.y + 360))
+                    generated.append(blur)
+                    generated.append(fill)
+                    let wiring: [(port: String, view: NodeID, property: LayerProperty)] = [
+                        ("blur", blur.id, .backgroundBlur), ("saturation", blur.id, .backgroundSaturation),
+                        ("tint", fill.id, .fill), ("opacity", fill.id, .opacity),
+                    ]
+                    for cable in wiring {
+                        cables.append(.init(from: .init(node: tint.id, port: cable.port), to: .init(node: cable.view, port: cable.property.rawValue)))
+                    }
+                }
             case "origami.Shimmer":
                 var shimmer = helper("shimmerProgress")
                 for port in patch.inputs where ["Shimmer", "Speed", "Length"].contains(port.name) {
@@ -470,10 +554,12 @@ extension PatchGuide {
     static let origamiPresentation: [String: PatchGuide] = [
         "origamiTransition": PatchGuide(
             "Blends numbers, points, sizes or colors as Origami does. Progress below 0 or above 1 carries a spring’s overshoot past the ends.",
-            inputs: ["progress": "How far along the range to go.", "start": "The value at 0.", "end": "The value at 1."],
+            inputs: ["progress": "How far along the range to go.", "start": "The value at 0.", "end": "The value at 1.",
+                     "colorSpace": "The space in which to blend color channels."],
             outputs: ["value": "The interpolated value."], tags: ["transition", "lerp", "interpolate", "origami"]),
         "splitInsets": PatchGuide("Separates the four sides of an inset.", inputs: ["edges": "Clockwise insets starting at the top."], outputs: ["top": "Top inset.", "right": "Right inset.", "bottom": "Bottom inset.", "left": "Left inset."], tags: ["padding", "edges"]),
         "transition3D": PatchGuide("Interpolates X, Y and Z together.", inputs: ["progress": "Fraction of the distance from Start to End.", "start": "Starting vector.", "end": "Ending vector."], outputs: ["value": "Interpolated vector."], tags: ["transition", "3d", "vector"]),
+        "transition4D": PatchGuide("Blends four coordinates without clipping them to a color range.", inputs: ["progress": "Fraction of the distance from Start to End.", "start": "Starting vector.", "end": "Ending vector."], outputs: ["value": "Interpolated X, Y, Z and W."], tags: ["transition", "4d", "vector"]),
         "edgeInsets": PatchGuide("Combines four margins in clockwise order.",
             inputs: ["top": "Space above.", "right": "Space on the right.", "bottom": "Space below.", "left": "Space on the left."],
             outputs: ["edges": "Cable to a view’s Margin."], tags: ["spacing", "margin"]),
@@ -484,7 +570,18 @@ extension PatchGuide {
                       "progress": "Fraction of the keyboard shown, from 0 to 1.",
                       "tap": "Pulses when a player reports a tap on its simulated keyboard."], tags: ["keyboard", "inset"]),
         "layoutDirection": PatchGuide("Switches a container’s layout and axis together.", inputs: ["direction": "0 for vertical, 1 for horizontal, 2 for wrapping rows."], outputs: ["layout": "Stack or Wrap.", "axis": "The direction of the stack."], tags: ["layout", "stack"]),
-        "materialTint": PatchGuide("Tints a material and sets its blur radius from appearance, fade and thickness.", inputs: ["appearance": "2 for dark, otherwise light.", "fade": "Scales the tint's opacity and the blur radius.", "material": "0 Ultra thin to 4 Ultra thick; absent keeps the legacy white or black tint."], outputs: ["color": "Cable to Fill.", "blur": "Cable to Background Blur."], tags: ["material", "blur"]),
+        "materialTint": PatchGuide("Sets the tint, blur and saturation of a material.",
+            inputs: ["appearance": "0 follows Dark Mode, 1 forces light and 2 forces dark.",
+                     "dark": "Connect Dark Mode from Device Info to follow the device.",
+                     "fade": "At 0 the background shows through unchanged. At 1 the full material is visible.",
+                     "material": "0 Ultra thin to 4 Ultra thick; absent keeps the legacy white or black tint.",
+                     "frosted": "On blurs and saturates what is behind the material. Off leaves it sharp, as open-source Origami draws its Blur Effect, so only the tint shows."],
+            outputs: ["color": "The tint with Fade applied to its alpha. Cable to Fill.",
+                      "blur": "Cable to Background Blur. 0 while Frosted Backdrop is off.",
+                      "saturation": "Cable to Background Saturation. 1 while Frosted Backdrop is off.",
+                      "tint": "The tint before Fade. Cable to a Color Fill’s Fill.",
+                      "opacity": "Fade held to 0–1. Cable to that Color Fill’s Opacity."],
+            tags: ["material", "blur", "frosted"]),
         "shimmerProgress": PatchGuide("Dims a black layer and sweeps a soft band across it, finishing the current sweep before stopping.", inputs: ["trigger": "Turns the shimmer on; turning it off lets the current sweep finish.", "speed": "Sets the sweep duration as width ÷ speed.", "width": "Width of the shimmer layer.", "length": "Width of each half of the band as a fraction of the width."], outputs: ["progress": "Sweep progress; 0 puts the band just off the left edge.", "active": "On until the current sweep finishes.", "base": "Black fill at the base opacity the fade springs to.", "slope": "Width of each half of the band."], tags: ["shimmer", "highlight", "skeleton", "loading"]),
         "elapsedTime": PatchGuide("Shows elapsed minutes and seconds.", inputs: ["time": "Seconds since the start."], outputs: ["text": "Time in MM:SS format."], tags: ["video", "duration"]),
         "origamiDateTimeFormatter": PatchGuide("Formats a date, clock time or video position in UTC.", inputs: ["time": "Seconds since January 1, 1970. Fractions are discarded.", "format": "0–3: 12- or 24-hour time, with or without seconds. 4–10: short, medium or long date. 11: 03:20. 12: 3:20. 13: custom.", "customFormat": "A strftime pattern such as %H:%M:%S for format 13."], outputs: ["text": "The formatted time."], tags: ["video", "duration", "date", "clock"]),

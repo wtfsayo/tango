@@ -57,6 +57,10 @@ struct PhoneInputs {
         case .touchChanged: guard let finger, let point else { return nil }; return .touchChanged(id: finger, point)
         case .touchEnded: guard let finger, let point else { return nil }; return .touchEnded(id: finger, point)
         case .touchCancelled: return finger.map { .touchCancelled(id: $0) }
+        case .touchForce:
+            // A pressure no screen measures (negative, or not a number) is not a phone's.
+            guard let finger, let force = input.force, force.isFinite, force >= 0 else { return nil }
+            return .touchForce(id: finger, force)
         case .keyDown: return input.text.map { .keyDown($0) }
         case .keyUp: return input.text.map { .keyUp($0) }
         case .text: return input.text.map { .text($0) }
@@ -80,6 +84,9 @@ struct PhoneInputs {
         case let .touchChanged(id, point):
             guard now.fingers.contains(id) else { return nil }
             return .touchChanged(id: mac(id), point)
+        case let .touchForce(id, force):
+            guard now.fingers.contains(id) else { return nil }
+            return .touchForce(id: mac(id), force)
         case let .touchEnded(id, point):
             guard now.fingers.remove(id) != nil else { return nil }
             return .touchEnded(id: mac(id), point)

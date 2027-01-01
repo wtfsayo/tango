@@ -14,6 +14,7 @@ import PaperEngine
 
     func source(playbackType: Value?) -> (graph: OrigamiGraph, layer: Layer) {
         var layer = Layer(name: "Video", kind: .video)
+        layer.origamiTransform = true
         layer.set(.video, .text("clip.mov"))
         var graph = OrigamiGraph(data: Data(), assets: [:])
         graph.patches = [
@@ -68,12 +69,18 @@ import PaperEngine
         let document = Document(screen: screen, graph: Graph(nodes: Array(graph.nodes.values) + graph.generated, connections: cables))
         let reopened = try Document.decode(from: document.encoded())
         let currentTime = try #require(graph.routedOutputs[videoID]?[81])
+        let duration = try #require(graph.routedOutputs[videoID]?[82])
+        let naturalSize = try #require(graph.routedOutputs[videoID]?[83])
+        let size = Size2(width: 1280, height: 720)
         for document in [document, reopened] {
             let runtime = Runtime(document: document)
             runtime.setVideoDuration(0.04, for: "clip.mov")
+            runtime.setVideoSize(size, for: "clip.mov")
             var times: [Double] = []
-            for _ in 0..<6 {
+            for index in 0..<6 {
                 runtime.tick(dt: frame)
+                #expect(runtime.outputValue(duration) == .number(index < 2 ? 0 : 0.04))
+                #expect(runtime.outputValue(naturalSize) == .size(index < 2 ? .zero : size))
                 times.append(runtime.outputValue(currentTime)?.numberValue ?? .nan)
             }
             // Held on the first frame, then the prototype's clock, held at the end (Loop off).
@@ -96,16 +103,28 @@ import PaperEngine
             let screen = Layer(kind: .screen, children: [layer])
             try graph.connectMedia(screen: screen, cables: &cables)
             let current = try #require(graph.routedOutputs[videoID]?[81])
+            let duration = try #require(graph.routedOutputs[videoID]?[82])
+            let naturalSize = try #require(graph.routedOutputs[videoID]?[83])
             let scrub = try #require(graph.routedInputs[videoID]?[75])
             let control = PatchNode(kind: "microphone")
             cables.append(Connection(from: .init(node: control.id, port: "available"), to: scrub))
             let nodes = Array(graph.nodes.values) + graph.generated + [control]
             let document = Document(screen: screen, graph: Graph(nodes: nodes, connections: cables))
             let runtime = Runtime(document: try Document.decode(from: document.encoded()))
-            runtime.setVideoDuration(4, for: "clip.mov")
             runtime.tick(dt: frame)
+            #expect(runtime.outputValue(current) == .number(0))
+            #expect(runtime.resolved.find(layer.id)?.playhead?.time == 0)
+            let size = Size2(width: 1280, height: 720)
+            runtime.setVideoDuration(4, for: "clip.mov")
+            runtime.setVideoSize(size, for: "clip.mov")
+            runtime.tick(dt: frame)
+            #expect(runtime.outputValue(current) == .number(0))
+            #expect(runtime.outputValue(duration) == .number(0))
+            #expect(runtime.outputValue(naturalSize) == .size(.zero))
             runtime.tick(dt: frame)
             #expect(runtime.outputValue(current) == .number(frame))
+            #expect(runtime.outputValue(duration) == .number(4))
+            #expect(runtime.outputValue(naturalSize) == .size(size))
 
             // The scrub takes over immediately, even while Play is on.
             runtime.setDevice("microphone.available", .bool(true))
@@ -126,7 +145,48 @@ import PaperEngine
             #expect(runtime.outputValue(current) == .number(2))
             #expect(runtime.resolved.find(layer.id)?.playhead?.time == 2)
             #expect(runtime.resolved.find(layer.id)?.playhead?.isPlaying == false)
+
+            // A released seek belongs to the old player, not to its replacement.
+            runtime.setDevice("microphone.available", .bool(false))
+            var replacement = document
+            replacement.screen.children[0].set(.video, .text("next.mov"))
+            runtime.setVideoDuration(6, for: "next.mov")
+            runtime.update(document: replacement)
+            runtime.tick(dt: frame)
+            #expect(runtime.resolved.find(layer.id)?.playhead?.time == 0)
+            runtime.tick(dt: frame)
+            #expect(runtime.outputValue(current) == .number(0))
+            #expect(runtime.outputValue(duration) == .number(0))
+            runtime.tick(dt: frame)
+            #expect(runtime.outputValue(current) == .number(frame))
+            #expect(runtime.outputValue(duration) == .number(6))
         }
+    }
+
+    @Test func asynchronousReadbackWaitsForThePlayerButAHeldSeekIsImmediateWhenReady() throws {
+        let made = source(playbackType: .number(1))
+        var graph = made.graph
+        graph.values[76] = .number(8)
+        let screen = Layer(kind: .screen, children: [made.layer])
+        var cables: [Connection] = []
+        try graph.connectMedia(screen: screen, cables: &cables)
+        let current = try #require(graph.routedOutputs[videoID]?[81])
+        let scrub = try #require(graph.routedInputs[videoID]?[75])
+        let control = PatchNode(kind: "microphone")
+        cables.append(Connection(from: .init(node: control.id, port: "available"), to: scrub))
+        let nodes = Array(graph.nodes.values) + graph.generated + [control]
+        let runtime = Runtime(document: Document(screen: screen, graph: Graph(nodes: nodes, connections: cables)))
+        for _ in 0..<4 {
+            runtime.tick(dt: frame)
+            #expect(runtime.outputValue(current) == .number(0))
+        }
+        runtime.setDevice("microphone.available", .bool(true))
+        runtime.tick(dt: frame)
+        #expect(runtime.outputValue(current) == .number(0))
+        runtime.setVideoDuration(4, for: "clip.mov")
+        runtime.tick(dt: frame)
+        #expect(runtime.outputValue(current) == .number(4))
+        #expect(runtime.resolved.find(made.layer.id)?.playhead == Playhead(time: 4, isPlaying: false))
     }
 
     @Test func aCabledPlaybackTypeImportsAsAsynchronousWithAWarning() throws {

@@ -1,0 +1,34 @@
+import PaperEngine
+
+extension PatchGuide {
+    static let origamiGradient: [String: PatchGuide] = [
+        LayerGradient.builderKind: PatchGuide(
+            "Builds a linear or radial gradient, as Origami’s Gradient Builder does. Each stop is a JSON object of a hex color (#RGB, #RRGGBB or #RRGGBBAA; anything else is opaque black) and a progress (a number, not clamped; missing is 0). Stops are kept in port order, then loop order, never sorted. A loop of stop objects on one port adds one stop for each; a JSON array adds one black stop at 0; a number or text cabled in adds none. Type, Start, End and Ratio read only their first item, and the patch always outputs one gradient.",
+            tip: "Cable Gradient into a view’s Gradient. First Color goes into any color input that takes one color, as Origami does with a gradient there.",
+            inputs: [
+                "type": "0 is Linear; any other whole number, such as 1, is Radial.",
+                "start": "Where the gradient begins, as a fraction of the view’s size (0, 0 is the top-left); the centre of a radial gradient.",
+                "end": "Where it ends, as a fraction of the view’s size. For Radial, its distance from Start in points is the radius.",
+                "ratio": "Radial only: the gradient’s extent across the Start–End line over its radius. 1 is a circle, 0.5 an ellipse twice as long as it is wide.",
+                "colorSpace": "sRGB, or Display P3 for a prototype imported from Origami with its display’s colors: the hex stops are read in that space.",
+                "stop": "A stop, such as {\"color\": \"#FF5F6D\", \"progress\": 0.5}. Add stops from the patch’s menu; a new one starts as black at 1.",
+            ],
+            outputs: [
+                "gradient": "The gradient, for a view’s Gradient.",
+                "color": "The first stop’s color, or clear with no stops.",
+            ],
+            tags: ["gradient", "linear gradient", "radial gradient", "color stops", "ramp", "fade", "vignette", "origami"]),
+        LayerGradient.fillKind: PatchGuide(
+            "Makes the two-color gradient of Origami’s Gradient Fill layer: Start Color at Start Position, End Color at End Position, past both ends flat. Type 1 is a circle centred on Start Position whose radius is the distance to End Position in points; any other type is linear. With both positions equal a radial gradient is solid End Color.",
+            tip: "Cable Gradient into a view’s Gradient; a view set to grow in both directions and ignore layout fills its parent, as the Origami layer does.",
+            inputs: [
+                "type": "1 is Radial; any other value is Linear.",
+                "start": "Where Start Color is, as a fraction of the view’s size (0, 0 is the top-left).",
+                "end": "Where End Color is reached, as a fraction of the view’s size.",
+                "startColor": "The color at Start Position and before it.",
+                "endColor": "The color at End Position and beyond it.",
+            ],
+            outputs: ["gradient": "The gradient, for a view’s Gradient."],
+            tags: ["gradient", "gradient fill", "linear gradient", "radial gradient", "two color", "background", "scrim", "origami"]),
+    ]
+}

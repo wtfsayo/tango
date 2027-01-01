@@ -105,6 +105,30 @@ import PaperFixtures
         }
     }
 
+    @Test(arguments: [30.0, 60.0, 120.0])
+    func importedModalVisibilityFollowsPushRatherThanFasterDismissal(hz: Double) {
+        var (push, pages) = three()
+        var modal = push
+        push.go(to: pages[1], style: .push, origamiTiming: true)
+        modal.go(to: pages[1], style: .modal, origamiTiming: true)
+        for _ in 0..<Int(hz) {
+            _ = push.step(dt: 1 / hz)
+            _ = modal.step(dt: 1 / hz)
+        }
+        push.back()
+        modal.back()
+        var sawLastVisibleFrame = false
+        for _ in 0..<Int(hz) {
+            _ = push.step(dt: 1 / hz)
+            _ = modal.step(dt: 1 / hz)
+            let visible = modal.placement(of: pages[1], in: size).visible
+            #expect(visible == push.placement(of: pages[1], in: size).visible)
+            if visible && modal.importedPresence(of: pages[1]) < 0.001 { sawLastVisibleFrame = true }
+        }
+        if hz == 60 { #expect(sawLastVisibleFrame) }
+        #expect(!modal.placement(of: pages[1], in: size).visible)
+    }
+
     @Test func importedScreensKeepTheirOwnProgressAndPresentation() throws {
         var (navigation, pages) = three()
         // Each screen is one Pop Animation for its whole life, as in Origami's ios.Screen.
@@ -946,7 +970,7 @@ import PaperFixtures
             runtime.tick(dt: frame)
             runtime.send(.touchChanged(id: 0, Point2(x: 80, y: 400)))
             runtime.tick(dt: frame)
-            let dragging = runtime.navigation.move?.dragging == true
+            let dragging = runtime.navigation.move?.dragging == true || runtime.navigation.isDraggingBack(made.detail.id)
             for x in stride(from: 120.0, through: 320, by: 40) {
                 runtime.send(.touchChanged(id: 0, Point2(x: x, y: 400)))
                 runtime.tick(dt: frame)

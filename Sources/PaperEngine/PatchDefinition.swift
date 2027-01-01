@@ -29,8 +29,16 @@ public enum DeviceCapability: String, Sendable, CaseIterable {
 /// Something a patch asks the player to do in the physical world.
 public enum DeviceEffect: Sendable, Equatable {
     case haptic(style: String)
+    case origamiHaptic(OrigamiHaptic, pattern: Value? = nil)
     case sound(name: String, volume: Double)
+    /// An imported Sound Kit's player (`OrigamiSoundPlayer`) plays, pauses, changes volume
+    /// or goes away.
+    case origamiSound(OrigamiSoundPlayer, OrigamiSound)
     case capturePhoto
+    /// The capture quality imported Origami Camera patches now ask for (0 Low, 1 Medium,
+    /// 2 High, 3 Full, unchecked), or nil when none does: sent when it changes. It
+    /// configures a camera the prototype already runs; it never starts one.
+    case cameraQuality(Int?)
     case mouseCursor(index: Int, image: String, size: Size2)
     case snapshot(layer: String, name: String)
     case freezeImage(source: String, name: String)
@@ -119,12 +127,16 @@ public struct EvalContext {
     public let dt: Double
     /// Seconds since the prototype started.
     public let time: Double
+    /// Runtime ticks are one-based, including frames with zero elapsed time.
+    var frameCount = 0
     /// The chosen type for generic patches.
     public let valueType: PortType
     /// Set to be evaluated again next frame even if no input changes.
     public var wantsNextFrame = false
     /// The source of a JavaScript patch; nil for every other patch.
     public var script: String?
+    var scriptNode: NodeID?
+    var scriptRow = 0
     /// Things to ask the player to do, such as a haptic tap. Append to request one.
     public var effects: [DeviceEffect] = []
     /// Web requests an extension's script asks for. The runtime passes them to its host.
@@ -164,6 +176,13 @@ public struct LoopContext {
     public let time: Double
     public let valueType: PortType
     public var wantsNextFrame = false
+    /// The trigger received a fresh pulse even if coercion left the same Boolean level.
+    var triggerForcedDirty = false
+    var origamiArithmetic: OrigamiArithmetic?
+    /// The patch being evaluated, for effects that belong to it and its rows.
+    var node: NodeID?
+    /// Things to ask the player to do, as an ordinary patch's (`EvalContext.effects`).
+    public var effects: [DeviceEffect] = []
     /// Requests the patch makes, as an ordinary patch's (`EvalContext.requests`), once for
     /// the whole loop.
     public var requests: [ScriptRequest] = []

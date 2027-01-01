@@ -80,6 +80,9 @@ public final class PlayerStore {
     private var greeted = false
     private var mirrorsPhotoSheets = false
     private var mirrorsPhotoSelections = false
+    /// Whether the Mac reads a finger's pressure (`LinkMessage.Feature.touchForce`): one
+    /// that does not would drop the connection on it.
+    private(set) var macTakesForce = false
     private var selectionTask: Task<Void, Never>?
     private var sendingSelection: UUID?
 
@@ -179,6 +182,7 @@ public final class PlayerStore {
         drop()
         link = .connecting(name)
         greeted = false
+        macTakesForce = false
         tried = nil
         let connection = LinkConnection(to: endpoint, key: key)
         self.connection = connection
@@ -259,6 +263,7 @@ public final class PlayerStore {
             }
             mirrorsPhotoSelections = hello.offers(LinkMessage.Feature.photoSelection)
             mirrorsPhotoSheets = hello.offers(LinkMessage.Feature.photoSheet)
+            macTakesForce = hello.offers(LinkMessage.Feature.touchForce)
             greeted = true
             failures = 0
             // Said again by the Mac when designing is turned on or off there.
@@ -395,21 +400,24 @@ public final class PlayerStore {
         default: ends = false
         }
         guard greeted, let connection, ends || live?.id == prototype,
-              let input = Self.linkInput(event, prototype: prototype, screen: screen) else { return }
+              let input = Self.linkInput(event, prototype: prototype, screen: screen, takesForce: macTakesForce) else { return }
         connection.send(.input(input))
     }
 
     /// An input event as the link carries it; nil for one a phone does not make (a
-    /// trackpad's pinch, a pointer's hover, a mouse's buttons or scroll wheel).
-    static func linkInput(_ event: InputEvent, prototype: String, screen: CGSize) -> LinkMessage.Input? {
-        func input(_ kind: LinkMessage.Input.Kind, id: Int? = nil, _ point: Point2? = nil, text: String? = nil) -> LinkMessage.Input {
-            .init(prototype: prototype, kind: kind, id: id, x: point?.x, y: point?.y, text: text, width: screen.width, height: screen.height)
+    /// trackpad's pinch, a pointer's hover, a mouse's buttons, pressure or scroll wheel),
+    /// and for a finger's pressure unless the Mac reads it (`takesForce`).
+    static func linkInput(_ event: InputEvent, prototype: String, screen: CGSize, takesForce: Bool) -> LinkMessage.Input? {
+        func input(_ kind: LinkMessage.Input.Kind, id: Int? = nil, _ point: Point2? = nil, text: String? = nil, force: Double? = nil) -> LinkMessage.Input {
+            .init(prototype: prototype, kind: kind, id: id, x: point?.x, y: point?.y, text: text, width: screen.width, height: screen.height,
+                  force: force)
         }
         switch event {
         case let .touchBegan(id, point): return input(.touchBegan, id: id, point)
         case let .touchChanged(id, point): return input(.touchChanged, id: id, point)
         case let .touchEnded(id, point): return input(.touchEnded, id: id, point)
         case let .touchCancelled(id): return input(.touchCancelled, id: id)
+        case let .touchForce(id, force): return takesForce ? input(.touchForce, id: id, force: force) : nil
         case let .touchDown(point): return input(.touchBegan, id: 0, point)
         case let .touchMoved(point): return input(.touchChanged, id: 0, point)
         case let .touchUp(point): return input(.touchEnded, id: 0, point)
@@ -418,7 +426,7 @@ public final class PlayerStore {
         case let .text(text): return input(.text, text: text)
         case .deleteBackward: return input(.deleteBackward)
         case .submit: return input(.submit)
-        case .pinchBegan, .pinchChanged, .pinchEnded, .hover, .mouseButtons, .scrollWheel: return nil
+        case .pinchBegan, .pinchChanged, .pinchEnded, .hover, .mouseButtons, .mouseForce, .scrollWheel: return nil
         }
     }
 

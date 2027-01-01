@@ -9,6 +9,9 @@ public struct ExpandedDocument: Sendable {
     public var graph: Graph
     /// Where the ports of instance patches ended up, for showing their live values.
     public var aliases: [PortRef: PortRef] = [:]
+    /// Inputs wired inside a component whose feedback policy differs from the screen’s.
+    var feedbackOverrides: Set<PortRef> = []
+    var scriptOrigins: [NodeID: (component: ComponentID, patch: NodeID)] = [:]
 }
 
 public enum ComponentExpansion {
@@ -28,10 +31,11 @@ public enum ComponentExpansion {
             root: document.screen, graph: document.graph, map: { $0 }, scope: [], depth: 0
         )
         expander.resolveVariables()
+        var graph = Graph(nodes: expander.nodes, connections: expander.connections)
+        graph.origamiFeedback = document.graph.origamiFeedback
         return ExpandedDocument(
-            screen: screen,
-            graph: Graph(nodes: expander.nodes, connections: expander.connections),
-            aliases: expander.aliases
+            screen: screen, graph: graph, aliases: expander.aliases, feedbackOverrides: expander.feedbackOverrides,
+            scriptOrigins: expander.scriptOrigins
         )
     }
 
@@ -65,6 +69,8 @@ public enum ComponentExpansion {
         var nodes: [PatchNode] = []
         var connections: [Connection] = []
         var aliases: [PortRef: PortRef] = [:]
+        var feedbackOverrides: Set<PortRef> = []
+        var scriptOrigins: [NodeID: (component: ComponentID, patch: NodeID)] = [:]
         /// Per expanded instance layer: published port id → the patch standing for it.
         var instancePorts: [LayerID: [String: NodeID]] = [:]
         /// How many instances have been expanded so far, and how many views and patches
@@ -75,7 +81,7 @@ public enum ComponentExpansion {
         var variableScopes: [NodeID: [String]] = [:]
 
         mutating func expand(
-            root: Layer, graph: Graph, map: (UUID) -> UUID, scope: [String], depth: Int
+            root: Layer, graph: Graph, map: (UUID) -> UUID, scope: [String], depth: Int, component: ComponentID? = nil
         ) -> Layer {
             let layer = expand(layer: root, map: map, scope: scope, depth: depth)
 
@@ -87,9 +93,12 @@ public enum ComponentExpansion {
                 if node.isInstance, let layerID = node.layerID { instanceLayers[node.id] = map(layerID) }
                 var copy = node
                 copy.id = map(node.id)
+                if let component, node.kind == PatchKind.javascript { scriptOrigins[copy.id] = (component, node.id) }
                 copy.layerID = node.layerID.map(map)
                 if depth > 0 { copy.remapGestureDependency { map($0) } }
                 copy.origamiDismiss = node.origamiDismiss.map(map)
+                // Imported patches moved into a component run as a body of each instance's own.
+                copy.origamiBodies = node.origamiBodies.map { $0.map(map) }
                 if node.kind == "broadcast" || node.kind == "receive" { variableScopes[copy.id] = scope }
                 nodes.append(copy)
             }
@@ -129,6 +138,11 @@ public enum ComponentExpansion {
                     } else if ViewInput(id: connection.to.port) == nil {
                         continue
                     }
+                }
+                if (graph.origamiFeedback == true) != (document.graph.origamiFeedback == true) {
+                    feedbackOverrides.insert(to)
+                } else if !feedbackOverrides.isEmpty {
+                    feedbackOverrides.remove(to)
                 }
                 connections.append(Connection(from: from, to: to))
             }
@@ -170,7 +184,7 @@ public enum ComponentExpansion {
             let firstNode = nodes.count
             let body = expand(
                 root: definition.root, graph: definition.graph, map: inner,
-                scope: scope + [id.uuidString], depth: depth + 1
+                scope: scope + [id.uuidString], depth: depth + 1, component: definition.id
             )
 
             var ports: [String: NodeID] = [:]

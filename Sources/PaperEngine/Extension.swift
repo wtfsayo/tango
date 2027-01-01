@@ -287,7 +287,10 @@ public final class ExtensionLog: Sendable {
 
     public init() {}
 
+    /// Keeps what an extension's patch or view said, and hands it to the document whose
+    /// prototype is running now, if any (`ScriptLog`).
     public func note(_ message: String, from item: String, in extensionID: String, isError: Bool) {
+        ScriptLog.note(ScriptLine(extensionID: extensionID, item: item, message: message, isError: isError))
         let changed = state.withLock { state -> (@Sendable () -> Void)? in
             if let last = state.entries.lastIndex(where: { $0.extensionID == extensionID }),
                state.entries[last].item == item, state.entries[last].message == message, state.entries[last].isError == isError {

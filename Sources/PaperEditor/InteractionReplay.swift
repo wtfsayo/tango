@@ -20,9 +20,36 @@ enum InteractionReplay {
         }
     }
 
+    /// One selected port, resolved once before any frame runs.
     private struct Watch {
-        let ref: PortRef
+        /// The patch as get_document names it, or inside `instance` as its component does.
+        let node: UUID
+        /// The instance views the patch runs inside, outermost first: empty for a bare watch,
+        /// which reads the patch at the current editing level.
+        let instance: [UUID]
         let input: Bool
+        let row: Int?
+        /// The port as it runs (`Runtime.inspect(running:)`), so no frame maps ids again.
+        let running: PortRef
+        /// The fields every report of this watch starts with.
+        let identity: [String: Any]
+    }
+
+    /// Matches a full UUID or a unique prefix of at least 8 characters, in any case, against
+    /// `ids`: the index of the one it names. `place` says where the ids were looked for.
+    private static func match(_ value: Any?, among ids: [UUID], what: String, place: String) throws -> Int {
+        guard let text = value as? String, (8...36).contains(text.count),
+              text.allSatisfy({ $0 == "-" || $0.isHexDigit }) else {
+            throw AssistantToolbox.Problem("Each \(what) needs a UUID or a unique prefix of at least 8 characters.")
+        }
+        let prefix = text.lowercased()
+        var found: Int?
+        for (index, id) in ids.enumerated() where id.uuidString.lowercased().hasPrefix(prefix) {
+            guard found == nil else { throw AssistantToolbox.Problem("The \(what) prefix \(text) matches more than one \(place).") }
+            found = index
+        }
+        guard let found else { throw AssistantToolbox.Problem("No \(what) \(place) has the ID \(text).") }
+        return found
     }
 
     private nonisolated final class Trace: @unchecked Sendable {
@@ -40,48 +67,106 @@ enum InteractionReplay {
         let raw = input["ports"] as? [[String: Any]] ?? []
         guard raw.count <= 64 else { throw AssistantToolbox.Problem("At most 64 ports can be watched.") }
         // The patches get_document names: inside a component being edited, its own, which
-        // the runtime's inspection map finds in the instance that runs.
+        // run in the instance standing in for it (`runningID`). With `instance`, a patch of
+        // the component those views are instances of, nested as deep as they say, read where
+        // that very repetition of it runs without entering the component.
         let document = store.document
         return try raw.map { item in
-            guard let text = item["node"] as? String, text.count >= 8,
-                  let port = item["port"] as? String, !port.isEmpty else {
+            guard let port = item["port"] as? String, !port.isEmpty else {
                 throw AssistantToolbox.Problem("Each port needs a node UUID or unique prefix and port id.")
             }
-            let prefix = text.lowercased()
-            let matches = document.graph.nodes.filter { $0.id.uuidString.lowercased().hasPrefix(prefix) }
-            guard matches.count == 1, let node = matches.first else {
-                throw AssistantToolbox.Problem("Node prefix must identify exactly one patch.")
+            var graph = document.graph
+            var path: [UUID] = []
+            var running: UUID?
+            if let steps = item["instance"] {
+                guard let steps = steps as? [Any], (1...8).contains(steps.count) else {
+                    throw AssistantToolbox.Problem("Instance must list 1 to 8 component instance view IDs, outermost first.")
+                }
+                var root = document.screen
+                var place = "at this editing level"
+                for step in steps {
+                    let layers = root.flattened
+                    let layer = layers[try match(step, among: layers.map(\.id), what: "view", place: place)]
+                    guard layer.kind == .component, let use = layer.component,
+                          let definition = document.component(use.id) else {
+                        throw AssistantToolbox.Problem("View \(layer.id.uuidString) is not a component instance.")
+                    }
+                    place = "inside instance \(layer.id.uuidString)"
+                    // As `ComponentExpansion` names what an instance copies: its root
+                    // becomes the instance view, everything else is derived from it.
+                    if let outer = running {
+                        running = layer.id == root.id ? outer : ComponentExpansion.derive(outer, layer.id)
+                    } else {
+                        running = store.runningID(layer.id)
+                    }
+                    path.append(layer.id)
+                    root = definition.root
+                    graph = definition.graph
+                }
             }
+            let node = graph.nodes[try match(item["node"], among: graph.nodes.map(\.id), what: "patch",
+                                             place: path.last.map { "inside instance \($0.uuidString)" } ?? "at this editing level")]
             let direction = item["direction"] as? String ?? "output"
             guard direction == "input" || direction == "output" else {
                 throw AssistantToolbox.Problem("Direction must be input or output.")
+            }
+            var row: Int?
+            if let value = item["row"] {
+                guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                      number.doubleValue >= 0, number.doubleValue <= 1_000_000,
+                      number.doubleValue.rounded() == number.doubleValue else {
+                    throw AssistantToolbox.Problem("Row must be a whole number from 0 to 1000000.")
+                }
+                row = number.intValue
             }
             let available = store.registry.ports(for: node)
             let ports = direction == "input" ? available.inputs : available.outputs
             guard ports.contains(where: { $0.id == port }) else {
                 throw AssistantToolbox.Problem("The patch has no \(direction) port named \(port).")
             }
-            return Watch(ref: PortRef(node: node.id, port: port), input: direction == "input")
+            var identity: [String: Any] = ["node": node.id.uuidString, "port": port, "direction": direction]
+            if !path.isEmpty { identity["instance"] = path.map(\.uuidString) }
+            identity["row"] = row
+            let runs = running.map { ComponentExpansion.derive($0, node.id) } ?? store.runningID(node.id)
+            return Watch(node: node.id, instance: path, input: direction == "input", row: row,
+                         running: PortRef(node: runs, port: port), identity: identity)
         }
     }
 
+    private static let encoder = JSONEncoder()
+
     private static func values(_ watches: [Watch], runtime: Runtime, bytes: inout Int) throws -> [[String: Any]] {
         try watches.map { watch in
-            let rows = watch.input ? runtime.inputValues(watch.ref) : runtime.outputValues(watch.ref)
-            guard rows.count <= 64 else { throw AssistantToolbox.Problem("A watched port has more than 64 rows.") }
+            let rows: [Value]
+            if let found = runtime.inspect(running: watch.running, input: watch.input, row: watch.row) {
+                if let row = watch.row {
+                    guard row < found.rows else {
+                        throw AssistantToolbox.Problem("Row \(row) is outside the \(found.rows) rows of the watched port.")
+                    }
+                } else {
+                    guard found.rows <= 64 else { throw AssistantToolbox.Problem("A watched port has more than 64 rows; pick one with row.") }
+                }
+                rows = found.values
+            } else if watch.instance.isEmpty {
+                guard watch.row == nil else { throw AssistantToolbox.Problem("Row \(watch.row ?? 0) is outside the 0 rows of the watched port.") }
+                rows = []
+            } else {
+                throw AssistantToolbox.Problem("The watched patch does not run inside that instance: it is nested past the Viewer's limits or not running yet.")
+            }
             let encoded: [Any] = try rows.map { value in
                 if case let .pulse(firing) = value {
                     bytes += 32
                     guard bytes <= 1_000_000 else { throw AssistantToolbox.Problem("The value report exceeds 1 MB.") }
                     return ["type": "pulse", "value": firing]
                 }
-                let data = try JSONEncoder().encode(value)
+                let data = try encoder.encode(value)
                 bytes += data.count
                 guard data.count <= 8192, bytes <= 1_000_000 else { throw AssistantToolbox.Problem("A value exceeds 8192 bytes or the report exceeds 1 MB.") }
                 return try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
             }
-            return ["node": watch.ref.node.uuidString, "port": watch.ref.port,
-                    "direction": watch.input ? "input" : "output", "values": encoded]
+            var report = watch.identity
+            report["values"] = encoded
+            return report
         }
     }
 
@@ -181,7 +266,7 @@ enum InteractionReplay {
         if name == "compare_motion" {
             guard let other else { throw fail("A second prototype is required.") }
             let otherWatches = try self.watches(input, store: other)
-            guard watches.map(\.ref) == otherWatches.map(\.ref) else {
+            guard watches.elementsEqual(otherWatches, by: { $0.node == $1.node && $0.instance == $1.instance }) else {
                 throw fail("The selected ports must identify the same patches in both variations.")
             }
             let second = try sample(entries, extra: extra, watches: otherWatches, store: other)
@@ -254,7 +339,12 @@ enum InteractionReplay {
             } else {
                 settling = firstPoint.0
             }
-            metrics.append(["node": watch.ref.node.uuidString, "port": watch.ref.port, "velocity": velocity, "acceleration": acceleration, "overshoot": overshoot, "settlingTime": settling])
+            var metric = watch.identity
+            metric["velocity"] = velocity
+            metric["acceleration"] = acceleration
+            metric["overshoot"] = overshoot
+            metric["settlingTime"] = settling
+            metrics.append(metric)
         }
         // Named as get_document names them, or listed in `runningOnly` (`EditorIDs`).
         let ids = EditorIDs(store)

@@ -49,18 +49,20 @@ import PaperModel
     @Test func firstFrameTakesTheFadeImmediately() throws {
         var driver = try Driver()
         let out = driver.frame(inputs(true), dt: 1.0 / 60.0)
-        #expect(out[0] == .number(0))
+        #expect(abs(out[0].numberValue - 1.0 / 57.0) < 1e-12)
         #expect(out[1] == .bool(true))
         #expect(out[2] == .color(ColorValue(white: 0, alpha: 0.5)))
     }
 
+    /// Rate follows the switch in the same frame (the Component_Shimmer reference puts Up Slope
+    /// at -360, one step from -380, on the frame the tap turns Shimmer on).
     @Test func sweepAdvancesOncePerFrameAndWrapsAfter57Frames() throws {
         var driver = try Driver()
         driver.frame(inputs(false))
         let turnedOn = driver.frame(inputs(true))
-        #expect(turnedOn[0] == .number(0) && turnedOn[1] == .bool(true))
         let rate = 1.0 / 57.0
-        for frame in 1...56 {
+        #expect(abs(turnedOn[0].numberValue - rate) < 1e-12 && turnedOn[1] == .bool(true))
+        for frame in 2...56 {
             let out = driver.frame(inputs(true))
             #expect(abs(out[0].numberValue - Double(frame) * rate) < 1e-9, "frame \(frame)")
         }
@@ -76,16 +78,23 @@ import PaperModel
         for _ in 0..<10 { driver.frame(inputs(true)) }
         let off = driver.frame(inputs(false))
         #expect(off[1] == .bool(true))
-        var stopped = false
+        var wrapped = false
         for _ in 0..<60 {
             let out = driver.frame(inputs(false))
-            if out[1] == .bool(false) {
-                #expect(out[0] == .number(0))
-                stopped = true
+            #expect(out[1] == .bool(true))
+            if out[0] == .number(0) {
+                wrapped = true
                 break
             }
         }
-        #expect(stopped)
+        #expect(wrapped)
+        // And reads Greater Than across a backwards edge, so the stop lands the frame after the
+        // wrap, and the base starts back toward opaque on that frame.
+        let wrapAlpha = driver.outputs[2].colorValue.alpha
+        let stopped = driver.frame(inputs(false))
+        #expect(stopped[0] == .number(0))
+        #expect(stopped[1] == .bool(false))
+        #expect(stopped[2].colorValue.alpha > wrapAlpha)
         while driver.wants { driver.frame(inputs(false)) }
         #expect(driver.outputs[2].colorValue.alpha == 1)
     }

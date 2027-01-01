@@ -212,6 +212,40 @@ import PaperModel
         )!
     }
 
+    @Test func viewerSendsRawCharactersAndPreservesNativeKeyNames() {
+        for (characters, name) in [(" ", "space"), ("\r", "return"), ("\u{03}", "return"), ("\u{1B}", "escape"),
+                                   ("\u{F700}", "up"), ("\u{F701}", "down"), ("\u{F702}", "left"), ("\u{F703}", "right")] {
+            let native = PatchNode(kind: "keyboard", inputs: ["key": .text(name)])
+            let raw = PatchNode(kind: "origamiKeyboard", inputs: ["key": .text(characters)])
+            let doc = PaperModel.Document(graph: Graph(nodes: [native, raw]))
+            let view = ViewerView(store: DocumentStore(package: DocumentPackage(document: doc)))
+            view.keyDown(with: key(characters))
+            view.advance(by: 1 / 60)
+            for node in [native, raw] {
+                #expect(view.runtime.outputValue(.init(node: node.id, port: "down")) == .bool(true))
+            }
+            view.keyUp(with: key(characters))
+            view.advance(by: 1 / 60)
+            for node in [native, raw] {
+                #expect(view.runtime.outputValue(.init(node: node.id, port: "down")) == .bool(false))
+            }
+        }
+    }
+
+    @Test func shiftedKeyReleasesBothSpellingsWhenShiftLiftsFirst() {
+        let keys = ["A", "a"].map { PatchNode(kind: "origamiKeyboard", inputs: ["key": .text($0)]) }
+        let doc = PaperModel.Document(graph: Graph(nodes: keys))
+        let view = ViewerView(store: DocumentStore(package: DocumentPackage(document: doc)))
+        func held() -> [Bool] {
+            view.advance(by: 1 / 60)
+            return keys.map { view.runtime.outputValue(.init(node: $0.id, port: "down")) == .bool(true) }
+        }
+        view.keyDown(with: key("A", .shift))
+        #expect(held() == [true, true])
+        view.keyUp(with: key("a"))
+        #expect(held() == [false, false])
+    }
+
     @Test func onlyPrintableKeysTypeAndNoneLeakToKeyboardPatches() throws {
         // A field, and a Keyboard patch listening for "a".
         let field = Layer(name: "Field", kind: .textField, properties: [.size: .size(Size2(width: 390, height: 60))])

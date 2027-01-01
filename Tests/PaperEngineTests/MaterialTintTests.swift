@@ -5,14 +5,11 @@ import PaperModel
 @Suite struct MaterialTintTests {
     private static let absent = -10000.0
 
-    private func evaluate(appearance: Double, fade: Double, material: Double) throws -> [Value] {
+    private func evaluate(appearance: Double, fade: Double, material: Double, dark: Bool = false, frosted: Bool = true) throws -> [Value] {
         let definition = try #require(StandardPatches.origamiPresentation.first { $0.kind == "materialTint" })
         let ports = PatchRegistry.standard.ports(for: PatchNode(kind: "materialTint"))
-        #expect(ports.inputs.map(\.id) == ["appearance", "fade", "material"])
-        #expect(ports.outputs.map(\.id) == ["color", "blur"])
-        #expect(ports.inputs.map(\.defaultValue) == [.number(0), .number(0.5), .number(Self.absent)])
         var context = EvalContext(
-            inputs: [.number(appearance), .number(fade), .number(material)],
+            inputs: [.number(appearance), .number(fade), .number(material), .bool(dark), .bool(frosted)],
             outputs: ports.outputs.map(\.defaultValue), state: nil, dt: 0, time: 0, valueType: .number
         )
         definition.evaluate(&context)
@@ -105,6 +102,57 @@ import PaperModel
         let defaultLight = try evaluate(appearance: -2, fade: 1, material: 2)
         expectColor(defaultLight[0], gray: 237 / 255, alpha: 0.80)
         expectNumber(defaultLight[1], 50)
+    }
+
+    @Test func defaultFollowsDeviceAndFadeExtrapolatesSaturationFromNeutral() throws {
+        let automatic = try evaluate(appearance: 0, fade: 0.5, material: 4, dark: true)
+        expectColor(automatic[0], gray: 29 / 255, alpha: 0.47)
+        expectNumber(automatic[1], 10)
+        expectNumber(automatic[2], 1.15)
+
+        let forcedLight = try evaluate(appearance: 1, fade: 0.5, material: 4, dark: true)
+        expectColor(forcedLight[0], gray: 249 / 255, alpha: 0.47)
+        expectNumber(forcedLight[1], 25)
+        expectNumber(forcedLight[2], 1.5)
+        expectNumber(try evaluate(appearance: 2, fade: 0, material: 1)[2], 1)
+        expectNumber(try evaluate(appearance: 2, fade: -1, material: 1)[2], 0.5)
+        expectNumber(try evaluate(appearance: 1, fade: 5, material: 4)[2], 4)
+    }
+
+    /// A saved patch has no Frosted Backdrop input; it stays frosted.
+    @Test func frostedBackdropIsOnByDefault() throws {
+        let ports = PatchRegistry.standard.ports(for: PatchNode(kind: "materialTint"))
+        #expect(ports.inputs.map(\.id) == ["appearance", "fade", "material", "dark", "frosted"])
+        #expect(ports.input("frosted")?.defaultValue == .bool(true))
+        #expect(ports.outputs.map(\.id) == ["color", "blur", "saturation", "tint", "opacity"])
+    }
+
+    /// ios.VisualEffect's Color Fill takes the tint before Fade and Fade as its opacity, so
+    /// the two composite as the folded Color does.
+    @Test func tintAndOpacityAreTheColorFillsFillAndOpacity() throws {
+        let dark = try evaluate(appearance: 2, fade: 0.5, material: 2)
+        expectColor(dark[3], gray: 24 / 255, alpha: 0.70)
+        expectNumber(dark[4], 0.5)
+        let light = try evaluate(appearance: 0, fade: 2, material: 4)
+        expectColor(light[3], gray: 249 / 255, alpha: 0.94)
+        expectNumber(light[4], 1)
+        expectNumber(try evaluate(appearance: 1, fade: -1, material: 1)[4], 0)
+        // Saved without a material, the white or black tint is opaque.
+        let legacy = try evaluate(appearance: 2, fade: 0.25, material: Self.absent)
+        expectColor(legacy[3], gray: 0, alpha: 1)
+        expectNumber(legacy[4], 0.25)
+    }
+
+    /// Without Frosted Backdrop what is behind is left as it is, as the open-source renderer
+    /// draws Blur Effect; the tint is unchanged.
+    @Test func withoutFrostedBackdropNothingBehindChanges() throws {
+        for material in [0.0, 2, 4, Self.absent] {
+            let frosted = try evaluate(appearance: 2, fade: 0.5, material: material)
+            let plain = try evaluate(appearance: 2, fade: 0.5, material: material, frosted: false)
+            #expect(plain[0] == frosted[0] && plain[3] == frosted[3] && plain[4] == frosted[4])
+            expectNumber(plain[1], 0)
+            expectNumber(plain[2], 1)
+        }
     }
 
     @Test func changingInputsChangesTheTintAndBlur() throws {

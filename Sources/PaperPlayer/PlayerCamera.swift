@@ -42,6 +42,14 @@ enum CameraAccess {
         nonisolated(unsafe) let session = session
         queue.async { session.stopRunning() }
     }
+
+    /// Sets the camera `session` runs to an imported Origami Camera's Quality (nil: the
+    /// player's own configuration), in order with starting and stopping it.
+    static func configure(_ session: AVCaptureSession, device: AVCaptureDevice, quality: Int?) {
+        nonisolated(unsafe) let session = session
+        nonisolated(unsafe) let device = device
+        queue.async { CameraQuality.apply(quality, to: session, device: device) }
+    }
 }
 
 /// Watches a running session for what stops it: an error, or the camera taken away for a
@@ -94,6 +102,10 @@ final class PlayerCamera: NSObject {
 
     private var wanted = false
     private var session: AVCaptureSession?
+    /// The camera `session` runs.
+    private var device: AVCaptureDevice?
+    /// The Quality imported Origami Camera patches ask for; nil keeps the player's own configuration.
+    private var quality: Int?
     private lazy var tracking = LiveTracking { [weak self] key, value in
         self?.report(key, value)
         self?.onChange?()
@@ -133,6 +145,8 @@ final class PlayerCamera: NSObject {
             let preview = AVCaptureVideoPreviewLayer(session: session)
             preview.videoGravity = .resizeAspectFill
             self.session = session
+            device = input.device
+            if quality != nil { CameraAccess.configure(session, device: input.device, quality: quality) }
             stream.start(session: session)
             photoOutput = output
             previewLayer = preview
@@ -146,6 +160,14 @@ final class PlayerCamera: NSObject {
             // The preview layer is there now: Camera views pick it up on the next frame.
             onChange?()
         }
+    }
+
+    /// A running camera takes the new Quality at once; one still starting takes it as it starts.
+    func setQuality(_ quality: Int?) {
+        guard quality != self.quality else { return }
+        self.quality = quality
+        guard let session, let device else { return }
+        CameraAccess.configure(session, device: device, quality: quality)
     }
 
     func setTracking(face: Bool, hand: Bool) {
@@ -169,6 +191,7 @@ final class PlayerCamera: NSObject {
         previewLayer = nil
         photoOutput = nil
         session = nil
+        device = nil
         setAvailable(false)
     }
 

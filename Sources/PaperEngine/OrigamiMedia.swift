@@ -89,13 +89,64 @@ enum OrigamiCameraStream {
 
     static func stream(enabled: Bool, camera: Double, frame: String) -> String {
         guard enabled else { return disabled }
-        // Value's Integer conversion (dconversion.cpp `floatToInteger`).
         guard camera.isFinite else { return invalidDirection }
-        let accuracy = camera > 1000 ? 0.0001 : 0.00001
-        let type = ((camera / accuracy).rounded() * accuracy).rounded(.towardZero)
+        let type = OrigamiAnimation.integer(camera)
         // CameraType: 0 Front-Facing, 1 Rear-Facing; Tango has one camera for both.
         guard type == 0 || type == 1 else { return invalidDirection }
         return frame.isEmpty ? live : frame
+    }
+
+    /// The Quality the Camera patches ask of the camera, as `CameraPatch::evaluate` adds
+    /// it to the media capture settings and `DRCaptureSession`'s
+    /// `updateSessionWithMediaCaptures:` keeps the highest (Apps/Diamond/Renderer/Renderer/
+    /// MediaCapture/DRCaptureSession.mm): only an enabled loop item whose Camera is 0 or 1
+    /// asks, with Quality unchecked (0 Low, 1 Medium, 2 High, 3 Full). Tango has one camera
+    /// for both directions, so it takes the highest of all. `inputs` are each Camera
+    /// Stream's input loops in port order: Enable, Camera, Live Stream, Capture Image, Quality.
+    static func requestedQuality(_ streams: [[[Value]]]) -> Int? {
+        var highest: Int?
+        for inputs in streams where inputs.count > 4 {
+            // Loop lifting: the longest loop sets the count and an empty one empties it.
+            let count = inputs.contains(where: \.isEmpty) ? 0 : (inputs.map(\.count).max() ?? 0)
+            for row in 0..<count {
+                func value(_ port: Int) -> Value { inputs[port][row % inputs[port].count] }
+                let camera = value(1).numberValue
+                guard value(0).boolValue, camera.isFinite else { continue }
+                let type = OrigamiAnimation.integer(camera)
+                guard type == 0 || type == 1 else { continue }
+                let quality = OrigamiAnimation.integer(value(4).numberValue)
+                highest = max(highest ?? quality, quality)
+            }
+        }
+        return highest
+    }
+}
+
+/// Images, unlike video, repeat at their natural point size for ContentMode::TILE.
+public enum OrigamiImageFillStyle {
+    public static func contentMode(_ value: Double) -> String {
+        switch Int8(truncatingIfNeeded: OrigamiAnimation.integer(value)) {
+        case 0: "Fill"
+        case 1: "Fit"
+        case 3: "Tile"
+        default: "Stretch"
+        }
+    }
+}
+
+/// Origami's Fill Style (`LayerPorts::ContentMode`, tag 26) on a Video File layer, as its
+/// Content Mode: `ContentMode(Integer(value))` keeps the low byte of the integer, since
+/// `ContentMode` is an `int8_t` enum (render_layer_enums_generated.h), and
+/// `DRContentModeToVideoGravity` and `rectFromRectWithContentMode` stretch everything but
+/// 0 Fill (RESIZE_ASPECT_FILL) and 1 Fit (RESIZE_ASPECT), Tile included
+/// (Apps/Diamond/RendererBase/RendererBase/DRContentMode.mm, foundation/content_mode.cpp).
+public enum OrigamiVideoFillStyle {
+    public static func contentMode(_ value: Double) -> String {
+        switch Int8(truncatingIfNeeded: OrigamiAnimation.integer(value)) {
+        case 0: "Fill"
+        case 1: "Fit"
+        default: "Stretch"
+        }
     }
 }
 
@@ -152,11 +203,29 @@ extension StandardPatches {
             kind: "origamiCameraStream", name: "Camera Stream", category: .media,
             summary: "An imported Origami Camera's Stream: the live camera while enabled, otherwise the placeholder stream Origami shows.",
             inputs: [PortSpec("enable", "Enable", .bool), PortSpec("camera", "Camera", .number),
-                     PortSpec("frame", "Live Stream", .text), PortSpec("capture", "Capture Image", .pulse)],
+                     PortSpec("frame", "Live Stream", .text), PortSpec("capture", "Capture Image", .pulse),
+                     // CameraPatch's Quality defaults to Medium (media_capture_patches.cpp).
+                     PortSpec("quality", "Quality", .number, .number(1))],
             outputs: [PortSpec("stream", "Stream", .text)]
         ) { ctx in
             ctx.outputs[0] = .text(OrigamiCameraStream.stream(enabled: ctx.bool(0), camera: ctx.number(1), frame: ctx.text(2)))
             if ctx.bool(0), ctx.pulse(3) { ctx.effects.append(.capturePhoto) }
+        },
+        PatchDefinition(
+            kind: "origamiImageFillStyle", name: "Image Fill Style", category: .media,
+            summary: "An imported Image's Fill Style number as the view's Content Mode: 0 Fill, 1 Fit, 2 Stretch, 3 Tile.",
+            inputs: [PortSpec("style", "Fill Style", .number)],
+            outputs: [PortSpec("mode", "Content Mode", .text, .text("Fill"))]
+        ) { ctx in
+            ctx.outputs[0] = .text(OrigamiImageFillStyle.contentMode(ctx.number(0)))
+        },
+        PatchDefinition(
+            kind: "origamiVideoFillStyle", name: "Video Fill Style", category: .media,
+            summary: "An imported Video File's Fill Style number as the view's Content Mode: 0 Fill, 1 Fit, anything else Stretch.",
+            inputs: [PortSpec("style", "Fill Style", .number)],
+            outputs: [PortSpec("mode", "Content Mode", .text, .text("Fill"))]
+        ) { ctx in
+            ctx.outputs[0] = .text(OrigamiVideoFillStyle.contentMode(ctx.number(0)))
         },
         PatchDefinition(
             kind: "origamiMap", name: "Map", category: .media,
@@ -349,7 +418,9 @@ extension StandardPatches {
             ctx.outputs[0] = .number(seek)
             // VideoLayerPatch::evaluate reads the asynchronous player only outside a scrub.
             // Publish the target immediately, without feeding player time back as a new seek.
-            ctx.outputs[1] = .number(scrubbing ? max(0, min(seek, ctx.number(3))) : ctx.number(2))
+            // DRAVPlayerLayer.currentTime is zero until ready, then bounded by length.
+            let current = scrubbing ? seek : ctx.number(2)
+            ctx.outputs[1] = .number(max(0, min(current, ctx.number(3))))
             ctx.outputs[2] = .bool(scrubbing)
         },
         // Origami's synchronous Video File clock: `_calculatePlayingTime` and

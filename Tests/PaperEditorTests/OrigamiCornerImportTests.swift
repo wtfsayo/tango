@@ -33,6 +33,63 @@ import PaperEngine
         #expect(ResolvedLayer(reopened).origamiBorderPosition == .outside)
     }
 
+    @Test func shadowPortsStaySeparateFromLayerColorOpacityAndRadiusAfterReopening() throws {
+        var graph = OrigamiGraph(data: Data(), assets: [:])
+        graph.patchOrder = [42]
+        graph.patches[42] = .init(builtin: 7000, prototype: "builtin.layer.layer", name: "Card", inputs: [
+            .init(id: 1, name: "Opacity", tag: 161), .init(id: 2, name: "Color", tag: 160),
+            .init(id: 3, name: "Opacity", tag: 7), .init(id: 4, name: "Color", tag: 6),
+            .init(id: 5, name: "Offset", tag: 162), .init(id: 6, name: "Radius", tag: 163),
+        ], outputs: [])
+        let ink = ColorValue(white: 0, alpha: 0.5)
+        graph.values = [1: .number(0.6), 2: .color(ink), 3: .number(0.8), 4: .color(.white),
+                        5: .point(Point2(x: 3, y: 4)), 6: .number(0)]
+        try graph.createNodes()
+        let card = try #require(graph.layers[42])
+        let view = try #require(graph.nodes[42])
+        var wired = Graph(nodes: [view])
+        for (id, value) in [(UInt64(1), Value.number(0.25)), (3, .number(0.75)), (2, .color(.white)), (4, .color(.black))] {
+            let key = try #require(graph.ports[42]?[id])
+            let source = wired.add(PatchNode(kind: "value", inputs: ["value": value], valueType: value.type))
+            wired.connect(from: .init(node: source, port: "value"), to: .init(node: view.id, port: key))
+        }
+        let document = try PaperModel.Document.decode(from: PaperModel.Document(
+            screen: Layer(kind: .screen, children: [card]), graph: wired).encoded())
+        let saved = try #require(document.screen.find(card.id))
+        #expect(saved.value(.shadowColor) == .color(ink))
+        #expect(saved.value(.shadowOpacity) == .number(0.6))
+        #expect(saved.value(.fill) == .color(.white))
+        #expect(saved.value(.opacity) == .number(0.8))
+        let runtime = Runtime(document: document)
+        runtime.tick(dt: 1 / 60)
+        let live = try #require(runtime.resolved.find(card.id))
+        #expect(live.value(.shadowOpacity) == .number(0.25))
+        #expect(live.value(.opacity) == .number(0.75))
+        #expect(live.value(.shadowColor) == .color(.white))
+        #expect(live.value(.fill) == .color(.black))
+        #expect(live.value(.shadowOffset) == .point(Point2(x: 3, y: 4)))
+        #expect(live.value(.cornerRadius) == .number(0))
+    }
+
+    @Test func untaggedShadowGroupUsesTheSameDestinationsAsTaggedShadows() throws {
+        var graph = OrigamiGraph(data: Data(), assets: [:])
+        graph.patchOrder = [42]
+        graph.patches[42] = .init(builtin: 7000, prototype: "builtin.layer.layer", name: "Card", inputs: [
+            .init(id: 1, name: "Color"), .init(id: 2, name: "Opacity"),
+            .init(id: 3, name: "Color"), .init(id: 4, name: "Opacity"),
+            .init(id: 5, name: "Radius"), .init(id: 6, name: "Offset"),
+        ], outputs: [])
+        graph.values = [1: .color(.white), 2: .number(0.8), 3: .color(.black),
+                        4: .number(0.2), 5: .number(3), 6: .point(.zero)]
+        try graph.createNodes()
+        let card = try #require(graph.layers[42])
+        #expect(card.value(.opacity) == .number(0.8))
+        #expect(card.value(.shadowOpacity) == .number(0.2))
+        #expect(card.value(.shadowRadius) == .number(3))
+        #expect(graph.ports[42] == [1: "fill", 2: "opacity", 3: "shadowColor", 4: "shadowOpacity",
+                                    5: "shadowRadius", 6: "shadowOffset"])
+    }
+
     @Test func absentSmoothCornersDrawsCircularCorners() throws {
         let layer = try layer(radius: (20, -10000, -10000, -10000), smoothing: nil)
         #expect(layer.value(.cornerRadius) == .number(20))
@@ -92,6 +149,18 @@ import PaperEngine
         #expect(resolved.value(.cornerRadius) == .number(55))
         #expect(resolved.value(.cornerMask) == .number(15))
         #expect(resolved.value(.cornerRadii) == .array([55, 55, 55, 20].map(Value.number)))
+    }
+
+    @Test func legacyCornerFlagAppliesWithoutAStoredRadiusUntilEdited() throws {
+        let data = Data("""
+        {"id":"79B348D1-0845-476B-8931-5636F377F71D","name":"Card","kind":"view","properties":{},"smoothCorners":false}
+        """.utf8)
+        var layer = try JSONDecoder().decode(Layer.self, from: data)
+        layer.set(.cornerRadius, .number(18))
+        #expect(!ResolvedLayer(layer).continuousCorners)
+        layer.set(.smoothing, .bool(true))
+        let edited = try JSONDecoder().decode(Layer.self, from: JSONEncoder().encode(layer))
+        #expect(ResolvedLayer(edited).continuousCorners)
     }
 
     @Test func smoothCornersSurvivesSerializationAndResolvesToTheLayer() throws {

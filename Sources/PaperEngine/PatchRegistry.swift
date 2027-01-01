@@ -47,8 +47,14 @@ public struct PatchRegistry: Sendable {
     /// Nor is a patch whose extension is missing or switched off offered.
     public var library: [PatchDefinition] {
         ordered.filter {
-            $0.kind != "scroll" && $0.kind != "origamiLayerInfo" && $0.kind != "origamiHover" && $0.kind != "origamiImageInfo"
-                && $0.kind != "origamiOptionSwitch" && $0.isAvailable
+            $0.kind != "scroll" && $0.kind != "origamiLayerInfo" && $0.kind != "origamiHover" && $0.kind != "origamiGesture"
+                && $0.kind != "origamiImageInfo"
+                && $0.kind != "origamiResourceInfo" && $0.kind != "origamiOptionSwitch"
+                && $0.kind != "origamiHapticPlayer" && $0.kind != "origamiVibrate"
+                // Its sounds come only from the Origami file it was imported from.
+                && $0.kind != "origamiSoundKit"
+                // Origami tags Virtual Touch hidden (`kEditorDataLibraryInfoTagHidden`).
+                && $0.kind != StandardPatches.origamiVirtualTouch.kind && $0.isAvailable
         }
     }
 
@@ -110,9 +116,13 @@ public struct PatchRegistry: Sendable {
             return ports
         }
         if node.kind == PatchKind.javascript {
-            return Script.interface(of: node.script ?? "").ports
+            return node.origamiScript?.ports ?? Script.interface(of: node.script ?? "").ports
         }
         guard let definition = definitions[node.kind] else { return NodePorts() }
+        if let math = node.origamiArithmetic, OrigamiArithmetic.Operation(rawValue: node.kind) != nil,
+           let variable = definition.variableInputs {
+            return math.ports(count: inputCount(for: node, variable))
+        }
         let generic = valueType(for: node)
         func resolve(_ spec: PortSpec) -> Port {
             let type: PortType
@@ -120,15 +130,27 @@ public struct PatchRegistry: Sendable {
             case let .fixed(fixed): type = fixed
             case .generic: type = generic
             }
-            return Port(id: spec.id, name: spec.name, type: type, defaultValue: spec.defaultValue, options: spec.options)
+            var initial = spec.defaultValue
+            if let width = node.origamiDelayVectorWidth, node.kind == "origamiDelayOne" {
+                switch (width, type) {
+                case (3, .array), (4, .array): initial = .array(Array(repeating: .number(0), count: Int(width)))
+                case (4, .color): initial = .color(.clear)
+                default: break
+                }
+            }
+            return Port(id: spec.id, name: spec.name, type: type, defaultValue: initial, options: spec.options)
         }
         var inputs = definition.inputs.map(resolve)
         if let variable = definition.variableInputs, let template = inputs.popLast() {
             for index in 0..<inputCount(for: node, variable) {
+                let initial: Value = switch node.kind {
+                case "optionPicker": .number(Double(index))
+                case LayerGradient.builderKind: LayerGradient.stopDefault(index)
+                default: template.defaultValue
+                }
                 inputs.append(Port(
                     id: "\(template.id)\(index)", name: "\(template.name) \(index)",
-                    type: template.type, defaultValue: node.kind == "optionPicker" ? .number(Double(index)) : template.defaultValue,
-                    options: template.options
+                    type: template.type, defaultValue: initial, options: template.options
                 ))
             }
         }
@@ -142,11 +164,14 @@ public struct PatchRegistry: Sendable {
         // Origami's Interaction (builtin 7500) has a Force output; Tango's native
         // Interaction keeps its own port set.
         if node.kind == PatchKind.interaction, node.origamiInteraction == true {
+            // Its Layer, after Enabled: a cable picks the layer each frame (`OrigamiLayerTarget`).
+            inputs.append(Port(id: OrigamiLayerTarget.port, name: "Layer", type: .text, defaultValue: .text("")))
             outputs.append(Port(id: "force", name: "Force", type: .number, defaultValue: .number(0)))
         }
         if node.kind == "textInput", node.origamiTextInput == true {
             inputs.append(Port(id: "keyboardType", name: "Keyboard Type", type: .number, defaultValue: .number(0)))
             inputs.append(Port(id: "keyboardTheme", name: "Keyboard Theme", type: .number, defaultValue: .number(0)))
+            inputs.append(Port(id: "setText", name: "Set Text", type: .pulse, defaultValue: .pulse(false)))
             outputs.append(Port(id: "keyboardHeight", name: "Keyboard Height", type: .number, defaultValue: .number(0)))
         }
         return NodePorts(inputs: inputs, outputs: outputs)

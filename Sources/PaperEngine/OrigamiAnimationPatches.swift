@@ -60,6 +60,11 @@ extension StandardPatches {
         var mirrored: Value?
     }
 
+    private struct WaitState: Sendable {
+        var starts: [Value] = []
+        var times: [Double?] = []
+    }
+
     struct OrigamiDelayState: Sendable {
         static let limit = 65_536
         var input: Value?
@@ -217,6 +222,57 @@ extension StandardPatches {
             ctx.outputs[0] = .number(state.progress)
             // A frame skipped while off still runs once, without asking for the next.
             ctx.wantsNextFrame = enabled
+            ctx.state = state
+        },
+        PatchDefinition(kind: "origamiDelayOne", name: "Delay 1", category: .state,
+            summary: "Returns the previous frame’s value, including the entire loop.",
+            inputs: [.generic("value", "Value")], outputs: [.generic("value", "Value")],
+            genericTypes: loopValue + [.array, .pulse]
+        ).wholeLoop { ctx in
+            let input = ctx.inputs[0]
+            if let previous = ctx.state(as: [Value].self) {
+                ctx.outputs = previous.map { [$0] }
+                ctx.wantsNextFrame = ctx.triggerForcedDirty || !same(previous, input)
+            } else {
+                // DelayOnePatch starts with the type default at the current width. Subsequent
+                // frames return the old width too, even when the new loop is empty.
+                let initial = ctx.outputs.first?.first ?? Value.defaultValue(for: ctx.valueType)
+                ctx.outputs = Array(repeating: [initial], count: input.count)
+                ctx.wantsNextFrame = true
+            }
+            ctx.state = input
+        },
+        PatchDefinition(kind: "origamiWait", name: "Wait", category: .state,
+            summary: "Turns on after the duration and stays on until the next Start pulse.",
+            inputs: [.generic("start", "Start"), PortSpec("duration", "Duration", .number, .number(1))],
+            outputs: [PortSpec("fired", "Fired", .bool)], genericTypes: [.pulse, .bool, .number]
+        ).wholeLoop { ctx in
+            let starts = ctx.inputs[0], durations = ctx.inputs[1]
+            // Origami's maxInputLoopSize is at least one. valueAtLoopIndex wraps shorter
+            // loops and reads an empty loop as false (zero seconds for Duration).
+            let count = max(1, starts.count, durations.count)
+            var state = ctx.state(as: WaitState.self) ?? WaitState()
+            // isDirtyAtLoopIndex is true for a changed port (all rows), or a new row.
+            let dirty = ctx.triggerForcedDirty || !same(state.starts, starts)
+            let previousCount = state.times.count
+            state.starts = starts
+            if previousCount > count { state.times.removeLast(previousCount - count) }
+            if ctx.outputs.count > count { ctx.outputs.removeLast(ctx.outputs.count - count) }
+            while state.times.count < count { state.times.append(nil) }
+            while ctx.outputs.count < count { ctx.outputs.append([.bool(false)]) }
+            for row in 0..<count {
+                let start = (dirty || row >= previousCount) && !starts.isEmpty && starts[row % starts.count].boolValue
+                if start { state.times[row] = ctx.time }
+                guard let time = state.times[row] else { continue }
+                let duration = durations.isEmpty ? 0 : durations[row % durations.count].numberValue
+                if ctx.time >= time + duration {
+                    ctx.outputs[row][0] = .bool(true)
+                    state.times[row] = nil
+                } else {
+                    if start { ctx.outputs[row][0] = .bool(false) }
+                    ctx.wantsNextFrame = true
+                }
+            }
             ctx.state = state
         },
         PatchDefinition(kind: "origamiDelay", name: "Delay Queue", category: .state,
@@ -401,5 +457,8 @@ extension StandardPatches {
             ctx.outputs[1] = .number(spring.tension.clampedFinite)
         },
         origamiPopSwitch,
+        origamiMomentumScrolling,
+        origamiCubicBezier,
+        origamiCubicBezierAnimation,
     ]
 }

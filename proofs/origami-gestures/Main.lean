@@ -249,6 +249,104 @@ def printFocusTraces : IO Unit := do
             active := idleFocus wired current pulse
             printFields active none
 
+namespace Clear
+
+-- One imported ios.TextField with stable, uncabled text and mode. One finger
+-- starts in the trailing column. Tap, cancellation and drag beyond slop are
+-- already distinguished by the arena; no competing gestures or edits.
+structure State where
+  editing : Bool
+  text : String
+  pressed : Bool := false
+  pending : Bool := false
+  changed : Bool := false
+  deriving DecidableEq
+
+def visible (mode : Nat) (s : State) : Bool :=
+  let writing := s.editing && !s.text.isEmpty
+  match mode with
+  | 1 => writing
+  | 2 => !writing
+  | 3 => true
+  | _ => false
+
+inductive Event where
+  | down | idle | moveAway | tap | cancel | liftAway
+
+def step (mode : Nat) (s : State) (event : Event) : State :=
+  let next := { s with text := if s.pending then "" else s.text,
+                       changed := s.pending && !s.text.isEmpty, pending := false }
+  match event with
+  | .down => { next with pressed := visible mode s }
+  | .idle | .moveAway => next
+  | .tap => { next with editing := true, pressed := false, pending := s.pressed }
+  | .cancel | .liftAway => { next with pressed := false }
+
+theorem modes (s : State) :
+    visible 0 s = false ∧ visible 1 s = (s.editing && !s.text.isEmpty) ∧
+    visible 2 s = !(visible 1 s) ∧ visible 3 s = true := by
+  exact ⟨rfl, rfl, rfl, rfl⟩
+
+theorem held (m : Nat) (e : Bool) (t : String) :
+    let start : State := ⟨e, t, false, false, false⟩
+    let down := step m start .down
+    down = { start with pressed := visible m start } ∧
+    step m down .idle = down ∧ step m down .moveAway = down ∧
+    step m down .cancel = start ∧ step m down .liftAway = start := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+theorem delayedTap (m : Nat) (e : Bool) (t : String) (p : Bool) :
+    let lift := step m ⟨e, t, p, false, false⟩ .tap
+    let after := step m lift .idle
+    lift = ⟨true, t, false, p, false⟩ ∧
+    after = ⟨true, if p then "" else t, false, false, p && !t.isEmpty⟩ ∧
+    step m after .idle = { after with changed := false } := by
+  exact ⟨rfl, rfl, rfl⟩
+
+-- Previously the column was an ordinary field tap: focus, but no clear.
+theorem oldTapLeavesDraft :
+    let start : State := { editing := false, text := "Draft" }
+    let old := step 2 (step 2 start .tap) .idle
+    let fixed := step 2 (step 2 (step 2 start .down) .tap) .idle
+    old.text = "Draft" ∧ fixed.text = "" ∧ fixed.changed = true := by decide
+
+#print axioms modes
+#print axioms held
+#print axioms delayedTap
+#print axioms oldTapLeavesDraft
+
+def report (m : Nat) (s : State) : IO Unit := do
+  IO.println s!"{visible m s} {s.pressed} {s.editing} {s.changed} [{s.text}]"
+
+-- Millionths in the range of the four choices. Negative inputs clamp to zero.
+def choice (millionths : Int) : Nat :=
+  min 3 ((millionths.toNat + 5) / 10 / 100000)
+
+theorem choiceInRange (n : Int) : choice n ≤ 3 := Nat.min_le_left _ _
+
+theorem snapsBeforeTruncation :
+    choice 1999000 = 1 ∧ choice 1999999 = 2 ∧ 1999999 / 1000000 = 1 := by decide
+
+#print axioms choiceInRange
+#print axioms snapsBeforeTruncation
+
+def printTraces : IO Unit := do
+  for q in ([-1250000, 0, 750000, 1000000, 1500000, 1999000, 1999999,
+             2000000, 2750000, 3000000, 4250000] : List Int) do
+    let m := choice q
+    IO.println m
+    for editing in [false, true] do
+      for text in ["", "Draft"] do
+        for finish in [Event.tap, .cancel, .liftAway] do
+          let mut s : State := { editing, text }
+          report m s
+          for event in [Event.down, .idle, .idle, if finish matches .liftAway then .moveAway else .idle,
+                        finish, .idle, .idle] do
+            s := step m s event
+            report m s
+
+end Clear
+
 -- Front to back, after geometry has determined which pages contain the point.
 structure PageHit where
   index : Nat
@@ -294,6 +392,38 @@ def printPageTraces : IO Unit := do
         let owner := pageOwner true pages
         for i in [:count] do
           IO.println (decide (owner = some i))
+
+-- Index 0 is the document; positive indices are authored pages.
+def interactionTarget (pages : Nat) (source : Option Nat) : Option Nat :=
+  let id := source.getD 0
+  if id = 0 then some 0 else if id ≤ pages then some id else none
+
+theorem globalFollowsDocument (pages : Nat) :
+    interactionTarget pages none = some 0 ∧ interactionTarget pages (some 0) = some 0 :=
+  ⟨rfl, rfl⟩
+
+theorem namedTarget (pages id : Nat) (present : id ≤ pages) :
+    interactionTarget pages (some id) = some id := by
+  by_cases h : id = 0 <;> simp [interactionTarget, h, present]
+
+theorem danglingTarget (pages id : Nat) (missing : pages < id) :
+    interactionTarget pages (some id) = none := by
+  simp [interactionTarget, show id ≠ 0 by omega, Nat.not_le.mpr missing]
+
+def oldGlobalTarget (pages : Nat) := if pages = 1 then some 1 else some 0
+theorem oldTargetFollowedPage : oldGlobalTarget 1 ≠ interactionTarget 1 none := by decide
+
+#print axioms globalFollowsDocument
+#print axioms namedTarget
+#print axioms danglingTarget
+#print axioms oldTargetFollowedPage
+
+def printTargetTraces : IO Unit := do
+  for count in [:5] do
+    for source in none :: (List.range (count + 2)).map some do
+      match interactionTarget count source with
+      | none => IO.println "unbound"
+      | some id => IO.println id
 
 def selectedOption (previous index : Nat) : List Bool → Nat
   | [] => previous
@@ -367,21 +497,32 @@ def printPositionTraces : IO Unit := do
 -- Integral time samples. The player and its duration are external inputs.
 def scrubReadback (scrub : Bool) (last target player duration : Int) : Int × Int :=
   let seek := if scrub then target else last
-  (seek, if scrub then max 0 (min seek duration) else player)
+  (seek, max 0 (min (if scrub then seek else player) duration))
 
 theorem scrubReadsTarget (last target player duration : Int) (lo : 0 ≤ target) (hi : target ≤ duration) :
     scrubReadback true last target player duration = (target, target) := by
   simp [scrubReadback]
   omega
 
-theorem releaseFollowsPlayer (last target player duration : Int) :
-    scrubReadback false last target player duration = (last, player) := by rfl
-
-theorem scrubWithinDuration (last target player duration : Int) (h : 0 ≤ duration) :
-    let time := (scrubReadback true last target player duration).2
-    0 ≤ time ∧ time ≤ duration := by
-  simp only [scrubReadback, ite_true]
+theorem releaseFollowsPlayer (last target player duration : Int) (lo : 0 ≤ player) (hi : player ≤ duration) :
+    scrubReadback false last target player duration = (last, player) := by
+  simp [scrubReadback]
   omega
+
+theorem scrubWithinDuration (scrub : Bool) (last target player duration : Int) (h : 0 ≤ duration) :
+    let time := (scrubReadback scrub last target player duration).2
+    0 ≤ time ∧ time ≤ duration := by
+  cases scrub <;> simp [scrubReadback] <;> omega
+
+theorem releaseBeforeReady (last target player : Int) :
+    scrubReadback false last target player 0 = (last, 0) := by
+  simp [scrubReadback]
+  omega
+
+theorem rawPlayerOverran : (3 : Int) > 1 ∧ (scrubReadback false 2 0 3 1).2 = 1 := by decide
+
+#print axioms releaseBeforeReady
+#print axioms rawPlayerOverran
 
 def previousReadback (_scrub : Bool) (_target player : Int) := player
 theorem previousReadbackLagged :
@@ -396,11 +537,254 @@ def printScrubTraces : IO Unit := do
   for duration in [:5] do
     for target in [:8] do
       let mut last : Int := 0
-      for player in [:4] do
-        let active := player % 2 == 0
-        let (seek, time) := scrubReadback active last (Int.ofNat target - 2) player duration
+      for sample in [:6] do
+        let active := sample % 2 == 0
+        let (seek, time) := scrubReadback active last (Int.ofNat target - 2) (Int.ofNat sample - 2) duration
         IO.println s!"{seek} {time} {active}"
         last := seek
+
+-- Spring integration is external. Sample progress in millionths of a screen.
+def iosScreenVisible (shown : Nat) (entering : Bool) (push : Option Nat) : Bool :=
+  decide (shown > 0) && (entering || decide (push.getD shown ≥ 1000))
+
+theorem dismissalUsesPush (shown push : Nat) (moving : shown > 0) :
+    iosScreenVisible shown false (some push) = decide (push ≥ 1000) := by
+  simp [iosScreenVisible, moving]
+
+theorem entryIgnoresCutoff (shown : Nat) (push : Option Nat) :
+    iosScreenVisible shown true push = decide (shown > 0) := by
+  simp [iosScreenVisible]
+
+theorem previousModalVanishedEarly :
+    iosScreenVisible 913 false none = false ∧ iosScreenVisible 913 false (some 1100) = true := by decide
+
+#print axioms dismissalUsesPush
+#print axioms entryIgnoresCutoff
+#print axioms previousModalVanishedEarly
+
+def printVisibilityTraces : IO Unit := do
+  let samples := [0, 1, 913, 999, 1000, 1100, 1000000]
+  for shown in samples do
+    for entering in [false, true] do
+      for push in none :: samples.map some do
+        IO.println (iosScreenVisible shown entering push)
+
+-- One unit is a quarter sweep. The switch reads the previous wrap, not the
+-- one about to be computed. Fade integration is independent of this decision.
+structure Sweep where
+  position : Nat := 0
+  active : Bool := false
+  requested : Bool := false
+  wrapped : Bool := false
+  ending : Bool := false
+
+def shimmerStep (s : Sweep) (request : Bool) (rate : Nat) : Sweep :=
+  let ending := s.wrapped && !request
+  let active := if request && !s.requested then true
+                else if ending && !s.ending then false else s.active
+  let next := s.position + if active then rate else 0
+  let wrapped := decide (next > 4)
+  ⟨if wrapped then 0 else next, active, request, wrapped, ending⟩
+
+theorem sweepStartsImmediately (rate : Nat) (h : rate ≤ 4) :
+    (shimmerStep {} true rate).position = rate := by
+  simp [shimmerStep, Nat.not_lt.mpr h]
+
+theorem sweepStopsAfterWrap (s : Sweep) (rate : Nat) (wrap : s.wrapped = true)
+    (fresh : s.ending = false) (reset : s.position = 0) :
+    (shimmerStep s false rate).active = false ∧ (shimmerStep s false rate).position = 0 := by
+  simp [shimmerStep, wrap, fresh, reset]
+
+def oldSweepAdvance (s : Sweep) (rate : Nat) : Nat :=
+  let next := s.position + if s.active then rate else 0
+  if next > 4 then 0 else next
+
+theorem oldSweepMissedFirstStep :
+    oldSweepAdvance {} 1 = 0 ∧ (shimmerStep {} true 1).position = 1 := by decide
+
+#print axioms sweepStartsImmediately
+#print axioms sweepStopsAfterWrap
+#print axioms oldSweepMissedFirstStep
+
+def printShimmerTraces : IO Unit := do
+  for rate in [0, 1, 2, 4, 5] do
+    for mask in [:256] do
+      let mut sweep : Sweep := {}
+      for frame in [:8] do
+        sweep := shimmerStep sweep (mask.testBit frame) rate
+        IO.println s!"{sweep.position} {sweep.active}"
+
+namespace Edge
+
+-- A content Interaction is a listener even if no child has a gesture.
+def contentPage (armed inside child : Bool) : PageHit :=
+  ⟨1, true, child || (armed && inside)⟩
+
+theorem armedContentWins (child : Bool) (rest : List PageHit) :
+    pageOwner true (contentPage true true child :: rest) = some 1 := by
+  simp [contentPage, pageOwner]
+
+theorem oldContentPassedThrough :
+    let home : PageHit := ⟨0, true, true⟩
+    pageOwner true [⟨1, true, false⟩, home] = some 0 ∧
+      pageOwner true [contentPage true true false, home] = some 1 := by decide
+
+#print axioms armedContentWins
+#print axioms oldContentPassedThrough
+
+-- One settled imported Push, no further navigation pulses, a constant Edge Swipe
+-- input and at most one captured finger. Coordinates are sixteenths of a point
+-- from the left; the idle pointer was at the centre. Only the uninterrupted
+-- down frames are integrated. Smooth Value and reset timing do not feed those
+-- positions or the first release decision.
+structure Swipe where
+  x : Int
+  starting : Bool := false
+  swiping : Bool := false
+  dragging : Bool := false
+  position : Int := 0
+  add : Int := 0
+  velocity : Int := 0
+
+def down (s : Swipe) (enabled captured : Bool) (width x : Int) : Swipe :=
+  let dx := x - s.x
+  let starting := decide (5 * dx > 16) && decide (s.x < 30 * 16)
+  let swiping := if starting && !s.starting then true else s.swiping
+  let dragging := enabled && captured && swiping
+  let held := if s.dragging && dragging then dx else 0
+  let add := held + s.position
+  ⟨x, starting, swiping, dragging, max 0 (min width add), add, add - s.add⟩
+
+-- Touch Up zeros held, so Add is the clipped position. Sticky Boundaries
+-- samples the *preceding* change in unclipped Add. Clear positive denominators
+-- in add/width + flick/(width/12) > 1/2; assume the Double comparison agrees.
+def willDismiss (s : Swipe) (width : Int) : Bool :=
+  s.dragging && decide (2 * (s.position + 12 * s.velocity) > width)
+
+-- Presented on the lift frame, then on the following idle frame.
+def release (s : Swipe) (width : Int) : Bool × Bool :=
+  (true, !willDismiss s width)
+
+theorem startsFromEdge (x y width : Int) (enabled captured : Bool) :
+    (down { x } enabled captured width y).dragging = true ↔
+      enabled = true ∧ captured = true ∧ x < 480 ∧ y - x ≥ 4 := by
+  cases enabled <;> cases captured <;> simp [down]
+  omega
+
+theorem firstDeltaDropped (x y width : Int) (positive : width > 0) :
+    let s := down { x } true true width y
+    s.position = 0 ∧ s.velocity = 0 ∧ release s width = (true, true) := by
+  simp [down, release, willDismiss]
+  omega
+
+theorem tracksWhileDown (s : Swipe) (width x : Int)
+    (latched : s.swiping = true) (active : s.dragging = true) :
+    let next := down s true true width x
+    next.dragging = true ∧ next.position = max 0 (min width (s.position + (x - s.x))) ∧
+      next.velocity = s.position + (x - s.x) - s.add := by
+  simp [down, latched, active, Int.add_comm (x - s.x)]
+
+theorem releaseThreshold (s : Swipe) (width : Int) :
+    release s width = (true, false) ↔
+      s.dragging = true ∧ width < 2 * s.position + 24 * s.velocity := by
+  simp [release, willDismiss]
+  omega
+
+theorem halfStays (s : Swipe) (width : Int)
+    (tie : 2 * s.position + 24 * s.velocity = width) :
+    release s width = (true, true) := by
+  have notBeyond : ¬ 2 * (s.position + 12 * s.velocity) > width := by omega
+  simp [release, willDismiss, notBeyond]
+
+-- The former imported recognizer captured down at or inside 30 points
+-- and applied the full distance from down, including the trigger movement.
+def oldDragPosition (start x width : Int) : Int :=
+  if start ≤ 30 * 16 then max 0 (min width (x - start)) else 0
+
+theorem oldDragIncludedTrigger :
+    let first := down { x := 400 } true true 4096 404
+    let next := down first true true 4096 564
+    oldDragPosition 400 404 4096 = 4 ∧ first.dragging = true ∧ first.position = 0 ∧
+      next.position = 160 ∧ release next 4096 = (true, false) := by decide
+
+#print axioms startsFromEdge
+#print axioms firstDeltaDropped
+#print axioms tracksWhileDown
+#print axioms releaseThreshold
+#print axioms halfStays
+#print axioms oldDragIncludedTrigger
+
+def trace (enabled captured : Bool) (xs : List Int) : IO Unit := do
+  let mut s : Swipe := { x := 2048 }
+  for x in xs do
+    s := down s enabled captured 4096 x
+    IO.println s!"{s.dragging} {4096 - s.position}"
+  let (lift, idle) := release s 4096
+  IO.println s!"{lift} {idle}"
+
+def printTraces : IO Unit := do
+  for enabled in [false, true] do
+    for armed in [false, true] do
+      for inside in [false, true] do
+        for child in [false, true] do
+          let owner := pageOwner true [contentPage armed inside child, ⟨0, true, true⟩]
+          IO.println (decide (owner = some 0))
+    for captured in [false, true] do
+      for x in ([0, 400, 479, 480, 481, 2048] : List Int) do
+        for dx in [-16, 0, 3, 4, 320] do
+          let y := x + dx
+          trace enabled captured [x, y]
+          for a in [-16, 0, 160, 1840, 2048, 2240, 4400] do
+            let z := y + a
+            trace enabled captured [x, y, z]
+            for b in [-192, -16, 0, 1, 16, 160, 2048] do
+              trace enabled captured [x, y, z, z + b]
+
+end Edge
+
+namespace Append
+
+-- One row with a constant empty Array. The result holds either no item (0)
+-- or the positive item number sampled when Append last fired.
+def step (held high fresh : Bool) (result item : Nat) : Nat :=
+  if (fresh || held != high) && high then item else result
+
+theorem freshEventSamples (held : Bool) (result item : Nat) :
+    step held true true result item = item := by
+  simp [step]
+
+theorem heldLevelKeeps (level : Bool) (result item : Nat) :
+    step level level false result item = result := by
+  simp [step]
+
+theorem fallingKeeps (result item : Nat) :
+    step true false false result item = result := by
+  simp [step]
+
+-- Previously the pulse-to-Bool conversion lost freshness before evaluation.
+theorem oldConsecutiveMiss :
+    step true true false 1 2 = 1 ∧ step true true true 1 2 = 2 := by decide
+
+#print axioms freshEventSamples
+#print axioms heldLevelKeeps
+#print axioms fallingKeeps
+#print axioms oldConsecutiveMiss
+
+def printTraces : IO Unit := do
+  for mask in [:64] do
+    let mut prior := false
+    let mut older := false
+    let mut direct := 0
+    let mut delayed := 0
+    for tick in [:8] do
+      let high := mask.testBit tick
+      direct := step prior high high direct (tick + 1)
+      delayed := step older prior false delayed (tick + 1)
+      IO.println s!"{direct} {delayed}"
+      older := prior
+      prior := high
+
+end Append
 
 def main : IO Unit := do
   for d in [:5] do
@@ -439,7 +823,13 @@ def main : IO Unit := do
         for c in [:7] do
           printDrag lock [a, b, c]
   printFocusTraces
+  Clear.printTraces
   printPageTraces
+  printTargetTraces
   printOptionTraces
   printPositionTraces
   printScrubTraces
+  printVisibilityTraces
+  printShimmerTraces
+  Edge.printTraces
+  Append.printTraces

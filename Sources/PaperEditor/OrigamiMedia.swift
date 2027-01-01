@@ -2,15 +2,42 @@ import Foundation
 import PaperModel
 import PaperEngine
 
+nonisolated extension OrigamiGraph.SourcePort {
+    var isFillStyle: Bool { tag == 26 || (tag == 0 && name.lowercased() == "fill style") }
+}
+
 nonisolated extension OrigamiGraph {
     func handlesMedia(_ source: SourcePatch) -> Bool {
-        ["builtin.microphone", "builtin.audioMetering", "builtin.gps", "builtin.camera", "builtin.snapshot"].contains(source.prototype)
+        source.builtin == 7105 || isAccentColor(source)
+            || ["builtin.microphone", "builtin.audioMetering", "builtin.gps", "builtin.camera", "builtin.snapshot"].contains(source.prototype)
     }
 
-    mutating func prepareMedia() throws {
-        let pictures = try patchOrder.contains { patches[$0]?.builtin == 7019 } ? imageResources() : [:]
+    mutating func prepareMedia(pictures: [UInt64: OrigamiImageResource] = [:]) throws {
         for id in patchOrder {
             guard let source = patches[id] else { continue }
+            if isAccentColor(source) {
+                try prepareAccentColor(id, source)
+                continue
+            }
+            if source.builtin == 7105 {
+                var node = PatchNode(kind: "origamiResourceInfo", position: source.position ?? .zero,
+                                     name: source.name.isEmpty ? nil : source.name)
+                node.inputs["pictures"] = .object(storedPictures(pictures, forLayer: false) ?? [:])
+                if let input = source.inputs.first(where: { $0.tag == 100 || ($0.tag == 0 && $0.name == "Image") }) {
+                    ports[id, default: [:]][input.id] = "image"
+                    node.inputs["image"] = values[input.id] ?? input.defaultValue
+                }
+                for output in source.outputs {
+                    switch (output.tag, output.name) {
+                    case (1001, _), (0, "Size"): ports[id, default: [:]][output.id] = "size"
+                    case (1002, _), (0, "Scale"): ports[id, default: [:]][output.id] = "scale"
+                    case (1003, _), (0, "Name"): ports[id, default: [:]][output.id] = "name"
+                    default: continue
+                    }
+                }
+                nodes[id] = node
+                continue
+            }
             if source.builtin == 7019 { try prepareImageOutputs(id, resources: pictures) }
             if source.builtin == 7005, var layer = layers[id], var view = nodes[id] {
                 let particlePorts: [String: String] = [
@@ -42,6 +69,8 @@ nonisolated extension OrigamiGraph {
                 if let color = setting("Color Start", on: id) { emitter.values["color"] = color }
                 var scene = SceneUse(objects: [emitter])
                 scene.values["cameraOrthographic"] = .bool(true)
+                // A Particle System has no Size port. Its origin emits particles; only the sprites have extent.
+                layer.set(.size, .size(.zero))
                 layer.scene = scene
                 layers[id] = layer
                 view.scene = [SceneEntry(id: emitter.id, name: emitter.name, shape: emitter.shape)]
@@ -70,16 +99,8 @@ nonisolated extension OrigamiGraph {
                 let clock = PatchNode(kind: "time", position: .init(x: view.position.x - 300, y: view.position.y + 180),
                                       name: "Particle clock \(emitter.id)")
                 generated += [controls, clock]
-                let blendWired = source.inputs.first(where: { $0.name == "Blend Mode" }).map { port in
-                    connections.contains { $0.2 == id && $0.3 == port.id }
-                } ?? false
-                let blend = setting("Blend Mode", on: id)?.numberValue ?? 0
-                let blendMode = blend.isFinite ? Int(min(max(blend, -1_000_000), 1_000_000).rounded()) : 0
-                if blendWired || blendMode != 0 {
-                    warnings.append("“\(layer.name)” uses particle Blend Mode\(blendMode != 0 ? " \(blendMode)" : ""); only Normal is imported.")
-                }
                 let effectsWired = source.inputs.first(where: { $0.name == "Effects" }).map { port in
-                    connections.contains { $0.2 == id && $0.3 == port.id }
+                    !port.isLayerEffects && connections.contains { $0.2 == id && $0.3 == port.id }
                 } ?? false
                 if effectsWired {
                     warnings.append("“\(layer.name)” uses particle Effects, which are not imported.")
@@ -148,8 +169,9 @@ nonisolated extension OrigamiGraph {
             for port in source.outputs { if let name = outputs[port.name] { mapped[port.id] = name } }
             if source.prototype == "builtin.camera" {
                 // Origami's Stream always names a stream, a placeholder while Enable is off or
-                // Camera is not 0 or 1 (CameraPatch's Ports: Enable 1, CameraType 2, Stream 10,
-                // in Engine/builtins/media_capture_patches.cpp).
+                // Camera is not 0 or 1 (CameraPatch's Ports: Enable 1, CameraType 2, Quality 5,
+                // Stream 10, in Engine/builtins/media_capture_patches.cpp). Quality reaches the
+                // player's camera through the stream's requests (`DeviceEffect.cameraQuality`).
                 var stream = PatchNode(kind: "origamiCameraStream", position: .init(x: node.position.x + 300, y: node.position.y))
                 for port in source.inputs {
                     let name: String
@@ -159,6 +181,8 @@ nonisolated extension OrigamiGraph {
                         name = "camera"
                     } else if port.tag == 4 || (port.tag == 0 && port.name == "Capture Image") {
                         name = "capture"
+                    } else if port.tag == 5 || (port.tag == 0 && port.name == "Quality") {
+                        name = "quality"
                     } else {
                         continue
                     }
@@ -341,7 +365,20 @@ nonisolated extension OrigamiGraph {
                 cables.append(Connection(from: .init(node: node.id, port: "frameHeight"), to: .init(node: map, port: "height")))
                 cables.append(Connection(from: .init(node: map, port: "image"), to: .init(node: node.id, port: "image")))
             }
-            guard source.builtin == 7007, let layer = layers[id] else { continue }
+            guard source.builtin == 7007 || source.builtin == 7019, let layer = layers[id] else { continue }
+            // Fill Style (LayerPorts::ContentMode, tag 26) is a number in Origami and a named
+            // Content Mode in Tango: a cable reaches the view through the adapter that names it.
+            if let style = source.inputs.first(where: \.isFillStyle),
+               connections.contains(where: { $0.2 == id && $0.3 == style.id }) {
+                let kind = layer.kind == .image ? "origamiImageFillStyle" : "origamiVideoFillStyle"
+                var adapter = PatchNode(kind: kind, position: .init(x: node.position.x - 300, y: node.position.y - 120))
+                if let value = (values[style.id] ?? style.defaultValue)?.numberValue { adapter.inputs["style"] = .number(value) }
+                generated.append(adapter)
+                routedInputs[id, default: [:]][style.id] = .init(node: adapter.id, port: "style")
+                cables.append(Connection(from: .init(node: adapter.id, port: "mode"),
+                                         to: .init(node: node.id, port: LayerProperty.contentMode.rawValue)))
+            }
+            guard source.builtin == 7007 else { continue }
             let time = PatchNode(kind: "videoTime", position: .init(x: node.position.x + 300, y: node.position.y), layerID: layer.id)
             generated.append(time)
             // Playback (LayerPorts::PlaybackType, tag 147): 0 is Synchronous, where Origami's

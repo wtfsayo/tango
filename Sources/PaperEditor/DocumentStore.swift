@@ -709,6 +709,8 @@ public final class DocumentStore {
     @ObservationIgnored public weak var runtime: Runtime? {
         didSet { syncRuntimeScope() }
     }
+    /// What this document's running prototype said, for the outside agent's `logs`.
+    @ObservationIgnored let prototypeLog = PrototypeLog()
     @ObservationIgnored private var frameObservers: [ObjectIdentifier: () -> Void] = [:]
     @ObservationIgnored private var framesSinceLiveTick = 0
     /// Where Copy, Cut and Paste go: the system's, or a private one in tests, so running

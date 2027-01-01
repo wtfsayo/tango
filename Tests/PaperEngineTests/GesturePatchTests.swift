@@ -617,6 +617,65 @@ import Testing
         return (runtime, nodes.map(\.id))
     }
 
+    @Test func disabledImportedCopyPassesThroughWithoutDisablingItsSibling() throws {
+        let behind = Layer(kind: .view, properties: [.size: .size(Size2(width: 200, height: 100))])
+        let front = Layer(kind: .view, properties: [.size: .size(Size2(width: 75, height: 100))])
+        var top = PatchNode.interaction(on: front.id)
+        top.origamiInteraction = true
+        let back = PatchNode.interaction(on: behind.id)
+        let enabled = PatchNode(kind: "loopBuilder", inputs: ["value0": .bool(false), "value1": .bool(true)],
+                                valueType: .bool, inputCount: 2)
+        let positions = PatchNode(kind: "loopBuilder", inputs: ["value0": .number(0), "value1": .number(100)],
+                                  valueType: .number, inputCount: 2)
+        var doc = Document(screen: Layer(kind: .screen, children: [behind, front]),
+                           graph: Graph(nodes: [enabled, positions, top, back]))
+        let view = try #require(doc.graph.viewNode(layer: front.id))
+        doc.graph.connect(from: .init(node: positions.id, port: "loop"), to: .init(node: view.id, port: "x"))
+        doc.graph.connect(from: .init(node: enabled.id, port: "loop"), to: .init(node: top.id, port: "enabled"))
+        let runtime = Runtime(document: doc)
+        runtime.advance(seconds: 0.1)
+        for x in [25.0, 125.0] {
+            let point = Point2(x: x, y: 40)
+            runtime.send(.touchDown(point))
+            runtime.tick(dt: frame)
+            #expect(runtime.outputValues(.init(node: top.id, port: "down")) == [.bool(false), .bool(x == 125)])
+            #expect(out(runtime, back.id, "down").boolValue == (x == 25))
+            runtime.send(.touchUp(point))
+            runtime.tick(dt: frame)
+            #expect(runtime.outputValues(.init(node: top.id, port: "tap")) == [.pulse(false), .pulse(x == 125)])
+            #expect(out(runtime, back.id, "tap").pulseValue == (x == 25))
+        }
+    }
+
+    @Test func disablingOneImportedListenerForgetsOnlyItsPress() {
+        let card = Self.cardLayer
+        var first = PatchNode.interaction(on: card.id)
+        first.origamiInteraction = true
+        var other = PatchNode.interaction(on: card.id)
+        other.origamiInteraction = true
+        let key = PatchNode(kind: "keyboard", inputs: ["key": .text("a")])
+        var graph = Graph(nodes: [first, other, key])
+        graph.connect(from: .init(node: key.id, port: "down"), to: .init(node: first.id, port: "enabled"))
+        let runtime = Runtime(document: Document(screen: Layer(kind: .screen, children: [card]), graph: graph))
+        let point = Point2(x: 100, y: 350)
+        func tick(_ event: InputEvent) {
+            runtime.send(event)
+            runtime.tick(dt: frame)
+        }
+        tick(.keyDown("a"))
+        tick(.touchDown(point))
+        #expect(out(runtime, first.id, "down").boolValue)
+        tick(.keyUp("a"))
+        tick(.keyDown("a"))
+        #expect(!out(runtime, first.id, "down").boolValue)
+        #expect(out(runtime, other.id, "down").boolValue)
+        tick(.touchUp(point))
+        #expect(!out(runtime, first.id, "tap").pulseValue)
+        #expect(out(runtime, other.id, "tap").pulseValue)
+        tick(.touchDown(point))
+        #expect(out(runtime, first.id, "down").boolValue)
+    }
+
     @Test func anImportedInteractionTapsWithinFourPointsAndNotBeyond() {
         let (runtime, nodes) = importedCard([patch(PatchKind.interaction)])
         let node = nodes[0]
@@ -702,6 +761,93 @@ import Testing
         runtime.tick(dt: frame)
         #expect(out(runtime, node.id, "position").pointValue == .zero)
         #expect(out(runtime, node.id, "force").numberValue == 0)
+    }
+
+    /// Force is the measured pressure of the finger on the view (`InteractionPatch.cpp`
+    /// reads `currentTouch->force`), changing while it holds still, and 0 on release.
+    @Test func anImportedInteractionReportsItsFingersMeasuredForce() {
+        let (runtime, nodes) = importedCard([patch(PatchKind.interaction)])
+        let node = nodes[0], point = Point2(x: 100, y: 350)
+        runtime.send(.touchBegan(id: 4, point))
+        runtime.send(.touchForce(id: 4, 0.5))
+        runtime.tick(dt: frame)
+        #expect(out(runtime, node, "down").boolValue)
+        #expect(out(runtime, node, "force").numberValue == 0.5)
+        runtime.send(.touchForce(id: 4, 0))
+        runtime.tick(dt: frame)
+        #expect(out(runtime, node, "down").boolValue)
+        #expect(out(runtime, node, "force").numberValue == 0)
+        // Pressed harder without moving.
+        runtime.send(.touchForce(id: 4, 6.667))
+        runtime.tick(dt: frame)
+        #expect(out(runtime, node, "force").numberValue == 6.667)
+        // A second finger on the card is not the one it follows.
+        runtime.send(.touchBegan(id: 5, Point2(x: 120, y: 360)))
+        runtime.send(.touchForce(id: 5, 2))
+        runtime.tick(dt: frame)
+        #expect(out(runtime, node, "force").numberValue == 6.667)
+        runtime.send(.touchEnded(id: 4, point))
+        runtime.tick(dt: frame)
+        #expect(!out(runtime, node, "down").boolValue)
+        #expect(out(runtime, node, "force").numberValue == 0)
+        runtime.send(.touchEnded(id: 5, Point2(x: 120, y: 360)))
+        runtime.tick(dt: frame)
+
+        // A cancelled finger lets go of its force too.
+        runtime.send(.touchBegan(id: 6, point))
+        runtime.send(.touchForce(id: 6, 3))
+        runtime.tick(dt: frame)
+        #expect(out(runtime, node, "force").numberValue == 3)
+        runtime.send(.touchCancelled(id: 6))
+        runtime.tick(dt: frame)
+        #expect(!out(runtime, node, "down").boolValue)
+        #expect(out(runtime, node, "force").numberValue == 0)
+
+        // A finger nothing measures presses as an ordinary touch, even where the id was
+        // measured before.
+        runtime.send(.touchBegan(id: 6, point))
+        runtime.tick(dt: frame)
+        #expect(out(runtime, node, "force").numberValue == 1)
+        runtime.send(.touchEnded(id: 6, point))
+        runtime.tick(dt: frame)
+        #expect(out(runtime, node, "force").numberValue == 0)
+    }
+
+    /// Each copy of a repeated view follows its own finger, and reports that finger's force.
+    @Test func eachCopyOfAnImportedInteractionReportsItsOwnFingersForce() throws {
+        let front = Layer(kind: .view, properties: [.size: .size(Size2(width: 75, height: 100))])
+        var touch = PatchNode.interaction(on: front.id)
+        touch.origamiInteraction = true
+        let positions = PatchNode(kind: "loopBuilder", inputs: ["value0": .number(0), "value1": .number(100)],
+                                  valueType: .number, inputCount: 2)
+        var doc = Document(screen: Layer(kind: .screen, children: [front]), graph: Graph(nodes: [positions, touch]))
+        let view = try #require(doc.graph.viewNode(layer: front.id))
+        doc.graph.connect(from: .init(node: positions.id, port: "loop"), to: .init(node: view.id, port: "x"))
+        let runtime = Runtime(document: doc)
+        runtime.advance(seconds: 0.1)
+        func forces() -> [Value] { runtime.outputValues(.init(node: touch.id, port: "force")) }
+        let left = Point2(x: 25, y: 40), right = Point2(x: 125, y: 40)
+
+        runtime.send(.touchBegan(id: 0, left))
+        runtime.send(.touchForce(id: 0, 2))
+        runtime.send(.touchBegan(id: 1, right))
+        runtime.send(.touchForce(id: 1, 5))
+        runtime.tick(dt: frame)
+        #expect(runtime.outputValues(.init(node: touch.id, port: "down")) == [.bool(true), .bool(true)])
+        #expect(forces() == [.number(2), .number(5)])
+
+        runtime.send(.touchForce(id: 1, 0.25))
+        runtime.tick(dt: frame)
+        #expect(forces() == [.number(2), .number(0.25)])
+
+        runtime.send(.touchCancelled(id: 0))
+        runtime.tick(dt: frame)
+        #expect(runtime.outputValues(.init(node: touch.id, port: "down")) == [.bool(false), .bool(true)])
+        #expect(forces() == [.number(0), .number(0.25)])
+
+        runtime.send(.touchEnded(id: 1, right))
+        runtime.tick(dt: frame)
+        #expect(forces() == [.number(0), .number(0)])
     }
 
     /// In Layer_Bottom Sheet, the sheet keeps moving under a stationary finger at frame 39.

@@ -140,6 +140,36 @@ public struct PublishedPort: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+/// Origami archives the interface independently of the script. Reading a document
+/// or showing a cable must not run the script to discover its ports.
+package struct OrigamiScript: Codable, Hashable, Sendable {
+    package struct Slot: Codable, Hashable, Sendable {
+        package let id: String
+        package let name: String
+        package let type: PortType
+        package let defaultValue: Value
+        package let options: [String]
+
+        package init(id: String, name: String, type: PortType, defaultValue: Value, options: [String] = []) {
+            self.id = id
+            self.name = name
+            self.type = type
+            self.defaultValue = defaultValue
+            self.options = options
+        }
+    }
+
+    package let inputs: [Slot]
+    package let outputs: [Slot]
+    package let expression: Bool
+
+    package init(inputs: [Slot], outputs: [Slot], expression: Bool) {
+        self.inputs = inputs
+        self.outputs = outputs
+        self.expression = expression
+    }
+}
+
 /// One patch placed in a graph.
 public struct PatchNode: Codable, Identifiable, Hashable, Sendable {
     public var id: NodeID
@@ -165,6 +195,16 @@ public struct PatchNode: Codable, Identifiable, Hashable, Sendable {
     package var origamiTextInput: Bool?
     /// The Navigate Back that shares this imported screen's Progress and Dismiss frame.
     package var origamiDismiss: NodeID?
+    /// Delay 1 starts at a zero vector, not an empty array or opaque black.
+    package var origamiDelayVectorWidth: UInt8?
+    /// Imported arithmetic may evaluate in a different type than any individual socket displays.
+    package var origamiArithmetic: OrigamiArithmetic?
+    /// For a patch imported from inside Origami components whose published inputs each choose
+    /// how a loop arriving there is handled: the copies of those components it is inside,
+    /// outermost first. While a Component Input of one of them repeats it, the patches in it
+    /// run once per loop index, each index with its own state, as Origami's
+    /// EvalContainerInstance evaluates one container per loop index.
+    package var origamiBodies: [UUID]?
     /// In a version 2 document, the property a layer property patch drove.
     public var property: LayerProperty?
     /// How many inputs a patch with a variable number of them has (Loop Builder); nil uses
@@ -174,6 +214,7 @@ public struct PatchNode: Codable, Identifiable, Hashable, Sendable {
     public var componentID: UUID?
     /// The source of a JavaScript patch.
     public var script: String?
+    package var origamiScript: OrigamiScript?
     /// On the patch of a shader view: the code that last arrived by cable, whose inputs the
     /// patch has too. Mirrors `ShaderUse.arriving`, as `script` mirrors its source.
     public var arrivingScript: String?
@@ -329,6 +370,8 @@ public struct Graph: Codable, Hashable, Sendable {
     public var comments: [GraphComment] = []
     /// The design tools of this level: the screen's, or a component's inside it.
     public var tools: [DesignTool] = []
+    /// In an imported graph, a change on a backwards cable schedules its reader next frame.
+    package var origamiFeedback: Bool?
 
     public init(nodes: [PatchNode] = [], connections: [Connection] = []) {
         self.nodes = nodes
@@ -455,7 +498,7 @@ public struct Graph: Codable, Hashable, Sendable {
         return nodes.filter { PatchKind.controls.contains($0.kind) && !named.contains($0.id) }.map(\.id)
     }
 
-    private enum CodingKeys: String, CodingKey { case nodes, connections, comments, tools }
+    private enum CodingKeys: String, CodingKey { case nodes, connections, comments, tools, origamiFeedback }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -464,6 +507,7 @@ public struct Graph: Codable, Hashable, Sendable {
         self.init(nodes: nodes, connections: connections)
         comments = try container.decodeIfPresent([GraphComment].self, forKey: .comments) ?? []
         tools = try container.decodeIfPresent([DesignTool].self, forKey: .tools) ?? []
+        origamiFeedback = try container.decodeIfPresent(Bool.self, forKey: .origamiFeedback)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -472,5 +516,6 @@ public struct Graph: Codable, Hashable, Sendable {
         try container.encode(connections, forKey: .connections)
         if !comments.isEmpty { try container.encode(comments, forKey: .comments) }
         if !tools.isEmpty { try container.encode(tools, forKey: .tools) }
+        try container.encodeIfPresent(origamiFeedback, forKey: .origamiFeedback)
     }
 }

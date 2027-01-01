@@ -17,6 +17,7 @@
 #import <DeviceClient/IDeviceClientFactory.h>
 #import <EngineBridge/DEEngineBridge.h>
 #import <Model/DEComposition.h>
+#import <Model/DELayerHierarchy.h>
 #import <Model/DEPatchEditorData.h>
 #import <Model/DEPatchGraph.h>
 #import <Model/DEPatchIndexPathModel.h>
@@ -47,6 +48,9 @@
 #import <Engine/evaluation/EvalContainerInstance.h>
 #import <Engine/evaluation/EvalPatchInstance.h>
 #import <Engine/evaluation/EvalPort.h>
+#import <Engine/execution/ExecBuiltinInstance.h>
+#import <Engine/execution/ExecComponentInstance.h>
+#import <Engine/execution/ExecPatchContainer.h>
 #import <EngineAPI/basic_message_channel.h>
 #import <diamond/dispatch/QueueApple.h>
 #import <diamond/foundation/audio_metering_info.h>
@@ -349,14 +353,44 @@ bool IsGestureBuiltin(Builtin builtin)
   return builtin == Builtin::INTERACTION || builtin == Builtin::GESTURE || builtin == Builtin::SCROLL;
 }
 
+// Tango identifies a layer by patch, not by copy. An explicit zero is
+// equivalent to the whole patch only for a stable, single evaluated copy.
+const char *RootLayerPathMismatch(const PatchIndexPath &path,
+                                  EvalContainer *container,
+                                  const std::map<PatchID, DEPatchInstance *> &rootPatches,
+                                  FrameNumber frame)
+{
+  if (path.depth() != 1) {
+    return "nested";
+  }
+  const PatchID target = path.lastPatchID();
+  if (target == IDInvalid || !rootPatches.count(target)) {
+    return "unresolved";
+  }
+  const LoopIndex targetIndex = path.lastLoopIndex();
+  if (targetIndex == LoopIndexAny) {
+    return nullptr;
+  }
+  if (targetIndex != 0) {
+    return "loop-index";
+  }
+  const EvalPatchInstance *instance = container->childInstanceWithID(target);
+  if (!instance || instance->loopCountNeedsToBeComputed() || instance->loopCountHasChanged(frame) ||
+      instance->loopCount() != 1 || instance->evaluationLoopCount() != 1) {
+    return "looped-target";
+  }
+  return nullptr;
+}
+
 // Reads the Layer input of a gesture patch (Interaction, Gesture, Scroll) the
-// engine evaluates and records the root source layer id it targets. No target,
-// a nested component layer, or loop indices naming different layers stay
-// unobserved rather than being guessed from a name or a container id.
+// engine evaluates. An empty Interaction path observes the document. A dangling
+// id, a nested target or a loop with different targets is not a root binding.
 BOOL GestureLayerSource(PatchID patchID,
                         DEPatchInstance *patch,
                         EvalContainer *container,
                         const std::map<PatchID, DEPatchInstance *> &rootPatches,
+                        DELayerHierarchy *rootLayers,
+                        FrameNumber frame,
                         NSString **outLayer)
 {
   DEPortModel *layerPort = nil;
@@ -386,31 +420,42 @@ BOOL GestureLayerSource(PatchID patchID,
     return NO;
   }
   PatchID target = IDInvalid;
-  for (const Value &value : loop) {
+  for (size_t i = 0; i < loop.size(); ++i) {
+    const Value &value = loop[i];
     PatchID candidate = IDInvalid;
     if (value.type() == Type::PATCH_INDEX_PATH) {
       const PatchIndexPath path = value;
-      if (path.empty() || path.depth() != 1) {
+      if (!path.empty()) {
+        if (RootLayerPathMismatch(path, container, rootPatches, frame)) {
+          return NO;
+        }
+        candidate = path.lastPatchID();
+      }
+    } else if (value.type() == Type::UNSTRUCTURED) {
+      // Static layer references are remapped to paths. Only an explicit
+      // empty default can be interpreted without a resolved path.
+      const auto raw = value.asUnstructuredRefOrCopy();
+      if (!(raw.unstructured.type() == Unstructured::Type::ID && raw.unstructured.asId() == IDInvalid) &&
+          !(raw.unstructured.type() == Unstructured::Type::INTEGER && raw.unstructured.asInteger() == 0)) {
         return NO;
       }
-      candidate = path.lastPatchID();
-    } else {
-      candidate = static_cast<PatchID>(static_cast<ID>(value));
-    }
-    if (candidate == IDInvalid || !rootPatches.count(candidate)) {
+    } else if (value.type() != Type::INTEGER || static_cast<ID>(value) != IDInvalid) {
       return NO;
     }
-    if (target == IDInvalid) {
-      target = candidate;
-    } else if (target != candidate) {
+    if (candidate == IDInvalid) {
+      if (static_cast<Builtin>(patch.builtin) != Builtin::INTERACTION) {
+        return NO;
+      }
+    } else if (![rootLayers find:candidate]) {
       return NO;
     }
-  }
-  if (target == IDInvalid) {
-    return NO;
+    if (i != 0 && target != candidate) {
+      return NO;
+    }
+    target = candidate;
   }
   if (outLayer) {
-    *outLayer = @(target).stringValue;
+    *outLayer = target == IDInvalid ? @"document" : @(target).stringValue;
   }
   return YES;
 }
@@ -587,27 +632,243 @@ NSArray *EncodedEvalPortValues(const EvalPort *evalPort)
   return values;
 }
 
-// Patch IDs inside components are local. Until both captures have instance
-// paths, do not attribute a nested gesture or spring to a root patch.
-void MarkNestedState(EvalContainer *container, NSMutableSet<NSString *> *unavailable, bool root)
+// Tango's layer UUID identifies a patch, not a particular nested or looped copy.
+// Layer Info reads the previous frame, so a newly collapsed loop is ambiguous too.
+NSArray *EncodedLayerHandleValues(const EvalPort *evalPort,
+                                  EvalContainer *container,
+                                  const std::map<PatchID, DEPatchInstance *> &rootPatches,
+                                  FrameNumber frame,
+                                  const char **outReason)
 {
-  container->eachChildInstance([&](EvalPatchInstance *child) {
-    if (auto *nested = child->asContainerInstance()) {
-      const auto count = nested->existingEvalContainerCount();
-      if (!count) {
-        [unavailable addObject:@"gestures"];
-        [unavailable addObject:@"animations"];
+  const Loop &loop = evalPort->readLoop();
+  NSMutableArray *values = [NSMutableArray arrayWithCapacity:loop.size()];
+  for (size_t i = 0; i < loop.size(); ++i) {
+    const Value &value = loop[i];
+    if (value.type() == Type::UNSTRUCTURED) {
+      const auto raw = value.asUnstructuredRefOrCopy();
+      if (raw.unstructured.type() != Unstructured::Type::ID) {
+        *outReason = "payload";
+        return nil;
       }
-      for (LoopIndex i = 0; i < count; i++) {
-        MarkNestedState(nested->evalContainer(i), unavailable, false);
+      if (raw.unstructured.asId() != IDInvalid) {
+        *outReason = "raw-id";
+        return nil;
       }
-    } else if (!root) {
-      if (auto *instance = child->asBuiltinInstance()) {
-        if (IsGestureBuiltin(instance->builtin())) [unavailable addObject:@"gestures"];
-        if (IsAnimationBuiltin(instance->builtin())) [unavailable addObject:@"animations"];
+      [values addObject:@""];
+      continue;
+    }
+    if (value.type() != Type::PATCH_INDEX_PATH) {
+      *outReason = "payload";
+      return nil;
+    }
+    const PatchIndexPath path = value;
+    if (path.empty()) {
+      [values addObject:@""];
+      continue;
+    }
+    if (const char *reason = RootLayerPathMismatch(path, container, rootPatches, frame)) {
+      *outReason = reason;
+      return nil;
+    }
+    const PatchID target = path.lastPatchID();
+    [values addObject:[NSString stringWithFormat:@"layer:%llu", static_cast<unsigned long long>(target)]];
+  }
+  return values;
+}
+
+// Patch IDs inside components are local to the component's definition. A
+// nested gesture or animation output is keyed by the path of definition IDs
+// from the root instance, <root>.<local>[.<local>...]:<port>, and lives only
+// in ports. The evaluator's own definitions say which outputs exist; a key
+// whose live port can't be read, or that names more than one evaluated copy,
+// goes in unavailable under the same key.
+
+// Components can't contain themselves, but a malformed document must not
+// recurse without end.
+constexpr size_t kMaxNestedComponentDepth = 64;
+
+struct NestedBuiltinPlan {
+  PatchID localID;
+  Builtin builtin;
+  bool gesture;
+  std::vector<PortID> outputs;
+};
+
+struct NestedContainerPlan {
+  // Pins the definition so its address, the cache key, is never reused.
+  std::shared_ptr<const ExecPatchContainer> main;
+  std::vector<NestedBuiltinPlan> builtins;
+  std::vector<PatchID> components;
+};
+
+using NestedPlanCache = std::unordered_map<const ExecPatchContainer *, NestedContainerPlan>;
+
+struct NestedCapture {
+  NestedPlanCache &plans;
+  const std::map<PatchID, DEPatchInstance *> &rootPatches;
+  EvalContainer *rootContainer;
+  FrameNumber frame;
+  size_t frameIndex;
+  NSMutableDictionary *ports;
+  NSMutableSet<NSString *> *unavailable;
+  NSMutableSet<NSString *> *reportedLayerHandles;
+};
+
+// Definitions only change with the document, so each is planned once.
+const NestedContainerPlan &PlanForDefinition(const std::shared_ptr<const ExecPatchContainer> &main,
+                                             NestedPlanCache &plans)
+{
+  auto it = plans.find(main.get());
+  if (it != plans.end()) {
+    return it->second;
+  }
+  NestedContainerPlan plan;
+  plan.main = main;
+  for (const auto &subpatch : main->subpatches()) {
+    if (const ExecBuiltinInstance *builtin = subpatch->asBuiltinInstance()) {
+      const Builtin kind = builtin->builtin();
+      const bool gesture = IsGestureBuiltin(kind);
+      if (!gesture && !IsAnimationBuiltin(kind)) {
+        continue;
+      }
+      NestedBuiltinPlan entry{subpatch->identifier(), kind, gesture, {}};
+      for (const ExecPort &output : subpatch->instanceExecPatch()->outputs()) {
+        entry.outputs.push_back(output.identifier());
+      }
+      plan.builtins.push_back(std::move(entry));
+    } else if (subpatch->asComponentInstance()) {
+      plan.components.push_back(subpatch->identifier());
+    }
+  }
+  return plans.emplace(main.get(), std::move(plan)).first->second;
+}
+
+NSString *NestedPath(NSString *parent, PatchID localID)
+{
+  return [NSString stringWithFormat:@"%@.%llu", parent, static_cast<unsigned long long>(localID)];
+}
+
+// The subtree's outputs can't be named, so only the categories can say so.
+void MarkNestedCategories(NSMutableSet<NSString *> *unavailable)
+{
+  [unavailable addObject:@"gestures"];
+  [unavailable addObject:@"animations"];
+}
+
+// container is the single evaluated copy that holds the builtin, or nullptr
+// when there isn't exactly one; then every output is unavailable.
+void CaptureNestedBuiltin(NestedCapture &capture,
+                          EvalContainer *container,
+                          const NestedBuiltinPlan &plan,
+                          NSString *path)
+{
+  NSString *builtinPath = NestedPath(path, plan.localID);
+  EvalBuiltinInstance *live = container ? container->builtinInstanceWithID(plan.localID) : nullptr;
+  if (live && live->builtin() != plan.builtin) {
+    live = nullptr;
+  }
+  for (const PortID portID : plan.outputs) {
+    NSString *key = [NSString stringWithFormat:@"%@:%llu", builtinPath, static_cast<unsigned long long>(portID)];
+    // An output the patch never wrote reads its default, which isn't an observation.
+    const EvalPort *evalPort = live ? live->portWithIdentifer(portID, false) : nullptr;
+    NSArray *values = nil;
+    if (evalPort && evalPort->execPort() && !evalPort->usingDefaultValue()) {
+      if (evalPort->execPort()->isLayerValuePort()) {
+        // Handles are absolute paths, resolved against the root like root handles.
+        const char *reason = nullptr;
+        values = EncodedLayerHandleValues(
+          evalPort, capture.rootContainer, capture.rootPatches, capture.frame, &reason);
+        if (!values) {
+          NSString *report = [NSString stringWithFormat:@"%@ reason=%s", key, reason];
+          if (![capture.reportedLayerHandles containsObject:report]) {
+            [capture.reportedLayerHandles addObject:report];
+            fprintf(stderr, "LayerHandle port=%s frame=%zu reason=%s\n", key.UTF8String, capture.frameIndex, reason);
+          }
+        }
+      } else {
+        values = EncodedEvalPortValues(evalPort);
       }
     }
-  });
+    if (values) {
+      capture.ports[key] = values;
+    } else {
+      [capture.unavailable addObject:key];
+    }
+  }
+  // Nested outputs don't identify the Layer input. Equal values can't prove equal targets.
+  if (plan.gesture || plan.outputs.empty()) {
+    [capture.unavailable addObject:plan.gesture ? @"gestures" : @"animations"];
+  }
+}
+
+// Loop copies share one definition, so any copy that was evaluated shows the
+// nested structure; none of them is a value.
+EvalContainerInstance *StructuralCopy(const EvalContainerInstance *instance, PatchID localID)
+{
+  EvalContainerInstance *found = nullptr;
+  const LoopCount count = instance->existingEvalContainerCount();
+  for (LoopIndex i = 0; i < count; ++i) {
+    EvalContainerInstance *copy = instance->evalContainer(i)->patchContainerInstanceWithID(localID);
+    if (copy && copy->existingEvalContainerCount()) {
+      return copy;
+    }
+    if (!found) {
+      found = copy;
+    }
+  }
+  return found;
+}
+
+// parent is the container holding instance. When observable is false an
+// ancestor has no single evaluated copy, and instance only shows structure.
+void CaptureNestedInstance(NestedCapture &capture,
+                           EvalContainerInstance *instance,
+                           EvalContainer *parent,
+                           PatchID localID,
+                           NSString *path,
+                           size_t depth,
+                           bool observable)
+{
+  const auto &main = instance->main();
+  if (depth > kMaxNestedComponentDepth || !main) {
+    MarkNestedCategories(capture.unavailable);
+    return;
+  }
+  const LoopCount count = instance->existingEvalContainerCount();
+  const bool consistent = count == instance->evaluationLoopCount();
+  EvalContainer *container = count ? instance->evalContainer(0) : nullptr;
+  const bool observed = observable && consistent && count == 1 && instance->identifier() == localID &&
+    container->patchIndexPath() == parent->patchIndexPath().child(localID, 0);
+  const NestedContainerPlan &plan = PlanForDefinition(main, capture.plans);
+  for (const NestedBuiltinPlan &builtin : plan.builtins) {
+    CaptureNestedBuiltin(capture, observed ? container : nullptr, builtin, path);
+  }
+  for (const PatchID childID : plan.components) {
+    EvalContainerInstance *child = observed ? container->patchContainerInstanceWithID(childID)
+                                            : StructuralCopy(instance, childID);
+    if (!child) {
+      // Unresolved component: what it holds is unknown.
+      MarkNestedCategories(capture.unavailable);
+      continue;
+    }
+    CaptureNestedInstance(capture, child, container, childID, NestedPath(path, childID), depth + 1, observed);
+  }
+}
+
+// Root builtins are captured from the document model; this covers the
+// component instances under the root.
+void CaptureNestedState(NestedCapture &capture, EvalContainerInstance *root)
+{
+  const NestedContainerPlan &plan = PlanForDefinition(root->main(), capture.plans);
+  for (const PatchID rootInstanceID : plan.components) {
+    EvalContainerInstance *instance = capture.rootContainer->patchContainerInstanceWithID(rootInstanceID);
+    if (!instance || !capture.rootPatches.count(rootInstanceID)) {
+      MarkNestedCategories(capture.unavailable);
+      continue;
+    }
+    NSString *path = [NSString stringWithFormat:@"%llu", static_cast<unsigned long long>(rootInstanceID)];
+    CaptureNestedInstance(capture, instance, capture.rootContainer, rootInstanceID, path, 1, true);
+  }
 }
 
 bool IsRendererMediaResource(DEResourceType type)
@@ -1416,6 +1677,10 @@ int main(int argc, const char *argv[])
       rootPatches.emplace(patch.identifier, patch);
     }
 
+    // Each port's first rejected layer handle, per reason.
+    NSMutableSet<NSString *> *reportedLayerHandles = [NSMutableSet set];
+    NestedPlanCache nestedPlans;
+
     NSMutableArray<NSNumber *> *touchOrder = [NSMutableArray array];
     NSMutableDictionary<NSNumber *, CaptureTouchState *> *touchStates = [NSMutableDictionary dictionary];
     NSMutableArray<NSString *> *keysDown = [NSMutableArray array];
@@ -1807,8 +2072,18 @@ int main(int argc, const char *argv[])
         return Fail(@"expected a single evaluated root");
       }
       auto *container = root->evalContainer(0);
-      MarkNestedState(container, unavailable, true);
       NSMutableDictionary *ports = [NSMutableDictionary dictionary];
+      NestedCapture nestedCapture{
+        nestedPlans,
+        rootPatches,
+        container,
+        testEvaluator->frameNumber(),
+        frameIndex,
+        ports,
+        unavailable,
+        reportedLayerHandles,
+      };
+      CaptureNestedState(nestedCapture, root);
       NSMutableArray *gestures = [NSMutableArray array];
       NSMutableArray *animations = [NSMutableArray array];
       for (const auto &[patchID, patch] : rootPatches) {
@@ -1821,7 +2096,21 @@ int main(int argc, const char *argv[])
                             static_cast<unsigned long long>(output.identifier)];
           // The test evaluator's convenience accessor substitutes a default
           // when the live port is missing. A default isn't an observation.
-          NSArray *values = EncodedEvalPortValues(container->childEvalPort(patchID, output.identifier, false));
+          const EvalPort *evalPort = container->childEvalPort(patchID, output.identifier, false);
+          NSArray *values = nil;
+          if (evalPort && evalPort->execPort() && evalPort->execPort()->isLayerValuePort()) {
+            const char *reason = nullptr;
+            values = EncodedLayerHandleValues(evalPort, container, rootPatches, testEvaluator->frameNumber(), &reason);
+            if (!values) {
+              NSString *report = [NSString stringWithFormat:@"%@ reason=%s", key, reason];
+              if (![reportedLayerHandles containsObject:report]) {
+                [reportedLayerHandles addObject:report];
+                fprintf(stderr, "LayerHandle port=%s frame=%zu reason=%s\n", key.UTF8String, frameIndex, reason);
+              }
+            }
+          } else {
+            values = EncodedEvalPortValues(evalPort);
+          }
           if (values) {
             ports[key] = values;
             state[key] = values;
@@ -1841,7 +2130,8 @@ int main(int argc, const char *argv[])
           } mutableCopy];
           NSString *layer = nil;
           if (gesture) {
-            if (GestureLayerSource(patchID, patch, container, rootPatches, &layer)) {
+            if (GestureLayerSource(patchID, patch, container, rootPatches, composition.root.layerHierarchy,
+                                   testEvaluator->frameNumber(), &layer)) {
               entry[@"layer"] = layer;
             } else {
               [unavailable addObject:@"gestures"];

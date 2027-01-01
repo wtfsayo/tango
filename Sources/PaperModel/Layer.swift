@@ -84,15 +84,26 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     case size
     case anchor
     case opacity
+    case blendMode
     case scale
     case rotation
     case rotationX, rotationY, positionZ, pivot, pivotZ
     case fill
+    /// A gradient painted where the fill would be, over it: a JSON object of `type`
+    /// (linear or radial), `stops` (each a `position` and a `color`), `start`, `end` and
+    /// `ratio`, as `LayerGradient` reads it. With two stops or more it replaces the fill;
+    /// with one it is that stop's color, with none clear. Empty, the default, leaves the fill.
+    case gradient
+    // DRReflectiveLayer keeps its tint separately from the plain layer's fill.
+    case reflectiveTint, reflectiveProps
     case cornerRadius
     case strokeColor
     case strokeWidth
     case strokeStart
     case strokeEnd
+    case lineCap
+    case lineJoin
+    case smoothing
     case shapePath
     case fitShape
     case cornerMask
@@ -101,11 +112,24 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     /// still choose which of them are round. Empty, the default, leaves the corner radius.
     case cornerRadii
     case shadowColor
+    case shadowOpacity
     case shadowRadius
     case shadowOffset
     /// How much what is behind a view is blurred where the view covers it, in points: what
     /// makes a translucent fill a material. 0 leaves it sharp.
     case backgroundBlur
+    /// How saturated what is behind a view is made where the view covers it, after any
+    /// Background Blur: 1 leaves its colors, 0 makes them gray, above 1 makes them richer.
+    /// Origami's Blur Effect layer holds it to 0…4.
+    case backgroundSaturation
+    /// How finely what is behind a view is sampled before it is blurred and saturated,
+    /// from 0 to 1: 1 is every pixel, 0.25 a quarter of them across, so it comes out
+    /// coarser. Origami's Blur Effect layer hands it to the native backdrop as its scale.
+    case backgroundBlurScale
+    /// Filters the view's picture (its fill, drawing and the views in it) goes through, in
+    /// order: Origami's Effects (layer port 39), each a JSON object `LayerEffect` reads.
+    /// Empty, the default, draws the view as it is.
+    case effects
     case text
     case fontSize
     case fontWeight
@@ -118,8 +142,26 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     case textColor
     case textAlignment
     case textVerticalAlignment
+    // An imported Origami text's own typography (Text Layer ports 180, 181, 182 and 186):
+    // the whole text's, under any Text Styles. Native text does not read them.
+    /// Extra space between characters, in points; -10000 is auto and sets none. A Text
+    /// Styles range with no Character Spacing of its own (an empty text in its place)
+    /// takes this one.
+    case characterSpacing
+    /// Each line's height, in points; 0 is auto, Origami's line height for the text's faces.
+    /// It is every range's, whatever their Text Styles say.
+    case lineHeight
+    /// Extra space after each line break, in points; 0 adds none.
+    case paragraphSpacing
+    /// Origami's Transform, by number: 0 leaves the text as written, 1 uppercases it,
+    /// 2 lowercases it and 3 capitalizes each word. It is every range's, in place of the
+    /// Transform of its Text Styles; every import stores it, 0 included. Text imported
+    /// before it was kept has none, and each range keeps its own.
+    case textTransform
     case placeholderColor
     case cursorColor
+    /// When an imported iOS Text Field shows its clear button: one of `clearButtonModes`.
+    case clearButton
     case singleLine
     /// What a text field shows while it is empty.
     case placeholder
@@ -190,17 +232,28 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .positionZ: "Position Z"
         case .pivot: "Pivot"
         case .pivotZ: "Pivot Z"
+        case .blendMode: "Blend Mode"
         case .fill: "Fill"
+        case .gradient: "Gradient"
+        case .reflectiveTint: "Tint Color"
+        case .reflectiveProps: "Props"
         case .cornerRadius: "Corner Radius"
         case .strokeColor: "Stroke Color"
         case .strokeWidth: "Stroke Width"
         case .strokeStart: "Stroke Start"
         case .strokeEnd: "Stroke End"
+        case .lineCap: "Line Cap"
+        case .lineJoin: "Line Join"
+        case .smoothing: "Smoothing"
         case .shapePath: "Shape"
         case .shadowColor: "Shadow Color"
+        case .shadowOpacity: "Shadow Opacity"
         case .shadowRadius: "Shadow Radius"
         case .shadowOffset: "Shadow Offset"
         case .backgroundBlur: "Background Blur"
+        case .backgroundSaturation: "Background Saturation"
+        case .backgroundBlurScale: "Background Blur Scale"
+        case .effects: "Effects"
         case .text: "Text"
         case .fontSize: "Font Size"
         case .fontWeight: "Font Weight"
@@ -209,8 +262,13 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .textColor: "Text Color"
         case .textAlignment: "Text Alignment"
         case .textVerticalAlignment: "Vertical Alignment"
+        case .characterSpacing: "Character Spacing"
+        case .lineHeight: "Line Height"
+        case .paragraphSpacing: "Paragraph Spacing"
+        case .textTransform: "Text Transform"
         case .placeholderColor: "Placeholder Color"
         case .cursorColor: "Cursor Color"
+        case .clearButton: "Clear Button"
         case .fitShape: "Fit Shape to Bounds"
         case .cornerMask: "Rounded Corners"
         case .cornerRadii: "Corner Radii"
@@ -276,22 +334,32 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .distribution: ["Start", "Center", "End", "Space Between", "Space Evenly"]
         case .textVerticalAlignment: ["Top", "Middle", "Bottom"]
         case .textAlignment: ["Left", "Center", "Right"]
-        case .widthMode, .heightMode: ["Fixed", "Grow", "Auto"]
-        case .contentMode: ["Fill", "Fit"]
+        case .widthMode, .heightMode: ["Fixed", "Grow", "Auto", "Percent"]
+        case .contentMode: ["Fill", "Fit", "Stretch"]
+        case .clearButton: LayerProperty.clearButtonModes
         default: []
         }
     }
 
+    /// The choices of Origami's iOS Text Field Clear Button (tag 28600), in the order of
+    /// their numbers: 0 Never, 1 While Editing, 2 Unless Editing, 3 Always.
+    public static let clearButtonModes = ["Never", "While Editing", "Unless Editing", "Always"]
+
     public var type: PortType {
         switch self {
         case .position, .anchor, .shadowOffset, .pivot: .point
-        case .margin, .textStyles, .cornerRadii: .array
-        case .pageOffsetX, .shimmer, .shimmerWidth, .cornerMask: .number
-        case .fitShape: .bool
+        case .margin, .textStyles, .cornerRadii, .effects: .array
+        case .gradient, .reflectiveProps: .json
+        case .reflectiveTint: .color
+        case .pageOffsetX, .shimmer, .shimmerWidth, .cornerMask, .shadowOpacity: .number
+        case .fitShape, .smoothing: .bool
+        case .lineCap, .lineJoin, .blendMode: .number
         case .textVerticalAlignment: .text
         case .size: .size
         case .shapePath: .array
-        case .opacity, .scale, .rotation, .rotationX, .rotationY, .positionZ, .pivotZ, .cornerRadius, .strokeWidth, .strokeStart, .strokeEnd, .shadowRadius, .backgroundBlur, .fontSize, .fontWeight,
+        case .opacity, .scale, .rotation, .rotationX, .rotationY, .positionZ, .pivotZ, .cornerRadius, .strokeWidth, .strokeStart, .strokeEnd, .shadowRadius, .backgroundBlur,
+             .backgroundSaturation, .backgroundBlurScale, .fontSize, .fontWeight,
+             .characterSpacing, .lineHeight, .paragraphSpacing, .textTransform,
              .spacing, .padding, .paddingHorizontal, .paddingVertical, .paddingTop, .paddingBottom, .paddingLeft, .paddingRight,
              .columns, .pageSize, .contentOffset, .volume, .playbackRate, .time,
              .scrollDeceleration, .scrollRubberBand, .scrollPageProjection, .scrollPagePadding,
@@ -299,7 +367,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
              .scrollJumpOffset: .number
         case .fill, .strokeColor, .shadowColor, .textColor, .placeholderColor, .cursorColor: .color
         case .text, .placeholder, .image, .symbol, .fontFamily, .video, .contentMode, .textAlignment, .layout, .axis, .alignment, .distribution,
-             .widthMode, .heightMode: .text
+             .widthMode, .heightMode, .clearButton: .text
         case .clips, .enabled, .visible, .absolute, .singleLine, .italic, .scrolls, .playing, .loops, .muted, .scrollJumpAnimated: .bool
         case .scrollJump: .pulse
         }
@@ -318,7 +386,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
             default: return .size(Size2(width: 100, height: 100))
             }
         case .anchor: return .point(.zero)
-        case .opacity: return .number(1)
+        case .opacity, .shadowOpacity: return .number(1)
         case .scale: return .number(1)
         case .rotation, .rotationX, .rotationY, .positionZ, .pivotZ: return .number(0)
         case .pivot: return .point(Point2(x: 0.5, y: 0.5))
@@ -331,22 +399,31 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
             case .video: return .color(.black)
             default: return .color(ColorValue(white: 0.85))
             }
+        case .gradient, .reflectiveProps: return .object([:])
+        case .reflectiveTint: return .color(ColorValue(white: 0.5, alpha: 0))
         case .cornerRadius: return .number(kind == .textField ? 10 : 0)
         case .strokeColor: return .color(.black)
         case .strokeWidth: return .number(0)
         case .strokeStart: return .number(0)
         case .strokeEnd: return .number(1)
+        case .lineCap, .lineJoin, .blendMode: return .number(0)
+        case .smoothing: return .bool(true)
         case .shapePath: return .array([])
         case .fitShape: return .bool(false)
         case .cornerMask: return .number(15)
         case .shadowColor: return .color(ColorValue(white: 0, alpha: 0.25))
         case .shadowRadius, .backgroundBlur: return .number(0)
+        case .backgroundSaturation, .backgroundBlurScale: return .number(1)
         case .shadowOffset: return .point(Point2(x: 0, y: 2))
         case .text: return .text(kind == .textField ? "" : "Text")
         case .placeholder: return .text("Placeholder")
         case .placeholderColor: return .color(ColorValue(white: 1, alpha: 0.3))
         case .cursorColor: return .color(ColorValue(red: 0, green: 0.478, blue: 1))
+        // Tango's own text fields have no clear button; an imported iOS Text Field stores its setting.
+        case .clearButton: return .text("Never")
         case .textVerticalAlignment: return .text(kind == .textField ? "Middle" : "Top")
+        case .characterSpacing: return .number(-10000)
+        case .lineHeight, .paragraphSpacing, .textTransform: return .number(0)
         case .fontSize: return .number(17)
         case .fontWeight: return .number(400)
         case .fontFamily: return .text("")
@@ -368,7 +445,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .axis: return .text("Vertical")
         case .spacing: return .number(0)
         case .padding: return .number(kind == .textField ? 12 : 0)
-        case .margin, .textStyles, .cornerRadii: return .array([])
+        case .margin, .textStyles, .cornerRadii, .effects: return .array([])
         case .pageOffsetX: return .number(0)
         case .shimmer: return .number(-1)
         case .shimmerWidth: return .number(0)
@@ -415,10 +492,10 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     /// The properties a type of view shows, in Inspector order. A stack, a grid and a
     /// scroll view are views with their own settings added.
     public static func properties(for type: ViewType) -> [LayerProperty] {
-        let look: [LayerProperty] = [.fill, .backgroundBlur, .cornerRadius, .cornerMask, .strokeColor, .strokeWidth, .strokeStart, .strokeEnd, .shapePath, .fitShape, .shadowColor, .shadowRadius, .shadowOffset, .clips, .enabled]
+        let look: [LayerProperty] = [.fill, .gradient, .backgroundBlur, .backgroundSaturation, .backgroundBlurScale, .effects, .cornerRadius, .smoothing, .cornerMask, .strokeColor, .strokeWidth, .strokeStart, .strokeEnd, .lineCap, .lineJoin, .shapePath, .fitShape, .shadowColor, .shadowOpacity, .shadowRadius, .shadowOffset, .clips, .enabled]
         let child: [LayerProperty] = [.visible, .widthMode, .heightMode, .absolute]
         switch type {
-        case .screen: return [.size, .fill, .cornerRadius, .layout]
+        case .screen: return [.size, .fill, .gradient, .cornerRadius, .smoothing, .layout]
         case .view: return geometry + look + child
         case .stack: return geometry + look + stackSettings + child
         case .scrollView: return geometry + look + stackSettings + scrollSettings + child
@@ -438,34 +515,34 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
 
     /// Every property a stored kind can hold, whichever type of view it is at the moment.
     public static func properties(for kind: LayerKind) -> [LayerProperty] {
-        let shadow: [LayerProperty] = [.shadowColor, .shadowRadius, .shadowOffset]
+        let shadow: [LayerProperty] = [.shadowColor, .shadowOpacity, .shadowRadius, .shadowOffset]
         let container: [LayerProperty] = [.layout, .axis, .columns, .spacing] + paddings + [.alignment, .distribution]
         let child: [LayerProperty] = [.visible, .widthMode, .heightMode, .absolute]
         switch kind {
         case .screen:
-            return [.size, .fill, .cornerRadius] + container
+            return [.size, .fill, .gradient, .cornerRadius, .smoothing] + container
         case .view:
-            return geometry + [.fill, .backgroundBlur, .cornerRadius, .strokeColor, .strokeWidth, .strokeStart, .strokeEnd, .shapePath, .fitShape, .cornerMask] + shadow + [.clips, .enabled]
+            return geometry + [.fill, .gradient, .backgroundBlur, .backgroundSaturation, .backgroundBlurScale, .effects, .cornerRadius, .smoothing, .strokeColor, .strokeWidth, .strokeStart, .strokeEnd, .lineCap, .lineJoin, .shapePath, .fitShape, .cornerMask] + shadow + [.clips, .enabled]
                 + container + [.scrolls] + scrollSettings + child
         case .ellipse:
-            return geometry + [.fill, .strokeColor, .strokeWidth, .strokeStart, .strokeEnd] + shadow + [.enabled] + child
+            return geometry + [.fill, .gradient, .effects, .strokeColor, .strokeWidth, .strokeStart, .strokeEnd, .lineCap, .lineJoin] + shadow + [.enabled] + child
         case .text:
-            return geometry + [.text, .fontFamily, .fontSize, .fontWeight, .italic, .textColor, .textAlignment, .textVerticalAlignment, .singleLine, .enabled] + child
+            return geometry + [.text, .fontFamily, .fontSize, .fontWeight, .italic, .textColor, .textAlignment, .textVerticalAlignment, .singleLine, .effects, .enabled] + child
         case .image:
-            return geometry + [.image, .cornerRadius] + shadow + [.enabled] + child
+            return geometry + [.image, .effects, .cornerRadius, .smoothing] + shadow + [.enabled] + child
         case .symbol:
-            return geometry + [.symbol, .fill, .fontWeight, .enabled] + child
+            return geometry + [.symbol, .fill, .fontWeight, .effects, .enabled] + child
         case .camera:
-            return geometry + [.cornerRadius, .enabled] + child
+            return geometry + [.cornerRadius, .smoothing, .enabled] + child
         case .video:
             return geometry + [.video, .contentMode, .playing, .loops, .time, .playbackRate, .muted, .volume,
-                               .fill, .cornerRadius, .enabled] + child
+                               .fill, .cornerRadius, .smoothing, .enabled] + child
         case .lottie:
             return geometry + [.video, .contentMode, .playing, .loops, .time, .playbackRate,
-                               .fill, .cornerRadius, .enabled] + child
+                               .fill, .cornerRadius, .smoothing, .enabled] + child
         case .textField:
             return geometry + [.text, .placeholder, .placeholderColor, .cursorColor, .fontFamily, .fontSize, .fontWeight, .italic, .textColor, .textAlignment, .textVerticalAlignment,
-                               .fill, .cornerRadius, .strokeColor, .strokeWidth, .padding, .enabled] + child
+                               .fill, .effects, .cornerRadius, .smoothing, .strokeColor, .strokeWidth, .padding, .enabled] + child
         case .component:
             return LayerProperty.instanceOwned
         }
@@ -543,6 +620,7 @@ public struct ViewInput: Hashable, Sendable, Identifiable {
 
     public let property: LayerProperty
     public let part: Part?
+    fileprivate var offersTile = false
 
     public init(_ property: LayerProperty) {
         self.property = property
@@ -578,7 +656,10 @@ public struct ViewInput: Hashable, Sendable, Identifiable {
     }
 
     public var type: PortType { part == nil ? property.type : .number }
-    public var options: [String] { part == nil ? property.options : [] }
+    public var options: [String] {
+        if offersTile { return property.options + ["Tile"] }
+        return part == nil ? property.options : []
+    }
 
     /// This input's share of a whole property value.
     public func value(from whole: Value) -> Value {
@@ -690,13 +771,22 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     /// then Z translation) instead of Tango's affine approximation. Absent on native
     /// documents, which keep Tango's own transform.
     public var origamiTransform: Bool?
-    /// Set on layers imported from Origami: whether rounded corners follow continuous
-    /// curves. Absent on native Tango views, which keep their continuous corners; `false`
-    /// draws circular arcs, as an Origami layer without Smooth Corners does.
-    public var smoothCorners: Bool?
+    /// Pixels per point of the imported screen's image assets, keyed by their Tango file names.
+    package var origamiImageScales: [String: Double]?
+    /// An explicit corner style, absent on views that use Tango's continuous default.
+    public var smoothCorners: Bool? {
+        get { properties[.smoothing]?.boolValue }
+        set { properties[.smoothing] = newValue.map(Value.bool) }
+    }
     /// Set on layers imported from Origami's Rectangle: its fill is a rounded-rectangle
     /// path, so equal corners rasterize as a path rather than a layer's native corner mask.
     public var origamiRectangle: Bool?
+    /// Origami slides the Sublayer Container independently of its screen's X Offset.
+    package var screenContent: Bool?
+    /// The first enabled child supplies the instance's appearance and layout.
+    package var origamiRootChoices: Bool?
+    /// A missing face draws in the system font but keeps its own line metrics.
+    package var origamiFallbackFace: String?
     package enum BorderPosition: Int, Codable, Sendable {
         case inside = 0, center, outside
     }
@@ -711,7 +801,8 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     /// which is right for a stack, a grid and a component's root.
     public static let viewFill = ColorValue(white: 0.85)
 
-    private enum CodingKeys: String, CodingKey { case id, name, kind, properties, children, component, shader, custom, scene, page, startsPresented, maskGroup, source, origamiTransform, smoothCorners, origamiRectangle, origamiBorderPosition, origamiTextInput }
+    private enum CodingKeys: String, CodingKey { case id, name, kind, properties, children, component, shader, custom, scene, page, startsPresented, maskGroup, source, origamiTransform, origamiImageScales, origamiRectangle, screenContent, origamiRootChoices, origamiFallbackFace, origamiBorderPosition, origamiTextInput }
+    private enum LegacyKeys: String, CodingKey { case smoothCorners }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -728,8 +819,15 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         startsPresented = try container.decodeIfPresent(Bool.self, forKey: .startsPresented)
         maskGroup = try container.decodeIfPresent(Bool.self, forKey: .maskGroup)
         origamiTransform = try container.decodeIfPresent(Bool.self, forKey: .origamiTransform)
-        smoothCorners = try container.decodeIfPresent(Bool.self, forKey: .smoothCorners)
+        origamiImageScales = try container.decodeIfPresent([String: Double].self, forKey: .origamiImageScales)
+        if properties[.smoothing] == nil {
+            let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+            properties[.smoothing] = try legacy.decodeIfPresent(Bool.self, forKey: .smoothCorners).map(Value.bool)
+        }
         origamiRectangle = try container.decodeIfPresent(Bool.self, forKey: .origamiRectangle)
+        screenContent = try container.decodeIfPresent(Bool.self, forKey: .screenContent)
+        origamiRootChoices = try container.decodeIfPresent(Bool.self, forKey: .origamiRootChoices)
+        origamiFallbackFace = try container.decodeIfPresent(String.self, forKey: .origamiFallbackFace)
         origamiBorderPosition = try container.decodeIfPresent(BorderPosition.self, forKey: .origamiBorderPosition)
         origamiTextInput = try container.decodeIfPresent(Bool.self, forKey: .origamiTextInput)
         source = try container.decodeIfPresent(String.self, forKey: .source)
@@ -812,6 +910,8 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
 
     public func value(_ property: LayerProperty) -> Value {
         if let own = properties[property] { return own }
+        // Custom paths predate the cap input and used round ends.
+        if property == .lineCap, properties[.shapePath] != nil { return .number(1) }
         if let followed = property.follows { return value(followed) }
         return property.defaultValue(for: kind)
     }
@@ -922,6 +1022,14 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
 
     /// The properties this view shows, in Inspector order.
     public var applicable: [LayerProperty] {
+        var result = typeProperties
+        if origamiTransform == true, properties[.blendMode] != nil {
+            result.insert(.blendMode, at: result.firstIndex(of: .opacity).map { $0 + 1 } ?? 0)
+        }
+        return result
+    }
+
+    private var typeProperties: [LayerProperty] {
         // One of the prototype's screens fills the device: where it is and how large are not
         // its own, and nor is anything that only means something to a view inside another.
         if isPage {
@@ -937,7 +1045,25 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         // them while they move.
         if kind == .screen, !pages.isEmpty { return [.size, .fill] }
         // A screen, a shader view, a scene view and a view an extension draws can arrange what is in them too.
-        guard kind == .screen || type == .shader || type == .custom || type == .scene else { return LayerProperty.properties(for: type) }
+        guard kind == .screen || type == .shader || type == .custom || type == .scene else {
+            var properties = LayerProperty.properties(for: type)
+            if origamiTransform == true, self.properties[.reflectiveProps] != nil,
+               let fill = properties.firstIndex(of: .fill) {
+                properties.insert(contentsOf: [.reflectiveTint, .reflectiveProps], at: fill)
+            }
+            // Only an imported iOS Text Field, which stores its Clear Button, has a clear button.
+            if kind == .textField, self.properties[.clearButton] != nil, let cursor = properties.firstIndex(of: .cursorColor) {
+                properties.insert(.clearButton, at: cursor + 1)
+            }
+            if kind == .image, origamiTransform == true, let image = properties.firstIndex(of: .image) {
+                properties.insert(.contentMode, at: image + 1)
+            }
+            // Only imported text sets itself with Origami's own typography.
+            if kind == .text, origamiTransform == true, let vertical = properties.firstIndex(of: .textVerticalAlignment) {
+                properties.insert(contentsOf: [.characterSpacing, .lineHeight, .paragraphSpacing, .textTransform], at: vertical + 1)
+            }
+            return properties
+        }
         let settings: [LayerProperty]
         switch arrangement {
         case .stack: settings = LayerProperty.stackSettings
@@ -953,13 +1079,19 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         return LayerProperty.properties(for: ViewType.screen) + settings
     }
 
+    package func input(for property: LayerProperty) -> ViewInput {
+        var input = ViewInput(property)
+        input.offersTile = property == .contentMode && kind == .image && origamiTransform == true
+        return input
+    }
+
     /// The inputs this view has, in Inspector order: position and size as four numbers.
     public var inputs: [ViewInput] {
         applicable.flatMap { property -> [ViewInput] in
             switch property {
             case .position: [ViewInput(.x), ViewInput(.y)]
             case .size: [ViewInput(.width), ViewInput(.height)]
-            default: [ViewInput(property)]
+            default: [input(for: property)]
             }
         }
     }

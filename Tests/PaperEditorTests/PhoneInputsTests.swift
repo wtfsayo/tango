@@ -10,9 +10,29 @@ import PaperModel
 @Suite struct PhoneInputsTests {
     private func input(
         _ kind: LinkMessage.Input.Kind, _ id: Int? = nil, x: Double? = 10, y: Double? = 20, text: String? = nil,
-        prototype: String = "doc", width: Double = 402, height: Double = 874
+        prototype: String = "doc", width: Double = 402, height: Double = 874, force: Double? = nil
     ) -> LinkMessage.Input {
-        .init(prototype: prototype, kind: kind, id: id, x: x, y: y, text: text, width: width, height: height)
+        .init(prototype: prototype, kind: kind, id: id, x: x, y: y, text: text, width: width, height: height, force: force)
+    }
+
+    /// A phone's finger's pressure goes to that finger's Mac id, only while it holds it.
+    @Test func aPhonesFingerPressesWithItsOwnForce() {
+        var inputs = PhoneInputs()
+        _ = inputs.receive(input(.touchBegan, 2), from: 0)
+        #expect(inputs.receive(input(.touchForce, 2, x: nil, y: nil, force: 3.5), from: 0) == .touchForce(id: 1002, 3.5))
+        // Not a finger this phone holds, nor another phone's.
+        #expect(inputs.receive(input(.touchForce, 1, force: 1), from: 0) == nil)
+        #expect(inputs.receive(input(.touchForce, 2, force: 1), from: 1) == nil)
+        _ = inputs.receive(input(.touchEnded, 2), from: 0)
+        #expect(inputs.receive(input(.touchForce, 2, force: 1), from: 0) == nil)
+        // A pressure is what a screen could measure.
+        #expect(PhoneInputs.event(input(.touchForce, 0, force: 0)) == .touchForce(id: 0, 0))
+        #expect(PhoneInputs.event(input(.touchForce, 0)) == nil)
+        #expect(PhoneInputs.event(input(.touchForce, nil, force: 1)) == nil)
+        #expect(PhoneInputs.event(input(.touchForce, 0, force: -1)) == nil)
+        #expect(PhoneInputs.event(input(.touchForce, 0, force: .nan)) == nil)
+        #expect(PhoneInputs.event(input(.touchForce, 0, force: .infinity)) == nil)
+        #expect(PhoneInputs.event(input(.touchForce, PhoneInputs.fingerBase, force: 1)) == nil)
     }
 
     @Test func aPhonesFingersHaveIdsOfTheirOwn() {

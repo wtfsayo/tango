@@ -19,6 +19,9 @@ final class DeviceServices: NSObject {
 
     private(set) var prototypeCursor: NSCursor?
     private let voiceInput: VoiceInput
+    var performTrackpadFeedback: (NSHapticFeedbackManager.FeedbackPattern) -> Void = {
+        NSHapticFeedbackManager.defaultPerformer.perform($0, performanceTime: .drawCompleted)
+    }
 
     init(runtime: Runtime, voiceInput: VoiceInput = VoiceInput()) {
         self.voiceInput = voiceInput
@@ -65,14 +68,24 @@ final class DeviceServices: NSObject {
 
     func perform(_ effect: DeviceEffect, assets: [String: Data] = [:]) {
         switch effect {
+        case let .origamiHaptic(type, _):
+            switch type {
+            case .selection, .success, .warning, .error, .alignment: performTrackpadFeedback(.alignment)
+            case .impactLight, .impactMedium, .impactHeavy, .levelChange: performTrackpadFeedback(.levelChange)
+            case .vibrate, .custom: break
+            }
         case let .haptic(style):
             let pattern: NSHapticFeedbackManager.FeedbackPattern =
                 style == "Alignment" ? .alignment : style == "Level Change" ? .levelChange : .generic
             NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .now)
         case let .sound(name, volume):
             if !assetSounds.play(name, volume: volume, assets: assets) { play(name, volume: volume) }
+        case let .origamiSound(player, request):
+            assetSounds.perform(request, for: player, assets: assets)
         case .capturePhoto:
             capturePhoto()
+        case let .cameraQuality(quality):
+            setCameraQuality(quality)
         case let .mouseCursor(index, image, size):
             let cursor: NSCursor?
             switch index {
@@ -305,6 +318,11 @@ final class DeviceServices: NSObject {
     static let maxPhotos = 5
 
     private var session: AVCaptureSession?
+    /// The camera `session` runs.
+    private var cameraDevice: AVCaptureDevice?
+    /// The Quality imported Origami Camera patches ask for; nil keeps Tango's own configuration.
+    /// It configures the camera the prototype runs and never starts one.
+    private var cameraQuality: Int?
     private var cameraObservers: [NSObjectProtocol] = []
     private var cameraInterrupted = false
     private lazy var tracking = LiveTracking { [weak self] key, value in self?.set(key, value) }
@@ -336,13 +354,17 @@ final class DeviceServices: NSObject {
                 let preview = AVCaptureVideoPreviewLayer(session: session)
                 preview.videoGravity = .resizeAspectFill
                 self.session = session
+                self.cameraDevice = camera
                 self.stream.start(session: session)
                 self.photoOutput = output
                 self.previewLayer = preview
                 self.watchCamera(session)
                 // Starting the session blocks, so it happens on the dedicated serial camera queue.
                 nonisolated(unsafe) let captureSession = session
+                nonisolated(unsafe) let device = camera
+                let quality = self.cameraQuality
                 Self.cameraQueue.async { [weak self] in
+                    if quality != nil { CameraQuality.apply(quality, to: captureSession, device: device) }
                     captureSession.startRunning()
                     let running = captureSession.isRunning
                     Task { @MainActor in
@@ -392,7 +414,18 @@ final class DeviceServices: NSObject {
         previewLayer = nil
         photoOutput = nil
         session = nil
+        cameraDevice = nil
         set("camera.available", .bool(false))
+    }
+
+    /// A running camera takes the new Quality at once; one still starting takes it as it starts.
+    private func setCameraQuality(_ quality: Int?) {
+        guard quality != cameraQuality else { return }
+        cameraQuality = quality
+        guard let session, let cameraDevice else { return }
+        nonisolated(unsafe) let captureSession = session
+        nonisolated(unsafe) let device = cameraDevice
+        Self.cameraQueue.async { CameraQuality.apply(quality, to: captureSession, device: device) }
     }
 
     private func capturePhoto() {

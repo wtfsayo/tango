@@ -669,7 +669,7 @@ struct ScriptEditor: View {
     @State private var source = ""
 
     var body: some View {
-        let interface = Script.interface(of: source)
+        let interface = Script.interface(of: source, for: node)
         VStack(alignment: .leading, spacing: 12) {
             Text(store.title(for: node)).font(.headline)
             // The code editor the shader editor uses: no smart quotes or dashes, which

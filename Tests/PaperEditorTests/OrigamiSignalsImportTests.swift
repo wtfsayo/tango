@@ -19,6 +19,39 @@ import PaperEngine
         return graph
     }
 
+    @Test func importedKeyboardMatchesRawKeysPerCopyAfterReopening() throws {
+        let source = try imported([
+            1: .init(builtin: 5004, prototype: "builtin.keyboard", name: "Keyboard",
+                     inputs: [Port(id: 11, name: "Key", type: 11)],
+                     outputs: [Port(id: 12, name: "Down", type: 5)]),
+        ])
+        let keyboard = try #require(source.nodes[1])
+        let input = try #require(source.ports[1]?[11])
+        let output = try #require(source.ports[1]?[12])
+        let keys = [" ", "\r", "\u{F700}", "A", "a", "", "é", "e\u{301}"]
+        let values = Dictionary(uniqueKeysWithValues: keys.enumerated().map { ("value\($0.offset)", Value.text($0.element)) })
+        let loop = PatchNode(kind: "loopBuilder", inputs: values, valueType: .text, inputCount: keys.count)
+        var graph = Graph(nodes: [keyboard, loop])
+        graph.connect(from: .init(node: loop.id, port: "loop"), to: .init(node: keyboard.id, port: input))
+        let doc = PaperModel.Document(graph: graph)
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: doc.encoded()))
+        func down() -> [Value] {
+            runtime.tick(dt: 1 / 60)
+            return runtime.outputValues(.init(node: keyboard.id, port: output))
+        }
+        let idle = Array(repeating: Value.bool(false), count: keys.count)
+        #expect(down() == idle)
+        for (index, key) in keys.enumerated() {
+            runtime.send(.keyDown(key))
+            var expected = idle
+            if !key.isEmpty { expected[index] = .bool(true) }
+            #expect(down() == expected)
+            #expect(down() == expected)
+            runtime.send(.keyUp(key))
+            #expect(down() == idle)
+        }
+    }
+
     @Test func propertyCombinerInterpolatesAtFullProgress() throws {
         let source = try imported([
             1: .init(builtin: 4018, prototype: "builtin.combiner", name: "Position",
@@ -127,6 +160,24 @@ import PaperEngine
         #expect(runtime.outputValue(.init(node: selection.id, port: option)) == .number(1))
     }
 
+    @Test(arguments: [25, 30, 41, 100, 101])
+    func widePickerRetainsItsLastChoiceAfterReopening(count: Int) throws {
+        let option = Port(id: 1, name: "Index", defaultValue: .number(Double(count - 1)), type: 6, tag: 1)
+        let choices = (0..<count).map { Port(id: UInt64(2 + $0), name: "", defaultValue: .number(Double($0)), type: 0) }
+        let graph = try imported([
+            1: .init(builtin: 4000, prototype: "builtin.multiplexer", name: "Hue",
+                     inputs: [option] + choices, outputs: [Port(id: 200, name: "", type: 0, tag: 2)])
+        ])
+        #expect(graph.warnings.contains { $0.contains("more inputs") } == (count > 100))
+        let picker = try #require(graph.nodes[1])
+        let last = min(count, 100) - 1
+        var document = PaperModel.Document(graph: Graph(nodes: [picker]))
+        document.graph.update(picker.id) { $0.inputs["value\(last)"] = .number(42.25) }
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: document.encoded()))
+        runtime.tick(dt: 0)
+        #expect(runtime.outputValue(.init(node: picker.id, port: "value")) == .number(42.25))
+    }
+
     @Test func optionPickerAndRepeatingPulseImportAsTheirOrigamiPatches() throws {
         let graph = try imported([
             1: .init(builtin: 4000, prototype: "builtin.multiplexer", name: "Option Picker",
@@ -186,7 +237,7 @@ struct OrigamiLoopIndexImportTests {
     }
 
     private func cards(_ runtime: Runtime) throws -> [ResolvedLayer] {
-        let page = try #require(runtime.resolved.children.first)
+        let page = try #require(runtime.resolved.children.first?.children.first { $0.isScreenContent })
         let layout = try #require(page.children.first)
         return layout.children.filter { $0.name == "Card" }
     }

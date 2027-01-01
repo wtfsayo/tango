@@ -29,9 +29,8 @@ struct LibraryAssetPorts {
 extension ComponentDefinition {
     /// Only treat text as a file reference when its destination consumes an asset.
     /// Discovery, revision hashing and collision renaming use the same slots.
-    fileprivate func assetSlots(in ports: LibraryAssetPorts) -> [NodeID: String] {
+    func assetSlots(in ports: LibraryAssetPorts) -> [NodeID: String] {
         var slots: [NodeID: String] = [:]
-        for node in graph.nodes where node.kind == "playSound" { slots[node.id] = "sound" }
         for cable in graph.connections {
             let to = graph.resolved(cable.to, output: false)
             guard let target = graph.node(to.node) else { continue }
@@ -60,6 +59,7 @@ extension ComponentDefinition {
             }
         }
         for node in graph.nodes {
+            DocumentFragment.collectSounds(in: node, among: assets, into: &names)
             if let key = slots[node.id], case let .text(name)? = node.inputs[key], assets[name] != nil {
                 names.insert(name)
             }
@@ -84,6 +84,8 @@ extension ComponentDefinition {
         for (index, node) in graph.nodes.enumerated() {
             if let key = slots[node.id], case let .text(name)? = node.inputs[key], let local = renamed[name] {
                 graph.nodes[index].inputs[key] = .text(local)
+            } else {
+                graph.nodes[index] = DocumentFragment.renamingSound(in: node, renamed)
             }
         }
     }

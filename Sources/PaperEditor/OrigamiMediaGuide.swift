@@ -1,7 +1,9 @@
 extension PatchGuide {
     static let origamiMedia: [String: PatchGuide] = [
+        "origamiImageFillStyle": PatchGuide("Names an imported Image’s Fill Style as the view’s Content Mode.", inputs: ["style": "0 Fill, 1 Fit, 2 Stretch, 3 Tile."], outputs: ["mode": "Tile repeats the picture at its original size in points."], tags: ["image", "fill", "fit", "stretch", "tile", "content mode"]),
         "origamiCameraSample": PatchGuide("Keeps the last sampled camera frame.", inputs: ["value": "Camera stream.", "sample": "Copy frames while on.", "reset": "Discard the held frame.", "identity": "Unique image cache key."], outputs: ["value": "Last copied image."], tags: ["camera", "sample"]),
-        "origamiCameraStream": PatchGuide("Supplies the imported camera feed and gates photo capture.", inputs: ["enable": "Allow streaming and capture.", "camera": "0 for front or 1 for rear.", "frame": "The camera’s latest frame.", "capture": "Take a photo while enabled."], outputs: ["stream": "The current frame or a placeholder when unavailable."], tags: ["camera", "stream"]),
+        "origamiCameraStream": PatchGuide("Supplies the imported camera feed and gates photo capture.", inputs: ["enable": "Allow streaming and capture.", "camera": "0 for front or 1 for rear.", "frame": "The camera’s latest frame.", "capture": "Take a photo while enabled.", "quality": "Resolution asked of the running camera while enabled: 0 Low, 1 Medium, 2 High, 3 Full; the highest request wins."], outputs: ["stream": "The current frame or a placeholder when unavailable."], tags: ["camera", "stream", "quality", "resolution"]),
+        "origamiVideoFillStyle": PatchGuide("Names an imported Video File’s Fill Style as the view’s Content Mode.", inputs: ["style": "0 Fill, 1 Fit, any other number Stretch."], outputs: ["mode": "Fill, Fit or Stretch, for the view’s Content Mode."], tags: ["video", "fill", "fit", "stretch", "content mode"]),
         "origamiMap": PatchGuide("Requests a map image for a region.", inputs: ["center": "Latitude in X and longitude in Y.", "span": "Latitude and longitude ranges in degrees.", "width": "Image width in points.", "height": "Image height in points.", "showPOI": "Include points of interest.", "identity": "Unique request key."], outputs: ["image": "Map image when available."], tags: ["map", "location"]),
         "origamiSnapshot": PatchGuide("Captures a view when Sample pulses.", inputs: ["layer": "ID of the view to capture.", "sample": "Take a snapshot.", "identity": "Unique image cache key."], outputs: ["image": "Last snapshot."], tags: ["capture", "image"]),
         "origamiSlider": PatchGuide("Tracks a drag along a horizontal slider.",
@@ -16,6 +18,10 @@ extension PatchGuide {
                      "playerTime": "Seconds reported by the video player.", "duration": "Length of the video in seconds."],
             outputs: ["time": "Last requested playhead time.", "currentTime": "Target within the duration while scrubbing, otherwise the player time.",
                       "scrubbing": "On while the scrub controls playback."], tags: ["video", "seek"]),
+        "origamiResourceInfo": PatchGuide("Reports each picture’s size in points, scale and original name.",
+            inputs: ["image": "The picture to measure.", "pictures": "Size, scale and name saved with each picture."],
+            outputs: ["size": "Width and height in points.", "scale": "Pixels per point, or 1 for no picture.",
+                      "name": "Original picture name, or empty when unavailable."], tags: ["image", "size"]),
         "origamiImageInfo": PatchGuide("Reports an imported Origami Image layer's picture size and scale, for each picture of its loop.",
             inputs: ["image": "The picture the layer shows.", "pictures": "The size and scale Origami stored for each of the document's pictures."],
             outputs: ["size": "The picture's size, zero for no picture or one that is not here yet.", "scale": "The picture's scale, zero for no picture.",

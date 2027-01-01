@@ -44,7 +44,9 @@ import PaperEngine
             return start
         }
         mutating func info(id: UInt64, type: UInt64, width: UInt64, height: UInt64, scale: Double) -> Int {
-            let info = table(7, [0, 1, 4, 5, 6])
+            let info = table(9, [0, 1, 4, 5, 6, 8])
+            let name = string("Photo \(id).png")
+            link(slot(info, 8), name)
             number(slot(info, 0), id, 8)
             number(slot(info, 1), type, 1)
             number(slot(info, 4), width, 8)
@@ -127,19 +129,56 @@ import PaperEngine
         return result
     }
 
+    private func pictures(_ data: Data) throws -> [UInt64: OrigamiImageResource] {
+        var graph = OrigamiGraph(data: data, assets: [:])
+        let root = Int(try graph.buffer.uint(0, 4))
+        let definitions = try graph.componentDefinitions(root)
+        return try graph.readResources(root, definitions: definitions)
+    }
+
     @Test func resourceTablesKeepTheSizeOriginStoredForEachPicture() throws {
         let fixture = Fixture()
-        let resources = try OrigamiGraph(data: fixture.data, assets: [:]).imageResources()
-        #expect(resources[11] == OrigamiImageResource(type: 7, size: Size2(width: 750, height: 750), scale: 2))
-        #expect(resources[12] == OrigamiImageResource(type: 7, size: Size2(width: 23, height: 37), scale: 2))
+        let resources = try pictures(fixture.data)
+        #expect(resources[11] == OrigamiImageResource(type: 7, size: Size2(width: 750, height: 750), scale: 2, name: "Photo 11.png"))
+        #expect(resources[12] == OrigamiImageResource(type: 7, size: Size2(width: 23, height: 37), scale: 2, name: "Photo 12.png"))
         #expect(resources[13]?.type == 8)
+    }
+
+    @Test func imageInfoReportsPointsAndOriginalNamesAfterEditingAndReopening() throws {
+        let fixture = Fixture()
+        var graph = OrigamiGraph(data: fixture.data, assets: [:])
+        graph.resourceNames = [11: "11.png", 12: "12.png", 13: "13.mov"]
+        graph.patchOrder = [1]
+        graph.patches[1] = .init(builtin: 7105, prototype: "builtin.layer.imageInfo", name: "Measure",
+            inputs: [Port(id: 1, name: "", type: 7, tag: 100)],
+            outputs: [Port(id: 2, name: "", type: 11, tag: 1003), Port(id: 3, name: "", type: 1, subtype: 2, tag: 1001),
+                      Port(id: 4, name: "", type: 0, tag: 1002)])
+        graph.values[1] = .text("11.png")
+        try graph.createNodes()
+        try graph.prepareMedia(pictures: pictures(fixture.data))
+        #expect(graph.warnings.isEmpty)
+        let info = try #require(graph.nodes[1])
+        let ports = try #require(graph.ports[1])
+        func ref(_ id: UInt64) throws -> PortRef { .init(node: info.id, port: try #require(ports[id])) }
+        let name = try ref(2), size = try ref(3), scale = try ref(4)
+        let runtime = Runtime(document: Document(graph: Graph(nodes: [info], connections: [])))
+        runtime.tick(dt: 0)
+        #expect(runtime.outputValue(size) == .size(.init(width: 375, height: 375)))
+        let names = PatchNode(kind: "loopOverArray", inputs: ["array": .array(["12.png", "13.mov", "", "capture:1"].map(Value.text))], valueType: .text)
+        let wired = Graph(nodes: [names, info], connections: [Connection(from: .init(node: names.id, port: "value"), to: try ref(1))])
+        runtime.update(document: try PaperModel.Document.decode(from: Document(graph: wired).encoded()))
+        runtime.pictureMetadata = { $0 == "capture:1" ? PictureMetadata(size: .init(width: 640, height: 480), scale: 1) : nil }
+        runtime.tick(dt: 0)
+        #expect(runtime.outputValues(size) == [.size(.init(width: 11.5, height: 18.5)), .size(.zero), .size(.zero), .size(.init(width: 640, height: 480))])
+        #expect(runtime.outputValues(scale) == [2, 1, 1, 1].map(Value.number))
+        #expect(runtime.outputValues(name) == ["Photo 12.png", "", "", ""].map(Value.text))
     }
 
     @Test func storedPictureReportsItsNaturalSizeScaleAndLoading() throws {
         let fixture = Fixture()
         var graph = imageGraph(fixture.data)
         graph.valueTables[91] = fixture.pictureValue
-        try graph.prepareMedia()
+        try graph.prepareMedia(pictures: pictures(fixture.data))
         let values = try outputs(graph)
         #expect(values[93] == .size(Size2(width: 750, height: 750)))
         #expect(values[94] == .number(2))
@@ -160,7 +199,7 @@ import PaperEngine
         let video = fixture.value(referencing: 13)
         var graph = imageGraph(fixture.data)
         graph.valueTables[91] = video
-        try graph.prepareMedia()
+        try graph.prepareMedia(pictures: pictures(fixture.data))
         let values = try outputs(graph)
         #expect(values[93] == .size(.zero))
         #expect(values[94] == .number(0))
@@ -172,7 +211,7 @@ import PaperEngine
         var graph = imageGraph(fixture.data)
         graph.valueTables[91] = unknown
         graph.connections = [(Self.imageID, 93, 1, 1)]
-        try graph.prepareMedia()
+        try graph.prepareMedia(pictures: pictures(fixture.data))
         #expect(graph.routedOutputs[Self.imageID]?[93] == nil)
         #expect(graph.routedOutputs[Self.imageID]?[94] == nil)
         #expect(graph.routedOutputs[Self.imageID]?[95] != nil)
@@ -186,7 +225,7 @@ import PaperEngine
         var graph = imageGraph(fixture.data)
         graph.resourceNames = [11: "11.png", 12: "12.png", 13: "13.mov"]
         graph.connections = [(1, 1, Self.imageID, 91), (Self.imageID, 94, 2, 2)]
-        try graph.prepareMedia()
+        try graph.prepareMedia(pictures: pictures(fixture.data))
         #expect(graph.warnings.isEmpty)
         let routes = try #require(graph.routedOutputs[Self.imageID])
         let info = try #require(graph.generated.first { $0.kind == "origamiImageInfo" })
@@ -219,7 +258,7 @@ import PaperEngine
         // Picture 12 is not in the archive: a value naming it reads as no picture.
         graph.resourceNames = [11: "11.png"]
         graph.connections = [(1, 1, Self.imageID, 91), (Self.imageID, 94, 2, 2)]
-        try graph.prepareMedia()
+        try graph.prepareMedia(pictures: pictures(fixture.data))
         #expect(graph.routedOutputs[Self.imageID]?[93] == nil)
         #expect(graph.routedOutputs[Self.imageID]?[94] == nil)
         #expect(try outputs(graph)[95] == .bool(false))

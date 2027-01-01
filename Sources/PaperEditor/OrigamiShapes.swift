@@ -4,7 +4,7 @@ import PaperEngine
 
 nonisolated extension OrigamiGraph {
     func handlesShapes(_ source: SourcePatch) -> Bool {
-        if [6003, 6004, 6101, 9004].contains(source.builtin) { return true }
+        if [6000, 6002, 6003, 6004, 6101, 9004].contains(source.builtin) { return true }
         let inputs = Set(source.inputs.map(\.name))
         return source.prototype.hasPrefix("com.facebook.local.") && inputs.contains("Sample") && inputs.contains("Position") &&
             source.outputs.contains(where: { $0.name == "Shape" })
@@ -18,6 +18,15 @@ nonisolated extension OrigamiGraph {
                     layer.set(.shapePath, .array([]))
                     if source.inputs.contains(where: { $0.name == "Size" }) {
                         layer.set(.fitShape, .bool(true))
+                    } else {
+                        // A Shape layer without a Size port is Origami's legacy one: it has no
+                        // measure function, so no size, and DRViewRenderer draws its path unscaled
+                        // around the layer's origin. Without an Anchor port its anchor is the
+                        // parent's center (RenderLayerConfigurator sets relativeTo_ to 0.5, 0.5).
+                        layer.set(.size, .size(Size2(width: 0, height: 0)))
+                        if !source.inputs.contains(where: { $0.name == "Anchor" }) {
+                            layer.set(.anchor, .point(Point2(x: 0.5, y: 0.5)))
+                        }
                     }
                     if let input = source.inputs.first(where: { $0.name == "Shape" }),
                        let table = valueTables[input.id] ?? input.defaultTable {
@@ -29,7 +38,7 @@ nonisolated extension OrigamiGraph {
                     }
                 }
                 let start = source.inputs.firstIndex { $0.name == "Start" }
-                for (index, input) in source.inputs.enumerated() {
+                for (index, input) in source.inputs.enumerated() where input.outlineProperty == nil {
                     let property: LayerProperty?
                     switch input.name {
                     case "Shape" where source.builtin == 7001: property = .shapePath
@@ -53,6 +62,8 @@ nonisolated extension OrigamiGraph {
             guard handlesShapes(source) else { continue }
             let kind: String
             switch source.builtin {
+            case 6000: kind = "origamiRoundRect"
+            case 6002: kind = "origamiCircle"
             case 6003: kind = "origamiTriangle"
             case 6004: kind = "origamiEllipse"
             case 6101: kind = "origamiShapeUnion"
@@ -61,7 +72,10 @@ nonisolated extension OrigamiGraph {
             }
             var node = PatchNode(kind: kind, position: source.position ?? .zero)
             let inputIDs: [String]
+            // Origami serializes a builtin's ports in its prototype's order.
             switch source.builtin {
+            case 6000: inputIDs = ["position", "size", "radius"]
+            case 6002: inputIDs = ["position", "radius"]
             case 6003: inputIDs = ["first", "second", "third"]
             case 6004: inputIDs = ["position", "size"]
             case 6101: inputIDs = ["a", "b"]
@@ -70,8 +84,12 @@ nonisolated extension OrigamiGraph {
                 switch $0.name { case "Sample": "sample"; case "Position": "position"; case "Reset": "reset"; default: "" }
             }
             }
-            for (index, input) in source.inputs.enumerated() where index < inputIDs.count && !inputIDs[index].isEmpty {
-                let port = inputIDs[index]
+            for (index, input) in source.inputs.enumerated() {
+                // ShapeRoundRect and ShapeCircle read their inputs by tag (1, 2, 3…), which the file keeps.
+                let tagged = [6000, 6002].contains(source.builtin) && input.tag >= 1 && input.tag <= UInt64(inputIDs.count)
+                let place = tagged ? Int(input.tag) - 1 : index
+                guard place < inputIDs.count, !inputIDs[place].isEmpty else { continue }
+                let port = inputIDs[place]
                 ports[id, default: [:]][input.id] = port
                 if let value = values[input.id] ?? input.defaultValue { node.inputs[port] = value }
             }
@@ -138,6 +156,8 @@ extension PatchGuide {
     static let origamiShapes: [String: PatchGuide] = [
         "origamiEllipse": PatchGuide("Creates an elliptical path.", inputs: ["position": "Center of the oval.", "size": "Width and height."], outputs: ["shape": "Closed oval path."], tags: ["shape", "oval"]),
         "origamiTriangle": PatchGuide("Joins three vertices.", inputs: ["first": "First vertex.", "second": "Second vertex.", "third": "Last vertex."], outputs: ["shape": "Closed triangle path."], tags: ["shape", "triangle"]),
+        "origamiRoundRect": PatchGuide("Draws a rectangle with round corners as four lines and four quarter curves.", inputs: ["position": "Top-left corner.", "size": "Width and height.", "radius": "Corner radius, at most half the shorter side."], outputs: ["shape": "Closed rounded rectangle path."], tags: ["shape", "rounded rectangle", "rect", "corner radius"]),
+        "origamiCircle": PatchGuide("Draws a circle as four quarter curves starting on its right.", inputs: ["position": "Center of the circle.", "radius": "Distance from the center to the edge."], outputs: ["shape": "Closed circle path."], tags: ["shape", "circle", "radius"]),
         "origamiShapeUnion": PatchGuide("Combines paths in their input order.", inputs: ["a": "First path.", "b": "Path to append."], outputs: ["shape": "Combined commands."], tags: ["path", "union"]),
         "origamiArrayCount": PatchGuide("Counts array elements or object fields.", inputs: ["array": "Array or object to count."], outputs: ["count": "Number of elements or fields."], tags: ["array", "length"]),
         "origamiDrawing": PatchGuide("Records a stroke for each touch.", inputs: ["position": "Point to record.", "sample": "Draw while on.", "reset": "Clear all strokes."], outputs: ["shape": "Recorded strokes.", "structure": "Object with a path field when the drawing has strokes."], tags: ["drawing", "path"]),

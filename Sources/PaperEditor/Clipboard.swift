@@ -46,7 +46,22 @@ public struct DocumentFragment: Codable, Sendable {
         return found
     }
 
+    static func collectSounds(in node: PatchNode, among assets: [String: Data], into names: inout Set<String>) {
+        if node.kind == "playSound", case let .text(name)? = node.inputs["sound"], assets[name] != nil {
+            names.insert(name)
+        } else if node.kind == OrigamiSoundKit.kind {
+            for case let .text(name) in node.inputs["sounds"]?.arrayValue ?? [] where assets[name] != nil {
+                names.insert(name)
+            }
+        }
+    }
+
     static func renamingSound(in node: PatchNode, _ renamed: [String: String]) -> PatchNode {
+        if node.kind == OrigamiSoundKit.kind, case let .array(sounds)? = node.inputs["sounds"] {
+            var copy = node
+            copy.inputs["sounds"] = .array(sounds.map { sound in renamed[sound.textValue].map(Value.text) ?? sound })
+            return copy
+        }
         guard node.kind == "playSound", case let .text(name)? = node.inputs["sound"], let new = renamed[name] else { return node }
         var copy = node
         copy.inputs["sound"] = .text(new)
@@ -136,9 +151,9 @@ extension DocumentStore {
         layers.forEach(collect)
         let components = fullDocument.components.filter { used.contains($0.id) }
         var named = DocumentFragment.assetNames(in: layers + components.map(\.root), among: Set(assets.keys))
-        let soundNodes = nodes + components.flatMap { $0.graph.nodes }
-        for node in soundNodes where node.kind == "playSound" {
-            if case let .text(name)? = node.inputs["sound"], assets[name] != nil { named.insert(name) }
+        for node in nodes { DocumentFragment.collectSounds(in: node, among: assets, into: &named) }
+        for component in components {
+            for node in component.graph.nodes { DocumentFragment.collectSounds(in: node, among: assets, into: &named) }
         }
         return DocumentFragment(
             layers: layers, nodes: nodes,

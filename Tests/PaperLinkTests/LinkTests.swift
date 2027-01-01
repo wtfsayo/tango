@@ -124,6 +124,23 @@ private func snapshot(revision: Int, assets: [String: Data] = [:], restartToken:
         #expect(try JSONDecoder().decode(OldMessage.self, from: new).hello["_0"]?.name == "New")
     }
 
+    /// A finger's pressure is a kind of its own, and a field the other inputs leave out:
+    /// an input from before it reads as it did, and one without a pressure is written as
+    /// it was, so a Mac from before reads every input a phone sends it.
+    @Test func aFingersPressureLeavesTheOlderInputsAsTheyWere() throws {
+        let old = Data(#"{"input":{"_0":{"prototype":"p","kind":"touchBegan","id":0,"x":1,"y":2,"width":402,"height":874}}}"#.utf8)
+        guard case let .input(input) = try JSONDecoder().decode(LinkMessage.self, from: old) else { Issue.record("not an input"); return }
+        #expect(input == .init(prototype: "p", kind: .touchBegan, id: 0, x: 1, y: 2, width: 402, height: 874))
+        #expect(input.force == nil)
+        let written = try JSONEncoder().encode(LinkMessage.input(input))
+        #expect(String(decoding: written, as: UTF8.self).contains("force") == false)
+
+        let pressed = LinkMessage.input(.init(prototype: "p", kind: .touchForce, id: 3, width: 402, height: 874, force: 2.5))
+        let bytes = try LinkFrame(pressed).encoded()
+        #expect(LinkFrame.parse(bytes) == .frame(LinkFrame(pressed), length: bytes.count))
+        #expect(!LinkMessage.Hello(kinds: "k", name: "Old").offers(LinkMessage.Feature.touchForce))
+    }
+
     @Test func aKindOfRequestNotKnownHereStillReads() throws {
         let header = Data(#"{"design":{"_0":{"id":1,"kind":"teleport","prototype":"p"}}}"#.utf8)
         let bytes = Data("TNGO".utf8) + Data([0, 0, 0, UInt8(header.count)]) + header + Data([0, 0, 0, 0])

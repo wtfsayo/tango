@@ -39,7 +39,9 @@ public final class LayerRenderer {
     private var screenWidth: CGFloat = 0
     /// Captures the first rendered instance of a view in its own coordinate space.
     public func snapshot(layer id: LayerID) -> CGImage? {
-        guard let layer = layers[Key(id: id, instance: 0)] else { return nil }
+        // A view drawn through its Effects is captured filtered.
+        let key = Key(id: id, instance: 0)
+        guard let layer = effectHosts[key]?.wrapper ?? layers[key] else { return nil }
         finishGPUWork()
         let width = (layer.bounds.width * safeContentsScale).rounded(.up)
         let height = (layer.bounds.height * safeContentsScale).rounded(.up)
@@ -101,24 +103,87 @@ public final class LayerRenderer {
     }
 
     private var videos: [Key: VideoEntry] = [:]
+    /// For views drawn through their Effects: the layer that stands in their place and shows
+    /// them filtered (`LayerEffectsHost`).
+    private var effectHosts: [Key: LayerEffectsHost] = [:]
+    /// The views drawn through their Effects in the tree being rendered, each with the
+    /// `visits` count once everything in it was visited: filtered after what is in it.
+    private var pendingEffects: [(host: LayerEffectsHost, chain: [LayerEffect], order: Int)] = []
     /// For views that blur what is behind them: the layer under the view's children that
     /// shows the blurred picture with the view's fill over it.
     private var backdrops: [Key: CALayer] = [:]
-    /// An imported ios.Screen's Push backdrop and edge shadow, under its content while it
-    /// is being pushed or dismissed (`ResolvedLayer.importedPush`).
-    private struct PushDecoration {
-        let backdrop: CALayer
-        let shadow: CAGradientLayer
+    /// An imported ios.Screen keeps the Push backdrop under its content even after
+    /// the edge shadow has faded out (`ResolvedLayer.importedPush`).
+    package final class PushDecoration {
+        package let backdrop = CALayer()
+        package let shadow = CALayer()
+        package let fill = CALayer()
+        let gradient = CAGradientLayer()
+
+        /// Local opacities before Core Animation rounds them to Float.
+        package fileprivate(set) var backdropOpacity = 0.0 {
+            didSet { backdrop.opacity = Float(backdropOpacity) }
+        }
+        package fileprivate(set) var shadowOpacity = 0.0 {
+            didSet { shadow.opacity = Float(shadowOpacity) }
+        }
+        package let fillOpacity = 1.0
+        fileprivate var active = false
+
+        fileprivate init() {
+            backdrop.name = "Push Background"
+            backdrop.backgroundColor = ColorValue.black.cgColor
+            backdrop.masksToBounds = true
+            // The two separate clips matter when the edge crosses a fractional pixel.
+            shadow.name = "Push Gradient"
+            shadow.masksToBounds = true
+            fill.name = "Gradient Fill"
+            fill.masksToBounds = true
+            fill.opacity = Float(fillOpacity)
+            gradient.colors = [ColorValue(white: 0, alpha: LayerRenderer.importedPushEdgeAlpha).cgColor, ColorValue.clear.cgColor]
+            gradient.locations = [0, 1]
+            gradient.startPoint = CGPoint(x: 1, y: 0.5)
+            gradient.endPoint = CGPoint(x: 0, y: 0.5)
+            fill.addSublayer(gradient)
+            shadow.addSublayer(fill)
+        }
     }
     private var pushes: [Key: PushDecoration] = [:]
+    /// An imported origami.Shimmer draws like its source: an opaque Base Fill whose layer
+    /// opacity carries the fill's alpha, and the band as two clipped slopes, each holding a
+    /// two-stop Gradient Fill from the default black Start Color to the edited clear End Color.
+    private final class ShimmerLayers {
+        let base = CALayer()
+        let down = CALayer()
+        let downFill = CAGradientLayer()
+        let up = CALayer()
+        let upFill = CAGradientLayer()
+
+        init() {
+            let colors = [ColorValue.black.cgColor, ColorValue.clear.cgColor]
+            let locations = [NSNumber(value: 0.0), NSNumber(value: 1.0)]
+            for (slope, fill, start, end) in [(down, downFill, 0.0, 1.0), (up, upFill, 1.0, 0.0)] {
+                slope.masksToBounds = true
+                fill.colors = colors
+                fill.locations = locations
+                fill.startPoint = CGPoint(x: start, y: 0.5)
+                fill.endPoint = CGPoint(x: end, y: 0.5)
+                slope.addSublayer(fill)
+            }
+        }
+    }
+    private var shimmers: [Key: ShimmerLayers] = [:]
+    /// For a view with a gradient of two stops or more: the layer that draws it in place of
+    /// the fill (`OrigamiGradientLayer`).
+    private var gradients: [Key: OrigamiGradientLayer] = [:]
     /// Width of the edge shadow Origami's ios.Screen rides just left of its content.
     static let importedPushEdgeWidth = 10.0
     /// The Push Background's black at full Progress, and the edge shadow's black on its
     /// right edge, as fractions of a point's alpha.
     static let importedPushBackdropAlpha = 0.1
-    static let importedPushEdgeAlpha = 0.166
+    static let importedPushEdgeAlpha = 0.16563
     /// The blurring views of the tree being rendered, each with its place in `visits`.
-    private var pendingBackdrops: [(view: CALayer, backdrop: CALayer, radius: CGFloat, order: Int)] = []
+    private var pendingBackdrops: [(view: CALayer, backdrop: CALayer, radius: CGFloat, saturation: CGFloat, sampling: CGFloat, order: Int)] = []
     /// How many views `sync` has visited in the tree being rendered: a view is visited
     /// before the views in it and after the views before it, so a lower count is further back.
     private var visits = 0
@@ -143,6 +208,9 @@ public final class LayerRenderer {
     public var contentsScale: CGFloat = 2
     /// Looks up image data for image layers by asset name.
     public var imageProvider: ((String) -> CGImage?)?
+    /// Pictures generated by the host (notably snapshots) carry their own point scale.
+    package var imageScaleProvider: ((String) -> Double?)?
+    private var imageScales: [String: Double]?
     /// Supplies the live picture for Camera views. Without one they show a placeholder.
     public var cameraLayerProvider: (() -> CALayer?)?
     /// Finds the file or web address a Video view's `video` names. Without one, or for a
@@ -314,6 +382,7 @@ public final class LayerRenderer {
 
     public func render(_ tree: ResolvedLayer) {
         screenWidth = max(finite(tree.size.width), 0)
+        imageScales = tree.origamiImageScales
         needsRefinement = false
         sceneModels.removeAll(keepingCapacity: true)
         usedModels.removeAll(keepingCapacity: true)
@@ -335,7 +404,12 @@ public final class LayerRenderer {
         drawing = []
         visits = 0
         var seen: Set<Key> = []
+        // A page can lose its push or become a plain view without changing its ID or kind.
+        for decoration in pushes.values { decoration.active = false }
         let screen = sync(tree, seen: &seen)
+        for (key, decoration) in pushes where !decoration.active {
+            dropPushDecoration(for: key)
+        }
         if drawing != drawn {
             drawn = drawing
             onDrawnWebAssets?(drawn)
@@ -359,7 +433,9 @@ public final class LayerRenderer {
             scenes[key] = nil
             particles[key] = nil
             backdrops[key] = nil
-            dropPushDecoration(for: key)
+            shimmers[key] = nil
+            gradients[key] = nil
+            effectHosts[key] = nil
             videos.removeValue(forKey: key)?.player?.stop()
         }
         CATransaction.commit()
@@ -382,11 +458,15 @@ public final class LayerRenderer {
         pendingShaders = []
         let blurred = pendingBackdrops
         pendingBackdrops = []
+        let effected = pendingEffects
+        pendingEffects = []
         // What only reads the views inside it is drawn first, innermost first. Then, back to
         // front in one pass, whatever reads what is behind it: blurring views and shaders
         // that ask, mixed as the tree has them, so each sees this frame's of those behind it.
         var plain: [(surface: ShaderSurface, shader: ResolvedShader, size: CGSize, view: CALayer, order: Int)] = []
-        var behind: [BehindReader] = blurred.map { .blur(view: $0.view, backdrop: $0.backdrop, radius: $0.radius, order: $0.order) }
+        var behind: [BehindReader] = blurred.map {
+            .blur(view: $0.view, backdrop: $0.backdrop, radius: $0.radius, saturation: $0.saturation, sampling: $0.sampling, order: $0.order)
+        }
         for item in shaders {
             if ShaderSource.interface(of: item.shader.source).readsBehind {
                 behind.append(.glass(surface: item.surface, shader: item.shader, size: item.size, view: item.view, order: item.order))
@@ -394,11 +474,22 @@ public final class LayerRenderer {
                 plain.append(item)
             }
         }
+        // A view filtered through its Effects reads only what is in it, but on screen that
+        // can be a blur or glass that reads what is behind it, so it takes its turn with them.
+        // Inside a shader view it is filtered before the shader reads it.
+        var offscreenEffects: [(host: LayerEffectsHost, chain: [LayerEffect], order: Int)] = []
+        for item in effected {
+            if isOnScreen(item.host.wrapper) {
+                behind.append(.effects(host: item.host, chain: item.chain, order: item.order))
+            } else {
+                offscreenEffects.append(item)
+            }
+        }
         behind = LayerRenderer.backToFront(behind)
         // Only Background Blur still reads back on the CPU. For glass, the
         // backdrop and effect follow earlier scene and shader passes on the
         // same queue. Give the compositor the surfaces submitted this frame.
-        let waits = waitsForGPU || !blurred.isEmpty || (!usesMetalBackdrop && !behind.isEmpty)
+        let waits = waitsForGPU || !blurred.isEmpty || !effected.isEmpty || (!usesMetalBackdrop && !behind.isEmpty)
         var latest: [ObjectIdentifier: Any] = [:]
         // A host lookup may check the filesystem. Share it across instances and
         // views for this frame only, including a missing file that might arrive later.
@@ -413,14 +504,19 @@ public final class LayerRenderer {
             draw(item.scene, on: item.surface, size: item.size, timing: timing, synchronous: waits, canSkip: behind.isEmpty, resolveModel: resolveModel)
             if !waits, !behind.isEmpty { latest[ObjectIdentifier(item.surface.display)] = item.surface.latest }
         }
+        for item in offscreenEffects {
+            item.host.draw(item.chain, scale: safeContentsScale)
+        }
         for item in plain {
             item.surface.draw(item.shader, size: item.size, scale: contentsScale, textureURL: shaderTextureURL, timing: timing, synchronous: waits)
             if !waits, !behind.isEmpty { latest[ObjectIdentifier(item.surface.display)] = item.surface.latest }
         }
         for (index, reader) in behind.enumerated() {
             switch reader {
-            case let .blur(view, backdrop, radius, _):
-                drawBackdrop(backdrop, behind: view, radius: radius)
+            case let .blur(view, backdrop, radius, saturation, sampling, _):
+                drawBackdrop(backdrop, behind: view, radius: radius, saturation: saturation, sampling: sampling)
+            case let .effects(host, chain, _):
+                host.draw(chain, scale: safeContentsScale * zoom(of: host.wrapper))
             case let .glass(surface, shader, size, view, _):
                 let scale = min(max(contentsScale.isFinite ? contentsScale : 1, 0.25), LayerRenderer.behindScale)
                 let reach = LayerRenderer.behindMargin * zoom(of: view)
@@ -448,22 +544,32 @@ public final class LayerRenderer {
         }
     }
 
-    /// A view that reads what is drawn behind it: one that blurs it, or a shader that asks for it.
+    /// A view that reads what is drawn behind it: one that blurs or saturates it, or a shader that asks for it.
     enum BehindReader {
-        case blur(view: CALayer, backdrop: CALayer, radius: CGFloat, order: Int)
+        case blur(view: CALayer, backdrop: CALayer, radius: CGFloat, saturation: CGFloat = 1, sampling: CGFloat = 1, order: Int)
         case glass(surface: ShaderSurface, shader: ResolvedShader, size: CGSize, view: CALayer, order: Int)
+        /// A view filtered through its Effects, ordered after everything in it.
+        case effects(host: LayerEffectsHost, chain: [LayerEffect], order: Int)
 
         var order: Int {
             switch self {
-            case let .blur(_, _, _, order), let .glass(_, _, _, _, order): order
+            case let .blur(_, _, _, _, _, order), let .glass(_, _, _, _, order), let .effects(_, _, order): order
             }
+        }
+
+        /// At the same count, a filtered view is done before the view visited next reads it.
+        fileprivate var rank: Int {
+            if case .effects = self { 0 } else { 1 }
         }
     }
 
     /// The views that read what is behind them, back to front: the order the tree paints
-    /// them in, so each is drawn after everything it can see.
+    /// them in, so each is drawn after everything it can see. Filtered views that finish
+    /// together keep the order they finished in, the innermost first.
     static func backToFront(_ readers: [BehindReader]) -> [BehindReader] {
-        readers.sorted { $0.order < $1.order }
+        readers.enumerated().sorted {
+            ($0.element.order, $0.element.rank, $0.offset) < ($1.element.order, $1.element.rank, $1.offset)
+        }.map(\.element)
     }
 
     /// Whether drawing scene and shader views waits until the GPU has finished each frame.
@@ -697,9 +803,9 @@ public final class LayerRenderer {
 
     // MARK: Background blur
 
-    /// The layer that shows what is behind a view, blurred. It is filled in `drawBackdrop`,
-    /// once the whole tree is where it belongs.
-    private func backdrop(for key: Key, in layer: CALayer, node: ResolvedLayer, radius: CGFloat, order: Int) -> CALayer {
+    /// The layer that shows what is behind a view, blurred and saturated. It is filled in
+    /// `drawBackdrop`, once the whole tree is where it belongs.
+    private func backdrop(for key: Key, in layer: CALayer, node: ResolvedLayer, filter: BackdropFilter, order: Int) -> CALayer {
         let back = backdrops[key] ?? CALayer()
         if backdrops[key] == nil {
             back.masksToBounds = true
@@ -715,7 +821,7 @@ public final class LayerRenderer {
         back.cornerRadius = layer.cornerRadius
         back.cornerCurve = layer.cornerCurve
         // The fill goes over the picture, so the view's own layer has none.
-        let fill = node.value(.fill).colorValue.cgColor
+        let fill = node.paintedFill.cgColor
         back.sublayers?.last?.frame = back.bounds
         back.sublayers?.last?.backgroundColor = fill
         layer.backgroundColor = nil
@@ -723,21 +829,46 @@ public final class LayerRenderer {
         if (shapeCorners.isPartial || node.origamiRectangle), !node.hasValue(.shapePath) {
             (layer as? CAShapeLayer)?.fillColor = nil
         }
-        pendingBackdrops.append((layer, back, radius, order))
+        pendingBackdrops.append((layer, back, filter.radius, filter.saturation, filter.sampling, order))
         return back
     }
 
-    /// Takes a picture of what is drawn before `view` where it stands, blurs it, lays the
-    /// view's fill over it and gives it to `back`. The picture is made the way snapshots
-    /// are, so it is the same in a window, in a recording and with no window at all.
-    private func drawBackdrop(_ back: CALayer, behind view: CALayer, radius: CGFloat) {
+    /// What a view does to what is behind it: Background Blur, Background Saturation and
+    /// Background Blur Scale, held to what the backdrop can draw.
+    struct BackdropFilter: Equatable {
+        /// The blur radius in the prototype's points, up to 100; 0 is no blur.
+        var radius: CGFloat
+        /// 1 leaves the colors, 0 makes them gray.
+        var saturation: CGFloat
+        /// How finely what is behind is sampled, from 0 to 1.
+        var sampling: CGFloat
+
+        init(radius: Double, saturation: Double, sampling: Double) {
+            self.radius = radius.isFinite ? CGFloat(min(max(radius, 0), 100)) : 0
+            self.saturation = saturation.isFinite ? CGFloat(max(saturation, 0)) : 1
+            self.sampling = sampling.isFinite ? CGFloat(min(max(sampling, 0), 1)) : 1
+        }
+
+        /// Whether it changes what is behind the view at all. Origami's Blur Effect layer
+        /// keeps its saturation step when its blur is off, so either one takes a picture;
+        /// so does a coarser sampling, which a native backdrop shows even unfiltered.
+        var readsBehind: Bool { radius > 0 || saturation != 1 || sampling < 1 }
+    }
+
+    /// Takes a picture of what is drawn before `view` where it stands, blurs and saturates
+    /// it, lays the view's fill over it and gives it to `back`. The picture is made the way
+    /// snapshots are, so it is the same in a window, in a recording and with no window at all.
+    private func drawBackdrop(_ back: CALayer, behind view: CALayer, radius: CGFloat, saturation: CGFloat = 1, sampling: CGFloat = 1) {
         // The radius is in the prototype's points; on screen it is as much larger as the view is.
         let radius = finite(radius) * zoom(of: view)
         let area = isOnScreen(view) ? view.convert(view.bounds, to: rootLayer).intersection(rootLayer.bounds) : .zero
-        // Half the pixels are plenty for something blurred, and a quarter of the work.
-        let scale = min(max(contentsScale.isFinite ? contentsScale : 1, 0.25), 1) * (radius >= 4 ? 0.5 : 1)
+        // Half the pixels are plenty for something blurred, and a quarter of the work. The
+        // Blur Scale samples fewer still, as Core Animation's backdrop does with its scale;
+        // one too small to hold a pixel leaves no picture.
+        let scale = min(max(contentsScale.isFinite ? contentsScale : 1, 0.25), 1) * (radius >= 4 ? 0.5 : 1) * finite(sampling)
         let margin = (radius * 2).rounded(.up)
-        guard radius.isFinite, radius > 0, area.origin.x.isFinite, area.origin.y.isFinite,
+        guard radius.isFinite, radius >= 0, radius > 0 || saturation != 1 || sampling < 1,
+              area.origin.x.isFinite, area.origin.y.isFinite,
               area.width >= 1, area.height >= 1,
               let taken = picture(of: area.insetBy(dx: -margin, dy: -margin), without: view, scale: scale) else {
             CATransaction.begin()
@@ -752,9 +883,11 @@ public final class LayerRenderer {
         guard let picture = context.makeImage() else { return }
         let extent = CGRect(x: 0, y: 0, width: width, height: height)
         let inner = CGRect(x: margin * scale, y: margin * scale, width: area.width * scale, height: area.height * scale)
-        let soft = CIImage(cgImage: picture).clampedToExtent()
-            .applyingGaussianBlur(sigma: Double(radius * scale) / 2)
-            .cropped(to: extent)
+        var soft = CIImage(cgImage: picture).clampedToExtent()
+        if radius > 0 { soft = soft.applyingGaussianBlur(sigma: Double(radius * scale) / 2) }
+        // Saturation follows the blur, as on Origami's backdrop.
+        if saturation != 1 { soft = soft.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: saturation]) }
+        soft = soft.cropped(to: extent)
         let image = LayerRenderer.blurContext.createCGImage(soft, from: inner, format: .RGBA8, colorSpace: ShaderSurface.colorSpace)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -770,6 +903,11 @@ public final class LayerRenderer {
     /// The Core Animation layer currently showing a document layer.
     public func layer(for id: LayerID, instance: Int = 0) -> CALayer? { layers[Key(id: id, instance: instance)] }
 
+    /// The live decoration of this imported screen instance, in paint order before its content.
+    package func importedPushLayers(for id: LayerID, instance: Int = 0) -> PushDecoration? {
+        pushes[Key(id: id, instance: instance)]
+    }
+
     // Internal inspection helpers for tests.
     func videoPlayer(for id: LayerID, instance: Int = 0) -> VideoPlayer? { videos[Key(id: id, instance: instance)]?.player }
     func hasVideoEntry(for id: LayerID, instance: Int = 0) -> Bool { videos[Key(id: id, instance: instance)] != nil }
@@ -778,10 +916,16 @@ public final class LayerRenderer {
 
     // MARK: Reconciliation
 
-    private func makeLayer(for kind: LayerKind) -> CALayer {
-        switch kind {
+    private func makeLayer(for node: ResolvedLayer, plainGroup: Bool) -> CALayer {
+        switch node.kind {
+        case .view where plainGroup:
+            return CALayer()
         case .ellipse, .view:
             return CAShapeLayer()
+        case .image:
+            return ImageLayer()
+        case .text where node.origamiTransform:
+            return OrigamiTextLayer()
         case .text:
             let text = CATextLayer()
             text.isWrapped = true
@@ -862,6 +1006,34 @@ public final class LayerRenderer {
         }
     }
 
+    /// Origami's PathBuilder.ellipse emits four cubics, starting at the right midpoint.
+    /// Core Graphics' ellipse primitive rasterizes differently along the curved edge.
+    private func ellipsePath(for node: ResolvedLayer, in bounds: CGRect, inset: CGFloat = 0) -> CGPath {
+        let box = inset == 0 ? bounds : bounds.insetBy(dx: inset, dy: inset)
+        guard node.origamiTransform else { return CGPath(ellipseIn: box, transform: nil) }
+
+        let path = CGMutablePath()
+        let c: CGFloat = 0.552284749
+        let rx = box.width / 2, ry = box.height / 2
+        let x = box.midX, y = box.midY
+        let left = x - rx, right = x + rx, top = y - ry, bottom = y + ry
+        path.move(to: CGPoint(x: right, y: y))
+        path.addCurve(to: CGPoint(x: x, y: bottom),
+                      control1: CGPoint(x: right, y: y + c * ry),
+                      control2: CGPoint(x: right - (1 - c) * rx, y: bottom))
+        path.addCurve(to: CGPoint(x: left, y: y),
+                      control1: CGPoint(x: x - c * rx, y: bottom),
+                      control2: CGPoint(x: left, y: bottom - (1 - c) * ry))
+        path.addCurve(to: CGPoint(x: x, y: top),
+                      control1: CGPoint(x: left, y: y - c * ry),
+                      control2: CGPoint(x: left + (1 - c) * rx, y: top))
+        path.addCurve(to: CGPoint(x: right, y: y),
+                      control1: CGPoint(x: x + c * rx, y: top),
+                      control2: CGPoint(x: right, y: top + (1 - c) * ry))
+        path.closeSubpath()
+        return path
+    }
+
     private func roundedCorners(of node: ResolvedLayer) -> Corners {
         let width = max(finite(node.size.width), 0)
         let height = max(finite(node.size.height), 0)
@@ -918,17 +1090,44 @@ public final class LayerRenderer {
         }
     }
 
+    /// The layer showing `node`: its own, or, when it has Effects to draw, the layer that
+    /// stands in its place and shows it filtered once the tree is in place.
     private func sync(_ node: ResolvedLayer, seen: inout Set<Key>) -> CALayer {
+        let layer = syncContent(node, seen: &seen)
+        let key = Key(id: node.id, instance: node.instance)
+        let chain = node.hasValue(.effects) ? LayerEffect.drawn(node.value(.effects), on: node.kind) : []
+        guard !chain.isEmpty else {
+            if effectHosts.removeValue(forKey: key) != nil { layer.isHidden = false }
+            return layer
+        }
+        let host = effectHosts[key] ?? LayerEffectsHost()
+        effectHosts[key] = host
+        host.host(layer, name: node.name)
+        pendingEffects.append((host, chain, visits))
+        return host.wrapper
+    }
+
+    private func syncContent(_ node: ResolvedLayer, seen: inout Set<Key>) -> CALayer {
         let key = Key(id: node.id, instance: node.instance)
         seen.insert(key)
         let order = visits
         visits += 1
         let layer: CALayer
         let surface = node.kind == .view && node.shader != nil ? surfaces[key] ?? ShaderCompiler.shared.map(ShaderSurface.init) : nil
-        if let existing = layers[key], kinds[key] == node.kind, (surfaces[key] == nil) == (surface == nil) {
+        let corners = roundedCorners(of: node)
+        let outline = node.kind == .view ? outline(of: node, corners: corners) : nil
+        // Origami uses a plain layer for groups. A shape layer clips fractional
+        // text bounds differently, even with no path.
+        let plainGroup = node.origamiTransform && node.shader == nil && outline?.drawsPath == false
+        let swapsViewClass = node.kind == .view && kinds[key] == .view
+            && layers[key].map { ($0 is CAShapeLayer) == plainGroup } == true
+        if let existing = layers[key], kinds[key] == node.kind, (surfaces[key] == nil) == (surface == nil),
+           (existing is OrigamiTextLayer) == (node.kind == .text && node.origamiTransform), !swapsViewClass {
             layer = existing
         } else {
-            if kinds[key] != node.kind {
+            // The clipper, masks and border hang off the old layer itself.
+            if swapsViewClass { layers[key]?.mask = nil }
+            if kinds[key] != node.kind || swapsViewClass {
                 clippers[key] = nil
                 cornerMasks[key]?.removeFromSuperlayer()
                 cornerMasks[key] = nil
@@ -937,21 +1136,23 @@ public final class LayerRenderer {
                 maskContainers[key] = nil
                 borders[key]?.removeFromSuperlayer()
                 borders[key] = nil
+            }
+            if kinds[key] != node.kind {
                 drawings[key] = nil
                 scenes[key] = nil
                 particles[key] = nil
                 backdrops[key] = nil
-                dropPushDecoration(for: key)
+                gradients[key] = nil
                 videos.removeValue(forKey: key)?.player?.stop()
             }
-            layer = makeLayer(for: node.kind)
+            layer = makeLayer(for: node, plainGroup: plainGroup)
             layers[key] = layer
             kinds[key] = node.kind
         }
 
         surfaces[key] = surface
         let strokeWidth = visibleStrokeWidth(of: node)
-        apply(node, to: layer, strokeWidth: strokeWidth)
+        apply(node, to: layer, strokeWidth: strokeWidth, corners: corners, outline: outline)
         if node.kind != .view {
             applyCornerMask(to: node, key: key, layer: layer)
         }
@@ -963,6 +1164,7 @@ public final class LayerRenderer {
             drawings[key] = nil
             scenes[key] = nil
             backdrops[key] = nil
+            gradients[key] = nil
             videos.removeValue(forKey: key)?.player?.stop()
             let children = node.paintOrder.map { sync($0, seen: &seen) }
             let current = surface.content.sublayers ?? []
@@ -975,7 +1177,6 @@ public final class LayerRenderer {
             surface.display.position = .zero
             surface.display.cornerRadius = layer.cornerRadius
             surface.display.cornerCurve = layer.cornerCurve
-            let corners = roundedCorners(of: node)
             if corners.isPartial {
                 if !node.hasValue(.shapePath) { (layer as? CAShapeLayer)?.fillColor = nil }
                 let shape = cornerMaskShape(for: key, path: corners.path(in: layer.bounds), bounds: layer.bounds)
@@ -1019,21 +1220,23 @@ public final class LayerRenderer {
             return layer
         }
         var children: [CALayer] = []
-        children.reserveCapacity(node.children.count)
+        children.reserveCapacity(node.children.count + (node.importedPush == nil ? 0 : 2))
+        // ios.Screen clips its backdrop, shadow and sliding placeholder together.
+        // Keep all three in page coordinates so they share the page's transform and opacity.
+        if node.isPage, let push = node.importedPush, let content = node.children.first(where: \.isScreenContent) {
+            let decoration = pushDecoration(for: key, size: node.size, push: push, edge: content.origin.x)
+            children.append(decoration.backdrop)
+            children.append(decoration.shadow)
+        }
         for child in node.paintOrder {
             let content = sync(child, seen: &seen)
-            // Siblings below the page keep its fill undimmed and its children clipped.
-            if child.isPage {
+            // Without a placeholder the page itself slides, so its shadow must stay outside its clip.
+            if child.isPage, let push = child.importedPush, !child.children.contains(where: \.isScreenContent) {
                 let pageKey = Key(id: child.id, instance: child.instance)
-                if let push = child.importedPush {
-                    let decoration = pushDecoration(for: pageKey, node: child, push: push)
-                    decoration.backdrop.zPosition = content.zPosition
-                    decoration.shadow.zPosition = content.zPosition
-                    children.append(decoration.backdrop)
-                    children.append(decoration.shadow)
-                } else if !pushes.isEmpty {
-                    dropPushDecoration(for: pageKey)
-                }
+                let decoration = pushDecoration(for: pageKey, size: child.size, push: push, edge: child.origin.x,
+                                                backdropX: child.value(.pageOffsetX).numberValue, z: content.zPosition)
+                children.append(decoration.backdrop)
+                children.append(decoration.shadow)
             }
             children.append(content)
         }
@@ -1042,10 +1245,8 @@ public final class LayerRenderer {
         if children.contains(where: { $0.zPosition != 0 }) {
             children.sort { $0.zPosition < $1.zPosition }
         }
-        if node.kind == .view {
-            let corners = roundedCorners(of: node)
-            let customPath = node.hasValue(.shapePath)
-            let layerCornerMask = corners.isPartial && customPath
+        if let outline {
+            let layerCornerMask = corners.isPartial && outline.customPath
                 ? cornerMaskShape(for: key, path: corners.path(in: layer.bounds), bounds: layer.bounds)
                 : nil
             let targetMask: CALayer?
@@ -1090,19 +1291,45 @@ public final class LayerRenderer {
                 layer.mask = targetMask
             }
         }
+        let backdropFilter = node.kind == .view ? BackdropFilter(
+            radius: node.value(.backgroundBlur).numberValue,
+            saturation: node.value(.backgroundSaturation).numberValue,
+            sampling: node.value(.backgroundBlurScale).numberValue
+        ) : nil
+        let readsBehind = backdropFilter?.readsBehind ?? false
+        // Read before a blur backdrop or a shimmer takes the fill off the layer.
+        let gradientFill = gradientLayer(for: node, key: key, in: layer)
+        var shimmerBase: CALayer?
         if node.hasValue(.shimmer), case let .number(progress) = node.value(.shimmer), progress.isFinite, progress >= 0 {
+            let shimmer = shimmers[key] ?? ShimmerLayers()
+            shimmers[key] = shimmer
             let width = layer.bounds.width
             let height = layer.bounds.height
             let slope = max(node.hasValue(.shimmerWidth) ? CGFloat(finite(node.value(.shimmerWidth).numberValue)) : width * 0.5, 0)
-            let band = layer.sublayers?.last as? CAGradientLayer ?? CAGradientLayer()
-            band.frame = CGRect(x: finite(-2 * slope + (width + 4 * slope) * CGFloat(progress)), y: 0,
-                                width: 2 * slope, height: height)
-            band.colors = [ColorValue.clear.cgColor, ColorValue.black.cgColor, ColorValue.clear.cgColor]
-            band.locations = [NSNumber(value: 0.0), NSNumber(value: 0.5), NSNumber(value: 1.0)]
-            band.startPoint = CGPoint(x: 0, y: 0.5)
-            band.endPoint = CGPoint(x: 1, y: 0.5)
+            // A view's fill becomes the Base Fill: an opaque color whose layer opacity is the
+            // fill's alpha. Core Animation rounds a layer's opacity differently from a color's alpha.
+            // A blur backdrop already supplies its own tint.
+            if node.kind == .view, !readsBehind {
+                var fill = finiteColor(node.value(.fill).colorValue)
+                shimmer.base.opacity = Float(fill.alpha)
+                fill.alpha = 1
+                shimmer.base.backgroundColor = fill.cgColor
+                shimmer.base.frame = CGRect(origin: .zero, size: layer.bounds.size)
+                layer.backgroundColor = nil
+                (layer as? CAShapeLayer)?.fillColor = nil
+                shimmerBase = shimmer.base
+            }
+            // Shimmer Start X places Up Slope; Down Slope starts one slope width to its right.
+            let start = finite(-2 * slope + (width + 4 * slope) * CGFloat(progress))
+            shimmer.up.frame = CGRect(x: start, y: 0, width: slope, height: height)
+            shimmer.down.frame = CGRect(x: finite(start + slope), y: 0, width: slope, height: height)
+            shimmer.upFill.frame = shimmer.up.bounds
+            shimmer.downFill.frame = shimmer.down.bounds
             layer.masksToBounds = true
-            children.append(band)
+            children.append(shimmer.down)
+            children.append(shimmer.up)
+        } else {
+            shimmers[key] = nil
         }
         // What an extension drew goes under the views inside the view.
         if let drawing = node.drawing {
@@ -1138,20 +1365,25 @@ public final class LayerRenderer {
             scenes[key] = nil
             particles[key] = nil
         }
-        // And under that, what is behind the view, blurred, when it asks for it.
-        let blur = node.kind == .view ? CGFloat(finite(node.value(.backgroundBlur).numberValue)) : 0
-        if blur > 0 {
-            children.insert(backdrop(for: key, in: layer, node: node, radius: min(blur, 100), order: order), at: 0)
+        // And under that, what is behind the view, blurred and saturated, when it asks for it.
+        if let backdropFilter, readsBehind {
+            children.insert(backdrop(for: key, in: layer, node: node, filter: backdropFilter, order: order), at: 0)
         } else {
             backdrops[key] = nil
         }
+        // The Base Fill stands in for the view's fill, under everything else drawn in the view.
+        if let shimmerBase {
+            children.insert(shimmerBase, at: 0)
+            gradients[key] = nil
+        } else if let gradientFill {
+            // As is a gradient, over a blurred backdrop.
+            children.insert(gradientFill, at: readsBehind ? 1 : 0)
+        }
         let host = contentHost(of: node, key: key, in: layer, strokeWidth: strokeWidth)
         if node.kind == .view || node.kind == .ellipse {
-            let corners = roundedCorners(of: node)
-            let customPath = node.hasValue(.shapePath)
             let drawsBorder = node.kind == .ellipse
                 ? node.origamiBorderPosition != nil && node.origamiBorderPosition != .center
-                : !customPath && (corners.isPartial || node.origamiRectangle || node.origamiBorderPosition != nil)
+                : outline?.customPath == false && (corners.isPartial || node.origamiRectangle || node.origamiBorderPosition != nil)
             if drawsBorder, strokeWidth > 0 {
                 let border = borders[key] ?? {
                     let border = CAShapeLayer()
@@ -1169,7 +1401,7 @@ public final class LayerRenderer {
                 case nil: inset = strokeWidth / 2
                 }
                 border.path = node.kind == .ellipse
-                    ? CGPath(ellipseIn: layer.bounds.insetBy(dx: inset, dy: inset), transform: nil)
+                    ? ellipsePath(for: node, in: layer.bounds, inset: inset)
                     : corners.path(in: layer.bounds, inset: inset)
                 // Origami casts from the border centerline, including its inside/outside adjustment.
                 if node.origamiBorderPosition != nil, layer.shadowOpacity > 0 {
@@ -1177,8 +1409,7 @@ public final class LayerRenderer {
                 }
                 border.strokeColor = node.value(.strokeColor).colorValue.cgColor
                 border.lineWidth = node.origamiBorderPosition == .inside ? inset * 2 : strokeWidth
-                border.lineCap = .butt
-                border.lineJoin = .miter
+                applyStrokeStyle(node, to: border, inside: node.origamiBorderPosition == .inside)
                 border.strokeStart = finite(node.value(.strokeStart).numberValue).clampedFinite(0...1)
                 border.strokeEnd = finite(node.value(.strokeEnd).numberValue, or: 1).clampedFinite(0...1)
                 // Clip the content, never the part of a border outside the view.
@@ -1212,6 +1443,40 @@ public final class LayerRenderer {
         return layer
     }
 
+    /// The layer that draws a view's gradient, shaped as its fill: through the fill's path
+    /// where the view draws one (a shape, an ellipse, partial corners), otherwise with the
+    /// view's own corners. Nil, and the old one dropped, without a gradient to draw.
+    private func gradientLayer(for node: ResolvedLayer, key: Key, in layer: CALayer) -> OrigamiGradientLayer? {
+        guard let gradient = node.fillGradient, gradient.isGradient else {
+            gradients[key] = nil
+            return nil
+        }
+        let fill = gradients[key] ?? OrigamiGradientLayer()
+        gradients[key] = fill
+        fill.frame = CGRect(origin: .zero, size: layer.bounds.size)
+        if fill.contentsScale != safeContentsScale {
+            fill.contentsScale = safeContentsScale
+            fill.setNeedsDisplay()
+        }
+        if let shape = layer as? CAShapeLayer, shape.fillColor != nil, let path = shape.path {
+            let mask = (fill.mask as? CAShapeLayer) ?? CAShapeLayer()
+            mask.frame = fill.bounds
+            mask.path = path
+            mask.fillRule = shape.fillRule
+            fill.mask = mask
+            fill.cornerRadius = 0
+            fill.masksToBounds = false
+        } else {
+            fill.mask = nil
+            fill.cornerRadius = layer.cornerRadius
+            fill.cornerCurve = layer.cornerCurve
+            fill.maskedCorners = layer.maskedCorners
+            fill.masksToBounds = layer.cornerRadius > 0
+        }
+        fill.show(gradient)
+        return fill
+    }
+
     /// The layer that shows a drawing, with its picture made again if the drawing, the
     /// view's size or the scale changed.
     private func drawn(_ drawing: Drawing, for key: Key, in layer: CALayer) -> CALayer {
@@ -1236,31 +1501,38 @@ public final class LayerRenderer {
     }
 
     /// ios.Screen eases the dimming and edge shadow with Quadratic Out.
-    private func pushDecoration(for key: Key, node: ResolvedLayer, push: ImportedPush) -> PushDecoration {
+    private func pushDecoration(
+        for key: Key, size: Size2, push: ImportedPush, edge: Double, backdropX: Double = 0, z: CGFloat = 0
+    ) -> PushDecoration {
         let decoration: PushDecoration
         if let existing = pushes[key] {
             decoration = existing
         } else {
-            let backdrop = CALayer()
-            backdrop.backgroundColor = ColorValue.black.cgColor
-            let shadow = CAGradientLayer()
-            shadow.colors = [ColorValue.clear.cgColor, ColorValue(white: 0, alpha: Self.importedPushEdgeAlpha).cgColor]
-            shadow.startPoint = CGPoint(x: 0, y: 0.5)
-            shadow.endPoint = CGPoint(x: 1, y: 0.5)
-            decoration = PushDecoration(backdrop: backdrop, shadow: shadow)
+            decoration = PushDecoration()
             pushes[key] = decoration
         }
+        decoration.active = true
         let progress = finite(push.progress).clampedFinite(0...1)
-        let eased = 1 - (1 - progress) * (1 - progress)
-        let origin = node.origin
-        let size = node.size
+        let eased = -progress * (progress - 2)
+        // Yoga rounds the gradient's own offset, not the already rounded placeholder's.
+        let shadowX: Double
+        if let offset = push.edge {
+            let x = finite(offset) - Self.importedPushEdgeWidth
+            shadowX = finite(Double(Float(x)), or: x)
+        } else {
+            shadowX = finite(edge) - Self.importedPushEdgeWidth
+        }
         let width = max(finite(size.width), 0)
         let height = max(finite(size.height), 0)
-        decoration.backdrop.frame = CGRect(x: finite(node.value(.pageOffsetX).numberValue), y: 0, width: width, height: height)
-        decoration.backdrop.opacity = Float(Self.importedPushBackdropAlpha * eased)
-        decoration.shadow.frame = CGRect(x: finite(origin.x) - Self.importedPushEdgeWidth, y: 0,
+        decoration.backdrop.zPosition = z
+        decoration.shadow.zPosition = z
+        decoration.backdrop.frame = CGRect(x: finite(backdropX), y: 0, width: width, height: height)
+        decoration.backdropOpacity = Self.importedPushBackdropAlpha * eased
+        decoration.shadow.frame = CGRect(x: shadowX, y: 0,
                                          width: Self.importedPushEdgeWidth, height: height)
-        decoration.shadow.opacity = Float(push.presenting ? 1 - eased : eased)
+        decoration.fill.frame = decoration.shadow.bounds
+        decoration.gradient.frame = decoration.fill.bounds
+        decoration.shadowOpacity = push.presenting ? 1 - eased : eased
         return decoration
     }
 
@@ -1271,29 +1543,61 @@ public final class LayerRenderer {
         decoration.shadow.removeFromSuperlayer()
     }
 
+    private struct ViewOutline {
+        let customPath: Bool
+        let separateBorder: Bool
+        let trimmed: Bool
+        let drawsCornerPath: Bool
+        var drawsPath: Bool { customPath || trimmed || drawsCornerPath }
+    }
+
+    private func outline(of node: ResolvedLayer, corners: Corners) -> ViewOutline {
+        let customPath = node.hasValue(.shapePath)
+        let separateBorder = node.origamiBorderPosition != nil && !customPath
+        return ViewOutline(
+            customPath: customPath,
+            separateBorder: separateBorder,
+            trimmed: !separateBorder && (node.value(.strokeStart).numberValue != 0 || node.value(.strokeEnd).numberValue != 1),
+            drawsCornerPath: !customPath && !corners.masksContent && (corners.isPartial || node.origamiRectangle)
+        )
+    }
+
+    private func applyStrokeStyle(_ node: ResolvedLayer, to shape: CAShapeLayer, inside: Bool = false) {
+        switch ResolvedLayer.strokeCode(node.value(.lineCap)) {
+        case 1: shape.lineCap = .round
+        case 2: shape.lineCap = .square
+        default: shape.lineCap = .butt
+        }
+        switch ResolvedLayer.strokeCode(node.value(.lineJoin)) {
+        case 1 where !inside: shape.lineJoin = .round
+        case 2 where !inside: shape.lineJoin = .bevel
+        default: shape.lineJoin = .miter
+        }
+    }
+
     private func visibleStrokeWidth(of node: ResolvedLayer) -> CGFloat {
         guard node.kind == .view || node.kind == .ellipse else { return 0 }
         let width = max(finite(node.value(.strokeWidth).numberValue), 0)
-        guard width > 0, node.origamiBorderPosition != nil, !node.hasValue(.shapePath) else { return width }
+        guard width > 0, node.origamiBorderPosition != nil || (node.origamiTransform && node.hasValue(.lineCap)) else { return width }
         // StrokeSettingsIsVisible omits empty butt-cap trims entirely. An invisible
         // border must not create a wrapper or replace a group's composite shadow.
         let start = finite(node.value(.strokeStart).numberValue)
         let end = finite(node.value(.strokeEnd).numberValue, or: 1)
         guard width > 0.0001, node.value(.strokeColor).colorValue.alpha > 0.01,
-              abs(start - end) >= Double.ulpOfOne else { return 0 }
+              abs(start - end) >= Double.ulpOfOne || ResolvedLayer.strokeCode(node.value(.lineCap)) != 0 else { return 0 }
         return width
     }
 
     /// When an imported view clips and casts a shadow, Origami composites its fill with
     /// the clipped children, not the shadow wrapper. They differ at fractional offsets.
     private func contentHost(of node: ResolvedLayer, key: Key, in layer: CALayer, strokeWidth: CGFloat) -> CALayer {
-        let shadowRadius = finite(node.value(.shadowRadius).numberValue).clampedFinite(0...LayerRenderer.maxShadowRadius)
+        let castsShadow = layer.shadowOpacity > 0
         let corners = roundedCorners(of: node)
         let customPath = node.hasValue(.shapePath)
         let clipsCorners = corners.masksContent
             || (!customPath && node.clips && (corners.isPartial || (node.origamiRectangle && corners.radius > 0)))
         let bordered = node.origamiBorderPosition != nil && !customPath && strokeWidth > 0
-        guard node.kind == .view, (node.clips && (shadowRadius > 0 || bordered)) || clipsCorners else {
+        guard node.kind == .view, (node.clips && (castsShadow || bordered)) || clipsCorners else {
             if let clipper = clippers.removeValue(forKey: key) {
                 if let shape = cornerMasks[key], clipper.mask === shape { clipper.mask = nil }
                 clipper.sublayers = nil
@@ -1310,8 +1614,8 @@ public final class LayerRenderer {
         clipper.masksToBounds = node.clips
         clipper.cornerCurve = layer.cornerCurve
         clipper.maskedCorners = CACornerMask(rawValue: 15)
-        if corners.masksContent || (node.origamiTransform && node.clips && (shadowRadius > 0 || bordered)) {
-            clipper.name = shadowRadius > 0 ? PerspectiveSnapshot.shadowContent : nil
+        if corners.masksContent || (node.origamiTransform && node.clips && (castsShadow || bordered)) {
+            clipper.name = castsShadow ? PerspectiveSnapshot.shadowContent : nil
             clipper.backgroundColor = layer.backgroundColor
             layer.backgroundColor = nil
         } else {
@@ -1337,10 +1641,10 @@ public final class LayerRenderer {
     /// X then Y then Z, then scale, then a Z translation.
     private func transform(for node: ResolvedLayer) -> CATransform3D {
         let scale = finite(node.scale, or: 1)
-        let x = finite(node.rotationX) * .pi / 180
-        let y = finite(node.rotationY) * .pi / 180
-        let z = finite(node.rotation) * .pi / 180
         guard node.origamiTransform else {
+            let x = finite(node.rotationX) * .pi / 180
+            let y = finite(node.rotationY) * .pi / 180
+            let z = finite(node.rotation) * .pi / 180
             let cx = cos(x), sx = sin(x), cy = cos(y), sy = sin(y), cz = cos(z), sz = sin(z)
             var transform = CATransform3DIdentity
             transform.m11 = scale * (cy * cz + sy * sx * sz)
@@ -1355,34 +1659,31 @@ public final class LayerRenderer {
             transform.m33 = x == 0 && y == 0 ? 1 : scale * cy * cx
             return transform
         }
-        // An angle this small moves no pixel, but its cosine is not exactly 1, which alone
-        // makes the transform non-affine and so unrenderable by CALayer.render(in:). Origami
-        // gates rotations on machine epsilon; treat angles this small as zero so a layer at
-        // rest keeps the affine transform (Z rotation and scale still draw).
-        let rest = 1e-5
-        let rx = abs(x) < rest ? 0 : x
-        let ry = abs(y) < rest ? 0 : y
-        let rawZ = finite(node.positionZ)
-        let positionZ = abs(rawZ) < rest ? 0 : rawZ
+        let x = finite(node.rotationX), y = finite(node.rotationY), z = finite(node.rotation)
+        let positionZ = finite(node.positionZ)
+        let radians = Double.pi / 180
+        let epsilon = Double.ulpOfOne
         var transform = CATransform3DIdentity
-        if rx == 0 && ry == 0 && positionZ == 0 {
-            if z != 0 { transform = CATransform3DRotate(transform, z, 0, 0, 1) }
-            if scale != 1 { transform = CATransform3DScale(transform, scale, scale, 1) }
-            return transform
+        // Origami opts into perspective before checking the individual rotation thresholds.
+        if screenWidth > 0 && (x != 0 || y != 0 || positionZ != 0) {
+            transform.m34 = -1.0 / screenWidth
         }
-        // X or Y rotation and Z position bring perspective; Z rotation alone does not.
-        if screenWidth > 0 { transform.m34 = -1.0 / screenWidth }
-        if rx != 0 { transform = CATransform3DRotate(transform, rx, 1, 0, 0) }
-        if ry != 0 { transform = CATransform3DRotate(transform, ry, 0, 1, 0) }
-        if z != 0 { transform = CATransform3DRotate(transform, z, 0, 0, 1) }
-        if scale != 1 { transform = CATransform3DScale(transform, scale, scale, scale) }
-        if positionZ != 0 { transform = CATransform3DTranslate(transform, 0, 0, positionZ) }
+        if abs(x) > epsilon { transform = CATransform3DRotate(transform, radians * x, 1, 0, 0) }
+        if abs(y) > epsilon { transform = CATransform3DRotate(transform, radians * y, 0, 1, 0) }
+        if abs(z) > epsilon { transform = CATransform3DRotate(transform, radians * z, 0, 0, 1) }
+        // Uniform scale includes depth even on a flat layer. Only software snapshots
+        // need an affine substitute for this matrix.
+        if abs(scale - 1) >= epsilon * abs(scale + 1) {
+            transform = CATransform3DScale(transform, scale, scale, scale)
+        }
+        if abs(positionZ) >= epsilon { transform = CATransform3DTranslate(transform, 0, 0, positionZ) }
         return transform
     }
 
-    private func apply(_ node: ResolvedLayer, to layer: CALayer, strokeWidth: CGFloat) {
+    private func apply(
+        _ node: ResolvedLayer, to layer: CALayer, strokeWidth: CGFloat, corners: Corners, outline: ViewOutline?
+    ) {
         let size = node.size
-        let origin = node.origin
         let width = max(finite(size.width), 0)
         let height = max(finite(size.height), 0)
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
@@ -1393,23 +1694,39 @@ public final class LayerRenderer {
         let px = finite(pivot.x, or: 0.5), py = finite(pivot.y, or: 0.5)
         layer.anchorPoint = CGPoint(x: px, y: py)
         layer.anchorPointZ = finite(node.pivotZ)
-        layer.position = CGPoint(x: finite(finite(origin.x) + width * px), y: finite(finite(origin.y) + height * py))
+        if node.origamiTransform {
+            // RenderStateBuilder applies the anchor-to-pivot offset in one step. Going
+            // through the top left rounds fractional pivots twice.
+            let offset = node.anchorOffset, position = node.position, anchor = node.anchor
+            layer.position = CGPoint(
+                x: finite(offset.x + position.x + width * (px - anchor.x)),
+                y: finite(offset.y + position.y + height * (py - anchor.y))
+            )
+        } else {
+            let origin = node.origin
+            layer.position = CGPoint(x: finite(finite(origin.x) + width * px), y: finite(finite(origin.y) + height * py))
+        }
         layer.zPosition = finite(node.positionZ)
         layer.transform = transform(for: node)
         layer.opacity = Float(min(max(finite(node.opacity, or: 1), 0), 1))
+        #if os(macOS)
+        // Reused layers must also forget a previous frame's filter.
+        let filter = node.origamiTransform && node.hasValue(.blendMode)
+            ? OrigamiBlendMode(node.value(.blendMode)).compositingFilter : nil
+        if layer.compositingFilter as? String != filter { layer.compositingFilter = filter }
+        #endif
         if layer.contentsScale != scaleFactor {
             layer.contentsScale = scaleFactor
             // Text keeps the picture it made at the old density, and inside a shader view,
             // which is drawn off screen, nothing makes it draw another: on iOS it then
             // shows twice, at two sizes. So it is drawn again here, at once.
-            if layer is CATextLayer {
+            if layer is CATextLayer || layer is OrigamiTextLayer {
                 layer.contents = nil
                 layer.setNeedsDisplay()
                 layer.displayIfNeeded()
             }
         }
 
-        let corners = roundedCorners(of: node)
         let cornerRadius = corners.radius
         let partialCorners = corners.isPartial
         let cornerCurve: CALayerCornerCurve = corners.continuous ? .continuous : .circular
@@ -1417,7 +1734,7 @@ public final class LayerRenderer {
 
         switch node.kind {
         case .screen:
-            layer.backgroundColor = node.value(.fill).colorValue.cgColor
+            layer.backgroundColor = node.paintedFill.cgColor
             layer.cornerRadius = nativeRadius
             layer.cornerCurve = cornerCurve
             layer.maskedCorners = CACornerMask(rawValue: 15)
@@ -1468,13 +1785,14 @@ public final class LayerRenderer {
             )
 
         case .view:
-            guard let shape = layer as? CAShapeLayer else { break }
-            let customPath = node.hasValue(.shapePath)
-            let separateBorder = node.origamiBorderPosition != nil && !customPath
-            let trimmed = !separateBorder && (node.value(.strokeStart).numberValue != 0 || node.value(.strokeEnd).numberValue != 1)
-            let fill = node.value(.fill).colorValue.cgColor
+            guard let parts = outline else { preconditionFailure("Missing view outline") }
+            let shape = layer as? CAShapeLayer
+            let customPath = parts.customPath
+            let separateBorder = parts.separateBorder
+            let trimmed = parts.trimmed
+            let fill = node.paintedFill.cgColor
             let stroke = node.value(.strokeColor).colorValue.cgColor
-            let drawsCornerPath = !customPath && !corners.masksContent && (partialCorners || node.origamiRectangle)
+            let drawsCornerPath = parts.drawsCornerPath
             // An imported group without a border casts from its composited alpha.
             // A separate border supplies its own adjusted path when it is installed.
             let compositeShadow = node.origamiTransform && !customPath && strokeWidth == 0 && !node.children.isEmpty
@@ -1489,26 +1807,25 @@ public final class LayerRenderer {
             } else {
                 path = CGPath(roundedRect: bounds, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
             }
-            shape.path = customPath || trimmed || drawsCornerPath ? path : nil
+            shape?.path = parts.drawsPath ? path : nil
             // Origami appends Union contours unchanged and fills by parity.
-            shape.fillRule = customPath && node.origamiTransform ? .evenOdd : .nonZero
-            shape.lineWidth = strokeWidth
-            shape.strokeStart = finite(node.value(.strokeStart).numberValue).clampedFinite(0...1)
-            shape.strokeEnd = finite(node.value(.strokeEnd).numberValue, or: 1).clampedFinite(0...1)
+            shape?.fillRule = customPath && node.origamiTransform ? .evenOdd : .nonZero
+            shape?.lineWidth = strokeWidth
+            shape?.strokeStart = finite(node.value(.strokeStart).numberValue).clampedFinite(0...1)
+            shape?.strokeEnd = finite(node.value(.strokeEnd).numberValue, or: 1).clampedFinite(0...1)
             layer.cornerCurve = cornerCurve
             layer.maskedCorners = CACornerMask(rawValue: 15)
             layer.borderColor = stroke
             if drawsCornerPath || corners.masksContent {
-                shape.fillColor = corners.masksContent ? nil : fill
-                shape.strokeColor = nil
-                shape.lineCap = .butt
+                shape?.fillColor = corners.masksContent ? nil : fill
+                shape?.strokeColor = nil
                 layer.backgroundColor = corners.masksContent ? fill : nil
                 layer.cornerRadius = 0
                 layer.borderWidth = 0
             } else {
-                shape.fillColor = customPath ? fill : nil
-                shape.strokeColor = customPath || trimmed ? stroke : nil
-                shape.lineCap = customPath ? .round : .butt
+                shape?.fillColor = customPath ? fill : nil
+                shape?.strokeColor = customPath || trimmed ? stroke : nil
+                if let shape { applyStrokeStyle(node, to: shape) }
                 layer.backgroundColor = customPath ? nil : fill
                 layer.cornerRadius = partialCorners ? 0 : cornerRadius
                 layer.borderWidth = customPath || trimmed || separateBorder ? 0 : strokeWidth
@@ -1518,10 +1835,11 @@ public final class LayerRenderer {
 
         case .ellipse:
             guard let shape = layer as? CAShapeLayer else { break }
-            let path = CGPath(ellipseIn: bounds, transform: nil)
+            let path = ellipsePath(for: node, in: bounds)
             shape.path = path
-            shape.fillColor = node.value(.fill).colorValue.cgColor
+            shape.fillColor = node.paintedFill.cgColor
             shape.lineWidth = strokeWidth
+            applyStrokeStyle(node, to: shape)
             shape.strokeStart = finite(node.value(.strokeStart).numberValue).clampedFinite(0...1)
             shape.strokeEnd = finite(node.value(.strokeEnd).numberValue, or: 1).clampedFinite(0...1)
             let centered = node.origamiBorderPosition == nil || node.origamiBorderPosition == .center
@@ -1529,10 +1847,11 @@ public final class LayerRenderer {
             applyShadow(node, to: layer, path: path)
 
         case .text:
+            if let imported = layer as? OrigamiTextLayer {
+                showImported(node, in: imported)
+                break
+            }
             guard let text = layer as? CATextLayer else { break }
-            // Origami text keeps RenderLayer's clipping default. Core Animation blends
-            // translucent fills underneath unclipped text differently.
-            text.masksToBounds = node.origamiTransform
             let fontSize = finite(node.value(.fontSize).numberValue, or: 1).clampedFinite(FontBook.sizes)
             let baseFont = font(of: node, size: fontSize)
             let string = node.value(.text).textValue
@@ -1556,18 +1875,14 @@ public final class LayerRenderer {
                 let measured = TextMeasurer.measure(
                     string, fontSize: fontSize, weight: node.value(.fontWeight).numberValue,
                     family: node.value(.fontFamily).textValue, italic: node.value(.italic).boolValue,
-                    styles: styles, maxWidth: singleLine ? nil : width, origami: node.origamiTransform
+                    styles: styles, maxWidth: singleLine ? nil : width
                 )
                 if measured.height > 0, measured.height < height {
                     // CATextLayer draws at the top. Inset its drawing box without
                     // moving the pivot about which the full view rotates and scales.
                     let offset = (height - measured.height) * (vertical == "Middle" ? 0.5 : 1)
-                    // DRTextLayer covers the whole view, so imported text runs on to the
-                    // view's bottom edge. A clip that stops short of the view's edges
-                    // brings back the translucent-fill compositing the clip removes.
-                    let drawn = node.origamiTransform ? height - offset : measured.height
-                    text.bounds.size.height = drawn
-                    text.anchorPoint.y = (height * py - offset) / drawn
+                    text.bounds.size.height = measured.height
+                    text.anchorPoint.y = (height * py - offset) / measured.height
                 }
             }
 
@@ -1582,18 +1897,36 @@ public final class LayerRenderer {
 
         case .image:
             let name = node.value(.image).textValue
-            layer.contents = name.isEmpty ? nil : imageProvider?(name)
+            let image = name.isEmpty ? nil : imageProvider?(name)
+            let mode = node.value(.contentMode).textValue
+            if let image, node.origamiTransform, mode == "Tile", let picture = layer as? ImageLayer {
+                let scale = imageScales?[name] ?? imageScaleProvider?(name) ?? 0
+                picture.tile(image, scale: scale.isFinite && scale > 0 ? CGFloat(scale) : scaleFactor)
+            } else {
+                (layer as? ImageLayer)?.clearTile()
+                layer.contents = image
+                layer.contentsGravity = Self.contentsGravity(mode)
+            }
             // Gray says there is no picture. One that is on its way (a fetched photo, a
             // picture an AI patch makes) leaves what is behind it showing, such as the
             // photo's color. Empty imported image slots also leave the background visible.
             let pending = name.hasPrefix("fetched:") || name.hasPrefix("ai:") || name.hasPrefix("capture:")
             let blank = name.isEmpty && node.origamiTransform
-            layer.backgroundColor = layer.contents == nil && !pending && !blank ? ColorValue(white: 0.9).cgColor : nil
-            layer.contentsGravity = node.value(.contentMode).textValue == "Fit" ? .resizeAspect : .resizeAspectFill
+            layer.backgroundColor = image == nil && !pending && !blank ? ColorValue(white: 0.9).cgColor : nil
             layer.cornerRadius = nativeRadius
             layer.cornerCurve = cornerCurve
             layer.maskedCorners = CACornerMask(rawValue: 15)
             layer.masksToBounds = true
+        }
+    }
+
+    /// How a picture sits in its view for a Content Mode: Fit shows all of it, Stretch
+    /// distorts it to the view's exact size, and Fill covers the view and crops the rest.
+    static func contentsGravity(_ mode: String) -> CALayerContentsGravity {
+        switch mode {
+        case "Fit": .resizeAspect
+        case "Stretch": .resize
+        default: .resizeAspectFill
         }
     }
 
@@ -1608,7 +1941,7 @@ public final class LayerRenderer {
         entry.picture.frame = bounds
         entry.picture.cornerRadius = layer.cornerRadius
         entry.picture.cornerCurve = layer.cornerCurve
-        entry.picture.contentsGravity = node.value(.contentMode).textValue == "Fit" ? .resizeAspect : .resizeAspectFill
+        entry.picture.contentsGravity = Self.contentsGravity(node.value(.contentMode).textValue)
         if entry.glyph.contents == nil || entry.glyph.bounds.size != bounds.size || entry.glyph.contentsScale != scaleFactor {
             entry.glyph.contentsScale = scaleFactor
             entry.glyph.contents = symbolImage("play.rectangle.fill", weight: 400, color: ColorValue(white: 0.5), height: min(bounds.height * 0.25, 44))
@@ -1635,7 +1968,7 @@ public final class LayerRenderer {
             entry.glyph.isHidden = entry.animation != nil
             if let animation = entry.animation {
                 onVideoDuration?(source, animation.duration)
-                animation.show(time: time, bounds: bounds, fit: entry.picture.contentsGravity == .resizeAspect, scale: scaleFactor)
+                animation.show(time: time, bounds: bounds, gravity: entry.picture.contentsGravity, scale: scaleFactor)
             } else if !source.isEmpty {
                 onVideoFailure?(source)
             }
@@ -1687,7 +2020,7 @@ public final class LayerRenderer {
         if url.isFileURL, VideoStills.shared.duration(of: url) == nil {
             onVideoFailure?(source)
         }
-        if url.isFileURL, let still = VideoStills.shared.picture(of: url, at: time) {
+        if url.isFileURL, let still = VideoStills.shared.picture(of: url, at: time, origamiPreview: node.origamiTransform) {
             if let seconds = VideoStills.shared.duration(of: url) { onVideoDuration?(source, seconds) }
             if let size = VideoStills.shared.naturalSize(of: url) { onVideoSize?(source, size) }
             entry.picture.contents = still
@@ -1705,6 +2038,10 @@ public final class LayerRenderer {
     /// typed in, a blinking caret after the text. The blink is a Core Animation animation,
     /// so it costs the prototype no frames.
     private func applyField(_ node: ResolvedLayer, to layer: CALayer, width: Double, height: Double) {
+        if let cursor = node.origamiFieldCursor {
+            applyImportedField(node, to: layer, width: width, height: height, cursor: cursor)
+            return
+        }
         let clip: CALayer
         let text: CATextLayer
         let caret: CALayer
@@ -1759,9 +2096,7 @@ public final class LayerRenderer {
         text.font = font
         text.fontSize = fontSize
         if typed.isEmpty {
-            let placeholder = node.hasValue(.placeholderColor) ? finiteColor(node.value(.placeholderColor).colorValue)
-                : ColorValue(red: color.red, green: color.green, blue: color.blue, alpha: color.alpha * 0.3)
-            text.foregroundColor = placeholder.cgColor
+            text.foregroundColor = placeholderColor(of: node, typed: color).cgColor
         } else {
             text.foregroundColor = color.cgColor
         }
@@ -1783,19 +2118,251 @@ public final class LayerRenderer {
             : finite(start + typedWidth)
         caret.position = CGPoint(x: finite(padding + min(max(finite(caretStart), 0), available)),
                                  y: lineY + (lineHeight - caretHeight) / 2)
-        if node.isEditing {
-            let duration = styledCursor ? 1.0 : 1.1
-            if caret.animation(forKey: "blink")?.duration != duration {
-                let blink = CAKeyframeAnimation(keyPath: "opacity")
-                blink.values = styledCursor ? [0, 0, 1, 1] : [1, 1, 0, 0]
-                blink.keyTimes = styledCursor ? [0, 0.5, 0.5, 1] : [0, 0.55, 0.55, 1]
-                blink.calculationMode = .discrete
-                blink.duration = duration
-                blink.repeatCount = .infinity
-                caret.add(blink, forKey: "blink")
-            }
-        } else {
+        blink(caret, editing: node.isEditing, styled: styledCursor)
+    }
+
+    private func placeholderColor(of node: ResolvedLayer, typed color: ColorValue) -> ColorValue {
+        node.hasValue(.placeholderColor) ? finiteColor(node.value(.placeholderColor).colorValue)
+            : ColorValue(red: color.red, green: color.green, blue: color.blue, alpha: color.alpha * 0.3)
+    }
+
+    private func blink(_ caret: CALayer, editing: Bool, styled: Bool) {
+        guard editing else {
             caret.removeAnimation(forKey: "blink")
+            return
+        }
+        let duration = styled ? 1.0 : 1.1
+        if caret.animation(forKey: "blink")?.duration != duration {
+            let blink = CAKeyframeAnimation(keyPath: "opacity")
+            blink.values = styled ? [0, 0, 1, 1] : [1, 1, 0, 0]
+            blink.keyTimes = styled ? [0, 0.5, 0.5, 1] : [0, 0.55, 0.55, 1]
+            blink.calculationMode = .discrete
+            blink.duration = duration
+            blink.repeatCount = .infinity
+            caret.add(blink, forKey: "blink")
+        }
+    }
+
+    /// The clear button of Origami's iOS Text Field (ios.TextField.diamond): its `Clear`
+    /// shape layer, 17 points square, a circle with a cross cut out of it by parity.
+    private static let clearGlyph: CGPath = {
+        let path = CGMutablePath()
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
+        func curve(_ c1: (CGFloat, CGFloat), _ c2: (CGFloat, CGFloat), _ end: (CGFloat, CGFloat)) {
+            path.addCurve(to: point(end.0, end.1), control1: point(c1.0, c1.1), control2: point(c2.0, c2.1))
+        }
+        func line(_ x: CGFloat, _ y: CGFloat) { path.addLine(to: point(x, y)) }
+        let near: CGFloat = 3.805579647421837, far: CGFloat = 13.194421112537384
+        path.move(to: point(8.5, 17))
+        curve((far, 17), (17, far), (17, 8.5))
+        curve((17, near), (far, 0), (8.5, 0))
+        curve((near, 0), (0, near), (0, 8.5))
+        curve((0, far), (near, 17), (8.5, 17))
+        path.closeSubpath()
+        path.move(to: point(5.3179671466350555, 6.378679722547531))
+        curve((5.025072783231735, 6.085785359144211), (5.02509406208992, 5.610892415046692), (5.3179671466350555, 5.318019330501556))
+        curve((5.61083921790123, 5.0251467525959015), (6.085732668638229, 5.025124967098236), (6.37862703204155, 5.318019330501556))
+        line(8.499947309494019, 7.439339607954025)
+        line(10.621267080307007, 5.318019330501556)
+        curve((10.914141178131104, 5.0251467525959015), (11.389033615589142, 5.025124967098236), (11.681927978992462, 5.318019330501556))
+        curve((11.974822342395782, 5.610913693904877), (11.974800050258636, 6.085806638002396), (11.681927978992462, 6.378679722547531))
+        line(9.560607194900513, 8.5)
+        line(11.681927978992462, 10.62132078409195)
+        curve((11.974822342395782, 10.914214134216309), (11.974800050258636, 11.389107584953308), (11.681927978992462, 11.681979656219482))
+        curve((11.389054894447327, 11.974853754043579), (10.914161443710327, 11.974874019622803), (10.621267080307007, 11.681979656219482))
+        line(8.499947309494019, 9.560659885406494)
+        line(6.37862703204155, 11.681979656219482)
+        curve((6.085754454135895, 11.974853754043579), (5.610861510038376, 11.974874019622803), (5.3179671466350555, 11.681979656219482))
+        curve((5.025072783231735, 11.389085292816162), (5.02509406208992, 10.914192855358124), (5.3179671466350555, 10.62132078409195))
+        line(7.439287424087524, 8.5)
+        line(5.3179671466350555, 6.378679722547531)
+        path.closeSubpath()
+        return path
+    }()
+
+    /// The clear glyph's color: the Start and End of the component's Transition, whose
+    /// Progress is the Clear layer's Interaction Down.
+    private static let clearColor = ColorValue(red: 84.0 / 255, green: 84.0 / 255, blue: 88.0 / 255, alpha: 0.65)
+    private static let pressedClearColor = ColorValue(red: 0, green: 0, blue: 0, alpha: 0.1)
+
+    /// Origami's iOS Text Field is a component, drawn here as its layers lay out. A Text
+    /// Container with 2 points of padding each side holds a row of the Display Text (or
+    /// the Placeholder text, hung from a Placeholder Group with no width) and the Cursor;
+    /// a 32-point Clear column follows it while the clear button shows. Both text layers
+    /// are Text Layers the size of their text, centered in the field's height.
+    private func applyImportedField(_ node: ResolvedLayer, to layer: CALayer, width: Double, height: Double, cursor: ColorValue) {
+        let container: CALayer
+        let caret: CALayer
+        let text: OrigamiTextLayer
+        let clear: CAShapeLayer
+        if let parts = layer.sublayers, parts.count == 2, let glyph = parts[1] as? CAShapeLayer,
+           let row = parts[0].sublayers, row.count == 2, let existing = row[1] as? OrigamiTextLayer {
+            container = parts[0]
+            caret = row[0]
+            text = existing
+            clear = glyph
+        } else {
+            container = CALayer()
+            container.masksToBounds = true
+            container.anchorPoint = .zero
+            caret = CALayer()
+            caret.anchorPoint = .zero
+            text = OrigamiTextLayer()
+            text.anchorPoint = .zero
+            // A Text Layer keeps RenderLayer's clipping default (`showImported`).
+            text.masksToBounds = true
+            // The Cursor comes first among the Text Container's layers: it is drawn under the text.
+            container.sublayers = [caret, text]
+            clear = CAShapeLayer()
+            clear.anchorPoint = .zero
+            clear.bounds = CGRect(x: 0, y: 0, width: 17, height: 17)
+            clear.path = Self.clearGlyph
+            clear.fillRule = .evenOdd
+            layer.sublayers = [container, clear]
+        }
+
+        let fontSize = finite(node.value(.fontSize).numberValue, or: 1).clampedFinite(FontBook.sizes)
+        let baseFont = font(of: node, size: fontSize)
+        let family = node.value(.fontFamily).textValue
+        let weight = finite(node.value(.fontWeight).numberValue, or: 400)
+        let italic = node.value(.italic).boolValue
+        func measure(_ string: String) -> Size2 {
+            let size = TextMeasurer.measure(string, fontSize: fontSize, weight: weight, family: family, italic: italic,
+                                            maxWidth: nil, origami: true, fallbackFace: node.origamiFallbackFace)
+            return Size2(width: max(finite(size.width), 0), height: max(finite(size.height), 0))
+        }
+        let typed = node.value(.text).textValue
+        let editing = node.isEditing
+        let clearShown = node.showsClearButton
+        let containerWidth = max(width - (clearShown ? ResolvedLayer.clearColumnWidth : 0), 0)
+        let inner = max(containerWidth - 4, 0)
+        // The field compares the text's width with the Text Container's. Once editing ends,
+        // text that overflows is cut to the longest start that fits, less 2 characters, and
+        // "..." is added.
+        let fullSize = typed.isEmpty ? nil : measure(typed)
+        let overflows = fullSize.map { $0.width >= containerWidth } ?? false
+        var shown = typed
+        if overflows, !editing {
+            var fit = 0, over = typed.count + 1
+            while over - fit > 1 {
+                let middle = (fit + over) / 2
+                if measure(String(typed.prefix(middle))).width <= containerWidth { fit = middle } else { over = middle }
+            }
+            shown = String(typed.prefix(max(fit - 2, 0))) + "..."
+        }
+        let string = typed.isEmpty ? node.value(.placeholder).textValue : shown
+        let drawn = overflows && !editing ? measure(shown) : fullSize ?? measure(string)
+        let typedWidth = typed.isEmpty ? 0 : drawn.width
+        let alignment = node.value(.textAlignment).textValue
+        // The Text Container's alignment, which overflow while editing pins to the end.
+        let lean: Double = editing && overflows ? 1 : alignment == "Center" ? 0.5 : alignment == "Right" ? 1 : 0
+        let start = finite(2 + (inner - typedWidth) * lean)
+
+        container.bounds = CGRect(x: 0, y: 0, width: containerWidth, height: height)
+        container.position = .zero
+        let scale = safeContentsScale
+        if text.contentsScale != scale {
+            text.contentsScale = scale
+            text.setNeedsDisplay()
+        }
+        text.bounds = CGRect(x: 0, y: 0, width: drawn.width, height: drawn.height)
+        text.position = CGPoint(x: typed.isEmpty ? finite(start - drawn.width * lean) : start,
+                                y: finite((height - drawn.height) / 2))
+        let textColor = finiteColor(node.value(.textColor).colorValue)
+        let inputs = ImportedText(
+            text: string, styles: [], family: family, fallbackFace: node.origamiFallbackFace, size: fontSize,
+            weight: weight, italic: italic, color: typed.isEmpty ? placeholderColor(of: node, typed: textColor) : textColor,
+            alignment: alignment, vertical: "Middle", singleLine: false, fonts: FontBook.generation
+        )
+        let textAlignment: NSTextAlignment = alignment == "Center" ? .center : alignment == "Right" ? .right : .left
+        text.show(inputs, alignment: textAlignment, vertical: .middle) {
+            var base: [NSAttributedString.Key: Any] = [:]
+            base[.foregroundColor] = PlatformColor(cgColor: inputs.color.cgColor)
+            return OrigamiTextLayout(inputs.text, styles: [], font: baseFont, family: inputs.family,
+                                     fallbackFace: inputs.fallbackFace, alignment: textAlignment, base: base)
+        }
+
+        // The Animated Cursor: 2 points wide, 1.3 times the font size tall, fully rounded,
+        // centered on the end of the row. Its fade is the runtime's, on the prototype's clock.
+        let caretHeight = fontSize * 1.3
+        caret.isHidden = !editing
+        caret.backgroundColor = finiteColor(cursor).cgColor
+        caret.cornerRadius = min(1, caretHeight / 2)
+        caret.bounds = CGRect(x: 0, y: 0, width: 2, height: caretHeight)
+        caret.position = CGPoint(x: finite(start + typedWidth - 1), y: finite((height - caretHeight) / 2))
+        caret.opacity = Float(finite(node.caretOpacity ?? 1))
+
+        // The Clear Icon is 24 points square, centered in its column, and the glyph in it.
+        clear.isHidden = !clearShown
+        clear.fillColor = (node.isClearPressed ? Self.pressedClearColor : Self.clearColor).cgColor
+        clear.contentsScale = scale
+        clear.position = CGPoint(x: finite(width - 24.5), y: finite(height / 2 - 8.5))
+    }
+
+    /// What imported text is set from. The faces Core Text knows are part of it: a family
+    /// whose file has arrived sets differently from then on.
+    nonisolated private struct ImportedText: Hashable {
+        var text: String
+        var styles: [Value]
+        var family: String
+        var fallbackFace: String?
+        var size: Double
+        var weight: Double
+        var italic: Bool
+        var color: ColorValue
+        var alignment: String
+        var vertical: String
+        var singleLine: Bool
+        var fonts: Int
+        var typography = OrigamiTextLayout.Typography()
+    }
+
+    /// Imported text is DRTextLayer's: DTTextBuilder's lines, placed in the whole view.
+    private func showImported(_ node: ResolvedLayer, in text: OrigamiTextLayer) {
+        // Origami's Text Layer has no Masks To Bounds port and keeps RenderLayer's clipping
+        // default. Core Animation blends translucent fills underneath unclipped text differently.
+        text.masksToBounds = true
+        let fontSize = finite(node.value(.fontSize).numberValue, or: 1).clampedFinite(FontBook.sizes)
+        let baseFont = font(of: node, size: fontSize)
+        let inputs = ImportedText(
+            text: node.value(.text).textValue, styles: node.value(.textStyles).arrayValue,
+            family: node.value(.fontFamily).textValue, fallbackFace: node.origamiFallbackFace, size: fontSize,
+            weight: finite(node.value(.fontWeight).numberValue, or: 400), italic: node.value(.italic).boolValue,
+            color: node.value(.textColor).colorValue, alignment: node.value(.textAlignment).textValue,
+            vertical: node.value(.textVerticalAlignment).textValue, singleLine: node.value(.singleLine).boolValue,
+            fonts: FontBook.generation, typography: OrigamiTextLayout.Typography(node)
+        )
+        let alignment: NSTextAlignment = switch inputs.alignment {
+        case "Center": .center
+        case "Right": .right
+        default: .left
+        }
+        let vertical: OrigamiTextLayer.Vertical = switch inputs.vertical {
+        case "Middle": .middle
+        case "Bottom": .bottom
+        default: .top
+        }
+        text.show(inputs, alignment: alignment, vertical: vertical) {
+            var base: [NSAttributedString.Key: Any] = [:]
+            base[.foregroundColor] = PlatformColor(cgColor: inputs.color.cgColor)
+            // Origami's End truncation, which Tango imports as a single line.
+            return OrigamiTextLayout(
+                inputs.text, styles: inputs.styles, font: baseFont, family: inputs.family,
+                fallbackFace: inputs.fallbackFace, alignment: alignment, truncates: inputs.singleLine,
+                typography: inputs.typography, base: base
+            ) { fields, attributes in
+                // DTTextBuilder's `_dictionaryAttribute` for a Text Style Builder run.
+                attributes[.foregroundColor] = PlatformColor(cgColor: fields[4].colorValue.cgColor)
+                attributes[.backgroundColor] = PlatformColor(cgColor: fields[5].colorValue.cgColor)
+                attributes[.strokeColor] = PlatformColor(cgColor: fields[6].colorValue.cgColor)
+                // The sign is the mode: negative fills and strokes.
+                attributes[.strokeWidth] = -fields[7].numberValue
+                let decoration = fields[9].numberValue
+                attributes[.underlineStyle] = decoration == 1 ? NSUnderlineStyle.single.rawValue
+                    : decoration == 2 ? NSUnderlineStyle.double.rawValue : 0
+                attributes[OrigamiTextLayer.strikethrough] = decoration == 3 ? NSUnderlineStyle.single.rawValue
+                    : decoration == 4 ? NSUnderlineStyle.double.rawValue : 0
+            }
         }
     }
 
@@ -1987,15 +2554,23 @@ public final class LayerRenderer {
 
     private func applyShadow(_ node: ResolvedLayer, to layer: CALayer, path: CGPath?) {
         let radius = finite(node.value(.shadowRadius).numberValue).clampedFinite(0...LayerRenderer.maxShadowRadius)
-        guard radius > 0 else {
+        // Origami can cast a hard shadow. Older Tango documents use zero radius for off.
+        let separateOpacity = node.origamiTransform && node.hasValue(.shadowOpacity)
+        let opacity = finite(node.value(.shadowOpacity).numberValue).clampedFinite(0...1)
+        guard opacity > 0, radius > 0 || separateOpacity else {
             layer.shadowOpacity = 0
             layer.shadowPath = nil
             return
         }
         let color = finiteColor(node.value(.shadowColor).colorValue)
         let offset = node.value(.shadowOffset).pointValue
-        layer.shadowColor = ColorValue(red: color.red, green: color.green, blue: color.blue).cgColor
-        layer.shadowOpacity = Float(min(max(finite(color.alpha, or: 1), 0), 1))
+        if separateOpacity {
+            layer.shadowColor = color.cgColor
+            layer.shadowOpacity = Float(opacity)
+        } else {
+            layer.shadowColor = ColorValue(red: color.red, green: color.green, blue: color.blue).cgColor
+            layer.shadowOpacity = Float(color.alpha * opacity)
+        }
         layer.shadowRadius = radius
         layer.shadowOffset = CGSize(width: finite(offset.x), height: finite(offset.y))
         layer.shadowPath = path

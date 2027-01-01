@@ -141,5 +141,5 @@ extension StandardPatches {
                         inputs: [PortSpec("loop", "Loop", .bool)], outputs: [PortSpec("any", "Any", .bool)]).wholeLoop { ctx in
             ctx.outputs = [[.bool(ctx.inputs[0].contains(where: \.boolValue))]]
         },
-    ]
+    ] + origamiLoopPatches
 }

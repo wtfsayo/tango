@@ -15,17 +15,34 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
     public let isMaskGroup: Bool
     /// Whether the layer's 3D transform follows Origami's renderer (see `Layer.origamiTransform`).
     public let origamiTransform: Bool
+    package let origamiImageScales: [String: Double]?
     /// Whether rounded corners follow continuous curves: Origami's Smooth Corners setting
     /// when a document sets it, and Tango's own continuous corners otherwise.
-    public let continuousCorners: Bool
+    public var continuousCorners: Bool { value(.smoothing).boolValue }
+    /// Origami stores both stroke enums as unsigned bytes after converting the input to an integer.
+    package static func strokeCode(_ value: Value) -> UInt8 {
+        UInt8(truncatingIfNeeded: OrigamiAnimation.integer(value.numberValue))
+    }
     /// Whether the layer is an Origami Rectangle, whose fill is drawn as a corner path.
     public let origamiRectangle: Bool
+    package let isScreenContent: Bool
+    package let origamiFallbackFace: String?
     package let origamiBorderPosition: Layer.BorderPosition?
     public var overrides: [LayerProperty: Value]
+    /// Layout writes points over the size input. Keep its fractions for a second
+    /// placement (including a wrap's stretch pass) or a resize of this tree.
+    var percentInput: Size2?
     private let stored: [LayerProperty: Value]
+    private let origamiTextInput: Bool
     public var children: [ResolvedLayer]
     /// Set on the text field the person is typing in.
     public var isEditing = false
+    /// Set on an imported iOS Text Field while a finger that came down on its clear button
+    /// is held: the component's Interaction Down, which tints the glyph.
+    public var isClearPressed = false
+    /// Set by the runtime on an imported iOS Text Field being typed in: its Animated
+    /// Cursor's opacity this frame. Without one the cursor is opaque.
+    public var caretOpacity: Double?
     /// For a stack, after layout: how long its content is along its axis, padding included.
     public internal(set) var contentLength = 0.0
     /// After layout: the point in the parent that `position` counts from, the view's anchor
@@ -43,9 +60,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
     /// Set on a video by the runtime: where it is this frame and whether it is moving.
     /// Without one (the Canvas) a video shows the frame its `time` names.
     public var playhead: Playhead?
-    /// Set on an imported Origami screen that is being pushed or dismissed: how far its
-    /// own spring has got, and which way it is going. The renderer draws the Push
-    /// Background and edge shadow that ride with it (`LayerRenderer`).
+    /// An imported Push screen keeps its backdrop when its spring settles.
     public var importedPush: ImportedPush?
 
     // Camera streams and held frames are pictures, not seekable movie files.
@@ -140,21 +155,106 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         return ordered
     }
 
-    /// Marks the text field being typed in. Returns whether it was found.
+    /// Cursor Color (tag 15071) in ios.TextField.diamond, before source profile conversion.
+    package static let origamiDefaultCursor = ColorValue(red: 10 / 255, green: 132 / 255, blue: 1)
+
+    /// Older imports can have the component's Clear Button but no Cursor Color. Rendering,
+    /// caret timing and hit testing must still agree that this is the component, not a raw input.
+    package var origamiFieldCursor: ColorValue? {
+        guard kind == .textField, origamiTransform else { return nil }
+        if hasValue(.cursorColor) { return value(.cursorColor).colorValue }
+        return stored[.clearButton] == nil ? nil : Self.origamiDefaultCursor
+    }
+
+    /// How a text field was marked as being typed in.
+    public enum EditingMark: Sendable {
+        case field
+        /// An imported iOS Text Field, whose Animated Cursor took the opacity given.
+        case animatedCaret
+    }
+
+    /// Marks the text field being typed in, giving an imported iOS Text Field's Animated
+    /// Cursor `caretOpacity`. Returns nil when the field is not found.
     @discardableResult
-    public mutating func markEditing(_ hit: Hit) -> Bool {
+    public mutating func markEditing(_ hit: Hit, caretOpacity: Double) -> EditingMark? {
         if id == hit.layer, instance == hit.instance {
             isEditing = true
-            return true
+            guard origamiFieldCursor != nil else { return .field }
+            self.caretOpacity = caretOpacity
+            return .animatedCaret
         }
-        for index in children.indices where children[index].markEditing(hit) { return true }
+        for index in children.indices {
+            if let mark = children[index].markEditing(hit, caretOpacity: caretOpacity) { return mark }
+        }
+        return nil
+    }
+
+    /// Marks the imported text field whose clear button is held. Returns whether the field
+    /// was found showing its clear button: a button that has gone lets go of its press.
+    @discardableResult
+    public mutating func markClearPressed(_ hit: Hit) -> Bool {
+        if id == hit.layer, instance == hit.instance {
+            isClearPressed = showsClearButton
+            return isClearPressed
+        }
+        for index in children.indices where children[index].markClearPressed(hit) { return true }
         return false
     }
 
-    /// Shows what was typed into text fields. A field whose text a cable drives keeps the
-    /// cable's value.
+    /// The Clear Button choice a value names, as a number (`LayerProperty.clearButtonModes`):
+    /// a choice's name, or its number as the component's Integer input and Option Picker take it.
+    public static func clearButtonMode(_ value: Value) -> Int {
+        let modes = LayerProperty.clearButtonModes
+        let number: Double
+        if case let .text(text) = value {
+            if let named = modes.firstIndex(of: text) { return named }
+            number = Double(text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        } else {
+            number = value.numberValue
+        }
+        return min(max(OrigamiAnimation.integer(number), 0), modes.count - 1)
+    }
+
+    /// The width of an imported iOS Text Field's Clear column, which holds its clear button
+    /// at the trailing end of the field and takes that much from the text while it shows.
+    public static let clearColumnWidth = 32.0
+
+    /// Whether this imported iOS Text Field shows its clear button this frame: never, while
+    /// it is being edited with text in it, unless that is so, or always.
+    public var showsClearButton: Bool {
+        guard hasValue(.clearButton), origamiFieldCursor != nil else { return false }
+        let editingWithText = isEditing && !value(.text).textValue.isEmpty
+        switch Self.clearButtonMode(value(.clearButton)) {
+        case 1: return editingWithText
+        case 2: return !editingWithText
+        case 3: return true
+        default: return false
+        }
+    }
+
+    /// Whether `point` (in this layer's parent coordinates) is on the Clear column of the
+    /// text field `hit` names.
+    func isOnClearButton(_ point: Point2, of hit: Hit) -> Bool {
+        guard let field = locate(hit), field.layer.showsClearButton else { return false }
+        let local = CGPoint(x: point.x, y: point.y).applying(field.local)
+        let size = field.layer.size
+        return local.x >= size.width - Self.clearColumnWidth && local.x <= size.width && local.y >= 0 && local.y <= size.height
+    }
+
+    /// The layer a hit names, and the transform from this layer's parent's coordinates into its own.
+    private func locate(_ hit: Hit) -> (layer: ResolvedLayer, local: CGAffineTransform)? {
+        let local = transformToParent.inverted()
+        if id == hit.layer, instance == hit.instance { return (self, local) }
+        for child in children {
+            if let found = child.locate(hit) { return (found.layer, local.concatenating(found.local)) }
+        }
+        return nil
+    }
+
+    /// Native fields keep a cable's value. Imported fields sample that cable until editing
+    /// or Set Text takes ownership of the displayed text.
     public mutating func setTyped(_ typed: [Hit: String]) {
-        if kind == .textField, overrides[.text] == nil, let text = typed[Hit(layer: id, instance: instance)] {
+        if kind == .textField, origamiTextInput || overrides[.text] == nil, let text = typed[Hit(layer: id, instance: instance)] {
             overrides[.text] = .text(text)
         }
         for index in children.indices { children[index].setTyped(typed) }
@@ -168,23 +268,50 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         for index in children.indices { children[index].setContentOffsets(offsets) }
     }
 
-    public init(_ layer: Layer, overrides: [LayerID: [LayerProperty: Value]] = [:]) {
-        id = layer.id
+    // EvalLayerEnumerator gives the first enabled root the component's identity.
+    // Keep the other branches in the document, not in layout or hit testing.
+    private static func activeRoot(_ layer: Layer, enabled: (Layer) -> Bool) -> Layer? {
+        guard enabled(layer) else { return nil }
+        guard layer.origamiRootChoices == true else { return layer }
+        for child in layer.children {
+            if let root = activeRoot(child, enabled: enabled) { return root }
+        }
+        return nil
+    }
+
+    public init(_ instanceLayer: Layer, overrides: [LayerID: [LayerProperty: Value]] = [:]) {
+        let layer: Layer
+        if instanceLayer.origamiRootChoices == true {
+            layer = Self.activeRoot(instanceLayer) { child in
+                (overrides[child.id]?[.visible] ?? child.value(.visible)).boolValue
+            } ?? instanceLayer
+        } else {
+            layer = instanceLayer
+        }
+        id = instanceLayer.id
         instance = 0
         kind = layer.kind
-        name = layer.name
+        name = instanceLayer.name
         isPage = layer.isPage
         isMaskGroup = layer.maskGroup == true
         origamiTransform = layer.origamiTransform == true
-        continuousCorners = layer.smoothCorners ?? true
+        origamiImageScales = layer.origamiImageScales
         origamiRectangle = layer.origamiRectangle == true
+        isScreenContent = layer.screenContent == true
+        origamiFallbackFace = layer.origamiFallbackFace
         origamiBorderPosition = layer.origamiBorderPosition
         stored = layer.properties
+        origamiTextInput = layer.origamiTextInput == true
         shader = layer.shader.map { ResolvedShader(source: $0.source, values: $0.inputs) }
         custom = layer.custom.map { ResolvedCustom(kind: $0.kind, values: $0.inputs) }
         scene = layer.scene
         self.overrides = overrides[layer.id] ?? [:]
-        children = layer.children.map { ResolvedLayer($0, overrides: overrides) }.filter(\.isThere)
+        if layer.origamiRootChoices == true {
+            self.overrides[.visible] = .bool(false)
+            children = []
+        } else {
+            children = layer.children.map { ResolvedLayer($0, overrides: overrides) }.filter(\.isThere)
+        }
     }
 
     /// Resolves a tree whose properties may be driven by loops. A layer with a looped
@@ -197,30 +324,48 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
     }
 
     private init(
-        _ layer: Layer, loops: [LayerID: [LayerProperty: [Value]]], repeats: [LayerID: Int],
+        _ instanceLayer: Layer, loops: [LayerID: [LayerProperty: [Value]]], repeats: [LayerID: Int],
         index: Int, inherited: Bool, isRoot: Bool
     ) {
-        id = layer.id
+        let layer: Layer
+        if instanceLayer.origamiRootChoices == true {
+            layer = Self.activeRoot(instanceLayer) { child in
+                if repeats[child.id] == 0 || loops[child.id]?.values.contains(where: \.isEmpty) == true { return false }
+                if let loop = loops[child.id]?[.visible] { return loop[index % loop.count].boolValue }
+                return child.value(.visible).boolValue
+            } ?? instanceLayer
+        } else {
+            layer = instanceLayer
+        }
+        id = instanceLayer.id
         instance = index
         kind = layer.kind
-        name = layer.name
+        name = instanceLayer.name
         isPage = layer.isPage
         isMaskGroup = layer.maskGroup == true
         origamiTransform = layer.origamiTransform == true
-        continuousCorners = layer.smoothCorners ?? true
+        origamiImageScales = layer.origamiImageScales
         origamiRectangle = layer.origamiRectangle == true
+        isScreenContent = layer.screenContent == true
+        origamiFallbackFace = layer.origamiFallbackFace
         origamiBorderPosition = layer.origamiBorderPosition
         stored = layer.properties
+        origamiTextInput = layer.origamiTextInput == true
         shader = layer.shader.map { ResolvedShader(source: $0.source, values: $0.inputs) }
         custom = layer.custom.map { ResolvedCustom(kind: $0.kind, values: $0.inputs) }
         scene = layer.scene
         var values: [LayerProperty: Value] = [:]
-        var repeated = inherited || (repeats[layer.id] ?? 1) > 1
+        var repeated = inherited || (repeats[instanceLayer.id] ?? 1) > 1
         for (property, loop) in loops[layer.id] ?? [:] where !loop.isEmpty {
             values[property] = loop[index % loop.count]
             if loop.count > 1 { repeated = true }
         }
         overrides = values
+        if layer.origamiRootChoices == true {
+            overrides[.visible] = .bool(false)
+            children = []
+            return
+        }
         let inside = repeated && !isRoot
         children = layer.children.flatMap { child in
             ResolvedLayer.instances(of: child, loops: loops, repeats: repeats, index: index, inherited: inside)
@@ -263,7 +408,13 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
     }
 
     public func value(_ property: LayerProperty) -> Value {
-        if let own = overrides[property] ?? stored[property] { return own }
+        if let own = overrides[property] ?? stored[property] {
+            // ReflectiveConfiguratorHelper reads asMap(). Keep the original JSON on
+            // the input, but only objects configure the layer (arrays inside are fine).
+            if property == .reflectiveProps, origamiTransform { return .object(OrigamiJSON.object(own)) }
+            return own
+        }
+        if property == .lineCap, hasValue(.shapePath) { return .number(1) }
         if let followed = property.follows { return value(followed) }
         return property.defaultValue(for: kind)
     }
@@ -431,13 +582,14 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
     }
 }
 
-/// An imported Origami screen on its way in or out with the Push transition: the Progress
-/// of its own spring and which way it is going.
+/// Progress and direction of an imported Origami Push, including its presented state.
 public struct ImportedPush: Sendable, Hashable {
     /// 0 fully dismissed, 1 fully presented.
     public var progress: Double
     /// Whether the screen is arriving; false while it is leaving or being dragged back.
     public var presenting: Bool
+    /// The shadow and content enter layout separately, before either position rounds to Float.
+    package var edge: Double?
 
     public init(progress: Double, presenting: Bool) {
         self.progress = progress

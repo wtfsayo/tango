@@ -80,6 +80,9 @@ extension DocumentStore {
     /// The choices an input offers: a Play Sound patch's Sound lists the document's audio
     /// files after the system sounds, so an imported sound can be chosen again once changed.
     func options(for port: PaperEngine.Port, of node: PatchNode) -> [String] {
+        if port.id == LayerProperty.contentMode.rawValue, let id = node.layerID, let layer = document.layer(id) {
+            return layer.input(for: .contentMode).options
+        }
         guard node.kind == "playSound", port.id == "sound" else { return port.options }
         let files = assets.keys.filter { name in
             UTType(filenameExtension: (name as NSString).pathExtension)?.conforms(to: .audio) == true

@@ -141,6 +141,7 @@ public final class PrototypeHost {
         self.registry = registry
         ownAssets = package.assets
         runtime = Runtime(document: package.document, registry: registry)
+        runtime.origamiDeviceTime = { OrigamiDeviceTime(Date(), in: .autoupdatingCurrent) }
         renderer.loadsModelsInBackground = loadsModelsInBackground
         if let startScreen {
             runtime.startPage = startScreen
@@ -169,6 +170,9 @@ public final class PrototypeHost {
         }
         runtime.pictureMetadata = { [weak self, pictures] name in
             pictures.metadata(named: name, registry: self?.registry)
+        }
+        renderer.imageScaleProvider = { [weak self] name in
+            self?.runtime.pictureMetadata?(name)?.scale
         }
         renderer.animationData = { [weak self] in self?.assets[$0] }
         renderer.videoURL = { [weak self] source in
@@ -355,6 +359,7 @@ public final class PrototypeHost {
         guard !started else { return }
         started = true
         runtime.tick(dt: 0)
+        runtime.discardOpeningHaptics()
         renderer.render(runtime.resolved)
         runtime.sceneModels = renderer.sceneModels
     }
@@ -503,14 +508,20 @@ public final class PrototypeHost {
         profiler?.tickMS = (CACurrentMediaTime() - start) * 1000
         for effect in runtime.takeEffects() {
             switch effect {
+            case .origamiHaptic where !isOnScreen:
+                break
+            // Off screen the player's sounds were stopped; none starts until it is back.
+            case .origamiSound where !isOnScreen:
+                break
             case let .snapshot(layer, name):
                 renderCurrent()
                 if let id = UUID(uuidString: layer), let image = renderer.snapshot(layer: id) {
-                    pictures.keep(image, named: name)
+                    pictures.keep(image, named: name, scale: Double(renderer.contentsScale))
                 }
             case let .freezeImage(source, name):
                 if let image = pictures.picture(named: source, assets: assets, registry: registry) {
-                    pictures.keep(image, named: name)
+                    let scale = runtime.resolved.origamiImageScales?[source] ?? renderer.imageScaleProvider?(source) ?? 1
+                    pictures.keep(image, named: name, scale: scale)
                 }
             case let .mapSnapshot(id, name, center, span, size, showPOI):
                 if allowsMapRequests {

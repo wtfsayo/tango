@@ -109,7 +109,8 @@ import PaperModel
             "create_variation", "apply_variation", "clear_variations",
             "set_window", "undo", "redo",
             "mark_baseline", "get_changes", "compare_prototype",
-            "edit_transaction", "changes_since", "runtime_values", "render_tree", "runtime_diagnostics", "record_interaction",
+            "edit_transaction", "changes_since", "search_document", "asset_usage",
+            "runtime_values", "render_tree", "runtime_diagnostics", "logs", "record_interaction",
             "replay_interaction", "watch_values", "gesture_trace", "motion_trace", "compare_motion",
         ])
         for tool in tools { #expect((tool["inputSchema"] as? [String: Any])?["type"] as? String == "object") }
@@ -121,6 +122,7 @@ import PaperModel
             return (name, (tool["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool ?? false)
         })
         #expect(readOnly["runtime_diagnostics"] == true && readOnly["edit_transaction"] == false)
+        #expect(readOnly["search_document"] == true && readOnly["asset_usage"] == true)
     }
 
     /// What the app knows of the running prototype, as states and counts: never an
@@ -741,7 +743,8 @@ import PaperModel
             "get_document", "edit_document", "view_prototype", "interact_prototype",
             "profile_scene", "capture_debug_view", "inspect_material", "compare_render_quality",
             "apply_variation", "undo", "redo", "mark_baseline", "get_changes", "compare_prototype",
-            "edit_transaction", "changes_since", "runtime_values", "render_tree", "runtime_diagnostics", "record_interaction",
+            "edit_transaction", "changes_since", "search_document", "asset_usage",
+            "runtime_values", "render_tree", "runtime_diagnostics", "logs", "record_interaction",
             "replay_interaction", "watch_values", "gesture_trace", "motion_trace", "compare_motion",
         ]
         for tool in tools {

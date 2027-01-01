@@ -4,27 +4,22 @@ import PaperEngine
 
 nonisolated extension OrigamiGraph {
     func handlesSpatial(_ source: SourcePatch) -> Bool {
-        source.builtin == 8001 || source.builtin == 8004 || source.prototype == "builtin.layer.convertPosition"
+        source.prototype == "builtin.layer.convertPosition"
     }
 
     mutating func prepareSpatial() throws {
         for id in patchOrder {
             guard let source = patches[id] else { continue }
             if handlesSpatial(source) {
-                let make = source.builtin == 8001
-                let convert = source.prototype == "builtin.layer.convertPosition"
-                var node = PatchNode(kind: convert ? "origamiConvertPosition" : make ? "vector3D" : "split3D",
+                var node = PatchNode(kind: "origamiConvertPosition", position: source.position ?? .zero,
                                      name: source.name.isEmpty ? nil : source.name)
-                if let position = source.position { node.position = position }
-                let inputNames = convert ? ["from", "position", "anchor", "to", "toAnchor"] : make ? ["x", "y", "z"] : ["vector"]
-                let outputNames = convert ? ["position", "error"] : make ? ["vector"] : ["x", "y", "z"]
-                for (port, name) in zip(source.inputs, inputNames) {
+                for (port, name) in zip(source.inputs, ["from", "position", "anchor", "to", "toAnchor"]) {
                     ports[id, default: [:]][port.id] = name
-                    if convert && (name == "from" || name == "to") {
+                    if name == "from" || name == "to" {
                         if let target = targets[port.id], target != 0 {
                             node.inputs[name] = .text(layers[target]?.id.uuidString ?? "missing")
                         }
-                    } else if (convert && name == "position") || (!make && !convert && name == "vector") {
+                    } else if name == "position" {
                         if let raw = valueTables[port.id] ?? port.defaultTable,
                            try buffer.scalar(raw, 0, 1) == 2, let vector = try buffer.field(raw, 3) {
                             node.inputs[name] = .array([.number(try buffer.double(vector)),
@@ -35,7 +30,7 @@ nonisolated extension OrigamiGraph {
                         node.inputs[name] = value
                     }
                 }
-                for (port, name) in zip(source.outputs, outputNames) { ports[id, default: [:]][port.id] = name }
+                for (port, name) in zip(source.outputs, ["position", "error"]) { ports[id, default: [:]][port.id] = name }
                 nodes[id] = node
             }
             guard var layer = layers[id] else { continue }

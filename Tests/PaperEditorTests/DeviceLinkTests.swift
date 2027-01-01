@@ -408,32 +408,37 @@ import PaperModel
             return nil
         }.first }
 
-        // A finger, a move, a lift, typing: in order, in the prototype's points, the finger
-        // with an id of the phone's own.
+        // A finger, its pressure, a move, a lift, typing: in order, in the prototype's points,
+        // the finger with an id of the phone's own. The Mac reads pressure, so the phone sends
+        // it; a mouse's pressure is not a phone's.
+        #expect(phone.macTakesForce)
         host.send(.touchBegan(id: 3, Point2(x: 10, y: 20)))
+        host.send(.touchForce(id: 3, 2.5))
         host.send(.touchChanged(id: 3, Point2(x: 15, y: 25)))
         host.send(.touchEnded(id: 3, Point2(x: 15, y: 25)))
         host.send(.hover(Point2(x: 1, y: 1)))
+        host.send(.mouseForce(1))
         host.send(.text("hi"))
         host.send(.deleteBackward)
-        try await wait("the input") { played.count == 5 }
+        try await wait("the input") { played.count == 6 }
         let base = try #require(finger(3))
         #expect(played == [
-            .touchBegan(id: base + 3, Point2(x: 10, y: 20)), .touchChanged(id: base + 3, Point2(x: 15, y: 25)),
-            .touchEnded(id: base + 3, Point2(x: 15, y: 25)), .text("hi"), .deleteBackward,
+            .touchBegan(id: base + 3, Point2(x: 10, y: 20)), .touchForce(id: base + 3, 2.5),
+            .touchChanged(id: base + 3, Point2(x: 15, y: 25)), .touchEnded(id: base + 3, Point2(x: 15, y: 25)),
+            .text("hi"), .deleteBackward,
         ])
         #expect(screens.allSatisfy { $0 == host.screenSize })
 
         // The Mac stops sending the prototype with a finger down: it is let go of there,
         // and the phone's own late release is not played again.
         host.send(.touchBegan(id: 1, Point2(x: 5, y: 5)))
-        try await wait("the second finger") { played.count == 6 }
+        try await wait("the second finger") { played.count == 7 }
         mac.withdraw(prototype: "doc")
         #expect(played.last == .touchCancelled(id: base + 1))
         try await wait("it to close") { phone.live == nil }
         host.send(.touchCancelled(id: 1))
         try await Task.sleep(for: .milliseconds(200))
-        #expect(played.count == 7)
+        #expect(played.count == 8)
 
         // A touch that crosses the link as the Mac switches windows is not played in the
         // one left behind.
@@ -452,9 +457,9 @@ import PaperModel
         try await wait("the prototype again") { phone.live?.id == "doc" }
         let again = try #require(phone.live?.host)
         again.send(.keyDown("a"))
-        try await wait("the key") { played.count == 8 }
+        try await wait("the key") { played.count == 9 }
         phone.unpair()
-        try await wait("letting go") { played.count == 9 }
+        try await wait("letting go") { played.count == 10 }
         #expect(played.last == .keyUp("a"))
         mac.isEnabled = false
     }

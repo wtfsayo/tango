@@ -31,7 +31,8 @@ public struct Navigation: Sendable, Equatable {
 
     /// How close to the left edge a finger must come down to swipe back, in points.
     public static let edgeWidth = 20.0
-    /// Origami's ios.Screen uses a 30-point edge zone for its Push edge swipe.
+    /// Origami's ios.Screen passes 30 points to its ios.EdgeSwipe as Edge Threshold: a
+    /// swipe starts only from a frame whose pointer was nearer the left edge than that.
     public static let origamiEdgeWidth = 30.0
 
     /// How far the screen underneath drifts during a push, as a share of the width.
@@ -44,7 +45,8 @@ public struct Navigation: Sendable, Equatable {
         public var style: Style
         var origamiTiming = false
         /// Whether a finger at the left edge can drag this screen back. On by default,
-        /// as in Tango and in Origami's Screen with Edge Swipe on.
+        /// as in Tango and in Origami's Screen with Edge Swipe on. An imported ios.Screen
+        /// is dragged through its own `EdgeDrag`, not `Move`.
         var edgeSwipe = true
         /// The Navigate patch that put this screen on the stack. A live Edge Swipe
         /// update from another Navigate patch for the same screen does not apply.
@@ -102,6 +104,86 @@ public struct Navigation: Sendable, Equatable {
         var stepped = false
         /// Set for a screen imported from material.Screen, whose transition is its own.
         var material: Material?
+        // ios.Screen gates both styles on Push Progress. It diverges from the
+        // position spring when a modal dismisses at Speed 11.5 instead of 10.
+        var pushGate: PushGate?
+
+        var iosScreenVisible: Bool {
+            progress > 0 && (target == 1 || (pushGate?.progress ?? progress) >= 0.001)
+        }
+    }
+
+    struct PushGate: Sendable, Equatable {
+        var progress: Double
+        var velocity: Double
+    }
+
+    /// ios.EdgeSwipeDetection (191c1265) inside each ios.Screen (1aed3f0f): its Mouse
+    /// reads the first touch, origami.Velocity (91638d30) takes the X difference from the
+    /// previous frame, and Switch 2957995236479752706 turns Swiping on when the pointer
+    /// moved right by more than 0.2 points from a frame nearer the left edge than the
+    /// Edge Threshold, off when the touch lifts. Every instance reads the same pointer in
+    /// the same frame, so one copy serves all of them.
+    struct EdgePointer: Sendable, Equatable {
+        /// Velocity's Delay 1. Nil before the first frame: Velocity is 0 on the first.
+        var lastX: Double?
+        /// Delay 1 17243678694883707709 of Less Than 3660038403524166859.
+        var wasInEdge = false
+        /// Pulse 4434927437237913178, which turns Swiping off when Left lifts.
+        var wasDown = false
+        /// And 131666737021001541 last frame: the Switch turns on only as it rises.
+        var wasStarting = false
+        var swiping = false
+        /// This frame's Touch Velocity, in points since the last frame.
+        var velocity = 0.0
+        /// The device width the screens' Width inputs read.
+        var width = 0.0
+    }
+
+    /// One ios.Screen's ios.EdgeSwipe (95c72f96) and the switches that decide whether its
+    /// Progress follows the drag. Dragging Progress replaces the Push spring's Progress
+    /// from the first dragged frame until Present or Dismiss (Dismissed by Dragging), and
+    /// Presented turns off the frame after Will Dismiss.
+    struct EdgeDrag: Sendable, Equatable {
+        /// Switch 12322144381017085102, the Interaction's Enable: on at Present, off at Dismiss.
+        var interactive = false
+        /// The touch the Interaction 9439918892733700469 holds: its Down.
+        var touch: Int?
+        /// Last frame's Dragging, for Delay 1 16171927739776609059 and Touch Up 8381312304377412062.
+        var dragging = false
+        /// Sample and Hold 7814672116491153889: the last dragged frame's Touch Velocity.
+        var held = 0.0
+        /// Smooth value on drag release's Output, which Add 16493913515592276249 reads a frame later.
+        var output = 0.0
+        /// Smooth Value 13038388072715677665.
+        var smooth = 0.0
+        /// Sticky Boundaries' origami.Velocity Delay 1; nil before its first frame.
+        var lastAdd: Double?
+        /// Delay 1 6263648890287185347: that velocity a frame late.
+        var lastVelocity = 0.0
+        /// Sample and Hold 17278111562313926733: the velocity held at Touch Up.
+        var flick = 0.0
+        /// Delay 18345849476889557794 (0.1 s, When Decreasing) on the Reset pulse: its last
+        /// input, output and pending fall. A new rise cancels the previous fall.
+        var wasReset = false
+        var resetting = false
+        var resetFall: Double?
+        /// Will Dismiss, which the Presented Switch 18175113068238415166 reads on the next frame.
+        var willDismiss = false
+        /// Switch 10025496581458526091.
+        var dismissedByDragging = false
+        /// Switch 17538281250883072547, the "hold" in the screen's Enable, and Pulse
+        /// 9583318007782151371's last Push Progress < 0.001. Tracked while dragged: a
+        /// presented screen not dragged always has it on.
+        var hold = true
+        var wasBelow = false
+        /// Dragging Progress 6000184441418622067: Progress of Output from Width to 0.
+        var progress = 1.0
+    }
+
+    struct EdgePulse: Sendable, Equatable {
+        var present = false
+        var dismiss = false
     }
 
     /// A material.Screen's transition, as Origami builds it: Push is a Pop Animation
@@ -150,6 +232,16 @@ public struct Navigation: Sendable, Equatable {
     /// The page whose spring the public `move` mirrors, when it is an imported one.
     private var springMove: LayerID?
     private var nextRank = 0
+    /// Imported ios.Screen Push screens that have been presented, and the pointer their
+    /// edge swipes read.
+    private var edges: [LayerID: EdgeDrag] = [:]
+    private var pointer = EdgePointer()
+    /// The frame clock the Reset Delay reads, and each screen's edge state as the current
+    /// frame began with the Present and Dismiss pulses it has had, so a pulse from a
+    /// patch evaluates the frame again as Origami evaluates it once.
+    private var edgeClock = 0.0
+    private var edgeStarts: [LayerID: EdgeDrag] = [:]
+    private var edgePulses: [LayerID: EdgePulse] = [:]
 
     public init() {}
 
@@ -176,6 +268,9 @@ public struct Navigation: Sendable, Equatable {
         stack.removeAll { !known.contains($0.page) }
         springs = springs.filter { known.contains($0.key) && ($0.value.under.map(known.contains) ?? true) }
         restVelocity = restVelocity.filter { known.contains($0.key) }
+        edges = edges.filter { known.contains($0.key) }
+        edgeStarts = edgeStarts.filter { known.contains($0.key) }
+        edgePulses = edgePulses.filter { known.contains($0.key) }
         if let move, !known.contains(move.over) || !known.contains(move.under) {
             self.move = nil
             springMove = nil
@@ -200,6 +295,10 @@ public struct Navigation: Sendable, Equatable {
         springMove = nil
         nextRank = 1
         stack = [Entry(page: page, style: .replace)]
+        edges.removeAll()
+        edgeStarts.removeAll()
+        edgePulses.removeAll()
+        pointer = EdgePointer()
     }
 
     /// Starts over the way a prototype opens. On `page` alone, with nothing to go back to,
@@ -238,17 +337,13 @@ public struct Navigation: Sendable, Equatable {
         }
     }
 
-    /// Whether a finger at the left edge can drag the screen on top away: one that was
-    /// pushed with edge swipe allowed, as on iPhone, with nothing else moving.
+    /// Whether a finger at the left edge can drag the screen on top away: one that Tango
+    /// pushed with edge swipe allowed, as on iPhone, with nothing else moving. Imported
+    /// screens are dragged by their own ios.Screen edge swipe (`samplePointer`), and
+    /// material.Screen has none.
     public var canSwipeBack: Bool {
         stack.count > 1 && stack.last?.style == .push && stack.last?.edgeSwipe == true
-            && stack.last?.material != true && (move == nil || move?.dragging == true)
-    }
-
-    /// The left-edge zone for the screen on top: imported Origami screens use the
-    /// source 30 points, while Tango's own screens keep `edgeWidth`.
-    public var swipeBackWidth: Double {
-        stack.last?.origamiTiming == true ? Self.origamiEdgeWidth : Self.edgeWidth
+            && stack.last?.origamiTiming != true && (move == nil || move?.dragging == true)
     }
 
     /// Allows or forbids the edge swipe on a screen on the stack, as a live Edge Swipe
@@ -271,11 +366,8 @@ public struct Navigation: Sendable, Equatable {
             move = held
         } else {
             guard canSwipeBack else { return }
-            springMove = nil
-            // The finger takes the screen from its spring: no settled velocity carries on.
-            restVelocity[top] = nil
             move = Move(over: top, under: under, style: .push, back: false, shown: shown, velocity: 0,
-                        response: Navigation.defaultResponse, dragging: true, origamiTiming: stack.last?.origamiTiming == true)
+                        response: Navigation.defaultResponse, dragging: true)
         }
     }
 
@@ -301,7 +393,15 @@ public struct Navigation: Sendable, Equatable {
         to page: LayerID, style: Style, response: Double = Navigation.defaultResponse,
         origamiTiming: Bool = false, edgeSwipe: Bool = true, material: Bool = false, source: NodeID? = nil
     ) {
-        guard pages.contains(page), let from = current, from != page else { return }
+        guard pages.contains(page), let from = current else { return }
+        guard from != page else {
+            // Present on a shown ios.Screen changes no spring, but still resets its edge
+            // swipe and turns Dismissed by Dragging off.
+            if edges[page] != nil, stack.last?.origamiTiming == true, stack.last?.style == .push {
+                pulseEdge(page, present: true)
+            }
+            return
+        }
         let safeResponse = response.isFinite ? max(response, 0.01) : Navigation.defaultResponse
         if origamiTiming || material, style == .push || style == .modal {
             // Imported screens keep their own spring: a screen already arriving or
@@ -317,6 +417,7 @@ public struct Navigation: Sendable, Equatable {
             var spring = ScreenSpring(progress: previous?.progress ?? 0,
                                       velocity: previous?.velocity ?? (material ? 0 : rest ?? 0),
                                       target: 1, style: style, under: from, rank: rank, stepped: previous?.stepped ?? false)
+            if style == .modal && !material { spring.pushGate = previous?.pushGate }
             if material {
                 // A screen already moving turns round from where it is; a Classic
                 // Animation takes its new duration from the frame of the change.
@@ -330,6 +431,7 @@ public struct Navigation: Sendable, Equatable {
             springMove = page
             move = Move(over: page, under: from, style: style, back: false, shown: spring.progress,
                         velocity: spring.velocity, response: safeResponse, origamiTiming: true, material: material)
+            if style == .push && !material { pulseEdge(page, present: true) }
             return
         }
         if material, style == .replace {
@@ -377,26 +479,8 @@ public struct Navigation: Sendable, Equatable {
             return
         }
         if top.origamiTiming {
-            stack.removeLast()
-            let to = current ?? top.page
-            let rest = restVelocity.removeValue(forKey: top.page)
-            var spring = springs[top.page] ?? ScreenSpring(
-                progress: 1, velocity: top.material ? 0 : rest ?? 0, target: 0, style: top.style, under: to, rank: top.rank)
-            spring.target = 0
-            spring.under = to
-            spring.rank = top.rank
-            if top.material {
-                // Leaving from rest starts its own timing; one already moving turns round.
-                var state = spring.material ?? Material(from: spring.progress, pop: spring.progress,
-                                                       popVelocity: spring.velocity)
-                state.from = spring.progress
-                state.elapsed = 0
-                spring.material = state
-            }
-            springs[top.page] = spring
-            springMove = top.page
-            move = Move(over: top.page, under: to, style: top.style, back: true, shown: spring.progress,
-                        velocity: spring.velocity, response: safeResponse, origamiTiming: true, material: top.material)
+            leaveImported(at: stack.count - 1, response: safeResponse)
+            if edges[top.page] != nil { pulseEdge(top.page, dismiss: true) }
             return
         }
         if var turning = move, !turning.back {
@@ -413,6 +497,227 @@ public struct Navigation: Sendable, Equatable {
         guard let to = current else { return }
         move = Move(over: leaving.page, under: to, style: leaving.style, back: true, shown: 1, velocity: 0,
                     response: safeResponse, origamiTiming: leaving.origamiTiming)
+    }
+
+    /// An imported screen leaves the stack and its own spring takes it away: Navigate
+    /// Back on the top one, or Presented turning off after an ios.Screen edge swipe.
+    private mutating func leaveImported(at index: Int, response: Double) {
+        let top = stack.remove(at: index)
+        let to = index > 0 ? stack[index - 1].page : top.page
+        let rest = restVelocity.removeValue(forKey: top.page)
+        var spring = springs[top.page] ?? ScreenSpring(
+            progress: 1, velocity: top.material ? 0 : rest ?? 0, target: 0, style: top.style, under: to, rank: top.rank)
+        if top.style == .modal && !top.material && spring.pushGate == nil {
+            spring.pushGate = PushGate(progress: spring.progress, velocity: spring.velocity)
+        }
+        spring.target = 0
+        spring.under = to
+        spring.rank = top.rank
+        if top.material {
+            // Leaving from rest starts its own timing; one already moving turns round.
+            var state = spring.material ?? Material(from: spring.progress, pop: spring.progress,
+                                                   popVelocity: spring.velocity)
+            state.from = spring.progress
+            state.elapsed = 0
+            spring.material = state
+        }
+        springs[top.page] = spring
+        springMove = top.page
+        move = Move(over: top.page, under: to, style: top.style, back: true, shown: spring.progress,
+                    velocity: spring.velocity, response: response, origamiTiming: true, material: top.material)
+    }
+
+    // MARK: ios.Screen edge swipe
+
+    /// Where the pointer is this frame, for every imported screen's edge swipe: whether a
+    /// finger (or the left mouse button) is down, and its X from the device's centre, as
+    /// Origami's Mouse reports it. The runtime calls this before `beginTick`.
+    mutating func samplePointer(down: Bool, x: Double, width: Double) {
+        let velocity = pointer.lastX.map { x - $0 } ?? 0
+        pointer.velocity = velocity
+        pointer.lastX = x
+        let starting = down && velocity > 0.2 && pointer.wasInEdge
+        if starting && !pointer.wasStarting {
+            pointer.swiping = true
+        } else if pointer.wasDown && !down {
+            pointer.swiping = false
+        }
+        pointer.wasStarting = starting
+        pointer.wasInEdge = x < width / -2 + Self.origamiEdgeWidth
+        pointer.wasDown = down
+        pointer.width = width
+    }
+
+    /// The content Interaction holds the first finger, but blocks touches from
+    /// reaching screens behind it for as long as Present has enabled it.
+    @discardableResult
+    mutating func touchBegan(_ id: Int, onScreen page: LayerID) -> Bool {
+        guard var edge = edges[page], edge.interactive else { return false }
+        if edge.touch == nil {
+            edge.touch = id
+            edges[page] = edge
+        }
+        return true
+    }
+
+    /// A finger lifted or was cancelled: an Interaction holding it is no longer down.
+    mutating func touchEnded(_ id: Int) {
+        for (page, edge) in edges where edge.touch == id {
+            edges[page]?.touch = nil
+        }
+    }
+
+    /// Whether an imported screen is being dragged by its edge swipe this frame.
+    func isDraggingBack(_ page: LayerID) -> Bool {
+        edges[page]?.dragging == true
+    }
+
+    /// An imported screen whose Progress follows its edge swipe: from the first dragged
+    /// frame until the next Present or Dismiss, finger down or not.
+    private func draggedBack(_ page: LayerID) -> EdgeDrag? {
+        guard let edge = edges[page], edge.dismissedByDragging else { return nil }
+        return edge
+    }
+
+    /// One frame of every imported screen's edge swipe, before the patches. Presented
+    /// turns off first for a screen whose Will Dismiss fired last frame.
+    private mutating func advanceEdges(dt: Double) -> Bool {
+        edgeStarts.removeAll(keepingCapacity: true)
+        edgePulses.removeAll(keepingCapacity: true)
+        guard !edges.isEmpty else { return false }
+        if dt.isFinite { edgeClock += dt }
+        var wants = false
+        for page in edges.keys {
+            guard let before = edges[page] else { continue }
+            if before.willDismiss, let index = stack.lastIndex(where: { $0.page == page }) {
+                leaveImported(at: index, response: Navigation.defaultResponse)
+            }
+            edgeStarts[page] = before
+            evaluateEdge(page, present: false, dismiss: false)
+            if let after = edges[page], after != before || after.resetFall != nil { wants = true }
+        }
+        return wants
+    }
+
+    /// A Present or Dismiss reached an imported Push screen during the patches: its edge
+    /// swipe takes this frame again with the pulse, as its graph sees both in one frame.
+    private mutating func pulseEdge(_ page: LayerID, present: Bool = false, dismiss: Bool = false) {
+        if let start = edgeStarts[page] {
+            edges[page] = start
+        } else {
+            let start = edges[page] ?? EdgeDrag()
+            edgeStarts[page] = start
+            edges[page] = start
+        }
+        var pulse = edgePulses[page] ?? EdgePulse()
+        pulse.present = pulse.present || present
+        pulse.dismiss = pulse.dismiss || dismiss
+        edgePulses[page] = pulse
+        evaluateEdge(page, present: pulse.present, dismiss: pulse.dismiss)
+    }
+
+    /// One frame of ios.EdgeSwipe and the switches around it, as its graph wires them.
+    private mutating func evaluateEdge(_ page: LayerID, present: Bool, dismiss: Bool) {
+        guard var edge = edges[page] else { return }
+        let width = pointer.width
+        if present {
+            edge.interactive = true
+        } else if dismiss {
+            // A disabled Interaction forgets its touch.
+            edge.interactive = false
+            edge.touch = nil
+        }
+        // Enable: Presented, Transition Push and Edge Swipe on. Container touch: the
+        // Interaction's Down.
+        let entry = stack.last { $0.page == page }
+        let enabled = entry.map { $0.style == .push && $0.edgeSwipe } ?? false
+        let dragging = enabled && edge.interactive && edge.touch != nil && pointer.swiping
+        let touchUp = edge.dragging && !dragging
+        let started = dragging && !edge.dragging
+        // The first dragged frame's velocity is not sampled: it spans the last touch.
+        if edge.dragging && dragging {
+            edge.held = pointer.velocity
+        } else if touchUp {
+            edge.held = 0
+        }
+        edge.dragging = dragging
+        let add = edge.held + edge.output
+        // ios.Reset, then Clip between 0 and Width.
+        let value = present ? 0 : add
+        let position = value < 0 ? 0 : (width < value ? width : value)
+        // ios.StickyBoundaries: where the screen lands once let go, from its Progress and
+        // 12 times its last frame's movement, as shares of the width.
+        let velocity = edge.lastAdd.map { add - $0 } ?? 0
+        edge.lastAdd = add
+        if touchUp {
+            edge.flick = edge.lastVelocity
+        } else if present {
+            edge.flick = 0
+        }
+        edge.lastVelocity = velocity
+        let beyond = width > 0 && Self.progress(add, from: 0, to: width) + edge.flick / (width / 12) > 0.5
+        edge.willDismiss = beyond && touchUp
+        // The Reset Delay passes a rise at once and holds a fall for 0.1 s.
+        if present != edge.wasReset {
+            if !present && edge.resetting {
+                edge.resetFall = edgeClock
+            } else {
+                edge.resetFall = nil
+                edge.resetting = present
+            }
+            edge.wasReset = present
+        }
+        if let fall = edge.resetFall, fall + Self.edgeResetDelay <= edgeClock + Material.delayTolerance {
+            edge.resetting = false
+            edge.resetFall = nil
+        }
+        // ios.Smoothvalueondragrelease: the finger's position while dragged (and while the
+        // Reset Delay is on), otherwise Smooth Value towards it or the boundary chosen.
+        edge.smooth = Self.edgeSmooth(edge.smooth, toward: dragging ? position : (beyond ? width : 0))
+        edge.output = dragging || edge.resetting ? position : edge.smooth
+        edge.progress = Self.progress(edge.output, from: width, to: 0)
+        if started {
+            // A presented screen holds itself on; Dragging Progress takes over from here.
+            edge.dismissedByDragging = true
+            edge.hold = true
+            edge.wasBelow = false
+        } else if present || dismiss {
+            edge.dismissedByDragging = false
+        }
+        if edge.dismissedByDragging {
+            let below = edge.progress < 0.001
+            if below && !edge.wasBelow { edge.hold = false }
+            edge.wasBelow = below
+        }
+        edges[page] = edge
+    }
+
+    private static let edgeResetDelay = 0.1
+    /// Smooth Value's Hysterisis input in ios.Smoothvalueondragrelease (06e4f655).
+    private static let edgeRisingHysteresis = 0.6
+
+    /// Origami's Progress patch: 0 when the range is empty.
+    private static func progress(_ value: Double, from start: Double, to end: Double) -> Double {
+        let divisor = end - start
+        return abs(divisor) < .ulpOfOne ? 0 : (value - start) / divisor
+    }
+
+    /// One frame of the edge swipe's Smooth Value (SmoothPatch.cpp). Its saved port has
+    /// only Rising Hysteresis; the missing Falling Hysteresis reads 0, so a fall lands at
+    /// once (a let-go short of half way snaps home) while a rise keeps 0.6 of the gap.
+    private static func edgeSmooth(_ previous: Double, toward input: Double) -> Double {
+        guard !origamiFloatsEqual(input, previous) else { return previous }
+        let hysteresis = input > previous ? edgeRisingHysteresis : 0
+        // SmoothPatch rounds the input share before fusing the previous value's share.
+        var next = ((1.0 - hysteresis) * input).addingProduct(previous, hysteresis)
+        if !next.isFinite { next = input }
+        return origamiFloatsEqual(input, next) ? input : next
+    }
+
+    /// diamond::math::FloatsEqual for doubles: relative to the values' size.
+    private static func origamiFloatsEqual(_ a: Double, _ b: Double) -> Bool {
+        let difference = abs(a - b)
+        return difference < .ulpOfOne * abs(a + b) || difference < .leastNormalMagnitude
     }
 
     /// Ends a move where it was going.
@@ -433,15 +738,19 @@ public struct Navigation: Sendable, Equatable {
         let kept = fresh
         fresh = false
         if !kept { event = nil }
+        let edgesMoving = advanceEdges(dt: dt)
         let springsMoving = stepSprings(dt: dt, onlyNew: false)
         let moveMoving = stepActiveMove(dt: dt)
-        return kept || springsMoving || moveMoving
+        return kept || edgesMoving || springsMoving || moveMoving
     }
 
     /// Steps imported screens that were already moving before this frame's patches, so
-    /// their Progress reads this frame's value. The runtime calls this before the patches.
+    /// their Progress reads this frame's value, after their edge swipes take the pointer.
+    /// The runtime calls this before the patches.
     mutating func beginTick(dt: Double) -> Bool {
-        stepSprings(dt: dt, onlyNew: false)
+        let edgesMoving = advanceEdges(dt: dt)
+        let springsMoving = stepSprings(dt: dt, onlyNew: false)
+        return edgesMoving || springsMoving
     }
 
     /// Steps an imported screen a Navigate or Navigate Back pulse just started in this
@@ -479,6 +788,12 @@ public struct Navigation: Sendable, Equatable {
             if spring.material != nil {
                 settled = stepMaterial(&spring, dt: dt)
             } else {
+                if var gate = spring.pushGate {
+                    OrigamiAnimation.popStep(value: &gate.progress, velocity: &gate.velocity, target: target,
+                                             tension: Self.screenSpring.tension, friction: Self.screenSpring.friction, dt: dt)
+                    if abs(gate.progress - target) < OrigamiAnimation.valueTolerance { gate.progress = target }
+                    spring.pushGate = gate
+                }
                 let springConstants = spring.style == .modal && target == 0 ? Self.dismissSpring : Self.screenSpring
                 OrigamiAnimation.popStep(value: &spring.progress, velocity: &spring.velocity, target: target,
                                          tension: springConstants.tension, friction: springConstants.friction, dt: dt)
@@ -535,24 +850,14 @@ public struct Navigation: Sendable, Equatable {
             fresh = false
             return true
         }
-        let settled: Bool
-        if moving.origamiTiming {
-            let spring = moving.style == .modal && moving.back ? Self.dismissSpring : Self.screenSpring
-            OrigamiAnimation.popStep(value: &moving.shown, velocity: &moving.velocity, target: target,
-                                     tension: spring.tension, friction: spring.friction, dt: dt)
-            if abs(moving.shown - target) < OrigamiAnimation.valueTolerance { moving.shown = target }
-            settled = !moving.shown.isFinite || !moving.velocity.isFinite
-                || (moving.shown == target && abs(moving.velocity) < OrigamiAnimation.velocityTolerance)
-        } else {
-            let response = moving.response.isFinite ? max(moving.response, 0.01) : Navigation.defaultResponse
-            let next = Spring.step(
-                position: moving.shown, velocity: moving.velocity, target: target,
-                response: response, dampingRatio: 1, dt: dt
-            )
-            moving.shown = next.position.clampedFinite
-            moving.velocity = next.velocity.clampedFinite
-            settled = abs(moving.shown - target) < 0.001 && abs(moving.velocity) < 0.01
-        }
+        let response = moving.response.isFinite ? max(moving.response, 0.01) : Navigation.defaultResponse
+        let next = Spring.step(
+            position: moving.shown, velocity: moving.velocity, target: target,
+            response: response, dampingRatio: 1, dt: dt
+        )
+        moving.shown = next.position.clampedFinite
+        moving.velocity = next.velocity.clampedFinite
+        let settled = abs(moving.shown - target) < 0.001 && abs(moving.velocity) < 0.01
         move = moving
         if settled {
             finish()
@@ -667,6 +972,14 @@ public struct Navigation: Sendable, Equatable {
 
     /// Where a screen is, on a device of a size.
     public func placement(of page: LayerID, in size: Size2) -> Placement {
+        if let edge = draggedBack(page) {
+            // Screen Progress is Dragging Progress; with Dismissed by Dragging on, the
+            // content starts one width away, not 1.4. Enable needs the hold and a
+            // Progress other than exactly 0.
+            var placement = Placement(visible: edge.hold && edge.progress != 0)
+            placement.offset.x = Self.screenOffset(size.width, progress: edge.progress)
+            return placement
+        }
         if let spring = springs[page] {
             if spring.material != nil {
                 return materialPlacement(style: spring.style, progress: spring.progress, in: size)
@@ -674,10 +987,10 @@ public struct Navigation: Sendable, Equatable {
             let shown = spring.progress.clampedFinite(0...1)
             // ios.Screen starts 40% farther away on entry only. The screen
             // underneath moves through its X Offset input, not native parallax.
-            let travel = (spring.target == 1 ? 1.4 : 1) * (1 - shown)
-            var placement = Placement(visible: shown > 0 && (spring.target == 1 || shown >= 0.001))
-            if spring.style == .push { placement.offset.x = travel * size.width }
-            else { placement.offset.y = travel * size.height }
+            let distance = spring.target == 1 ? 1.4 : 1
+            var placement = Placement(visible: spring.iosScreenVisible)
+            if spring.style == .push { placement.offset.x = Self.screenOffset(distance * size.width, progress: shown) }
+            else { placement.offset.y = Self.screenOffset(distance * size.height, progress: shown) }
             return placement
         }
         if springs.values.contains(where: { $0.under == page }) {
@@ -705,6 +1018,12 @@ public struct Navigation: Sendable, Equatable {
         return placement
     }
 
+    // ios.Screen uses a Point Transition to zero. Multiplying the remaining
+    // fraction instead can move the content just across a pixel boundary.
+    private static func screenOffset(_ start: Double, progress: Double) -> Double {
+        start - start * progress
+    }
+
     /// Whether a screen is drawn over what floats over every screen (a tab bar): one
     /// presented with Modal covers everything, as a sheet does on iPhone, and so does one
     /// leaving that way.
@@ -717,14 +1036,12 @@ public struct Navigation: Sendable, Equatable {
     /// How much of an imported screen is in place: its own spring's Progress, 1 while it
     /// is presented, 0 while it is not. A screen keeps its own Progress under another.
     public func importedPresence(of page: LayerID) -> Double {
+        if let edge = draggedBack(page) { return edge.progress }
         if let spring = springs[page] {
             // material.Screen's Progress, and what it drives, may pass its ends as the
             // spring settles; ios.Screen's stays between them.
             if spring.material != nil { return spring.progress.clampedFinite }
             return spring.progress.clampedFinite(0...1)
-        }
-        if springMove == nil, let move, move.origamiTiming, move.over == page {
-            return move.material ? move.shown.clampedFinite : move.shown.clampedFinite(0...1)
         }
         return stack.contains { $0.page == page } ? 1 : 0
     }
@@ -735,13 +1052,12 @@ public struct Navigation: Sendable, Equatable {
         stack.contains { $0.page == page }
     }
 
+    /// An ios.Screen Push's backdrop and edge shadow: its Screen Progress, and whether
+    /// Presented is on with Dismissed by Dragging off. material.Screen draws neither.
     func importedPush(of page: LayerID) -> (progress: Double, presenting: Bool)? {
+        if let edge = draggedBack(page) { return (edge.progress, false) }
         if let spring = springs[page], spring.style == .push, spring.material == nil {
             return (spring.progress.clampedFinite(0...1), spring.target == 1)
-        }
-        // Only ios.Screen draws the Push edge shadow; material.Screen has none.
-        if let move, move.origamiTiming, !move.material, move.over == page, move.style == .push {
-            return (move.shown.clampedFinite(0...1), false)
         }
         return nil
     }

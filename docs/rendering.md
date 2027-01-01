@@ -590,7 +590,7 @@ Spec 7.7 (media layers: video). A view that plays a movie.
 - **The host says how long a video is**: `runtime.setVideoDuration(_:for:)`, by the `video` value; until then a video plays on with no end. `LayerRenderer.onVideoDuration` reports it, and `PrototypeHost` passes it on (the Viewer's and the player's alike). Durations survive `restart()`.
 - **A video the host cannot load** (a missing asset, an address that is not a movie, a player that failed) is reported with `setVideoUnplayable` and stands still, so a typo costs no frames. A duration arriving later or `restart()` clears it.
 - Times go to AVFoundation through `videoTime`, which clamps, since `CMTimeValue(Double)` traps.
-- **Video Time** (`PatchKind.videoTime`) is how the playhead gets out, since view patches have no outputs. Attached to a video like View Size, it reports time, duration, progress, playing, an ended pulse and the video's natural size as of the end of the frame before (`videoRows`). Size is zero until the video metadata loads. `DocumentStore.viewKind(for:)` says it fits only a video (Text Input only a text field); the outline's Touch menu, the Patch Library and `add_patch` go by it.
+- **Video Time** (`PatchKind.videoTime`) is how the playhead gets out, since view patches have no outputs. Attached to a video like View Size, it reports time, duration, progress, playing, an ended pulse and the video's natural size as of the end of the frame before (`videoRows`). Size is zero until the video metadata loads. An imported Origami video file reports duration and size no sooner than two frames after it first appears, even when paused or cached. `DocumentStore.viewKind(for:)` says it fits only a video (Text Input only a text field); the outline's Touch menu, the Patch Library and `add_patch` go by it.
 
 ### Drawing
 
@@ -615,15 +615,27 @@ No subtitles, picture-in-picture or sound in recordings; a video from the web pl
 
 Spec 8 ("glass and material effects, background effects"). Any plain view can blur what is behind it.
 
-- **A property**, `backgroundBlur` (points, 0 by default), of a view, a stack, a grid and a scroll view; in the Inspector under Appearance, and an input on the view's patch like any other. With a fill that is partly clear the view is a material.
+- **Appearance** on a view, stack, grid or scroll view has three backdrop inputs. `backgroundBlur` is a radius in points (default 0). `backgroundSaturation` changes the colors after blurring (0 for gray, 1 for unchanged). `backgroundBlurScale` lowers the sampling resolution below its default of 1. Any of the three can turn on the backdrop without the others.
+- **Imported Visual Effect** draws a Color Fill over a Blur Effect. New imports show only the tint, as in open-source Origami. Turn on **Frosted Backdrop** on Material Tint to blur and saturate the background. Previously saved materials stay frosted. Default appearance follows the device. Changing appearance or thickness eases the tint, radius and saturation independently over half a second. Fade acts immediately. With Frosted Backdrop on, Regular at half fade has a radius of 25 and saturation of 1.2.
 - **Drawing** (`LayerRenderer.backdrop`, `drawBackdrop`): such a view has a layer under its children holding the blurred picture and, over it, the view's fill (the view's own layer has no background then).
-  - After the frame's layers are in place and shader views that only read their own content are drawn, each blurring view (back to front, in the same pass as shaders that read what is behind them) takes a picture of the tree with itself and everything painted after it hidden: `CALayer.render(in:)` of the root, only where the view stands, at half size.
-  - It blurs that with Core Image and shows it.
+  - After the frame's layers are in place and shader views that only read their own content are drawn, each backdrop takes a picture of the tree with itself and everything painted after it hidden. `CALayer.render(in:)` captures the area under the view with a margin for blur. A radius of at least 4 screen points halves the sampling resolution.
+  - Core Image applies the blur, then saturation.
   - The picture is taken the way snapshots are, so it is the same in the Viewer, on the Canvas, in a recording and with no window.
 - **Cost.** It is made again on every frame that is rendered and costs nothing while the prototype is idle (about 2 ms a frame for the two blurred bars and the glass tab bar of the `kit` example).
 - **Scale.** The radius, and how far a shader reaches behind its view, are in the prototype's points: both are scaled by the zoom the view is shown at (`LayerRenderer.zoom(of:)`). A view that is not in the tree on screen (one inside a shader view) is given no picture.
 - **Tests.** `BackgroundBlurTests` checks pixels: the right way up, in place off-center and partly off screen, the fill over the blur, and nothing in front of the view in its picture. A view tested must not stand the same distance from the top as from the bottom: the first version read the mirrored place, and every such test passed.
+  - `OrigamiBackdropBlurTests` checks the parent bounds, colors and blur across a seam after reopening an imported backdrop.
 - Limits: the picture is of what is on the screen, so a view inside a shader view blurs nothing; a view in something turned or scaled blurs the box around itself; the blur of a container that is itself partly clear counts that container's opacity twice.
+
+## Layer effects
+
+Spec 8 ("layer effects"). A view's `effects` is a chain of Core Image filters its picture goes through, first to last: Origami's `LayerEffect` (`filter`, `input`, `value`, optional `parameters`) with Tango's `enabled`, read by `LayerEffect` in `PaperEngine/LayerEffects.swift`.
+
+- **Drawn** are the seven filters Origami's effect patches name: `CIGaussianBlur` (`inputRadius` in points; `inputHardEdges` keeps the blur inside the picture's edges), `CIColorControls` (brightness, contrast or saturation), `CIHueAdjust` (radians), `CIColorInvert` and `CISepiaTone`. An entry that is switched off, not finite or another filter (Meta's own, which Origami's open-source renderer does not apply either) is kept but not drawn. Screens, component instances, video, Lottie and camera views are never filtered.
+- **Drawing** (`LayerEffectsHost`): as Origami's renderer does, a wrapper takes the view's place, transform, opacity and depth, with the view's own layer at its origin and the filtered picture over it. After the tree is in place, the view's layer is drawn the way snapshots are, with its shadow, stroke and the views in it (a blur without hard edges gets three radii more room), filtered, and hidden, so what is in front and every later picture see it filtered. Filtered views take their turn with blurs and glass that read what is behind them: after everything inside them, before the next view. Inside a shader view they are filtered before the shader reads them.
+- **Cost.** One picture and one Core Image pass per filtered view per rendered frame, at the view's zoom.
+- **Tests.** `LayerEffectsRenderingTests` (pixels: inverted children the right way up, order, switched off, cleared and undrawable filters, gray, soft and hard blur edges, a cable and the wrapper coming and going), `LayerEffectsTests` (patches, combiner order, stored chains after reopening), `OrigamiLayerEffectsImportTests` and, with the stock patches, `OrigamiBackgroundEffectTests`.
+- Limits: the shadow is filtered with the view, where Core Animation may shadow the filtered picture instead; a view turned in 3D is filtered flat, before its transform; Origami's Blur Effect layer with no radius, saturation or scale has no backdrop to filter.
 
 ## 3D iPhone 18 Pro frame
 

@@ -1,8 +1,9 @@
 import AppKit
 import CoreFoundation
 import CoreGraphics
-import Foundation
-import PaperModel
+ import Foundation
+ import QuartzCore
+ import PaperModel
 import PaperEngine
 import PaperRender
 import PaperHost
@@ -49,7 +50,16 @@ private enum StateGroups {
 }
 
 private enum Handle: Sendable {
-    case layer, image
+    case layer, image, rgba
+}
+
+/// A gesture or animation Origami evaluates inside a container, as imported here.
+private struct NestedSource: Sendable {
+    let patch: UInt64
+    /// The expanded instances around the copy, outermost first.
+    let enclosing: [UInt64]
+    /// Each output's path key, `<root>.<local>[.<local>…]:<definition port>`, with its port here.
+    let outputs: [(key: String, id: UInt64, handle: Handle?)]
 }
 
 private struct SourceIdentity: Sendable {
@@ -61,14 +71,31 @@ private struct SourceIdentity: Sendable {
     let nodes: [UInt64: PatchNode]
     let ports: [UInt64: [UInt64: String]]
     let routedOutputs: [UInt64: [UInt64: PortRef]]
+    let nested: [NestedSource]
+    /// Path keys of gesture and animation outputs in bodies Tango replaces or cannot expand.
+    let skipped: [String]
+    /// Path keys more than one copy claims. None of them is a value.
+    let ambiguous: Set<String>
+    /// The view each expanded instance's copies repeat with.
+    let instanceLayers: [UInt64: LayerID]
+    /// A nested gesture's target has no place in the report.
     let nestedGestures: Bool
-    let nestedAnimations: Bool
+    /// A container's body is not in the file or lies past the walk's bounds.
+    let opaque: Bool
 }
 
 private struct PortBinding {
     let key: String
     let output: PortRef?
     let handle: Handle?
+}
+
+private struct NestedBinding {
+    let key: String
+    let output: PortRef?
+    let handle: Handle?
+    /// For each instance around the copy, the cabled Component Inputs that repeat it.
+    let containers: [[PortRef]]
 }
 
 private struct FrameReport {
@@ -121,6 +148,9 @@ struct TangoCapture {
         let bindings = makePortBindings(
             source: source, document: package.document, registry: host.registry
         )
+        let nestedBindings = makeNestedBindings(
+            source: source, document: package.document, registry: host.registry
+        )
         let gestureLayers = makeGestureLayers(source: source, document: package.document)
         var layoutSize: Size2?
         for (index, frame) in schedule.enumerated() {
@@ -148,6 +178,10 @@ struct TangoCapture {
                             break
                         }
                         host.send(input)
+                        if case let .touchBegan(id, _) = input {
+                            // OrigamiCapture supplies an ordinary click throughout this touch.
+                            host.send(.touchForce(id: id, 1))
+                        }
                     case let .microphone(reading):
                         reading.publishMicrophone(to: runtime)
                     case let .location(latitude, longitude):
@@ -173,9 +207,12 @@ struct TangoCapture {
                     image = host.picture(scale: 1)
                 }
                 let rgba = try renderRGBA(image: image, width: width, height: height, index: index)
-                let layers = try layerReport(runtime.resolved, sources: source.layerSources, context: "frame \(index)")
+                let layers = try layerReport(
+                    runtime.resolved, renderer: host.renderer, sources: source.layerSources, context: "frame \(index)"
+                )
                 let report = makeFrameReport(
-                    runtime: runtime, source: source, bindings: bindings, gestureLayers: gestureLayers
+                    runtime: runtime, source: source, bindings: bindings,
+                    nestedBindings: nestedBindings, gestureLayers: gestureLayers
                 )
                 let object: [String: Any] = [
                     "width": width,
@@ -500,28 +537,59 @@ struct TangoCapture {
     }
 
     @MainActor
-    private static func layerReport(_ root: ResolvedLayer, sources: [LayerID: String], context: String) throws -> [[String: Any]] {
+    private static func layerReport(
+        _ root: ResolvedLayer, renderer: LayerRenderer, sources: [LayerID: String], context: String
+    ) throws -> [[String: Any]] {
         var result: [[String: Any]] = []
-        func walk(_ layer: ResolvedLayer) throws {
-            let origin = layer.origin
-            let size = layer.size
-            let pivot = layer.pivot
-            let scale = layer.scale
+        func append(_ live: CALayer, name: String, source: String, instance: Int, opacity: Double,
+                    resolved: ResolvedLayer? = nil) throws {
+            let position = live.position
+            let bounds = live.bounds.size
+            let anchor = live.anchorPoint
+            let scale = resolved?.scale ?? 1
+            // Match OrigamiCapture's single-rounded subtraction from the rendered pivot position.
             let values: [String: Double] = [
-                "x": origin.x, "y": origin.y, "z": layer.positionZ,
-                "width": size.width, "height": size.height, "opacity": layer.opacity,
-                "pivotX": pivot.x, "pivotY": pivot.y, "pivotZ": layer.pivotZ,
-                "rotationX": layer.rotationX, "rotationY": layer.rotationY, "rotationZ": layer.rotation,
+                "x": Double(position.x).addingProduct(-Double(bounds.width), Double(anchor.x)),
+                "y": Double(position.y).addingProduct(-Double(bounds.height), Double(anchor.y)),
+                "z": resolved?.positionZ ?? Double(live.zPosition),
+                "width": Double(bounds.width), "height": Double(bounds.height), "opacity": opacity,
+                "pivotX": Double(anchor.x), "pivotY": Double(anchor.y), "pivotZ": resolved?.pivotZ ?? Double(live.anchorPointZ),
+                "rotationX": resolved?.rotationX ?? 0, "rotationY": resolved?.rotationY ?? 0, "rotationZ": resolved?.rotation ?? 0,
                 "scaleX": scale, "scaleY": scale, "scaleZ": scale,
             ]
             for (key, value) in values where !value.isFinite {
-                throw CaptureError.geometry("\(context): layer \(layer.name).\(key) is not finite")
+                throw CaptureError.geometry("\(context): layer \(name).\(key) is not finite")
             }
             var record: [String: Any] = values
-            record["name"] = layer.name
-            record["source"] = sources[layer.id] ?? ""
-            record["instance"] = layer.instance
+            record["name"] = name
+            record["source"] = source
+            record["instance"] = instance
             result.append(record)
+        }
+        func walk(_ layer: ResolvedLayer) throws {
+            // The renderer sanitizes nonfinite inputs. Keep rejecting them before reading its geometry.
+            let origin = layer.origin
+            let size = layer.size
+            let pivot = layer.pivot
+            guard origin.x.isFinite, origin.y.isFinite, size.width.isFinite, size.height.isFinite,
+                  pivot.x.isFinite, pivot.y.isFinite else {
+                throw CaptureError.geometry("\(context): layer \(layer.name) has nonfinite geometry")
+            }
+            // Masks need not be sublayers, and hidden copies leave gaps in the instance indices.
+            guard let live = renderer.layer(for: layer.id, instance: layer.instance) else {
+                throw CaptureError.geometry("\(context): no rendered layer for \(layer.name) instance \(layer.instance)")
+            }
+            try append(live, name: layer.name, source: sources[layer.id] ?? "", instance: layer.instance,
+                       opacity: layer.opacity, resolved: layer)
+            if layer.isPage, let push = renderer.importedPushLayers(for: layer.id, instance: layer.instance) {
+                for (part, opacity) in [(push.backdrop, push.backdropOpacity), (push.shadow, push.shadowOpacity),
+                                        (push.fill, push.fillOpacity)] {
+                    guard let name = part.name, CATransform3DIsIdentity(part.transform) else {
+                        throw CaptureError.geometry("\(context): unnamed or transformed push decoration on \(layer.name)")
+                    }
+                    try append(part, name: name, source: "", instance: layer.instance, opacity: opacity)
+                }
+            }
             for child in layer.paintOrder { try walk(child) }
         }
         for child in root.paintOrder { try walk(child) }
@@ -540,27 +608,59 @@ struct TangoCapture {
             var builtins: [UInt64: UInt64] = [:]
             outputs.reserveCapacity(rootIDs.count)
             builtins.reserveCapacity(rootIDs.count)
+            // The original port distinguishes text handles and determines the reference's VEC4 shape.
+            func handle(_ port: OrigamiGraph.SourcePort) -> Handle? {
+                switch (port.type, port.subtype) {
+                case (13, 1): return .layer
+                case (7, _): return .image
+                // OrigamiCapture emits Position, Edges and Corner Radius as arrays, all other VEC4s as RGBA.
+                case (3, 1), (3, 12), (3, 13): return nil
+                case (3, _), (30, _): return .rgba
+                default: return nil
+                }
+            }
             for id in rootIDs {
                 guard let patch = root[id] else { continue }
-                // Tango transports both handles as text. Only the original port distinguishes them.
-                outputs[id] = patch.outputs.map { port in
-                    switch (port.type, port.subtype) {
-                    case (13, 1): return (port.id, .layer)
-                    case (7, _): return (port.id, .image)
-                    default: return (port.id, nil)
-                    }
-                }
+                outputs[id] = patch.outputs.map { ($0.id, handle($0)) }
                 if patch.prototype == "builtin.snapshot", let node = graph.nodes[id],
                    node.kind == "origamiSnapshot", node.inputs["identity"] == .text(node.id.uuidString) {
                     snapshotSources[node.id.uuidString] = id
                 }
                 builtins[id] = patch.builtin
             }
+            guard let trace = graph.trace else { return }
+            func key(_ path: [UInt64], _ port: UInt64) -> String {
+                path.map { String($0) }.joined(separator: ".") + ":" + String(port)
+            }
+            var nested: [NestedSource] = []
+            var skipped: [String] = []
+            var claims: [String: Int] = [:]
+            var instanceLayers: [UInt64: LayerID] = [:]
             var nestedGestures = false
-            var nestedAnimations = false
-            for (id, patch) in graph.patches where root[id] == nil {
-                if StateGroups.gestures.contains(patch.builtin) { nestedGestures = true }
-                if StateGroups.animations.contains(patch.builtin) { nestedAnimations = true }
+            for (id, path) in trace.paths.sorted(by: { $0.key < $1.key }) {
+                guard let patch = graph.patches[id] else { continue }
+                let gesture = StateGroups.gestures.contains(patch.builtin)
+                guard gesture || StateGroups.animations.contains(patch.builtin) else { continue }
+                if gesture { nestedGestures = true }
+                let enclosing = trace.enclosing[id] ?? []
+                for instance in enclosing { instanceLayers[instance] = graph.layers[instance]?.id }
+                // An expanded copy's fresh port stands for the definition's; a group member keeps its own.
+                let ports = patch.outputs.map { port -> (key: String, id: UInt64, handle: Handle?) in
+                    let output = key(path, trace.ports[port.id] ?? port.id)
+                    claims[output, default: 0] += 1
+                    return (output, port.id, handle(port))
+                }
+                nested.append(NestedSource(patch: id, enclosing: enclosing, outputs: ports))
+            }
+            for entry in trace.skipped {
+                let gesture = StateGroups.gestures.contains(entry.builtin)
+                guard gesture || StateGroups.animations.contains(entry.builtin) else { continue }
+                if gesture { nestedGestures = true }
+                for port in entry.outputs {
+                    let output = key(entry.path, port)
+                    claims[output, default: 0] += 1
+                    skipped.append(output)
+                }
             }
             var layerSources: [LayerID: String] = [:]
             for id in rootIDs {
@@ -575,8 +675,12 @@ struct TangoCapture {
                 nodes: graph.nodes,
                 ports: graph.ports,
                 routedOutputs: graph.routedOutputs,
+                nested: nested,
+                skipped: skipped,
+                ambiguous: Set(claims.filter { $0.value > 1 }.keys),
+                instanceLayers: instanceLayers,
                 nestedGestures: nestedGestures,
-                nestedAnimations: nestedAnimations
+                opaque: !trace.opaque.isEmpty
             )
         })
         guard let source = captured else {
@@ -609,6 +713,45 @@ struct TangoCapture {
         return bindings
     }
 
+    /// Binds each nested gesture and animation output to the port its copy has in the
+    /// reopened document. A key several copies claim, or an output with no port, stays
+    /// unavailable.
+    @MainActor
+    private static func makeNestedBindings(
+        source: SourceIdentity, document: Document, registry: PatchRegistry
+    ) -> [NestedBinding] {
+        let graph = document.graph
+        // The runtime repeats an instance's view once per row of a cabled Component Input.
+        let cabled = Set(graph.connections.map(\.to))
+        var repeaters: [LayerID: [PortRef]] = [:]
+        for node in graph.nodes where node.kind == PatchKind.componentInput {
+            let value = PortRef(node: node.id, port: "value")
+            guard let layer = node.layerID, cabled.contains(value),
+                  node.inputs["loops"]?.textValue != PatchKind.passLoopInside else { continue }
+            repeaters[layer, default: []].append(value)
+        }
+        var bindings: [NestedBinding] = []
+        for copy in source.nested {
+            let containers = copy.enclosing.map { instance in
+                source.instanceLayers[instance].flatMap { repeaters[$0] } ?? []
+            }
+            for (key, portID, handle) in copy.outputs {
+                var output = source.routedOutputs[copy.patch]?[portID]
+                if output == nil, let node = source.nodes[copy.patch],
+                   let port = source.ports[copy.patch]?[portID] {
+                    output = PortRef(node: node.id, port: port)
+                }
+                if let output, !source.ambiguous.contains(key), let node = graph.node(output.node),
+                   registry.ports(for: node).output(output.port) != nil {
+                    bindings.append(NestedBinding(key: key, output: output, handle: handle, containers: containers))
+                } else {
+                    bindings.append(NestedBinding(key: key, output: nil, handle: nil, containers: []))
+                }
+            }
+        }
+        return bindings
+    }
+
     // Resolve static bindings once, from the graph that survived the package round trip.
     private static func makeGestureLayers(
         source: SourceIdentity, document: PaperModel.Document
@@ -618,9 +761,13 @@ struct TangoCapture {
         for id in source.rootPatches {
             guard let kind = source.builtins[id], StateGroups.gestures.contains(kind),
                   let nodeID = source.nodes[id]?.id, let node = graph.node(nodeID),
-                  let hitID = node.layerID, let hit = source.layerSources[hitID] else { continue }
+                  let hitID = node.layerID else { continue }
+            if kind == 7500, hitID == document.screen.id {
+                layers[id] = "document"
+                continue
+            }
             guard kind == 7502 else {
-                layers[id] = hit
+                layers[id] = source.layerSources[hitID]
                 continue
             }
 
@@ -652,7 +799,8 @@ struct TangoCapture {
                let content = source.layerSources[contentID] {
                 layers[id] = content
             }
-            // The runner retains stderr separately from the strict frame schema.
+            // The viewport may be an internal screen container without a root patch ID.
+            let hit = source.layerSources[hitID] ?? "internal"
             let evidence = "Scroll source=\(id) hitViewport=\(hit) contentLayer=\(layers[id] ?? "unavailable")\n"
             FileHandle.standardError.write(Data(evidence.utf8))
         }
@@ -661,7 +809,8 @@ struct TangoCapture {
 
     @MainActor
     private static func makeFrameReport(
-        runtime: Runtime, source: SourceIdentity, bindings: [PortBinding], gestureLayers: [UInt64: String]
+        runtime: Runtime, source: SourceIdentity, bindings: [PortBinding],
+        nestedBindings: [NestedBinding], gestureLayers: [UInt64: String]
     ) -> FrameReport {
         var ports: [String: Any] = [:]
         var unavailable = Set<String>()
@@ -673,6 +822,26 @@ struct TangoCapture {
             }
             ports[binding.key] = json
         }
+        // How many copies of an instance run, as the runtime counts them: an empty
+        // row list removes it, otherwise the longest wins.
+        func copies(_ inputs: [PortRef]) -> Int {
+            var known: Int?
+            for input in inputs {
+                let count = runtime.outputValues(input).count
+                known = known == 0 || count == 0 ? 0 : max(known ?? 1, count)
+            }
+            return known ?? 1
+        }
+        // A path through several copies is ambiguous, and through none has no state.
+        for binding in nestedBindings {
+            guard let output = binding.output, binding.containers.allSatisfy({ copies($0) == 1 }),
+                  let json = jsonValues(runtime.outputValues(output), handle: binding.handle, source: source) else {
+                unavailable.insert(binding.key)
+                continue
+            }
+            ports[binding.key] = json
+        }
+        unavailable.formUnion(source.skipped)
         func stateEntries(
             _ builtins: Set<UInt64>, nested: Bool, gestures: Bool
         ) -> (entries: [[String: Any]], incomplete: Bool) {
@@ -695,18 +864,24 @@ struct TangoCapture {
                     "state": state,
                 ]
                 if gestures {
-                    if let layer = gestureLayers[patchID] {
-                        entry["layer"] = layer
-                    } else {
-                        incomplete = true
+                    var layer = gestureLayers[patchID]
+                    if let node = source.nodes[patchID], let targets = runtime.cabledLayers(of: node.id) {
+                        // The report has one target per gesture. Different rows cannot
+                        // be represented by the first row or by the static attachment.
+                        layer = nil
+                        if let first = targets.first, let target = first, targets.allSatisfy({ $0 == target }) {
+                            layer = target == runtime.resolved.id ? "document" : source.layerSources[target]
+                        }
                     }
+                    if let layer { entry["layer"] = layer }
+                    else { incomplete = true }
                 }
                 entries.append(entry)
             }
             return (entries, incomplete)
         }
-        let gestures = stateEntries(StateGroups.gestures, nested: source.nestedGestures, gestures: true)
-        let animations = stateEntries(StateGroups.animations, nested: source.nestedAnimations, gestures: false)
+        let gestures = stateEntries(StateGroups.gestures, nested: source.nestedGestures || source.opaque, gestures: true)
+        let animations = stateEntries(StateGroups.animations, nested: source.opaque, gestures: false)
         if gestures.incomplete { unavailable.insert("gestures") }
         if animations.incomplete { unavailable.insert("animations") }
         return FrameReport(
@@ -737,8 +912,10 @@ struct TangoCapture {
         case let .pulse(pulse):
             return pulse
         case let .text(text):
-            if handle == .layer, let id = UUID(uuidString: text), id.uuidString == text,
-               let target = source.layerSources[id] {
+            if handle == .layer {
+                if text.isEmpty { return "" }
+                guard let id = UUID(uuidString: text), id.uuidString == text,
+                      let target = source.layerSources[id] else { return nil }
                 return "layer:\(target)"
             }
             // Resolve the producer, not the forwarding patch. Keep the actual capture generation.
@@ -761,6 +938,12 @@ struct TangoCapture {
                   color.blue.isFinite, color.alpha.isFinite else { return nil }
             return ["red": color.red, "green": color.green, "blue": color.blue, "alpha": color.alpha]
         case let .array(items):
+            if handle == .rgba {
+                guard items.count == 4, case let .number(r) = items[0], case let .number(g) = items[1],
+                      case let .number(b) = items[2], case let .number(a) = items[3],
+                      r.isFinite, g.isFinite, b.isFinite, a.isFinite else { return nil }
+                return ["red": r, "green": g, "blue": b, "alpha": a]
+            }
             return jsonValues(items, source: source)
         case .object:
             return nil

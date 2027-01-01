@@ -247,6 +247,24 @@ extension Runtime {
         #expect(runtime.outputValue(.init(node: offset, port: "result")) == .point(Point2(x: 12, y: 112)))
     }
 
+    @Test func returnRemainsHeldUntilBothKeyboardsReleaseIt() {
+        let native = PatchNode(kind: "keyboard", inputs: ["key": .text("return")])
+        let raw = PatchNode(kind: "origamiKeyboard", inputs: ["key": .text("\r")])
+        let runtime = Runtime(document: Document(graph: Graph(nodes: [native, raw])))
+        func tick(_ event: InputEvent) {
+            runtime.send(event)
+            runtime.tick(dt: frame)
+        }
+        tick(.keyDown("\r"))
+        #expect(runtime.bool(native.id, "pressed") && runtime.bool(raw.id, "down"))
+        tick(.keyDown("\u{03}"))
+        #expect(!runtime.bool(native.id, "pressed"))
+        tick(.keyUp("\r"))
+        #expect(runtime.bool(native.id, "down") && !runtime.bool(raw.id, "down"))
+        tick(.keyUp("\u{03}"))
+        #expect(!runtime.bool(native.id, "down"))
+    }
+
     @Test func fourthOptionRoutesTheSelectedAndRestingValues() {
         var graph = Graph()
         let key = graph.add(PatchNode(kind: "keyboard", inputs: ["key": .text("a")]))

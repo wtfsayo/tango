@@ -176,6 +176,205 @@ import PaperModel
         #expect(inner["id"] as? String != label.id.uuidString)
     }
 
+    /// Two Cards on the screen whose ids share the prefix `abcdef01`, each holding an instance
+    /// of Badge ("Inner"); Badge has a touch patch on its root and a 100-row loop.
+    private struct Nested {
+        let store: DocumentStore
+        let card: ComponentDefinition
+        let first: Layer, second: Layer, inner: Layer
+        let touch: UUID, loop: UUID
+    }
+
+    private func nestedFixture() -> Nested {
+        let badgeRoot = Layer(name: "Badge", kind: .view, properties: [.size: .size(Size2(width: 150, height: 150))])
+        let touch = PatchNode(kind: PatchKind.interaction, layerID: badgeRoot.id)
+        let loop = PatchNode(kind: "loop", inputs: ["count": .number(100)])
+        let badge = ComponentDefinition(name: "Badge", root: badgeRoot, graph: Graph(nodes: [touch, loop]))
+        let inner = badge.instance(name: "Inner")
+        let card = ComponentDefinition(name: "Card", root: Layer(
+            name: "Card", kind: .view, properties: [.size: .size(Size2(width: 150, height: 150))], children: [inner]
+        ))
+        var first = card.instance(name: "First", at: Point2(x: 0, y: 0))
+        first.id = UUID(uuidString: "ABCDEF01-0000-4000-8000-000000000001")!
+        var second = card.instance(name: "Second", at: Point2(x: 200, y: 300))
+        second.id = UUID(uuidString: "ABCDEF01-0000-4000-8000-000000000002")!
+        var document = PaperModel.Document(screen: Layer(name: "Screen", kind: .screen, children: [first, second]))
+        document.components = [badge, card]
+        return Nested(store: DocumentStore(package: DocumentPackage(document: document)), card: card,
+                      first: first, second: second, inner: inner, touch: touch.id, loop: loop.id)
+    }
+
+    private func firstValue(_ report: [String: Any]) -> Any? {
+        (report["values"] as? [[String: Any]])?.first?["value"]
+    }
+
+    /// A patch nested in the second of two instances reads on its own, by full ids or prefixes,
+    /// from the live Viewer without entering the component or advancing it.
+    @Test func nestedInstanceWatchReadsOneUseOfAComponent() throws {
+        let nested = nestedFixture()
+        let store = nested.store
+        let live = Runtime(document: store.runtimeDocument, registry: store.runtimeRegistry)
+        store.runtime = live
+        live.tick(dt: 1.0 / 60)
+        // Pressed: the badge inside the second card only.
+        let badge = try #require(live.resolved.find(nested.second.id)?.children.first)
+        let center = try #require(ViewerSnapshot.center(of: badge.id, in: live.resolved))
+        live.send(.touchDown(center))
+        live.tick(dt: 1.0 / 60)
+        let frame = live.frameCount, time = live.time
+
+        let inner = String(nested.inner.id.uuidString.prefix(8)).lowercased()
+        let touch = String(nested.touch.uuidString.prefix(8))
+        let result = try InteractionReplay.runtimeValues(input: ["ports": [
+            ["instance": [nested.first.id.uuidString, inner], "node": touch, "port": "down"],
+            ["instance": [nested.second.id.uuidString.lowercased(), nested.inner.id.uuidString], "node": touch, "port": "down"],
+            ["node": touch, "port": "down", "instance": [nested.second.id.uuidString, inner], "row": 0],
+        ]], store: store)
+        let ports = try #require(result["ports"] as? [[String: Any]])
+        #expect(ports.count == 3)
+        #expect(firstValue(ports[0]) as? Bool == false)
+        #expect(firstValue(ports[1]) as? Bool == true)
+        #expect(firstValue(ports[2]) as? Bool == true)
+        // The identity comes back in full ids, whatever prefixes and case were asked with.
+        #expect(ports[1]["node"] as? String == nested.touch.uuidString)
+        #expect(ports[1]["instance"] as? [String] == [nested.second.id.uuidString, nested.inner.id.uuidString])
+        #expect(ports[1]["port"] as? String == "down" && ports[1]["direction"] as? String == "output")
+        #expect(ports[1]["row"] == nil && ports[2]["row"] as? Int == 0)
+        // Nothing entered, restarted or advanced.
+        #expect(store.scope == nil)
+        #expect(store.runtime === live && live.frameCount == frame && live.time == time)
+    }
+
+    /// One row of a loop that runs past 64 rows, live and in every frame of a replay, with the
+    /// row in each report and motion row.
+    @Test func singleLoopRowWatch() throws {
+        let nested = nestedFixture()
+        let store = nested.store
+        let live = Runtime(document: store.runtimeDocument, registry: store.runtimeRegistry)
+        store.runtime = live
+        live.tick(dt: 1.0 / 60)
+        let watched: [String: Any] = [
+            "instance": [nested.second.id.uuidString, nested.inner.id.uuidString],
+            "node": nested.loop.uuidString, "port": "index", "row": 70,
+        ]
+        let current = try InteractionReplay.runtimeValues(input: ["ports": [watched]], store: store)
+        let row = try #require((current["ports"] as? [[String: Any]])?.first)
+        #expect((row["values"] as? [Any])?.count == 1)
+        #expect(firstValue(row) as? Double == 70)
+        #expect(row["row"] as? Int == 70)
+
+        // Every row of it is more than a report takes, and row 100 is past the last.
+        var all = watched
+        all["row"] = nil
+        #expect(throws: (any Error).self) { try InteractionReplay.runtimeValues(input: ["ports": [all]], store: store) }
+        var past = watched
+        past["row"] = 100
+        #expect(throws: (any Error).self) { try InteractionReplay.runtimeValues(input: ["ports": [past]], store: store) }
+        #expect(throws: (any Error).self) {
+            try InteractionReplay.run("watch_values", input: ["ports": [past], "frames": 2], store: store, other: nil)
+        }
+
+        let replayed = try InteractionReplay.run("motion_trace", input: ["ports": [watched], "frames": 3], store: store, other: nil)
+        let samples = try #require(replayed["samples"] as? [[String: Any]])
+        #expect(samples.count == 3)
+        for sample in samples {
+            let report = try #require((sample["ports"] as? [[String: Any]])?.first)
+            #expect(firstValue(report) as? Double == 70 && report["row"] as? Int == 70)
+        }
+        let motion = try #require((replayed["motion"] as? [[String: Any]])?.first)
+        #expect(motion["row"] as? Int == 70)
+        #expect(motion["instance"] as? [String] == [nested.second.id.uuidString, nested.inner.id.uuidString])
+    }
+
+    @Test func nestedWatchRejectsBadPathsIdsAndRows() throws {
+        let nested = nestedFixture()
+        let store = nested.store
+        let live = Runtime(document: store.runtimeDocument, registry: store.runtimeRegistry)
+        store.runtime = live
+        live.tick(dt: 1.0 / 60)
+        let second = nested.second.id.uuidString, inner = nested.inner.id.uuidString
+        let touch = nested.touch.uuidString
+        let bad: [[String: Any]] = [
+            ["instance": second, "node": touch, "port": "down"],                          // not an array
+            ["instance": [String](), "node": touch, "port": "down"],                      // empty path
+            ["instance": Array(repeating: second, count: 9), "node": touch, "port": "down"],
+            ["instance": ["zzzzzzzz", inner], "node": touch, "port": "down"],             // malformed
+            ["instance": ["abcdef0", inner], "node": touch, "port": "down"],              // too short
+            ["instance": [42, inner] as [Any], "node": touch, "port": "down"],             // not a string
+            ["instance": [UUID().uuidString, inner], "node": touch, "port": "down"],      // unknown
+            ["instance": ["abcdef01", inner], "node": touch, "port": "down"],             // two cards share it
+            ["instance": [store.document.screen.id.uuidString], "node": touch, "port": "down"], // not an instance
+            ["instance": [inner], "node": touch, "port": "down"],                         // not at this level
+            ["instance": [second, second], "node": touch, "port": "down"],                // not inside Card
+            ["instance": [second], "node": touch, "port": "down"],                        // patch is Badge's, not Card's
+            ["node": touch, "port": "down"],                                              // not at this level either
+            ["instance": [second, inner], "node": "zzzzzzzz", "port": "down"],
+            ["instance": [second, inner], "node": touch, "port": "missing"],
+            ["instance": [second, inner], "node": touch, "port": "down", "row": -1],
+            ["instance": [second, inner], "node": touch, "port": "down", "row": 1.5],
+            ["instance": [second, inner], "node": touch, "port": "down", "row": true],
+            ["instance": [second, inner], "node": touch, "port": "down", "row": "0"],
+            ["instance": [second, inner], "node": touch, "port": "down", "row": 1],       // one row only
+        ]
+        for port in bad {
+            #expect(throws: (any Error).self, "\(port)") { try InteractionReplay.runtimeValues(input: ["ports": [port]], store: store) }
+        }
+        #expect(throws: (any Error).self) {
+            try InteractionReplay.run("watch_values", input: ["ports": [bad[7]], "frames": 1], store: store, other: nil)
+        }
+        #expect(store.scope == nil && store.runtime === live)
+    }
+
+    /// Inside a component being edited, a path starts at its own level and reads the stand-in
+    /// the Viewer runs; bare watches there still read its own patches. A variation with the
+    /// same document compares through the same path.
+    @Test func nestedWatchStartsAtTheEditingLevelAndCompares() throws {
+        let nested = nestedFixture()
+        let store = nested.store
+        let other = DocumentStore(package: DocumentPackage(document: store.document))
+        let watched: [[String: Any]] = [[
+            "instance": [nested.second.id.uuidString, nested.inner.id.uuidString],
+            "node": nested.loop.uuidString, "port": "index", "row": 3,
+        ]]
+        let comparison = try InteractionReplay.run("compare_motion", input: ["ports": watched, "frames": 2], store: store, other: other)
+        let a = try #require((comparison["first"] as? [String: Any])?["samples"] as? [[String: Any]])
+        let b = try #require((comparison["second"] as? [String: Any])?["samples"] as? [[String: Any]])
+        #expect(a.count == 2)
+        #expect(try JSONSerialization.data(withJSONObject: a, options: .sortedKeys) == JSONSerialization.data(withJSONObject: b, options: .sortedKeys))
+
+        store.enterComponent(nested.card.id)
+        let live = Runtime(document: store.runtimeDocument, registry: store.runtimeRegistry)
+        store.runtime = live
+        live.tick(dt: 1.0 / 60)
+        let map = try #require(store.runtimeInspectionMap)
+        let center = try #require(ViewerSnapshot.center(of: map(nested.inner.id), in: live.resolved))
+        live.send(.touchDown(center))
+        live.tick(dt: 1.0 / 60)
+        let result = try InteractionReplay.runtimeValues(input: ["ports": [
+            ["instance": [String(nested.inner.id.uuidString.prefix(8))], "node": nested.touch.uuidString, "port": "down"],
+        ]], store: store)
+        let report = try #require((result["ports"] as? [[String: Any]])?.first)
+        #expect(firstValue(report) as? Bool == true)
+        #expect(report["instance"] as? [String] == [nested.inner.id.uuidString])
+        // The top level's instances are not at this level.
+        #expect(throws: (any Error).self) {
+            try InteractionReplay.runtimeValues(input: ["ports": watched], store: store)
+        }
+        #expect(store.scope == nested.card.id)
+    }
+
+    /// A bare watch reports as it always has: no instance or row in its identity.
+    @Test func bareWatchIdentityIsUnchanged() throws {
+        let (store, id) = fixture()
+        let live = Runtime(document: store.runtimeDocument, registry: store.runtimeRegistry)
+        store.runtime = live
+        live.tick(dt: 1.0 / 60)
+        let result = try InteractionReplay.runtimeValues(input: ["ports": [["node": String(id.uuidString.prefix(8)), "port": "down"]]], store: store)
+        let report = try #require((result["ports"] as? [[String: Any]])?.first)
+        #expect(Set(report.keys) == ["node", "port", "direction", "values"])
+        #expect(report["node"] as? String == id.uuidString)
+    }
+
     @Test func limitsAndGestureOnlyTrace() throws {
         let (store, _) = fixture()
         #expect(throws: (any Error).self) {

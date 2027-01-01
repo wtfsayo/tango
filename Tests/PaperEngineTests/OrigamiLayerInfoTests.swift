@@ -40,6 +40,55 @@ import PaperModel
         #expect(!runtime.needsAnotherFrame)
     }
 
+    @Test func parentSkipsOnlyInternalWrappersAndStopsAtTheNearestView() throws {
+        let card = box("Card")
+        var container = box("Sublayer Placeholder")
+        container.children = [card]
+        var group = box("Mask")
+        group.maskGroup = true
+        group.children = [box("Stencil"), container]
+        var content = box("Content")
+        content.screenContent = true
+        content.children = [group]
+        var page = box("Page")
+        page.children = [content]
+        var b = Builder(screen: Layer(kind: .screen, children: [page]))
+        let pageInfo = info(&b, reading: page.id)
+        let containerInfo = info(&b, reading: container.id)
+        let cardInfo = info(&b, reading: card.id)
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: b.document.encoded()))
+        func parent(_ info: NodeID) -> Value? {
+            runtime.outputValue(PortRef(node: info, port: "parent"))
+        }
+        runtime.tick(dt: 1 / 60)
+        #expect(parent(containerInfo) == .text(""))
+        runtime.tick(dt: 1 / 60)
+        #expect(parent(pageInfo) == .text(""))
+        #expect(parent(containerInfo) == .text(page.id.uuidString))
+        #expect(parent(cardInfo) == .text(container.id.uuidString))
+    }
+
+    @Test func unboundAndMissingTargetsDoNotReadTheScreen() {
+        let screen = Layer(kind: .screen, properties: [.size: .size(Size2(width: 320, height: 480))])
+        var b = Builder(screen: screen)
+        let unbound = b.add("origamiLayerInfo", at: .zero)
+        let missing = info(&b, reading: UUID())
+        let explicit = info(&b, reading: screen.id)
+        let runtime = Runtime(document: b.document)
+        runtime.tick(dt: 1 / 60)
+        runtime.tick(dt: 1 / 60)
+        for node in [unbound, missing] {
+            #expect(runtime.outputValue(.init(node: node, port: "enabled")) == .bool(false))
+            #expect(runtime.outputValue(.init(node: node, port: "position")) == .point(.zero))
+            #expect(runtime.outputValue(.init(node: node, port: "size")) == .size(.zero))
+            #expect(runtime.outputValue(.init(node: node, port: "scale")) == fallback)
+            #expect(runtime.outputValue(.init(node: node, port: "anchor")) == .point(.zero))
+            #expect(runtime.outputValue(.init(node: node, port: "parent")) == .text(""))
+        }
+        #expect(runtime.outputValue(.init(node: explicit, port: "enabled")) == .bool(true))
+        #expect(runtime.outputValue(.init(node: explicit, port: "size")) == screen.value(.size))
+        #expect(runtime.outputValue(.init(node: explicit, port: "parent")) == .text(""))
+    }
     @Test func aViewThatIsNotThereReportsTheDefaultScale() {
         let card = box("Card", [.scale: .number(2), .visible: .bool(false)])
         var b = Builder(screen: Layer(kind: .screen, children: [card]))
@@ -100,5 +149,7 @@ import PaperModel
         runtime.advance(seconds: 0.1)
         #expect(runtime.outputValues(PortRef(node: info, port: "enabled")) == [.bool(true), .bool(false), .bool(true)])
         #expect(runtime.outputValues(PortRef(node: info, port: "scale")) == [scale(1), fallback, scale(2)])
+        let parent = Value.text(stack.id.uuidString)
+        #expect(runtime.outputValues(PortRef(node: info, port: "parent")) == [parent, .text(""), parent])
     }
 }

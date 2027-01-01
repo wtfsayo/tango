@@ -8,10 +8,10 @@ import PaperEngine
 @testable import PaperRender
 
 @MainActor
-@Suite struct OrigamiShadowCompositingTests {
+enum OrigamiTestCompositor {
     /// Composites `layer` with Core Animation's Metal renderer into a BGRA8 sRGB texture,
     /// as the Viewer's window server and Origami's `DRCompositedLayerImage` do.
-    private func composite(_ layer: CALayer, width: Int, height: Int) throws -> [UInt8] {
+    static func composite(_ layer: CALayer, width: Int, height: Int) throws -> [UInt8] {
         let device = try #require(MTLCreateSystemDefaultDevice())
         let queue = try #require(device.makeCommandQueue())
         let colorSpace = try #require(CGColorSpace(name: CGColorSpace.sRGB))
@@ -61,7 +61,10 @@ import PaperEngine
         commandBuffer.waitUntilCompleted()
         return Array(UnsafeBufferPointer(start: pixels.contents().assumingMemoryBound(to: UInt8.self), count: bytesPerRow * height))
     }
+}
 
+@MainActor
+@Suite struct OrigamiShadowCompositingTests {
     @Test func importedHairlineBorderOnSquareClippedCardReachesTheCompositor() throws {
         var card = Layer(kind: .view, properties: [
             .position: .point(.zero), .size: .size(Size2(width: 40, height: 30.5)),
@@ -80,7 +83,7 @@ import PaperEngine
         renderer.contentsScale = 1
         renderer.render(ResolvedLayer(root))
         renderer.rootLayer.frame = CGRect(x: 0, y: 0, width: 40, height: 40)
-        let bytes = try composite(renderer.rootLayer, width: 40, height: 40)
+        let bytes = try OrigamiTestCompositor.composite(renderer.rootLayer, width: 40, height: 40)
         // BGRA rows, bottom-up. The border covers 1/4 of an edge pixel and 7/16 of a corner.
         func red(_ x: Int, _ y: Int) -> UInt8 { bytes[((39 - y) * 40 + x) * 4 + 2] }
         #expect(red(20, 0) == 252)
@@ -112,12 +115,36 @@ import PaperEngine
         renderer.contentsScale = 1
         renderer.render(ResolvedLayer(root))
         renderer.rootLayer.frame = CGRect(x: 0, y: 0, width: 121, height: 121)
-        let bytes = try composite(renderer.rootLayer, width: 121, height: 121)
+        let bytes = try OrigamiTestCompositor.composite(renderer.rootLayer, width: 121, height: 121)
         // Loop_Rating: a separate path fill darkens the child and overdraws the half-pixel edge.
         let center = (60 * 121 + 60) * 4
         let edge = (60 * 121 + 5) * 4
         #expect(bytes[center + 1] == 239)
         #expect(bytes[edge + 2] == 103)
+    }
+
+    @Test func importedHardShadowKeepsColorAlphaSeparateAndStopsClippingWhenEnabled() throws {
+        var card = Layer(kind: .view, properties: [
+            .clips: .bool(true), .fill: .color(.white), .shadowOffset: .point(.init(x: 4, y: 2)),
+            .shadowColor: .color(ColorValue(white: 0, alpha: 0.5)), .shadowOpacity: .number(0.75),
+        ])
+        card.origamiTransform = true
+        var root = Layer(kind: .screen, children: [card])
+        let renderer = LayerRenderer()
+        renderer.render(ResolvedLayer(root))
+        let caster = try #require(renderer.layer(for: card.id))
+        #expect(caster.shadowRadius == 0)
+        #expect(caster.shadowOpacity == 0.75)
+        #expect(caster.shadowColor?.alpha == 0.5)
+        #expect(!caster.masksToBounds)
+        root.children[0].set(.shadowOpacity, .number(0))
+        renderer.render(ResolvedLayer(root))
+        #expect(caster.shadowOpacity == 0)
+        #expect(caster.masksToBounds)
+        root.children[0].origamiTransform = nil
+        root.children[0].set(.shadowOpacity, .number(1))
+        renderer.render(ResolvedLayer(root))
+        #expect(caster.shadowOpacity == 0)
     }
 
     @Test func importedGroupSwitchesBetweenCompositeAndBorderShadowsAsTrimChanges() throws {
@@ -198,7 +225,7 @@ import PaperEngine
         let labelLayer = try #require(renderer.layer(for: label.id))
         #expect(scrollLayer.frame.minY.rounded() != scrollLayer.frame.minY)
         renderer.rootLayer.frame = CGRect(x: 0, y: 0, width: 80, height: 80)
-        let tango = try composite(renderer.rootLayer, width: 80, height: 80)
+        let tango = try OrigamiTestCompositor.composite(renderer.rootLayer, width: 80, height: 80)
 
         // Origami's tree for the same layers (DRViewRenderer with a DRCARenderLayerHostPlan
         // that needs a wrapper layer).
@@ -233,7 +260,7 @@ import PaperEngine
         clip.addSublayer(wrapper)
         artboard.addSublayer(clip)
         origami.addSublayer(artboard)
-        let reference = try composite(origami, width: 80, height: 80)
+        let reference = try OrigamiTestCompositor.composite(origami, width: 80, height: 80)
 
         let differing = stride(from: 0, to: reference.count, by: 4).filter {
             reference[$0] != tango[$0] || reference[$0 + 1] != tango[$0 + 1] || reference[$0 + 2] != tango[$0 + 2]

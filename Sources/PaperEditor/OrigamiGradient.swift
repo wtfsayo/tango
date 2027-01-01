@@ -1,0 +1,158 @@
+import Foundation
+import PaperModel
+import PaperEngine
+
+/// Origami's Gradient Builder (builtin 8015, `builtin.gradient.builder`) and Gradient Fill
+/// layer (builtin 7006, `builtin.layer.gradient`). The builder becomes an editable Gradient
+/// Builder patch whose Gradient drives a view's Gradient wherever Origami cabled its Color into
+/// a view's color; the layer becomes a view that fills its parent, painted through a Gradient
+/// Fill patch that takes its Type, positions and colors.
+nonisolated extension OrigamiGraph {
+    /// GradientBuilderPatch's tags: TYPE 1, START 2, END 3, RATIO 5; every stop port is STOP 4.
+    private static let builderInputs: [UInt64: String] = [1: "type", 2: "start", 3: "end", 5: "ratio"]
+    /// Untagged ports follow the prototype's declaration order.
+    private static let builderOrder = ["type", "start", "end", "ratio"]
+    /// LayerPorts of the Gradient Fill layer: GradientType 125, StartPosition 123,
+    /// EndPosition 124, Color1 121, Color2 122.
+    private static let fillInputs: [UInt64: String] = [125: "type", 123: "start", 124: "end", 121: "startColor", 122: "endColor"]
+    private static let fillNames = ["type": "type", "start position": "start", "end position": "end",
+                                    "start color": "startColor", "end color": "endColor"]
+    /// Views whose fill Origami draws through a gradient when its color is one.
+    private static let gradientKinds: Set<LayerKind> = [.view, .ellipse, .screen]
+
+    func isGradientBuilder(_ source: SourcePatch) -> Bool {
+        source.builtin == 8015 || source.prototype == "builtin.gradient.builder"
+    }
+
+    func handlesGradient(_ source: SourcePatch) -> Bool { isGradientBuilder(source) }
+
+    /// The Gradient Fill patch input a Gradient Fill layer's port feeds; nil for the ports
+    /// the view keeps (Enable, Opacity, Blend Mode, Effects).
+    static func gradientFillInput(_ port: SourcePort) -> String? {
+        if let input = fillInputs[port.tag] { return input }
+        return port.tag == 0 ? fillNames[port.name.lowercased()] : nil
+    }
+
+    mutating func prepareGradient() throws {
+        let space: OrigamiColorSpace = sourceProfile == .displayP3 ? .displayP3 : .sRGB
+        for id in patchOrder {
+            guard let source = patches[id] else { continue }
+            if source.builtin == 7006, var layer = layers[id] {
+                // The view paints the layer's literals until its Gradient Fill patch runs.
+                var literals: [String: Value] = [:]
+                for port in source.inputs {
+                    if let input = Self.gradientFillInput(port), let value = values[port.id] ?? port.defaultValue { literals[input] = value }
+                }
+                func color(_ key: String, _ fallback: ColorValue) -> ColorValue {
+                    if case let .color(color)? = literals[key] { return color }
+                    return fallback
+                }
+                layer.set(.gradient, LayerGradient.origamiFill(
+                    type: literals["type"]?.numberValue ?? 0,
+                    start: literals["start"]?.pointValue ?? Point2(x: 0.5, y: 0),
+                    end: literals["end"]?.pointValue ?? Point2(x: 0.5, y: 1),
+                    startColor: color("startColor", .black), endColor: color("endColor", .white)
+                ).value)
+                layers[id] = layer
+                continue
+            }
+            guard isGradientBuilder(source) else { continue }
+            var node = PatchNode(kind: LayerGradient.builderKind, position: source.position ?? .zero,
+                                 name: source.name.isEmpty ? nil : source.name)
+            if space != .sRGB { node.inputs["colorSpace"] = .text(space.rawValue) }
+            let native = PatchRegistry.standard.ports(for: PatchNode(kind: LayerGradient.builderKind))
+            var mapped: [UInt64: String] = [:]
+            var stops = 0
+            for (index, port) in source.inputs.enumerated() {
+                let name: String
+                if let fixed = Self.builderInputs[port.tag] {
+                    name = fixed
+                } else if port.tag == 4 || (port.tag == 0 && index >= Self.builderOrder.count) {
+                    guard stops < 100 else {
+                        warnings.append("“\(source.name.isEmpty ? "Gradient Builder" : source.name)” has more than 100 stops; Tango keeps the first 100.")
+                        continue
+                    }
+                    name = "stop\(stops)"
+                    stops += 1
+                    node.inputs[name] = try gradientStopLiteral(port)
+                    mapped[port.id] = name
+                    continue
+                } else if port.tag == 0 {
+                    name = Self.builderOrder[index]
+                } else {
+                    continue
+                }
+                mapped[port.id] = name
+                if let type = native.input(name)?.type, let value = (values[port.id] ?? port.defaultValue)?.coerced(to: type) {
+                    node.inputs[name] = value
+                }
+            }
+            node.inputCount = max(stops, 2)
+            // Color (tag 10) goes out as the first color; `gradientCable` sends the whole
+            // gradient where a view draws it.
+            for port in source.outputs where port.tag == 10 || port.tag == 0 { mapped[port.id] = "color" }
+            nodes[id] = node
+            ports[id] = mapped
+        }
+    }
+
+    /// A stop port's literal as its value: an UNSTRUCTURED object or array as it is; any
+    /// other JSON value, or none, as `{}`, which is also one black stop at 0. A literal that
+    /// is not JSON keeps its value, which adds no stop.
+    private func gradientStopLiteral(_ port: SourcePort) throws -> Value {
+        guard let raw = valueTables[port.id] ?? port.defaultTable else { return .object([:]) }
+        guard try buffer.scalar(raw, 0, 1) == 13 else { return values[port.id] ?? port.defaultValue ?? .number(0) }
+        guard let object = try buffer.table(raw, 10) else { return .object([:]) }
+        let value = try buffer.unstructured(object)
+        return value.type == .json || value.type == .array ? value : .object([:])
+    }
+
+    /// A cable from a Gradient Builder's Color into the fill of a view Origami paints it on
+    /// carries the whole gradient, from Gradient into the view's Gradient.
+    func gradientCable(_ fromPatch: UInt64, _ fromPort: UInt64, _ toPatch: UInt64, _ toPort: UInt64) -> (output: PortRef, target: PortRef)? {
+        guard let source = patches[fromPatch], isGradientBuilder(source), let builder = nodes[fromPatch],
+              ports[fromPatch]?[fromPort] == "color" else { return nil }
+        let target: PortRef
+        if let routed = routedInputs[toPatch]?[toPort] {
+            // A screen's fill moves to its content container, itself a view.
+            guard routed.port == LayerProperty.fill.rawValue, screenContainerViews[toPatch]?.sublayer == routed.node else { return nil }
+            target = routed
+        } else {
+            guard let view = nodes[toPatch], view.kind == PatchKind.view, ports[toPatch]?[toPort] == LayerProperty.fill.rawValue,
+                  let kind = layers[toPatch]?.kind, Self.gradientKinds.contains(kind) else { return nil }
+            target = PortRef(node: view.id, port: LayerProperty.fill.rawValue)
+        }
+        return (PortRef(node: builder.id, port: "gradient"), PortRef(node: target.node, port: LayerProperty.gradient.rawValue))
+    }
+
+    /// Gives every Gradient Fill layer the Gradient Fill patch that paints it, taking the
+    /// cables into its Type, positions and colors, and names the colors a Gradient Builder
+    /// reaches with only its first color.
+    mutating func connectGradient(cables: inout [Connection]) {
+        for id in patchOrder {
+            guard let source = patches[id], source.builtin == 7006, let view = nodes[id] else { continue }
+            var fill = PatchNode(kind: LayerGradient.fillKind, position: Point2(x: view.position.x - 300, y: view.position.y))
+            let native = PatchRegistry.standard.ports(for: fill)
+            for port in source.inputs {
+                guard let input = Self.gradientFillInput(port) else { continue }
+                if let type = native.input(input)?.type, let value = (values[port.id] ?? port.defaultValue)?.coerced(to: type) {
+                    fill.inputs[input] = value
+                }
+                routedInputs[id, default: [:]][port.id] = PortRef(node: fill.id, port: input)
+            }
+            generated.append(fill)
+            cables.append(Connection(from: PortRef(node: fill.id, port: "gradient"),
+                                     to: PortRef(node: view.id, port: LayerProperty.gradient.rawValue)))
+        }
+        var warned = Set<[UInt64]>()
+        for (fromPatch, fromPort, toPatch, toPort) in connections {
+            guard let source = patches[fromPatch], isGradientBuilder(source), ports[fromPatch]?[fromPort] == "color",
+                  gradientCable(fromPatch, fromPort, toPatch, toPort) == nil,
+                  // A Gradient Fill layer takes a color's first color, as Tango does.
+                  routedInputs[toPatch]?[toPort].map({ route in generated.contains { $0.id == route.node && $0.kind == LayerGradient.fillKind } }) != true,
+                  warned.insert([fromPatch, toPatch]).inserted else { continue }
+            let target = patches[toPatch].map { $0.name.isEmpty ? $0.prototype : $0.name } ?? "a patch"
+            warnings.append("“\(source.name.isEmpty ? "Gradient Builder" : source.name)” gives “\(target)” only its first color in Tango.")
+        }
+    }
+}

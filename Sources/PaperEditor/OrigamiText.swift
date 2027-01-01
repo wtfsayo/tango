@@ -3,7 +3,14 @@ import PaperEngine
 import PaperModel
 
 nonisolated extension OrigamiGraph {
-    func applyText(_ source: SourcePatch, to layer: inout Layer) throws {
+    /// The Text Layer's ports for the whole text's typography (`TextConfiguratorHelper::
+    /// updateValue`), which an imported text keeps, and a cable drives, as its own properties.
+    static let textTypography: [UInt64: LayerProperty] = [
+        180: .characterSpacing, 181: .lineHeight, 182: .paragraphSpacing, 186: .textTransform,
+    ]
+
+    /// `connected` holds the ids of the inputs cables arrive at.
+    func applyText(_ source: SourcePatch, to layer: inout Layer, connected: Set<UInt64> = []) throws {
         func input(_ tag: UInt64) -> Value? {
             guard let port = source.inputs.first(where: { $0.tag == tag }) else { return nil }
             return values[port.id] ?? port.defaultValue
@@ -28,6 +35,8 @@ nonisolated extension OrigamiGraph {
             if source.builtin == 7010 {
                 layer.set(.placeholder, .text(""))
                 layer.set(.fill, .color(.clear))
+            } else if source.prototype == "ios.TextField", layer.properties[.cursorColor] == nil {
+                layer.set(.cursorColor, .color(sourceProfile.sRGBColor(ResolvedLayer.origamiDefaultCursor)))
             }
             return
         }
@@ -41,6 +50,9 @@ nonisolated extension OrigamiGraph {
             layer.value(.fontSize), layer.value(.textColor), input(6) ?? .color(.clear), input(18) ?? .color(.black),
             input(20) ?? .number(0), input(180) ?? .number(-10000), input(185) ?? .number(0), input(186) ?? .number(0),
         ]
+        // A cabled Character Spacing is pushed over every Text Attributes range
+        // (`attributesWithConnection_`), so those ranges take the layer's as it changes.
+        let liveSpacing = source.inputs.contains { $0.tag == 180 && connected.contains($0.id) }
         var styles: [Value] = []
         for tag: UInt64 in [188, 189] {
             guard let port = source.inputs.first(where: { $0.tag == tag }),
@@ -55,11 +67,20 @@ nonisolated extension OrigamiGraph {
                 fields[0] = .number(Double(start))
                 fields[1] = .number(Double(length))
                 if let name = try buffer.string(run, 1) { fields[2] = .text(name) }
+                // A range's Transform is its own or none; an imported text draws the layer's
+                // over it (`OrigamiTextLayout.Typography`).
+                fields[10] = .number(0)
+                var ownSpacing: Value?
                 for (slot, index) in [(2, 3), (6, 7), (7, 8), (10, 9), (11, 10)] {
                     guard let optional = try buffer.table(run, slot), try buffer.scalar(optional, 0, 1) != 0 else { continue }
                     if slot >= 10 { fields[index] = .number(Double(try buffer.scalar(optional, 1, 1))) }
                     else { fields[index] = .number(try buffer.field(optional, 1).map { try buffer.double($0) } ?? 0) }
+                    if slot == 7 { ownSpacing = fields[index] }
                 }
+                // A range without its own Character Spacing takes the layer's, which stays
+                // the layer's property; its own, auto included, is kept as a number.
+                fields[8] = tag == 188 && liveSpacing ? OrigamiTextLayout.inheritedSpacing
+                    : ownSpacing ?? OrigamiTextLayout.inheritedSpacing
                 for index in 4...6 {
                     let stop = try buffer.table(run, index + 11).flatMap(buffer.firstStop)
                     if let color = try stop ?? buffer.field(run, index - 1).map(buffer.color) {
@@ -68,10 +89,15 @@ nonisolated extension OrigamiGraph {
                 }
                 if tag == 188, runs.count == 1, start == 0, length == (try buffer.scalar(attributes, 0, 8)) {
                     // Some documents only store the formatted run, leaving the
-                    // corresponding scalar ports at their prototype defaults.
-                    for (index, tag) in [16, 17, 11, 6, 18, 20, 180, 185, 186].enumerated() {
+                    // corresponding scalar ports at their prototype defaults. Its Transform
+                    // is not one of them: the layer's Transform is drawn over it.
+                    for (index, tag) in [16, 17, 11, 6, 18, 20, 180, 185].enumerated() {
                         if let port = source.inputs.first(where: { $0.tag == UInt64(tag) }), values[port.id] != nil { continue }
-                        base[index + 2] = fields[index + 2]
+                        if tag == 180 {
+                            if let ownSpacing { base[8] = ownSpacing }
+                        } else {
+                            base[index + 2] = fields[index + 2]
+                        }
                     }
                     if base[2].textValue != fontName { setFace(base[2].textValue, on: &layer) }
                     layer.set(.fontSize, base[3])
@@ -81,10 +107,27 @@ nonisolated extension OrigamiGraph {
                 }
             }
         }
-        if base[5].colorValue.alpha > 0 || base[7].numberValue != 0 || base[8].numberValue != -10000
-            || base[9].numberValue != 0 || base[10].numberValue != 0 {
+        // Character Spacing, Line Height, Paragraph Spacing and Transform are the layer's
+        // own (`OrigamiTextLayout.Typography`), never also a range's: the ranges take them.
+        let typography: [(LayerProperty, Value)] = [
+            (.characterSpacing, base[8]), (.lineHeight, input(181) ?? .number(0)),
+            (.paragraphSpacing, input(182) ?? .number(0)),
+        ]
+        for (property, value) in typography where value.coerced(to: .number) != property.defaultValue(for: .text) {
+            layer.set(property, value)
+        }
+        // Transform is stored even when it is none: it is what tells this text's ranges
+        // apart from those of text imported before, which each keep their own.
+        layer.set(.textTransform, base[10])
+        base[8] = OrigamiTextLayout.inheritedSpacing
+        base[10] = .number(0)
+        if base[5].colorValue.alpha > 0 || base[7].numberValue != 0 || base[9].numberValue != 0 {
             styles.insert(.array(base), at: 0)
         }
         if !styles.isEmpty { layer.set(.textStyles, .array(styles)) }
+        if layer.value(.fontFamily).textValue.isEmpty, !base[2].textValue.isEmpty,
+           OrigamiTextLayout.lineHeightFamily(base[2].textValue) != "SFUI" {
+            layer.origamiFallbackFace = base[2].textValue
+        }
     }
 }

@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import PaperModel
+import PaperEngine
 
 nonisolated extension OrigamiImport.SourceProfile {
     private static let sourceSpace = CGColorSpace(name: CGColorSpace.displayP3)!
@@ -17,6 +18,12 @@ nonisolated extension OrigamiImport.SourceProfile {
 
 nonisolated struct OrigamiFlatbuffer {
     let data: Data
+
+    // OrigamiFile (graph.fbs) separates the writer's version from the oldest compatible reader.
+    static func checkVersion(_ version: Int32, compatibility: Int32) throws {
+        guard version >= 125 else { throw OrigamiImport.Error.formatTooOld }
+        guard compatibility <= 132 else { throw OrigamiImport.Error.formatTooNew }
+    }
 
     func uint(_ offset: Int, _ width: Int) throws -> UInt64 {
         guard offset >= 0, width > 0, width <= 8, offset <= data.count - width else { throw OrigamiImport.Error.invalidGraph }
@@ -129,13 +136,23 @@ nonisolated struct OrigamiFlatbuffer {
         case 6: return .number(Double(Int64(bitPattern: try scalar(table, 7, 8))))
         case 11: return .text(try string(table, 8) ?? "")
         case 16:
-            guard let p = try self.table(table, 11), try scalar(p, 0, 1) == 0 else { return nil }
+            guard let p = try self.table(table, 11) else { return nil }
+            let mode = try scalar(p, 0, 1)
+            guard mode == 0 || mode == 3 else { return nil }
             return .number(try field(p, 1).map { try double($0) } ?? 0)
         case 17:
             guard let p = try self.table(table, 12),
                   let x = try self.table(p, 0), let y = try self.table(p, 1) else { return nil }
             return .size(Size2(width: try field(x, 1).map { try double($0) } ?? 0,
                                height: try field(y, 1).map { try double($0) } ?? 0))
+        case 19, 20:
+            func axis(_ entry: Int?) throws -> Value {
+                guard let entry else { return OrigamiSpacing.zero }
+                return try OrigamiSpacing.axis(mode: scalar(entry, 0, 1), amount: field(entry, 1).map(double) ?? 0)
+            }
+            if type == 19 { return try axis(self.table(table, 14)) }
+            guard let pair = try self.table(table, 15) else { return OrigamiSpacing.zeroPair }
+            return try .array([axis(self.table(pair, 0)), axis(self.table(pair, 1))])
         default: return nil
         }
     }

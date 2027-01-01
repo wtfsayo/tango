@@ -116,5 +116,9 @@ import PaperEngine
         let importedLayer = renderer.layer(for: imported.id)
         #expect(importedLayer?.cornerRadius == 20)
         #expect(importedLayer?.cornerCurve == .circular)
+        renderer.render(ResolvedLayer(screen(imported), overrides: [imported.id: [.smoothing: .bool(true)]]))
+        #expect(importedLayer?.cornerCurve == .continuous)
+        renderer.render(ResolvedLayer(screen(imported)))
+        #expect(importedLayer?.cornerCurve == .circular)
     }
 }

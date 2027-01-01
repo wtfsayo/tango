@@ -37,7 +37,7 @@ import PaperFixtures
         #expect(video.applicable.contains(.playing) && video.applicable.contains(.time) && video.applicable.contains(.contentMode))
         #expect(video.value(.playing).boolValue && video.value(.loops).boolValue)
         #expect(video.value(.volume).numberValue == 1 && video.value(.playbackRate).numberValue == 1)
-        #expect(LayerProperty.contentMode.options == ["Fill", "Fit"])
+        #expect(LayerProperty.contentMode.options == ["Fill", "Fit", "Stretch"])
         // Every property is an input of every view patch.
         #expect(ViewInput.all.contains(ViewInput(.time)))
         let copy = try JSONDecoder().decode(Layer.self, from: try JSONEncoder().encode(video))
@@ -88,6 +88,53 @@ import PaperFixtures
         runtime.setVideoSize(Size2(width: 1280, height: 720), for: "clip.mov")
         #expect(runtime.videoSize(of: "clip.mov") == Size2(width: 1280, height: 720))
         #expect(!runtime.needsAnotherFrame)
+    }
+
+    /// An imported Origami video file reports its player's Duration and Natural Size, which
+    /// the render that first shows the file cannot know and the engine reads a frame later
+    /// (`DRAVPlayerLayer`, `DRAVPlayerItemCreator`): two frames after the file first shows,
+    /// however soon Tango knows them. A Tango video reports them at once.
+    @Test func anImportedVideoFileReportsItsLengthAndSizeTwoFramesAfterItShows() {
+        let size = Size2(width: 1280, height: 720)
+        for origami in [false, true] {
+            let plain = make([.playing: .bool(false)])
+            var document = plain.document
+            document.screen.children[0].origamiTransform = origami
+            let setup = Setup(document: document, video: plain.video, time: plain.time)
+            let runtime = Runtime(document: document)
+            func reported() -> [Value?] { [output(runtime, setup, "duration"), output(runtime, setup, "size")] }
+            let none: [Value?] = [.number(0), .size(.zero)]
+            // Known before the first frame, as a picture made at once from the file knows them.
+            runtime.setVideoDuration(4, for: "clip.mov")
+            runtime.setVideoSize(size, for: "clip.mov")
+            runtime.tick(dt: frame)
+            if origami { #expect(runtime.needsAnotherFrame) }
+            #expect(reported() == (origami ? none : [.number(4), .size(size)]))
+            // Still paused, an imported video asks for the frame that shows them.
+            let asks = runtime.tick(dt: frame)
+            if origami { #expect(asks) }
+            #expect(reported() == (origami ? none : [.number(4), .size(size)]))
+            runtime.tick(dt: frame)
+            #expect(reported() == [.number(4), .size(size)])
+            #expect(!runtime.needsAnotherFrame)
+
+            // Another file is a new player: it waits again.
+            document.screen.children[0].set(.video, .text("other.mov"))
+            runtime.update(document: document)
+            let replacement = Size2(width: 640, height: 480)
+            runtime.setVideoDuration(2, for: "other.mov")
+            runtime.setVideoSize(replacement, for: "other.mov")
+            runtime.tick(dt: frame)
+            // Video Time still reads the last displayed frame of clip.mov.
+            #expect(reported() == [.number(4), .size(size)])
+            #expect(runtime.needsAnotherFrame)
+            runtime.tick(dt: frame)
+            #expect(reported() == (origami ? none : [.number(2), .size(replacement)]))
+            if origami { #expect(runtime.needsAnotherFrame) }
+            runtime.tick(dt: frame)
+            #expect(reported() == [.number(2), .size(replacement)])
+            #expect(!runtime.needsAnotherFrame)
+        }
     }
 
     @Test func aPausedVideoCostsNoFrames() {

@@ -42,7 +42,7 @@ nonisolated extension OrigamiGraph {
             for child in layer.children { parents[child.id] = layer.id; visit(child) }
         }
         visit(screen)
-        let viewNodes = Dictionary(uniqueKeysWithValues: layers.compactMap { id, layer in nodes[id].map { (layer.id, $0.id) } })
+        let viewNodes = layerViews()
         for id in patchOrder {
             guard let source = patches[id], let node = nodes[id] else { continue }
             if source.prototype == "origami.Drag" {

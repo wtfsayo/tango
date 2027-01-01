@@ -1,0 +1,315 @@
+import CoreGraphics
+import Foundation
+import Testing
+import PaperModel
+import PaperEngine
+import PaperRender
+@testable import PaperEditor
+
+/// Origami's Gradient Builder (builtin 8015) and Gradient Fill layer (builtin 7006) import as
+/// editable patches and views: every literal stop, their tags, their cables, and the
+/// gradient a view draws, before and after saving.
+@Suite struct OrigamiGradientImportTests {
+    private typealias Port = OrigamiGraph.SourcePort
+
+    private static let red = ColorValue(red: 1, green: 0, blue: 0)
+    private static let green = ColorValue(red: 0, green: 1, blue: 0)
+    private static let blue = ColorValue(red: 0, green: 0, blue: 1)
+    private static let yellow = ColorValue(red: 1, green: 1, blue: 0)
+
+    /// A stop port with no value is one black stop at 0; untagged ports follow the
+    /// prototype's order, and each port after the first four is a stop.
+    @Test func untaggedPortsFollowDeclarationOrderAndEmptyStopsAreBlack() throws {
+        var graph = OrigamiGraph(data: Data(), assets: [:], sourceProfile: .sRGB)
+        graph.patches = [1: .init(builtin: 0, prototype: "builtin.gradient.builder", name: "", inputs: [
+            Port(id: 11, name: "Type", defaultValue: .number(1), type: 6, subtype: 2),
+            Port(id: 12, name: "Start", defaultValue: .point(Point2(x: 0.5, y: 0.5)), type: 1, subtype: 5),
+            Port(id: 13, name: "End", defaultValue: .point(Point2(x: 1, y: 0.5)), type: 1, subtype: 5),
+            Port(id: 14, name: "Ratio", defaultValue: .number(0.25), type: 0),
+            Port(id: 15, name: "", type: 13), Port(id: 16, name: "", type: 13), Port(id: 17, name: "", type: 13),
+        ], outputs: [Port(id: 18, name: "Color", type: 30)])]
+        graph.patchOrder = [1]
+        try graph.createNodes()
+        try graph.prepareGradient()
+        #expect(!graph.warnings.contains { $0.contains("not supported") })
+        let node = try #require(graph.nodes[1])
+        #expect(node.kind == LayerGradient.builderKind)
+        #expect(node.inputCount == 3)
+        #expect(graph.ports[1] == [11: "type", 12: "start", 13: "end", 14: "ratio", 15: "stop0", 16: "stop1", 17: "stop2", 18: "color"])
+        #expect(node.inputs["type"] == .number(1) && node.inputs["ratio"] == .number(0.25))
+        #expect(node.inputs["stop0"] == .object([:]) && node.inputs["stop2"] == .object([:]))
+
+        let runtime = Runtime(document: Document(graph: Graph(nodes: [node])))
+        runtime.tick(dt: 0)
+        let built = try #require(runtime.outputValue(.init(node: node.id, port: "gradient")).flatMap(LayerGradient.init))
+        #expect(built == LayerGradient(shape: .radial, stops: Array(repeating: .init(position: 0, color: .black), count: 3),
+                                       start: Point2(x: 0.5, y: 0.5), end: Point2(x: 1, y: 0.5), ratio: 0.25))
+    }
+
+    /// A whole file: the builder's three literal stops reach a rectangle's fill as a
+    /// gradient, its first color reaches a Gradient Fill's End Color, and the Gradient Fill
+    /// layer paints its own radial gradient over its parent, the same after reopening.
+    @Test func serializedFileImportsEditableAndDrawsTheSameAfterReopening() throws {
+        let (package, warnings) = try OrigamiImport.load(GradientFixture.graph(), sourceProfile: .sRGB)
+        for word in ["not supported", "omitted", "approximated", "could not be represented", "not imported", "first color"] {
+            #expect(!warnings.contains { $0.contains(word) }, "\(word): \(warnings)")
+        }
+        let document = package.document
+        let nodes = document.graph.nodes
+        let builder = try #require(nodes.first { $0.kind == LayerGradient.builderKind })
+        #expect(builder.name == "Sky")
+        #expect(builder.inputCount == 3)
+        #expect(builder.inputs["colorSpace"] == nil)
+        #expect(builder.inputs["type"] == .number(0))
+        #expect(builder.inputs["start"] == .point(Point2(x: 0, y: 0.5)))
+        #expect(builder.inputs["end"] == .point(Point2(x: 1, y: 0.5)))
+        #expect(builder.inputs["ratio"] == .number(1))
+        #expect(builder.inputs["stop0"] == .object(["color": .text("#FF0000"), "progress": .number(0)]))
+        #expect(builder.inputs["stop1"] == .object(["color": .text("#00FF00"), "progress": .number(0.5)]))
+        // An INTEGER progress is a number too.
+        #expect(builder.inputs["stop2"] == .object(["color": .text("#0000FF"), "progress": .number(1)]))
+
+        let rectangle = try #require(document.screen.children.first { $0.name == "Card" })
+        let backdrop = try #require(document.screen.children.first { $0.name == "Backdrop" })
+        #expect(document.screen.children.map(\.name) == ["Backdrop", "Card"])
+        #expect(backdrop.value(.absolute) == .bool(true))
+        #expect(backdrop.value(.widthMode) == .text("Grow") && backdrop.value(.heightMode) == .text("Grow"))
+        // The view holds the layer's own gradient as a literal, yellow to blue.
+        #expect(LayerGradient(backdrop.value(.gradient)) == LayerGradient.origamiFill(
+            type: 1, start: Point2(x: 0.5, y: 0.5), end: Point2(x: 1, y: 0.5), startColor: Self.yellow, endColor: Self.blue))
+        let rectangleView = try #require(document.graph.viewNode(layer: rectangle.id))
+        let backdropView = try #require(document.graph.viewNode(layer: backdrop.id))
+        let fill = try #require(nodes.first { $0.kind == LayerGradient.fillKind })
+        #expect(fill.inputs["type"] == .number(1))
+        #expect(fill.inputs["start"] == .point(Point2(x: 0.5, y: 0.5)) && fill.inputs["end"] == .point(Point2(x: 1, y: 0.5)))
+        #expect(fill.inputs["startColor"] == .color(Self.yellow) && fill.inputs["endColor"] == .color(Self.blue))
+        let cables = Set(document.graph.connections)
+        #expect(cables.contains(Connection(from: .init(node: builder.id, port: "gradient"), to: .init(node: rectangleView.id, port: "gradient"))))
+        #expect(cables.contains(Connection(from: .init(node: builder.id, port: "color"), to: .init(node: fill.id, port: "endColor"))))
+        #expect(cables.contains(Connection(from: .init(node: fill.id, port: "gradient"), to: .init(node: backdropView.id, port: "gradient"))))
+        #expect(!cables.contains { $0.to.node == rectangleView.id && $0.to.port == "fill" })
+
+        let reopened = try JSONDecoder().decode(PaperModel.Document.self, from: JSONEncoder().encode(document))
+        for document in [document, reopened] {
+            let runtime = Runtime(document: document)
+            runtime.tick(dt: 0)
+            let card = try #require(runtime.resolvedLayer(rectangle.id).flatMap { LayerGradient($0.value(.gradient)) })
+            #expect(card == LayerGradient(shape: .linear, stops: [.init(position: 0, color: Self.red), .init(position: 0.5, color: Self.green),
+                                                                   .init(position: 1, color: Self.blue)],
+                                          start: Point2(x: 0, y: 0.5), end: Point2(x: 1, y: 0.5)))
+            // The builder's first color, red, replaces the End Color literal.
+            let painted = try #require(runtime.resolvedLayer(backdrop.id).flatMap { LayerGradient($0.value(.gradient)) })
+            #expect(painted == LayerGradient.origamiFill(type: 1, start: Point2(x: 0.5, y: 0.5), end: Point2(x: 1, y: 0.5),
+                                                         startColor: Self.yellow, endColor: Self.red))
+
+            let renderer = LayerRenderer()
+            renderer.contentsScale = 1
+            renderer.render(runtime.resolved)
+            let image = try #require(renderer.snapshot(layer: document.screen.id))
+            func pixel(_ x: Int, _ y: Int) -> (red: Int, green: Int, blue: Int) {
+                let context = CGContext(
+                    data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+                context.translateBy(x: CGFloat(-x), y: CGFloat(-y))
+                context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+                let data = context.data!.bindMemory(to: UInt8.self, capacity: 4)
+                return (Int(data[2]), Int(data[1]), Int(data[0]))
+            }
+            // The card's three stops across its 100 points.
+            let left = pixel(2, 50), middle = pixel(50, 50), right = pixel(97, 50)
+            #expect(left.red > 220 && left.green < 40 && left.blue < 40, "\(left)")
+            #expect(middle.green > 220 && middle.red < 40 && middle.blue < 40, "\(middle)")
+            #expect(right.blue > 220 && right.red < 40 && right.green < 40, "\(right)")
+            // The backdrop: yellow at the screen's centre, red past its 195-point radius.
+            let centre = pixel(Int(document.screen.value(.size).sizeValue.width / 2), Int(document.screen.value(.size).sizeValue.height / 2))
+            #expect(centre.red > 220 && centre.green > 220 && centre.blue < 40, "\(centre)")
+            let outside = pixel(Int(document.screen.value(.size).sizeValue.width) - 4, Int(document.screen.value(.size).sizeValue.height) - 4)
+            #expect(outside.red > 220 && outside.green < 40 && outside.blue < 40, "\(outside)")
+        }
+    }
+
+    /// In Display P3 the builder reads its hex stops in that space.
+    @Test func displayP3SetsTheBuilderColorSpace() throws {
+        let (package, _) = try OrigamiImport.load(GradientFixture.graph(), sourceProfile: .displayP3)
+        let builder = try #require(package.document.graph.nodes.first { $0.kind == LayerGradient.builderKind })
+        #expect(builder.inputs["colorSpace"] == .text("Display P3"))
+    }
+
+    /// A color input that draws one color takes the builder's first color, and the import says so.
+    @Test func aTextColorTakesTheFirstColorWithAWarning() throws {
+        var graph = OrigamiGraph(data: Data(), assets: [:], sourceProfile: .sRGB)
+        graph.patches = [
+            1: .init(builtin: 8015, prototype: "builtin.gradient.builder", name: "Sky", inputs: [],
+                     outputs: [Port(id: 18, name: "Color", type: 30, tag: 10)]),
+            2: .init(builtin: 7002, prototype: "builtin.layer.text", name: "Title",
+                     inputs: [Port(id: 21, name: "Color", defaultValue: .color(.black), type: 30)], outputs: []),
+        ]
+        graph.patchOrder = [1, 2]
+        graph.connections = [(1, 18, 2, 21)]
+        try graph.createNodes()
+        try graph.prepareGradient()
+        #expect(graph.gradientCable(1, 18, 2, 21) == nil)
+        var cables: [Connection] = []
+        graph.connectGradient(cables: &cables)
+        #expect(graph.warnings.contains { $0.contains("“Sky” gives “Title” only its first color") })
+    }
+}
+
+/// A small ORGM file: a Gradient Builder with three literal stops, a Rectangle whose Color
+/// it drives, and a Gradient Fill layer whose End Color it drives.
+private enum GradientFixture {
+    enum Literal {
+        case number(Double), integer(Int64), bool(Bool), point(Double, Double), color(Double, Double, Double, Double)
+        case stop(String, Double, integer: Bool)
+    }
+
+    struct Spec {
+        let id: UInt64, tag: UInt64, name: String, type: UInt64
+        var subtype: UInt64 = 0
+        var literal: Literal? = nil
+    }
+
+    static func graph() -> Data {
+        var b = OrigamiFixture.Builder()
+        let root = b.file()
+        let graph = b.table(11, [3, 9, 10])
+        b.link(b.slot(root, 4), graph)
+        // The Backdrop is behind the Card.
+        let hierarchy = b.table(3, [1])
+        b.link(b.slot(graph, 3), hierarchy)
+        let order: [UInt64] = [3, 2]
+        let children = b.vector(order.count)
+        b.link(b.slot(hierarchy, 1), children)
+        for (index, id) in order.enumerated() {
+            let entry = b.table(3, [0])
+            b.link(children + 4 + index * 4, entry)
+            b.number(b.slot(entry, 0), id, 8)
+        }
+
+        let patches: [(UInt64, UInt64, String, String, [Spec], [Spec])] = [
+            (1, 8015, "builtin.gradient.builder", "Sky", [
+                Spec(id: 11, tag: 1, name: "Type", type: 6, subtype: 2, literal: .integer(0)),
+                Spec(id: 12, tag: 2, name: "Start", type: 1, subtype: 5, literal: .point(0, 0.5)),
+                Spec(id: 13, tag: 3, name: "End", type: 1, subtype: 5, literal: .point(1, 0.5)),
+                Spec(id: 14, tag: 5, name: "Ratio", type: 0, literal: .number(1)),
+                Spec(id: 15, tag: 4, name: "", type: 13, literal: .stop("#FF0000", 0, integer: false)),
+                Spec(id: 16, tag: 4, name: "", type: 13, literal: .stop("#00FF00", 0.5, integer: false)),
+                Spec(id: 17, tag: 4, name: "", type: 13, literal: .stop("#0000FF", 1, integer: true)),
+            ], [Spec(id: 18, tag: 10, name: "Color", type: 30)]),
+            (2, 7014, "builtin.layer.rectangle", "Card", [
+                Spec(id: 21, tag: 0, name: "Color", type: 30, literal: .color(1, 1, 1, 1)),
+            ], []),
+            (3, 7006, "builtin.layer.gradient", "Backdrop", [
+                Spec(id: 31, tag: 1, name: "Enable", type: 5, literal: .bool(true)),
+                Spec(id: 32, tag: 125, name: "Type", type: 6, subtype: 2, literal: .integer(1)),
+                Spec(id: 33, tag: 123, name: "Start Position", type: 1, subtype: 5, literal: .point(0.5, 0.5)),
+                Spec(id: 34, tag: 124, name: "End Position", type: 1, subtype: 5, literal: .point(1, 0.5)),
+                Spec(id: 35, tag: 121, name: "Start Color", type: 30, literal: .color(1, 1, 0, 1)),
+                Spec(id: 36, tag: 122, name: "End Color", type: 30, literal: .color(0, 0, 1, 1)),
+                Spec(id: 37, tag: 7, name: "Opacity", type: 0, subtype: 6, literal: .number(1)),
+            ], []),
+        ]
+        let list = b.vector(patches.count)
+        b.link(b.slot(graph, 9), list)
+        for (index, (id, builtin, prototype, name, inputs, outputs)) in patches.enumerated() {
+            let patch = b.table(7, [0, 1, 2, 4, 5, 6])
+            b.link(list + 4 + index * 4, patch)
+            b.number(b.slot(patch, 0), id, 8)
+            b.number(b.slot(patch, 1), builtin, 2)
+            let prototypeName = b.string(prototype)
+            b.link(b.slot(patch, 2), prototypeName)
+            let label = b.string(name)
+            b.link(b.slot(patch, 4), label)
+            for (side, ports) in [(5, inputs), (6, outputs)] {
+                let vector = b.vector(ports.count)
+                b.link(b.slot(patch, side), vector)
+                for (position, spec) in ports.enumerated() {
+                    let port = b.table(5, spec.literal == nil ? [0, 1, 2, 3] : [0, 1, 2, 3, 4])
+                    b.link(vector + 4 + position * 4, port)
+                    b.number(b.slot(port, 0), spec.id, 8)
+                    b.number(b.slot(port, 1), spec.tag, 8)
+                    let portName = b.string(spec.name)
+                    b.link(b.slot(port, 2), portName)
+                    let info = b.table(2, [0, 1])
+                    b.link(b.slot(port, 3), info)
+                    b.number(b.slot(info, 0), spec.type, 1)
+                    b.number(b.slot(info, 1), spec.subtype, 1)
+                    if let literal = spec.literal {
+                        b.link(b.slot(port, 4), value(&b, literal))
+                    }
+                }
+            }
+        }
+        let cables: [((UInt64, UInt64), (UInt64, UInt64))] = [((1, 18), (2, 21)), ((1, 18), (3, 36))]
+        let cableList = b.vector(cables.count)
+        b.link(b.slot(graph, 10), cableList)
+        for (index, (from, to)) in cables.enumerated() {
+            OrigamiFixture.cable(&b, vector: cableList, index: index, from: from, to: to)
+        }
+        return b.data
+    }
+
+    /// A ValueF: type 0, floatVal 1, float2Val 2, float4Val 4, boolVal 6, intVal 7,
+    /// unstructuredVal 10.
+    private static func value(_ b: inout OrigamiFixture.Builder, _ literal: Literal) -> Int {
+        switch literal {
+        case let .number(number):
+            let table = b.table(2, [0, 1])
+            b.number(b.slot(table, 1), number.bitPattern, 8)
+            return table
+        case let .integer(integer):
+            let table = b.table(8, [0, 7])
+            b.number(b.slot(table, 0), 6, 1)
+            b.number(b.slot(table, 7), UInt64(bitPattern: integer), 8)
+            return table
+        case let .bool(flag):
+            let table = b.table(7, [0, 6])
+            b.number(b.slot(table, 0), 5, 1)
+            b.number(b.slot(table, 6), flag ? 1 : 0, 1)
+            return table
+        case let .point(x, y):
+            let table = b.table(4, [0, 2])
+            b.number(b.slot(table, 0), 1, 1)
+            b.number(b.slot(table, 2), x.bitPattern, 8)
+            b.number(b.slot(table, 2) + 8, y.bitPattern, 8)
+            return table
+        case let .color(r, g, bl, a):
+            let table = b.table(8, [0, 4])
+            b.number(b.slot(table, 0), 30, 1)
+            for (offset, component) in [r, g, bl, a].enumerated() {
+                b.number(b.slot(table, 4) + offset * 8, component.bitPattern, 8)
+            }
+            return table
+        case let .stop(hex, progress, integer):
+            // UnstructuredF: type 0, mapVal 1, floatVal 3, intVal 4, strVal 5.
+            let table = b.table(11, [0, 10])
+            b.number(b.slot(table, 0), 13, 1)
+            let map = b.table(2, [0, 1])
+            b.link(b.slot(table, 10), map)
+            b.number(b.slot(map, 0), 1, 1)
+            let entries = b.vector(2)
+            b.link(b.slot(map, 1), entries)
+            // FlatBuffer offsets point forward, including each map entry's value.
+            let colorEntry = b.table(2, [0, 1]), progressEntry = b.table(2, [0, 1])
+            b.link(entries + 4, colorEntry)
+            b.link(entries + 8, progressEntry)
+            let colorKey = b.string("color"), progressKey = b.string("progress")
+            b.link(b.slot(colorEntry, 0), colorKey)
+            b.link(b.slot(progressEntry, 0), progressKey)
+            let color = b.table(6, [0, 5])
+            b.number(b.slot(color, 0), 6, 1)
+            let text = b.string(hex)
+            b.link(b.slot(color, 5), text)
+            let amount = integer ? b.table(5, [0, 4]) : b.table(4, [0, 3])
+            b.number(b.slot(amount, 0), integer ? 4 : 3, 1)
+            if integer {
+                b.number(b.slot(amount, 4), UInt64(bitPattern: Int64(progress)), 8)
+            } else {
+                b.number(b.slot(amount, 3), progress.bitPattern, 8)
+            }
+            b.link(b.slot(colorEntry, 1), color)
+            b.link(b.slot(progressEntry, 1), amount)
+            return table
+        }
+    }
+}

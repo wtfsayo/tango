@@ -13,8 +13,10 @@ enum StandardPatches {
         let core = input + state + [dragValue] + logic + math + animation + [impulse]
         let services = loops + data + [webSocket] + ai + media + device + HardwarePatches.all + controls + utility
         let interactions = motionPhysics + motionComposition + collectionOperators + particlePatches
-        let imported = origamiPresentation + origamiSpatial + origamiScroll + origamiSignals + origamiShapes + origamiMedia
-            + [origamiImageInfo] + origamiAnimation
+        let imported = origamiPresentation + origamiSpatial + origamiScroll + origamiSignals + [origamiTouches, origamiVirtualTouch, origamiGesture] + origamiShapes + origamiMedia + origamiDevice
+            + [origamiImageInfo, origamiResourceInfo, origamiTextInputInfo] + origamiAnimation + origamiColor + origamiGradient + origamiTextOperations + [origamiTextSize]
+            + origamiStructure + origamiTextCasts + origamiVectors + origamiArithmetic
+            + origamiComparisons + origamiHaptics + origamiSounds + origamiLayerEffects
         return core + services + [Script.definition] + components + spatial + interactions + imported
     }
 
@@ -1022,8 +1024,8 @@ enum StandardPatches {
             summary: "Makes a loop from the values you give it, one per input. Right-click to add or remove inputs.",
             inputs: [.generic("value", "Value")],
             outputs: [.generic("loop", "Loop"), PortSpec("index", "Index", .number)],
-            genericTypes: loopValue,
-            variableInputs: VariableInputs(standard: 3, range: 1...24)
+            genericTypes: loopValue + [.array, .pulse],
+            variableInputs: VariableInputs(standard: 3, range: 1...100)
         ).wholeLoop { ctx in
             ctx.outputs = ctx.inputs.enumerated().map { index, values in
                 [values.first ?? Value.defaultValue(for: ctx.valueType), .number(Double(index))]

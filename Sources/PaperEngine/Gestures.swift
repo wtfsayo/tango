@@ -165,6 +165,9 @@ public struct GestureArena: Sendable {
         public var position = Point2.zero
         /// A down or move arrived this frame, even if it repeated the same point.
         var receivedTouchPosition = false
+        /// How hard the finger a raw touch follows presses (`TouchPoint.force`), nil with
+        /// no reading. Read afresh each time, so it is the finger's pressure now.
+        var force: Double?
         /// Direction locking measures from touch-down, not the start of translation.
         var scrollOrigin = Point2.zero
         /// Imported scrolls sample before recognition, but only move after it.
@@ -201,6 +204,8 @@ public struct GestureArena: Sendable {
         public internal(set) var heldLong = false
         /// A scroll view took it, or the host cancelled it.
         public internal(set) var wasTaken = false
+        /// Pressure in UIKit's units, nil until the host sends `InputEvent.touchForce`.
+        public internal(set) var force: Double?
 
         /// Whether it came down and went up as a tap does.
         public var isTap: Bool {
@@ -313,6 +318,7 @@ public struct GestureArena: Sendable {
     public func reading(owner: Int, hit: Hit) -> Reading? {
         guard let recognizer = recognizers[Key(owner: owner, hit: hit)] else { return nil }
         var reading = recognizer.reading
+        if recognizer.kind.isRawTouch, let id = recognizer.touches.first { reading.force = touches[id]?.force }
         if recognizer.state == .possible, recognizer.coordination.scrollThreshold != nil,
            let id = recognizer.touches.first, let touch = touches[id] {
             reading.scrollPending = true
@@ -566,6 +572,13 @@ public struct GestureArena: Sendable {
             }
             if takesTwo { recognizers[key]?.state = .failed }
         }
+    }
+
+    /// A finger that is down presses this hard now. It changes no gesture: a raw touch
+    /// reports it while it follows the finger.
+    public mutating func press(id: Int, force: Double) {
+        guard touches[id]?.isDown == true else { return }
+        touches[id]?.force = force
     }
 
     /// A finger moved. Fingers that move in the same moment are looked at together, at
@@ -909,6 +922,16 @@ public struct GestureArena: Sendable {
             recognizers[key] = recognizer
         }
         return touch
+    }
+
+    /// Disabling an imported Interaction forgets only that copy, not the finger
+    /// its ancestors and other listeners may still be following.
+    mutating func disableInteraction(owner: Int, hit: Hit) {
+        let key = Key(owner: owner, hit: hit)
+        lastTaps[key] = nil
+        guard let recognizer = recognizers.removeValue(forKey: key) else { return }
+        if recognizer.state == .active { emit(.cancelled, recognizer) }
+        order.removeAll { $0 == key }
     }
 
     /// A finger was taken away without lifting: the host lost it. Nothing it was doing

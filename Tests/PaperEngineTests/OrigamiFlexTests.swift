@@ -148,6 +148,22 @@ import PaperModel
         #expect(fixed.children[0].size == Size2(width: 102, height: 581))
     }
 
+    @Test func nestedAbsoluteGrowUsesFinalHeightButArrangedChildrenKeepMeasuredHeight() {
+        var frame = box(160, 210, [.layout: .text("Stack")])
+        var overlay = box(160, 90, [
+            .layout: .text("Stack"), .axis: .text("Vertical"),
+            .absolute: .bool(true), .heightMode: .text("Grow"),
+        ])
+        overlay.children = [
+            box(80, 10, [.heightMode: .text("Grow")]),
+            box(80, 10, [.heightMode: .text("Grow"), .absolute: .bool(true)]),
+        ]
+        frame.children = [overlay]
+        let placed = laid(frame).children[0]
+        #expect(placed.children[0].size.height == 90)
+        #expect(placed.children[1].size.height == 210)
+    }
+
     @Test func nativeStackStillCountsItsCrossGrowChildWhenSizingAuto() {
         // Native documents keep Tango's own cross-axis sizing: without origamiTransform,
         // the growing child's wanted 100 plus its 12 margin still sets the Auto height.
@@ -190,8 +206,11 @@ import PaperModel
         column.children = [text]
         let laidColumn = laid(column)
         let height = TextMeasurer.measure(
-            "SAMPLE", fontSize: 80, weight: 600, family: "SF Pro Rounded", maxWidth: 375
+            "SAMPLE", fontSize: 80, weight: 600, family: "SF Pro Rounded", maxWidth: 375, origami: true
         ).height
+        // DTFontLineHeight gives SF Pro Rounded lines 1.25 times its size, as the
+        // reference's 100-point SAMPLE is.
+        #expect(height == 100)
         let placed = laidColumn.children[0]
         #expect(placed.size == Size2(width: 375, height: height))
         #expect(abs(placed.origin.x) < 1e-6)
@@ -221,6 +240,69 @@ import PaperModel
         ])
         let placed = laidParent.children[0]
         #expect(placed.size == Size2(width: 375, height: 86))
+    }
+
+    @Test func maskedFillUsesTheParentWithoutChangingTheMasksStackSlot() {
+        var parent = box(140, 100, [
+            .layout: .text("Stack"), .axis: .text("Horizontal"), .alignment: .text("Center"),
+            .distribution: .text("Start"), .spacing: .number(10), .paddingLeft: .number(15),
+        ])
+        var group = box(40, 40, origami: false)
+        group.maskGroup = true
+        let mask = box(40, 40, [.anchor: .point(Point2(x: 0.5, y: 0.5))])
+        let fill = box(0, 0, [
+            .absolute: .bool(true), .widthMode: .text("Grow"), .heightMode: .text("Grow"),
+        ])
+        group.children = [mask, fill]
+        parent.children = [box(20, 20), group]
+
+        let result = laid(parent)
+        let wrapper = result.children[1]
+        #expect(wrapper.origin == .zero)
+        #expect(wrapper.size == parent.value(.size).sizeValue)
+        #expect(wrapper.children[0].origin == Point2(x: 15, y: 30))
+        #expect(wrapper.children[0].size == Size2(width: 40, height: 40))
+        #expect(wrapper.children[1].origin == .zero)
+        #expect(wrapper.children[1].size == Size2(width: 140, height: 100))
+        #expect(result.children[0].origin == Point2(x: 65, y: 40))
+        let repeated = result.laidOut()
+        #expect(repeated.children[0].origin == result.children[0].origin)
+        #expect(repeated.children[1].children[0].origin == wrapper.children[0].origin)
+
+        let resized = laid(parent, overrides: [parent.id: [.size: .size(Size2(width: 200, height: 160))]])
+        #expect(resized.children[1].children[0].origin == Point2(x: 15, y: 60))
+        #expect(resized.children[1].children[1].size == Size2(width: 200, height: 160))
+    }
+
+    @Test func lateHeightReanchorsTheMaskAndSizesItsFillWithoutMovingTheSlotTwice() {
+        var frame = box(260, 360, [.layout: .text("Stack")])
+        var face = box(140, 200, [
+            .absolute: .bool(true), .widthMode: .text("Grow"), .heightMode: .text("Grow"),
+        ])
+        let center = Point2(x: 0.5, y: 0.5)
+        var wrapper = box(60, 40, [
+            .anchor: .point(center), .position: .point(Point2(x: 4, y: -8)),
+        ], origami: false)
+        wrapper.maskGroup = true
+        wrapper.children = [
+            box(60, 40, [.anchor: .point(center)]),
+            box(0, 0, [.absolute: .bool(true), .widthMode: .text("Grow"), .heightMode: .text("Grow")]),
+        ]
+        face.children = [wrapper]
+        frame.children = [face]
+
+        var result = laid(frame)
+        let group = result.children[0].children[0]
+        #expect(group.size == Size2(width: 260, height: 360))
+        #expect(group.children[0].origin == Point2(x: 104, y: 152))
+        #expect(group.children[1].size == group.size)
+
+        result.overrides[.size] = .size(Size2(width: 180, height: 120))
+        let resized = result.laidOut().children[0].children[0]
+        #expect(resized.origin == .zero)
+        #expect(resized.size == Size2(width: 180, height: 120))
+        #expect(resized.children[0].origin == Point2(x: 64, y: 32))
+        #expect(resized.children[1].size == resized.size)
     }
 
     @Test func importedAbsoluteGrowVisualEffectFillsAFreeParent() {

@@ -139,6 +139,23 @@ import PaperEngine
         #expect(result.warnings.contains { $0.contains("layout") })
     }
 
+    @Test func reopenedImportRunsFeedbackUntilTheDelayedChangeArrives() throws {
+        var document = try OrigamiImport.load(OrigamiFixture.graph()).package.document
+        let add = document.graph.add(PatchNode(kind: "add", inputs: ["b": .number(1)]))
+        let delay = document.graph.add(PatchNode(kind: "origamiDelayOne"))
+        let result = PortRef(node: add, port: "result")
+        let previous = PortRef(node: delay, port: "value")
+        document.graph.connect(from: result, to: previous)
+        document.graph.connect(from: previous, to: .init(node: add, port: "a"))
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: document.encoded()))
+        // Add is the first DFS seed. Its output takes the backwards cable to Delay 1,
+        // then one more evaluation through Delay 1 itself.
+        for expected in [1.0, 1, 2, 2, 3] {
+            #expect(runtime.tick(dt: 0))
+            #expect(runtime.outputValue(result) == .number(expected))
+        }
+    }
+
     @Test func sharedControlsRemainAboveEveryImportedPage() throws {
         let document = try OrigamiImport.load(OrigamiFixture.pagesWithSharedControl()).package.document
         let runtime = Runtime(document: document)
@@ -184,11 +201,22 @@ import PaperEngine
             runtime.tick(dt: 1 / 60)
             #expect(runtime.outputValues(result) == [.number(1)])
         }
+        let dot: Value = .object(["op": .text("curve"), "first": .point(.zero), "second": .point(.zero), "position": .point(.zero)])
         #expect(runtime.outputValues(.init(node: drawing.id, port: "shape")) == [.array([
-            .object(["op": .text("move"), "position": .point(.zero)]),
-            .object(["op": .text("move"), "position": .point(.zero)]),
-            .object(["op": .text("line"), "position": .point(.init(x: 3, y: 0))]),
+            .object(["op": .text("move"), "position": .point(.zero)]), dot,
+            .object(["op": .text("move"), "position": .point(.zero)]), dot,
         ])])
+    }
+
+    // Origami's legacy Shape layer (no Size port) has no size and is placed from its
+    // parent's center, so its path draws around that point rather than a 100-point box.
+    @Test func legacyShapeLayerIsUnsizedAtItsParentsCenter() throws {
+        let document = try OrigamiImport.load(OrigamiFixture.legacyShapeLayer()).package.document
+        let layer = try #require(document.screen.children.first)
+        let runtime = Runtime(document: document)
+        runtime.tick(dt: 1 / 60)
+        let screen = runtime.resolved.size
+        #expect(runtime.resolved.find(layer.id)?.frame == CGRect(x: screen.width / 2, y: screen.height / 2, width: 0, height: 0))
     }
 
     @Test func boundedBindingsLimitTheOutputWithoutClippingTheirSource() throws {
@@ -694,6 +722,37 @@ import PaperEngine
         #expect(runtime.resolved.find(layer.id)?.opacity == 0.75)
     }
 
+    @Test func compatibleNewerWritersOpenButIncompatibleFilesDoNot() throws {
+        for (version, compatibility) in [(Int32(125), Int32(125)), (132, 130), (133, 132)] {
+            let file = OrigamiFixture.graph(version: version, compatibility: compatibility)
+            let result = try OrigamiImport.load(file)
+            #expect(result.package.document.screen.children.first?.name == "Imported card")
+        }
+        for version: Int32 in [-1, 0, 124] {
+            let file = OrigamiFixture.graph(version: version, compatibility: 124)
+            #expect(throws: OrigamiImport.Error.formatTooOld) { try OrigamiImport.load(file) }
+        }
+        let newer = OrigamiFixture.graph(version: 133, compatibility: 133)
+        let zip = OrigamiFixture.zip([("Example.diamond/graph", newer)])
+        #expect(throws: OrigamiImport.Error.formatTooNew) { try OrigamiImport.load(zip) }
+    }
+
+    @Test func mainResourceWinsOverBookmarksPreviewsAndNamesakes() throws {
+        let graph = OrigamiFixture.graph(resource: "Card.png")
+        let sidecars = ["42.bookmark", "42.preview.png", "42.jpg"]
+        for (names, expected) in [(["42.png", "Card.png"], "42.png"), (["Card.png"], "Card.png"), ([], nil)] {
+            let entries = (sidecars + names).map { ("Example.diamond/resources/\($0)", Data($0.utf8)) }
+            let archive = OrigamiFixture.zip([("Example.diamond/graph", graph)] + entries)
+            var selected: String?
+            let result = try OrigamiImport.load(archive, sourceProfile: .sRGB, preview: nil) {
+                selected = $0.resourceNames[42]
+            }
+            #expect(selected == expected)
+            #expect(result.warnings.contains { $0.contains("Resource 42 was not found") } == (expected == nil))
+            if let expected { #expect(result.package.assets[expected] == Data(expected.utf8)) }
+        }
+    }
+
     @Test func importsStoredZipAssetsAndRejectsBadChecksum() throws {
         let archive = OrigamiFixture.zip([
             ("Example.diamond/graph", OrigamiFixture.graph()),
@@ -717,11 +776,14 @@ import PaperEngine
         }
     }
 
-    @Test func rejectsMismatchedCableTypesWithoutLosingTheView() throws {
+    @Test func numberDrivesAllFourBackgroundChannelsAfterReopening() throws {
         let result = try OrigamiImport.load(OrigamiFixture.graph(property: "Background"))
-        #expect(result.package.document.screen.children.first?.name == "Imported card")
-        #expect(result.package.document.graph.connections.isEmpty)
-        #expect(result.warnings.contains { $0.contains("number to color") })
+        let document = try PaperModel.Document.decode(from: result.package.document.encoded())
+        let card = try #require(document.screen.children.first)
+        let runtime = Runtime(document: document)
+        runtime.tick(dt: 0)
+        #expect(runtime.resolved.find(card.id)?.value(.fill) == .color(ColorValue(white: 0.5, alpha: 0.5)))
+        #expect(!result.warnings.contains { $0.contains("connection") })
     }
 
     @Test func sizeBuilderDrivesBoundViewAfterEditingAndReopening() throws {
@@ -756,6 +818,16 @@ import PaperEngine
         let runtime = Runtime(document: reopened)
         runtime.tick(dt: 1.0 / 60)
         #expect(runtime.resolved.find(layer.id)?.size == Size2(width: runtime.resolved.size.width, height: 48))
+    }
+
+    @Test func percentWidthSurvivesSizeBuilderAndBinding() throws {
+        let imported = try OrigamiImport.load(OrigamiFixture.sizeBuilderGraph(widthMode: 3, width: 0.25))
+        let document = try PaperModel.Document.decode(from: imported.package.document.encoded())
+        let layer = try #require(document.screen.children.first)
+        #expect(layer.value(.widthMode) == .text("Percent"))
+        let runtime = Runtime(document: document)
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.resolved.find(layer.id)?.size == Size2(width: runtime.resolved.size.width / 4, height: 48))
     }
 
     @Test func optionPickerPreservesSizeModesThroughBinding() throws {
@@ -822,7 +894,10 @@ import PaperEngine
     @Test(arguments: [nil, UInt64(0), UInt64(99)])
     func builtin7500MapsForceAndImportedInteractionBehavior(target: UInt64?) throws {
         typealias Port = OrigamiGraph.SourcePort
-        let screen = Layer(name: "Screen", kind: .screen)
+        var page = Layer.newPage(name: "Page")
+        page.set(.opacity, .number(0))
+        let screen = Layer(name: "Screen", kind: .screen, properties: [.size: .size(Size2(width: 375, height: 667))],
+                           children: [page])
         var graph = OrigamiGraph(data: Data(), assets: [:])
         graph.patches = [10: .init(builtin: 7500, prototype: "builtin.layer.interaction", name: "Interaction", inputs: [
             Port(id: 100, name: "Layer"),
@@ -845,6 +920,15 @@ import PaperEngine
         let ports = PatchRegistry.standard.ports(for: node)
         #expect(ports.output("force")?.type == .number)
         #expect(PatchRegistry.standard.ports(for: PatchNode(kind: PatchKind.interaction)).output("force") == nil)
+
+        // A global touch is independent of whether the page can be hit.
+        let runtime = Runtime(document: Document(screen: screen, graph: Graph(nodes: [node])))
+        runtime.tick(dt: 1 / 60)
+        runtime.send(.touchDown(Point2(x: 120, y: 180)))
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(.init(node: node.id, port: "down")) == .bool(target != 99))
+        let position = target == 99 ? Point2.zero : Point2(x: -67.5, y: -153.5)
+        #expect(runtime.outputValue(.init(node: node.id, port: "position")) == .point(position))
     }
 
     @Test func rejectsTruncatedAndInvalidGraphs() {
@@ -861,9 +945,17 @@ import PaperEngine
 }
 
 /// Builds a small ORGM file without relying on another application's installation.
-private enum OrigamiFixture {
+enum OrigamiFixture {
     struct Builder {
         var data = Data([0, 0, 0, 0, 79, 82, 71, 77])
+
+        mutating func file(_ fields: [Int] = [4], version: Int32 = 132, compatibility: Int32 = 130) -> Int {
+            let root = table(16, [0, 1] + fields)
+            number(0, UInt64(root), 4)
+            number(slot(root, 0), UInt64(UInt32(bitPattern: compatibility)), 4)
+            number(slot(root, 1), UInt64(UInt32(bitPattern: version)), 4)
+            return root
+        }
 
         mutating func number(_ offset: Int, _ value: UInt64, _ size: Int) {
             for index in 0..<size { data[offset + index] = UInt8(truncatingIfNeeded: value >> (index * 8)) }
@@ -1029,10 +1121,39 @@ private enum OrigamiFixture {
         b.number(b.slot(t, 3), to.1, 8)
     }
 
+    static func legacyShapeLayer() -> Data {
+        var b = Builder()
+        let root = b.file()
+        let patch = b.table(11, [3, 9])
+        b.link(b.slot(root, 4), patch)
+        let patches = b.vector(1)
+        b.link(b.slot(patch, 9), patches)
+        let hierarchy = b.table(3, [1])
+        b.link(b.slot(patch, 3), hierarchy)
+        let children = b.vector(1)
+        b.link(b.slot(hierarchy, 1), children)
+        let layerHierarchy = b.table(3, [0])
+        b.link(children + 4, layerHierarchy)
+        b.number(b.slot(layerHierarchy, 0), 42, 8)
+        let layer = b.table(11, [0, 1, 4, 5])
+        b.link(patches + 4, layer)
+        b.number(b.slot(layer, 0), 42, 8)
+        b.number(b.slot(layer, 1), 7001, 2)
+        let name = b.string("Drawing")
+        b.link(b.slot(layer, 4), name)
+        let inputs = b.vector(1)
+        b.link(b.slot(layer, 5), inputs)
+        let port = b.table(5, [0, 2])
+        b.link(inputs + 4, port)
+        b.number(b.slot(port, 0), 99, 8)
+        let portName = b.string("Position")
+        b.link(b.slot(port, 2), portName)
+        return b.data
+    }
+
     static func drawingCount() -> Data {
         var b = Builder()
-        let root = b.table(5, [4])
-        b.number(0, UInt64(root), 4)
+        let root = b.file()
         let graph = b.table(11, [9, 10])
         b.link(b.slot(root, 4), graph)
         let patches = b.vector(2)
@@ -1071,8 +1192,7 @@ private enum OrigamiFixture {
 
     static func boundedBinding() -> Data {
         var b = Builder()
-        let root = b.table(5, [4])
-        b.number(0, UInt64(root), 4)
+        let root = b.file()
         let graph = b.table(11, [9, 10])
         b.link(b.slot(root, 4), graph)
         let patches = b.vector(2)
@@ -1109,8 +1229,7 @@ private enum OrigamiFixture {
 
     static func vectorAddition() -> Data {
         var b = Builder()
-        let root = b.table(5, [4])
-        b.number(0, UInt64(root), 4)
+        let root = b.file()
         let graph = b.table(11, [9, 10])
         b.link(b.slot(root, 4), graph)
         let patches = b.vector(7)
@@ -1163,8 +1282,7 @@ private enum OrigamiFixture {
     }
 
     static func boundSizeGraph(_ b: inout Builder, count: Int) -> (Int, Int) {
-        let root = b.table(5, [4])
-        b.number(0, UInt64(root), 4)
+        let root = b.file()
         let patch = b.table(11, [3, 9, 10])
         b.link(b.slot(root, 4), patch)
         let patches = b.vector(count)
@@ -1207,7 +1325,7 @@ private enum OrigamiFixture {
         return (patch, patches)
     }
 
-    static func sizeBuilderGraph(widthMode: UInt64 = 0) -> Data {
+    static func sizeBuilderGraph(widthMode: UInt64 = 0, width: Double = 120) -> Data {
         var b = Builder()
         let (patch, patches) = boundSizeGraph(&b, count: 3)
         let point = b.table(11, [0, 1, 2, 5, 6])
@@ -1229,7 +1347,7 @@ private enum OrigamiFixture {
             let value = b.table(12, [0, 11])
             b.link(b.slot(port, 4), value)
             b.number(b.slot(value, 0), 16, 1)
-            let dimension = dimensionTable(&b, mode: index == 0 ? widthMode : 0, value: index == 0 ? 120 : 48)
+            let dimension = dimensionTable(&b, mode: index == 0 ? widthMode : 0, value: index == 0 ? width : 48)
             b.link(b.slot(value, 11), dimension)
         }
         let outputs = b.vector(1)
@@ -1356,8 +1474,7 @@ private enum OrigamiFixture {
 
     static func colors() -> Data {
         var b = Builder()
-        let root = b.table(5, [3, 4])
-        b.number(0, UInt64(root), 4)
+        let root = b.file([3, 4])
         let patch = b.table(10, [9])
         b.link(b.slot(root, 4), patch)
         let patches = b.vector(3)
@@ -1441,8 +1558,7 @@ private enum OrigamiFixture {
 
     static func pagesWithSharedControl() -> Data {
         var b = Builder()
-        let root = b.table(5, [4])
-        b.number(0, UInt64(root), 4)
+        let root = b.file()
         let patch = b.table(11, [3, 9])
         b.link(b.slot(root, 4), patch)
         let patches = b.vector(3)
@@ -1468,8 +1584,7 @@ private enum OrigamiFixture {
 
     static func pageWithEdgeSwipe(_ enabled: Bool) -> Data {
         var b = Builder()
-        let root = b.table(5, [3, 4])
-        b.number(0, UInt64(root), 4)
+        let root = b.file([3, 4])
         let patch = b.table(11, [3, 9])
         b.link(b.slot(root, 4), patch)
         let patches = b.vector(1)
@@ -1514,10 +1629,20 @@ private enum OrigamiFixture {
         return b.data
     }
 
-    static func graph(property: String = "Opacity", operandCount: Int = 2) -> Data {
+    static func graph(property: String = "Opacity", operandCount: Int = 2,
+                      version: Int32 = 132, compatibility: Int32 = 130, resource: String? = nil) -> Data {
         var b = Builder()
-        let root = b.table(5, [3, 4])
-        b.number(0, UInt64(root), 4)
+        let root = b.file(resource == nil ? [3, 4] : [2, 3, 4], version: version, compatibility: compatibility)
+        if let resource {
+            let resources = b.vector(1)
+            b.link(b.slot(root, 2), resources)
+            let info = b.table(9, [0, 1, 8])
+            b.link(resources + 4, info)
+            b.number(b.slot(info, 0), 42, 8)
+            b.number(b.slot(info, 1), 7, 1)
+            let name = b.string(resource)
+            b.link(b.slot(info, 8), name)
+        }
         let patch = b.table(11, [3, 9, 10])
         b.link(b.slot(root, 4), patch)
         let patches = b.vector(2)

@@ -63,9 +63,20 @@ extension StandardPatches {
             summary: "Tracks the input while Sample is on and holds the last value on release.",
             inputs: [.generic("value", "Value"), PortSpec("sample", "Sample", .bool), PortSpec("reset", "Reset", .pulse)],
             outputs: [.generic("value", "Value")], genericTypes: loopValue + [.array]
-        ) { ctx in
-            if ctx.bool(1) { ctx.outputs[0] = ctx.inputs[0] }
-            else if ctx.pulse(2) { ctx.outputs[0] = Value.defaultValue(for: ctx.valueType) }
+        ).wholeLoop { ctx in
+            // SampleHoldPatch sizes its retained output by maxInputLoopSize. A filter
+            // returning no values between taps must not discard the last selection.
+            let count = min(1_000, ctx.inputs.reduce(1) { max($0, $1.count) })
+            let initial = Value.defaultValue(for: ctx.valueType)
+            ctx.outputs.removeLast(max(0, ctx.outputs.count - count))
+            while ctx.outputs.count < count { ctx.outputs.append([initial]) }
+            for row in 0..<count {
+                if OrigamiComparison.value(ctx, 1, row: row, type: .bool).boolValue {
+                    ctx.outputs[row][0] = OrigamiComparison.value(ctx, 0, row: row, type: ctx.valueType)
+                } else if OrigamiComparison.value(ctx, 2, row: row, type: .pulse).pulseValue {
+                    ctx.outputs[row][0] = initial
+                }
+            }
         },
         PatchDefinition(kind: "origamiDelta", name: "Frame Delta", category: .animation,
             summary: "Measures the change since the previous evaluation, in units per frame.",
@@ -101,8 +112,8 @@ extension StandardPatches {
             summary: "Chooses a value by option, keeping the selected loop’s length as Origami does.",
             inputs: [PortSpec("option", "Option", .number), .generic("value", "Value")],
             outputs: [.generic("value", "Value")],
-            genericTypes: anyValue + [.array],
-            variableInputs: VariableInputs(standard: 3, range: 1...24)
+            genericTypes: anyValue + [.array, .pulse, .json],
+            variableInputs: VariableInputs(standard: 3, range: 1...100)
         ).wholeLoop { ctx in
             let options = ctx.inputs.first ?? []
             let values = ctx.inputs.dropFirst()
@@ -126,6 +137,10 @@ extension StandardPatches {
             summary: "Reports the pointer position from the prototype center while over the attached view.",
             inputs: [PortSpec("enabled", "Enable", .bool, .bool(true))],
             outputs: [PortSpec("hovering", "Hover", .bool), PortSpec("position", "Position", .point)]),
+        PatchDefinition(kind: "origamiKeyboard", name: "Origami Keyboard", category: .input,
+            summary: "Reports whether each key in a loop is held, matching the exact character.",
+            inputs: [PortSpec("key", "Key", .text, .text(" "))],
+            outputs: [PortSpec("down", "Down", .bool)]),
         PatchDefinition(kind: "origamiMouse", name: "Mouse", category: .input,
             summary: "Reports which mouse button is held, the pointer position measured from the center of the prototype, and this frame’s scroll.",
             outputs: [
@@ -170,14 +185,29 @@ extension StandardPatches {
         },
         PatchDefinition(kind: "origamiCombiner", name: "Property Combiner", category: .math,
             summary: "Moves a property toward a target or adds an offset as progress changes.",
-            inputs: [PortSpec("progress", "Progress", .number), PortSpec("value", "Value", .number),
-                     PortSpec("type", "Type", .number), PortSpec("start", "Start Value", .number)],
-            outputs: [PortSpec("value", "Value", .number)]
+            inputs: [PortSpec("progress", "Progress", .number), .generic("value", "Value"),
+                     PortSpec("type", "Type", .number), .generic("start", "Start Value"), colorSpacePort],
+            outputs: [.generic("value", "Value")], genericTypes: blendable + [.array]
         ) { ctx in
-            let start = ctx.number(3), value = ctx.number(1)
-            let delta = ctx.number(2) == 1 ? value : value - start
-            // Unlike Transition, the combiner evaluates the multiply-add even at progress 1.
-            ctx.outputs[0] = .number(start.addingProduct(delta, ctx.number(0)).clampedFinite)
+            let progress = ctx.number(0), offset = OrigamiAnimation.integer(ctx.number(2)) == 1
+            // Combiner evaluates even at progress 1. Only scalar arithmetic fuses the product.
+            if ctx.valueType == .number {
+                let start = ctx.number(3), value = ctx.number(1)
+                ctx.outputs[0] = .number(start.addingProduct(offset ? value : value - start, progress).clampedFinite)
+                return
+            }
+            func blend(_ start: Double, _ value: Double) -> Double {
+                (start + (offset ? value : value - start) * progress).clampedFinite
+            }
+            if ctx.valueType == .color {
+                let space = OrigamiColorSpace(ctx.inputs[4])
+                let start = space.sourceComponents(of: ctx.inputs[3].colorValue)
+                let value = space.sourceComponents(of: ctx.inputs[1].colorValue)
+                let mixed = ScalarMath.components(.color(start), .color(value), blend)
+                ctx.outputs[0] = .color(space.color(fromSource: mixed.colorValue))
+            } else {
+                ctx.outputs[0] = ScalarMath.components(ctx.inputs[3], ctx.inputs[1], blend)
+            }
         },
         PatchDefinition(kind: "origamiReverseProgress", name: "Reverse Progress", category: .math,
             summary: "Subtracts progress from one.", inputs: [PortSpec("progress", "Progress", .number)],
@@ -251,5 +281,5 @@ extension StandardPatches {
             ctx.outputs[2] = .bool(p.x < 0)
             ctx.outputs[3] = .bool(p.y < 0)
         },
-    ]
+    ] + origamiScalarSignals
 }

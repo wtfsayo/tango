@@ -147,6 +147,21 @@ public final class PlayerView: UIView, UIKeyInput {
         if host.runtime.needsAnotherFrame { wake() }
     }
 
+    public override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        if isShowing, host.runtime.usesOrigamiDeviceInfo { reportSafeArea() }
+    }
+
+    private func reportSafeArea() {
+        guard let insets = window?.safeAreaInsets else { return }
+        device?.reportSafeArea(top: insets.top, left: insets.left, bottom: insets.bottom, right: insets.right)
+    }
+
+    private func syncDevice() {
+        device?.sync(host.runtime.capabilities)
+        device?.syncOrientation(host.runtime.usesOrigamiDeviceInfo) { reportSafeArea() }
+    }
+
     public override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil { setNeedsLayout() }
@@ -159,7 +174,7 @@ public final class PlayerView: UIView, UIKeyInput {
         host.isOnScreen = isShowing
         host.hardware.isActive = isShowing
         if isShowing {
-            device?.sync(host.runtime.capabilities)
+            syncDevice()
             wake()
             // The player takes keys from now on, for Keyboard patches as well as text fields.
             if !isFirstResponder { becomeFirstResponder() }
@@ -174,10 +189,11 @@ public final class PlayerView: UIView, UIKeyInput {
             // A finger down when the app left is lifted for the prototype, and the keyboard goes.
             for id in fingers.values.sorted() { host.send(.touchCancelled(id: id)) }
             fingers = [:]
+            forces = [:]
             // So is a key held down: its release goes elsewhere, and the prototype would
             // otherwise hold it for ever.
-            for name in pressedKeys.sorted() { host.send(.keyUp(name)) }
-            pressedKeys = []
+            for name in Set(pressedKeys.values).sorted() { host.send(.keyUp(name)) }
+            pressedKeys = [:]
             if isFirstResponder { resignFirstResponder() }
         }
     }
@@ -225,7 +241,7 @@ public final class PlayerView: UIView, UIKeyInput {
         // A recompile may have added or taken away a patch that needs the phone; one that
         // starts reports its values to the runtime, which then wants another frame. So the
         // runtime is asked after that, not what the step returned before it.
-        device?.sync(host.runtime.capabilities)
+        syncDevice()
         followFocus()
         if !host.needsAnotherFrame { link.isPaused = true }
     }
@@ -236,26 +252,44 @@ public final class PlayerView: UIView, UIKeyInput {
         host.screenPoint(touch.location(in: self))
     }
 
+    /// The pressure last sent for each finger down, so an unchanged one is not sent again.
+    private var forces: [ObjectIdentifier: Double] = [:]
+
+    /// Origami forwards UIKit's reading even on screens where it is always zero.
+    private func sendForce(of touch: UITouch, id: Int) {
+        let key = ObjectIdentifier(touch)
+        let force = Double(touch.force)
+        guard forces[key] != force else { return }
+        forces[key] = force
+        host.send(.touchForce(id: id, force))
+    }
+
     public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
             // The lowest number no finger has, so one finger is always finger 0.
             var id = 0
             while fingers.values.contains(id) { id += 1 }
             fingers[ObjectIdentifier(touch)] = id
+            forces[ObjectIdentifier(touch)] = nil
             host.send(.touchBegan(id: id, point(of: touch)))
+            sendForce(of: touch, id: id)
         }
     }
 
+    /// UIKit also calls this when only the pressure changed: the point is sent again, the
+    /// same, which moves nothing.
     public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
             guard let id = fingers[ObjectIdentifier(touch)] else { continue }
             host.send(.touchChanged(id: id, point(of: touch)))
+            sendForce(of: touch, id: id)
         }
     }
 
     public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
             guard let id = fingers.removeValue(forKey: ObjectIdentifier(touch)) else { continue }
+            forces[ObjectIdentifier(touch)] = nil
             host.send(.touchEnded(id: id, point(of: touch)))
         }
     }
@@ -263,6 +297,7 @@ public final class PlayerView: UIView, UIKeyInput {
     public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
             guard let id = fingers.removeValue(forKey: ObjectIdentifier(touch)) else { continue }
+            forces[ObjectIdentifier(touch)] = nil
             host.send(.touchCancelled(id: id))
         }
     }
@@ -330,19 +365,20 @@ public final class PlayerView: UIView, UIKeyInput {
     // MARK: A hardware keyboard
 
     /// Keys pressed for Keyboard patches, which a text field with focus takes instead.
-    private var pressedKeys: Set<String> = []
+    private var pressedKeys: [UIKeyboardHIDUsage: String] = [:]
 
     private func keyName(_ key: UIKey) -> String? {
         switch key.keyCode {
-        case .keyboardSpacebar: return "space"
-        case .keyboardReturnOrEnter, .keypadEnter: return "return"
-        case .keyboardEscape: return "escape"
-        case .keyboardUpArrow: return "up"
-        case .keyboardDownArrow: return "down"
-        case .keyboardLeftArrow: return "left"
-        case .keyboardRightArrow: return "right"
+        case .keyboardSpacebar: return " "
+        case .keyboardReturnOrEnter: return "\r"
+        case .keypadEnter: return "\u{03}"
+        case .keyboardEscape: return "\u{1B}"
+        case .keyboardUpArrow: return "\u{F700}"
+        case .keyboardDownArrow: return "\u{F701}"
+        case .keyboardLeftArrow: return "\u{F702}"
+        case .keyboardRightArrow: return "\u{F703}"
         default:
-            let characters = key.charactersIgnoringModifiers.lowercased()
+            let characters = key.charactersIgnoringModifiers
             return characters.isEmpty ? nil : characters
         }
     }
@@ -356,7 +392,10 @@ public final class PlayerView: UIView, UIKeyInput {
                 unhandled.insert(press)
                 continue
             }
-            if pressedKeys.insert(name).inserted { host.send(.keyDown(name)) }
+            if pressedKeys[key.keyCode] == nil {
+                if !pressedKeys.values.contains(name) { host.send(.keyDown(name)) }
+                pressedKeys[key.keyCode] = name
+            }
         }
         if !unhandled.isEmpty { super.pressesBegan(unhandled, with: event) }
     }
@@ -373,8 +412,8 @@ public final class PlayerView: UIView, UIKeyInput {
 
     private func release(_ presses: Set<UIPress>) {
         for press in presses {
-            guard let key = press.key, let name = keyName(key), pressedKeys.remove(name) != nil else { continue }
-            host.send(.keyUp(name))
+            guard let key = press.key, let name = pressedKeys.removeValue(forKey: key.keyCode) else { continue }
+            if !pressedKeys.values.contains(name) { host.send(.keyUp(name)) }
         }
     }
 }

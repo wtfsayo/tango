@@ -8,46 +8,52 @@ nonisolated struct OrigamiImageResource: Equatable {
     var type: UInt64
     var size: Size2
     var scale: Double
+    var name = ""
 
     static let imageType: UInt64 = 7
 }
 
 nonisolated extension OrigamiGraph {
-    /// ResourceInfoF (ResourceInfo.fbs) keeps each resource's type, width, height and scale.
-    /// OrigamiFile.rootResources holds the document's, and every ComponentAndValuesF
-    /// (graph.fbs) its own `resources` map: document components, cached and embedded
-    /// external components. Keyed by resource ID, so a picture missing from the archive
-    /// still reports the size Origami recorded.
-    func imageResources() throws -> [UInt64: OrigamiImageResource] {
-        guard buffer.data.count >= 8, buffer.data.dropFirst(4).prefix(4).elementsEqual([79, 82, 71, 77]) else { return [:] }
-        let root = Int(try buffer.uint(0, 4))
+    /// The main file uses the resource ID and the declared extension, or, in
+    /// older archives, the original name. A same-ID preview isn't the main file.
+    private static let resourceExtensions: Set<String> = [
+        "jpg", "png", "gif", "jpeg", "tiff", "tif", "webp", "mp4", "mov", "m4v", "mp3", "aif",
+        "aiff", "wav", "m4a", "json", "js", "kf", "lottie", "jlottie", "arexport", "dae", "usdz",
+    ]
+
+    mutating func readResources(_ root: Int, definitions: ComponentDefinitions) throws -> [UInt64: OrigamiImageResource] {
         var resources: [UInt64: OrigamiImageResource] = [:]
         func add(_ id: UInt64, _ info: Int) throws {
-            guard id != 0, resources[id] == nil else { return }
+            guard id != 0 else { return }
+            let type = try buffer.scalar(info, 1, 1)
+            let name = try buffer.string(info, 8) ?? ""
+            // Root and component resource maps share one ID space and resources/ directory.
+            // Never select one script by traversal order if declarations disagree.
+            if let previous = resources[id] {
+                if (type == 15 || previous.type == 15), type != previous.type || name != previous.name {
+                    resourceNames[id] = nil
+                    warnings.append("Conflicting declarations for script resource \(id). The resource was omitted.")
+                }
+                return
+            }
+            guard resources.count < 100_000 else { throw OrigamiImport.Error.invalidGraph }
+            let ext = (name as NSString).pathExtension
+            let main = Self.resourceExtensions.contains(ext.lowercased()) ? "\(id).\(ext)" : String(id)
+            let files = type == 15 ? scriptFiles : assets
+            if files[main] != nil { resourceNames[id] = main }
+            else if !name.isEmpty, files[name] != nil { resourceNames[id] = name }
+            else { warnings.append("Resource \(id) was not found in the archive.") }
             let width = try buffer.scalar(info, 4, 8), height = try buffer.scalar(info, 5, 8)
             guard width <= 1 << 32, height <= 1 << 32 else { throw OrigamiImport.Error.invalidGraph }
             resources[id] = OrigamiImageResource(
-                type: try buffer.scalar(info, 1, 1),
+                type: type,
                 size: Size2(width: Double(width), height: Double(height)),
-                scale: try buffer.field(info, 6).map { try buffer.double($0) } ?? 0
+                scale: try buffer.field(info, 6).map { try buffer.double($0) } ?? 0,
+                name: name
             )
         }
         for info in try buffer.vector(root, 2) { try add(buffer.scalar(info, 0, 8), info) }
-        var containers: [Int] = []
-        if let local = try buffer.table(root, 11) {
-            for entry in try buffer.vector(local, 0) {
-                if let container = try buffer.table(entry, 1) { containers.append(container) }
-            }
-        }
-        if let cached = try buffer.table(root, 12) {
-            for entry in try buffer.vector(cached, 0) {
-                if let external = try buffer.table(entry, 1), let container = try buffer.table(external, 0) { containers.append(container) }
-            }
-        }
-        for external in try buffer.vector(root, 14) {
-            if let container = try buffer.table(external, 0) { containers.append(container) }
-        }
-        for container in containers {
+        for container in definitions.containers {
             guard let map = try buffer.table(container, 2) else { continue }
             for entry in try buffer.vector(map, 0) {
                 if let info = try buffer.table(entry, 1) { try add(buffer.scalar(entry, 0, 8), info) }
@@ -56,21 +62,34 @@ nonisolated extension OrigamiGraph {
         return resources
     }
 
+    /// Store once on the screen: a cable or edit can select any asset, including in a loop.
+    func imageScales(_ resources: [UInt64: OrigamiImageResource]) -> [String: Double]? {
+        var scales: [String: Double] = [:]
+        for (id, name) in resourceNames {
+            guard let picture = resources[id], picture.type == OrigamiImageResource.imageType,
+                  picture.scale.isFinite, picture.scale > 0 else { continue }
+            scales[name] = picture.scale
+        }
+        return scales.isEmpty ? nil : scales
+    }
+
     /// A missing picture and an empty input both become the empty name. Don't publish
     /// sizes if a cable could refer to a picture whose metadata we can't recover.
-    func storedPictures(_ resources: [UInt64: OrigamiImageResource]) -> [String: Value]? {
-        if resources.contains(where: { $0.value.type == OrigamiImageResource.imageType && resourceNames[$0.key] == nil }) {
+    func storedPictures(_ resources: [UInt64: OrigamiImageResource], forLayer: Bool = true) -> [String: Value]? {
+        if forLayer && resources.contains(where: { $0.value.type == OrigamiImageResource.imageType && resourceNames[$0.key] == nil }) {
             return nil
         }
         var table: [String: Value] = [:]
         for (id, name) in resourceNames {
             guard let resource = resources[id] else {
                 let type = name.split(separator: ".").last.flatMap { UTType(filenameExtension: String($0)) }
-                if type?.conforms(to: .image) == true { return nil }
+                if forLayer && type?.conforms(to: .image) == true { return nil }
                 continue
             }
             guard resource.type == OrigamiImageResource.imageType else { continue }
-            table[name] = .array([.number(resource.size.width), .number(resource.size.height), .number(resource.scale)])
+            var fields: [Value] = [.number(resource.size.width), .number(resource.size.height), .number(resource.scale)]
+            if !forLayer { fields.append(.text(resource.name)) }
+            table[name] = .array(fields)
         }
         return table
     }

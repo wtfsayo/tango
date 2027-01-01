@@ -24,6 +24,8 @@ Photo Library (7.7, 7.9) lets a prototype choose images in order, with a native 
 
 Media import (7.7, 7.9) supports pasting video and sound into the patch graph. The document stores the original files for playback on the Mac and iPhone.
 
+Trackpad (7.7) reads individual fingers on the Mac trackpad in the active Viewer. On iPhone it reports an empty list.
+
 Sharing a prototype file (7.9, "send prototype files through ordinary file-sharing channels"): Share in the toolbar and the File menu sends the prototype as one file, a `.tangoz`, through the system's share sheet. tango on a Mac opens it as an untitled copy and tango Player on an iPhone keeps and plays it, kept from the local network (`docs/ios-shelf-and-player.md`).
 
 Receive patches (7.5) can jump to the nearest matching Broadcast along the open component path.

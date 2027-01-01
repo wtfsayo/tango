@@ -24,6 +24,21 @@ import simd
         return (device, heard)
     }
 
+    @Test func windowInsetsReachOrigamiDeviceInfoInWindowOrder() {
+        let info = PatchNode(kind: "origamiDeviceInfo")
+        let runtime = Runtime(document: PaperModel.Document(graph: Graph(nodes: [info])))
+        let (device, _) = device()
+        device.report = { runtime.setDevice($0, $1) }
+        let area = PortRef(node: info.id, port: "safeArea")
+        device.reportSafeArea(top: 59, left: 1, bottom: 34, right: 2)
+        runtime.tick(dt: 0)
+        #expect(runtime.outputValue(area) == .array([59, 1, 34, 2].map(Value.number)))
+        device.reportSafeArea(top: 0, left: 59, bottom: 21, right: 0)
+        #expect(runtime.needsAnotherFrame)
+        runtime.tick(dt: 0)
+        #expect(runtime.outputValue(area) == .array([0, 59, 21, 0].map(Value.number)))
+    }
+
     @Test func onlyWhatThePhoneHasStartsAndTheClockStopsWithIt() {
         let (device, heard) = device()
         device.sync([.clock, .appearance, .camera, .microphone, .location])

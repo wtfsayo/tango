@@ -35,6 +35,15 @@ public struct ScriptReply: Sendable, Hashable {
     public var id: UUID = UUID()
 }
 
+extension OrigamiScript {
+    var ports: NodePorts {
+        func port(_ slot: Slot) -> Port {
+            Port(id: slot.id, name: slot.name, type: slot.type, defaultValue: slot.defaultValue, options: slot.options)
+        }
+        return NodePorts(inputs: inputs.map(port), outputs: outputs.map(port))
+    }
+}
+
 /// JavaScript patches: a script declares its inputs and outputs and a function that
 /// turns one into the other, and from then on it is a patch like any other.
 ///
@@ -69,6 +78,11 @@ public enum Script {
     }
 
     private static let cache = Mutex<[String: Interface]>([:])
+
+    package static func interface(of source: String, for node: PatchNode) -> Interface {
+        guard let schema = node.origamiScript else { return interface(of: source) }
+        return Interface(ports: schema.ports, error: OrigamiScriptRuntime.syntaxError(source))
+    }
 
     /// The ports a script declares. Scripts are run once to find out, and the answer kept.
     public static func interface(of source: String) -> Interface {
@@ -105,7 +119,8 @@ public enum Script {
         private var outputKeys: [String] = []
 
         /// Called with what goes wrong while the script runs, and with what it logs.
-        /// Without one, a script that throws is silent, as a JavaScript patch is.
+        /// Without one, a script that throws is silent. A JavaScript patch's tells only the
+        /// document whose prototype runs it (`ScriptLog`).
         private let report: Report?
         typealias Report = @Sendable (_ message: String, _ isError: Bool) -> Void
         /// The two functions behind `paper`, for a script that has it: one hands over the
@@ -127,8 +142,8 @@ public enum Script {
         }
 
         /// A script that declares its own ports: a JavaScript patch.
-        convenience init(source: String) {
-            self.init(source: source, declared: nil, report: nil)
+        convenience init(source: String, report: Report? = nil) {
+            self.init(source: source, declared: nil, report: report)
         }
 
         /// A script whose ports are declared elsewhere, as an extension's manifest does.
@@ -550,7 +565,9 @@ public enum Script {
         summary: "A patch you write: a script declares its inputs and outputs and a function that computes one from the other."
     ) { ctx in
         guard let source = ctx.script else { return }
-        let instance = ctx.state(as: Instance.self) ?? Instance(source: source)
+        let instance = ctx.state(as: Instance.self) ?? Instance(source: source) { [node = ctx.scriptNode, row = ctx.scriptRow] message, isError in
+            ScriptLog.note(ScriptLine(extensionID: nil, item: "JavaScript", message: message, isError: isError, node: node, row: row))
+        }
         ctx.state = instance
         ctx.outputs = instance.run(inputs: ctx.inputs, outputs: ctx.outputs, time: ctx.time)
         ctx.wantsNextFrame = instance.interface.everyFrame && instance.interface.error == nil

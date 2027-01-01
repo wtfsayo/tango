@@ -58,6 +58,27 @@ import PaperModel
         #expect(transition(2, 0, .greatestFiniteMagnitude) == .number(.greatestFiniteMagnitude))
     }
 
+    @Test func onlyColorTransitionsClampAndTheyBlendInTheSourceSpace() throws {
+        let transition = try #require(PatchRegistry.standard.definition("origamiTransition"))
+        let vector = try #require(PatchRegistry.standard.definition("transition4D"))
+        let space = OrigamiColorSpace.displayP3
+        let red = space.color(fromSource: .init(red: 1, green: 0, blue: 0, alpha: -1))
+        let blue = space.color(fromSource: .init(red: 0, green: 0, blue: 1, alpha: 1))
+        var color = EvalContext(inputs: [.number(0.5), .color(red), .color(blue), .text(space.rawValue)],
+                                outputs: [.color(.clear)], state: nil, dt: 0, time: 0, valueType: .color)
+        transition.evaluate(&color)
+        #expect(color.outputs[0] == .color(space.color(fromSource: .init(red: 0.5, green: 0, blue: 0.5, alpha: 0.5))))
+        color = EvalContext(inputs: [.number(0), .color(red), .color(blue), .text(space.rawValue)],
+                            outputs: color.outputs, state: nil, dt: 0, time: 0, valueType: .color)
+        transition.evaluate(&color)
+        #expect(color.outputs[0] == .color(red))
+        var raw = EvalContext(inputs: [.number(0.5), .array([1, 0, 0, -1].map(Value.number)),
+                                       .array([0, 0, 1, 1].map(Value.number))],
+                              outputs: [.array([])], state: nil, dt: 0, time: 0, valueType: .array)
+        vector.evaluate(&raw)
+        #expect(raw.outputs[0] == .array([0.5, 0, 0.5, 0].map(Value.number)))
+    }
+
     @Test func vectorTransitionsRoundBeforeAddingTheStart() throws {
         let transition = try #require(PatchRegistry.standard.definition("origamiTransition"))
         var point = EvalContext(inputs: [.number(0.7511111064888889), .point(.init(x: 150, y: 150)),

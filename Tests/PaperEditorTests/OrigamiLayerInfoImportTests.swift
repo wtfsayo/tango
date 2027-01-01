@@ -12,7 +12,7 @@ import PaperEngine
         let result = try OrigamiImport.load(Self.graph())
         let document = result.package.document
         #expect(!result.warnings.contains { $0.contains("connection") }, "\(result.warnings)")
-        let source = try #require(document.screen.children.first { $0.name == "Source" })
+        let source = try #require(document.screen.flattened.first { $0.name == "Source" })
         let target = try #require(document.screen.children.first { $0.name == "Target" })
         #expect(source.value(.scale) == .number(1.5))
         let info = try #require(document.graph.nodes.first { $0.kind == "origamiLayerInfo" })
@@ -35,45 +35,95 @@ import PaperEngine
         #expect(runtime.resolved.find(target.id)?.scale == 1.5)
     }
 
-    /// Two layers, Source at Scale (1.5, follow, follow) and Target, and a Layer Info reading
-    /// Source whose Scale (tag 1003) is cabled into Target's Scale.
-    static func graph() -> Data {
-        var b = Builder()
-        let root = b.table(5, [3, 4])
-        b.number(0, UInt64(root), 4)
+    @Test(arguments: [nil, UInt64(0), UInt64(99)])
+    func emptyPathReadsDocumentButDanglingPathKeepsItsCables(target: UInt64?) throws {
+        let result = try OrigamiImport.load(Self.graph(target: target))
+        let document = try PaperModel.Document.decode(from: result.package.document.encoded())
+        let info = try #require(document.graph.nodes.first { $0.kind == "origamiLayerInfo" })
+        #expect(info.layerID == (target == 99 ? nil : document.screen.id))
+        let convert = try #require(document.graph.nodes.first { $0.kind == "origamiConvertPosition" })
+        #expect(document.graph.connection(into: .init(node: convert.id, port: "from"))?.from == .init(node: info.id, port: "parent"))
+        let runtime = Runtime(document: document)
+        runtime.tick(dt: 1 / 60)
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(.init(node: info.id, port: "enabled")) == .bool(target != 99))
+        #expect(runtime.outputValue(.init(node: info.id, port: "parent")) == .text(""))
+    }
+
+    @Test func parentDrivesConvertPositionAfterReopening() throws {
+        let result = try OrigamiImport.load(Self.graph())
+        var document = result.package.document
+        let container = try #require(document.screen.children.first { $0.name == "Container" })
+        let source = try #require(container.children.first { $0.name == "Source" })
+        let info = try #require(document.graph.nodes.first { $0.kind == "origamiLayerInfo" })
+        #expect(info.layerID == source.id)
+        let convert = try #require(document.graph.nodes.first { $0.kind == "origamiConvertPosition" })
+        let parent = PortRef(node: info.id, port: "parent")
+        document.screen.update(container.id) {
+            $0.set(.anchor, .point(.zero))
+            $0.set(.position, .point(Point2(x: 37, y: 12)))
+        }
+        let reopened = try PaperModel.Document.decode(from: document.encoded())
+        #expect(reopened.graph.connection(into: PortRef(node: convert.id, port: "from"))?.from == parent)
+        let runtime = Runtime(document: reopened)
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(parent) == .text(""))
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(parent) == .text(container.id.uuidString))
+        #expect(runtime.outputValue(PortRef(node: convert.id, port: "error")) == .bool(false))
+        #expect(runtime.outputValue(PortRef(node: convert.id, port: "position")) == .array([.number(37), .number(12), .number(0)]))
+    }
+
+    /// Layer Info reads Source inside Container. Scale drives Target and Parent
+    /// supplies the source coordinate system for Convert Position.
+    static func graph(target layerID: UInt64? = 42) -> Data {
+        var b = OrigamiFixture.Builder()
+        let root = b.file(layerID == nil ? [4] : [3, 4])
         let patch = b.table(11, [3, 9, 10])
         b.link(b.slot(root, 4), patch)
 
-        // Layer Info's Layer input (port 80) picks layer 42.
-        let map = b.table(1, [0])
-        b.link(b.slot(root, 3), map)
-        let entries = b.vector(1)
-        b.link(b.slot(map, 0), entries)
-        let entry = b.table(2, [0, 1])
-        b.link(entries + 4, entry)
-        b.number(b.slot(entry, 0), 80, 8)
-        let reference = b.table(11, [0, 10])
-        b.link(b.slot(entry, 1), reference)
-        b.number(b.slot(reference, 0), 13, 1)
-        let object = b.table(5, [0, 4])
-        b.link(b.slot(reference, 10), object)
-        b.number(b.slot(object, 0), 4, 1)
-        b.number(b.slot(object, 4), 42, 8)
+        if let layerID {
+            let map = b.table(1, [0])
+            b.link(b.slot(root, 3), map)
+            let entries = b.vector(1)
+            b.link(b.slot(map, 0), entries)
+            let entry = b.table(2, [0, 1])
+            b.link(entries + 4, entry)
+            b.number(b.slot(entry, 0), 80, 8)
+            let reference = b.table(11, [0, 10])
+            b.link(b.slot(entry, 1), reference)
+            b.number(b.slot(reference, 0), 13, 1)
+            let object = b.table(5, [0, 4])
+            b.link(b.slot(reference, 10), object)
+            b.number(b.slot(object, 0), 4, 1)
+            b.number(b.slot(object, 4), layerID, 8)
+        }
 
         let hierarchy = b.table(3, [1])
         b.link(b.slot(patch, 3), hierarchy)
         let children = b.vector(2)
         b.link(b.slot(hierarchy, 1), children)
-        for (index, id) in [42, 43].enumerated() {
-            let child = b.table(3, [0])
-            b.link(children + 4 * (index + 1), child)
-            b.number(b.slot(child, 0), UInt64(id), 8)
-        }
+        let container = b.table(3, [0, 1])
+        b.link(children + 4, container)
+        b.number(b.slot(container, 0), 45, 8)
+        let nested = b.vector(1)
+        b.link(b.slot(container, 1), nested)
+        let source = b.table(3, [0])
+        b.link(nested + 4, source)
+        b.number(b.slot(source, 0), 42, 8)
+        let target = b.table(3, [0])
+        b.link(children + 8, target)
+        b.number(b.slot(target, 0), 43, 8)
 
-        let patches = b.vector(3)
+        let patches = b.vector(5)
         b.link(b.slot(patch, 9), patches)
-        func add(_ index: Int, id: UInt64, builtin: UInt64, name: String, inputs: Int, outputs: Int) -> (Int, Int) {
-            let node = b.table(11, [0, 1, 4, 5, 6])
+        func add(_ index: Int, id: UInt64, builtin: UInt64, name: String, inputs: Int, outputs: Int,
+                 prototype: String? = nil) -> (Int, Int) {
+            let node = b.table(11, prototype == nil ? [0, 1, 4, 5, 6] : [0, 1, 2, 4, 5, 6])
+            if let prototype {
+                let value = b.string(prototype)
+                b.link(b.slot(node, 2), value)
+            }
             b.link(patches + 4 * (index + 1), node)
             b.number(b.slot(node, 0), id, 8)
             b.number(b.slot(node, 1), builtin, 2)
@@ -119,11 +169,17 @@ import PaperEngine
         let (targetInputs, _) = add(1, id: 43, builtin: 7000, name: "Target", inputs: 1, outputs: 0)
         _ = port(targetInputs + 4, id: 91, name: "Scale", type: 2, subtype: 6, tag: 13)
 
-        let (infoInputs, infoOutputs) = add(2, id: 44, builtin: 7100, name: "Layer Info", inputs: 1, outputs: 1)
+        let (infoInputs, infoOutputs) = add(2, id: 44, builtin: 7100, name: "Layer Info", inputs: 1, outputs: 2)
         _ = port(infoInputs + 4, id: 80, name: "Layer", type: 13, subtype: 1, tag: 100)
         _ = port(infoOutputs + 4, id: 83, name: "Scale", type: 2, subtype: 6, tag: 1003)
 
-        let cables = b.vector(1)
+        _ = port(infoOutputs + 8, id: 84, name: "Parent", type: 13, subtype: 1, tag: 1004)
+        _ = add(3, id: 45, builtin: 7000, name: "Container", inputs: 0, outputs: 0)
+        let (convertInputs, _) = add(4, id: 46, builtin: 7112, name: "Convert Position", inputs: 1, outputs: 0,
+                                     prototype: "builtin.layer.convertPosition")
+        _ = port(convertInputs + 4, id: 92, name: "From Parent", type: 13, subtype: 1, tag: 1002)
+
+        let cables = b.vector(2)
         b.link(b.slot(patch, 10), cables)
         let cable = b.table(4, [0, 1, 2, 3])
         b.link(cables + 4, cable)
@@ -131,42 +187,12 @@ import PaperEngine
         b.number(b.slot(cable, 1), 83, 8)
         b.number(b.slot(cable, 2), 43, 8)
         b.number(b.slot(cable, 3), 91, 8)
+        let parentCable = b.table(4, [0, 1, 2, 3])
+        b.link(cables + 8, parentCable)
+        b.number(b.slot(parentCable, 0), 44, 8)
+        b.number(b.slot(parentCable, 1), 84, 8)
+        b.number(b.slot(parentCable, 2), 46, 8)
+        b.number(b.slot(parentCable, 3), 92, 8)
         return b.data
-    }
-
-    /// Writes the few FlatBuffer shapes an ORGM graph needs.
-    struct Builder {
-        var data = Data([0, 0, 0, 0, 79, 82, 71, 77])
-
-        mutating func number(_ offset: Int, _ value: UInt64, _ size: Int) {
-            for index in 0..<size { data[offset + index] = UInt8(truncatingIfNeeded: value >> (index * 8)) }
-        }
-        mutating func table(_ fields: Int, _ present: [Int]) -> Int {
-            let vtable = data.count
-            data.append(Data(count: 4 + fields * 2))
-            let object = data.count
-            data.append(Data(count: 8 + fields * 8))
-            number(vtable, UInt64(4 + fields * 2), 2)
-            number(vtable + 2, UInt64(8 + fields * 8), 2)
-            number(object, UInt64(object - vtable), 4)
-            for index in present { number(vtable + 4 + index * 2, UInt64(8 + index * 8), 2) }
-            return object
-        }
-        func slot(_ object: Int, _ index: Int) -> Int { object + 8 + index * 8 }
-        mutating func link(_ location: Int, _ target: Int) { number(location, UInt64(target - location), 4) }
-        mutating func vector(_ count: Int) -> Int {
-            let start = data.count
-            data.append(Data(count: 4 + count * 4))
-            number(start, UInt64(count), 4)
-            return start
-        }
-        mutating func string(_ text: String) -> Int {
-            let start = data.count, bytes = Array(text.utf8)
-            data.append(Data(count: 4))
-            number(start, UInt64(bytes.count), 4)
-            data.append(contentsOf: bytes)
-            data.append(0)
-            return start
-        }
     }
 }

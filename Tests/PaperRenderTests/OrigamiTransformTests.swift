@@ -13,9 +13,10 @@ private func origamiTransform(
 ) -> CATransform3D {
     var transform = CATransform3DIdentity
     transform.m34 = -1.0 / screenWidth
-    if rotationX != 0 { transform = CATransform3DRotate(transform, rotationX * .pi / 180, 1, 0, 0) }
-    if rotationY != 0 { transform = CATransform3DRotate(transform, rotationY * .pi / 180, 0, 1, 0) }
-    if rotationZ != 0 { transform = CATransform3DRotate(transform, rotationZ * .pi / 180, 0, 0, 1) }
+    let radians = Double.pi / 180
+    if rotationX != 0 { transform = CATransform3DRotate(transform, rotationX * radians, 1, 0, 0) }
+    if rotationY != 0 { transform = CATransform3DRotate(transform, rotationY * radians, 0, 1, 0) }
+    if rotationZ != 0 { transform = CATransform3DRotate(transform, rotationZ * radians, 0, 0, 1) }
     if scale != 1 { transform = CATransform3DScale(transform, scale, scale, scale) }
     if positionZ != 0 { transform = CATransform3DTranslate(transform, 0, 0, positionZ) }
     return transform
@@ -46,6 +47,22 @@ private func close(_ a: CATransform3D, _ b: CATransform3D, tolerance: Double = 1
         let renderer = LayerRenderer()
         renderer.render(ResolvedLayer(screen))
         return renderer.layer(for: layer.id)!
+    }
+
+    @Test func fractionalPivotIsPlacedDirectlyFromTheAnchor() throws {
+        for imported in [false, true] {
+            let card = view([
+                .size: .size(Size2(width: 304, height: 587)),
+                .anchor: .point(Point2(x: 0.5, y: 0.5)), .pivot: .point(Point2(x: 0.5, y: 0.9)),
+            ], imported: imported)
+            let runtime = Runtime(document: Document(screen: screen([card])))
+            runtime.tick(dt: 0)
+            let renderer = LayerRenderer()
+            renderer.render(runtime.resolved)
+            let layer = try #require(renderer.layer(for: card.id))
+            #expect(layer.position.x == 187.5)
+            #expect(layer.position.y == (imported ? 568.3 : 40 + 587 * 0.9))
+        }
     }
 
     @Test func importedTransformMatchesOrigamiPerspectiveAndProjectionOrder() {
@@ -81,37 +98,57 @@ private func close(_ a: CATransform3D, _ b: CATransform3D, tolerance: Double = 1
         #expect(calayer.zPosition == 40)
     }
 
-    @Test func zRotationAloneStaysAffineWithoutPerspective() {
+    @Test func zRotationWithUniformScaleKeepsDepthWithoutPerspective() {
         let layer = view([.rotation: .number(30), .scale: .number(2)], imported: true)
         let transform = rendered(layer, in: screen([layer])).transform
         #expect(transform.m34 == 0)
-        #expect(transform.m33 == 1)
-        #expect(CATransform3DIsAffine(transform))
+        #expect(transform.m33 == 2)
+        #expect(!CATransform3DIsAffine(transform))
         #expect(abs(Double(transform.m11) - 2 * cos(30 * .pi / 180)) < 1e-9)
         #expect(abs(Double(transform.m12) - 2 * sin(30 * .pi / 180)) < 1e-9)
         #expect(abs(Double(transform.m21) + 2 * sin(30 * .pi / 180)) < 1e-9)
         #expect(abs(Double(transform.m22) - 2 * cos(30 * .pi / 180)) < 1e-9)
     }
 
-    @Test func nearZeroRotationKeepsAffineFallback() {
-        // The residual a Pop Switch settles at in Layer_Flip: 0.0000033855825590216453°.
-        let residual = 3.3855825590216453e-6
-        let resting = view([.rotationY: .number(residual)], imported: true)
-        let identity = rendered(resting, in: screen([resting])).transform
-        #expect(CATransform3DIsAffine(identity))
-        #expect(close(identity, CATransform3DIdentity))
-        #expect(identity.m34 == 0)
+    @Test func importedRotationUsesTheRoundedRadiansPerDegreeFactor() {
+        let layer = view([.rotation: .number(350)], imported: true)
+        let transform = rendered(layer, in: screen([layer])).transform
+        // Multiplying by pi before dividing by 180 rounds this angle differently.
+        let expected = CATransform3DRotate(CATransform3DIdentity, (Double.pi / 180) * 350, 0, 0, 1)
+        #expect(transform.m12 == expected.m12)
+    }
 
-        // The fallback keeps a Z rotation the non-affine transform would have lost to
-        // CALayer.render(in:).
+    @Test func residualRotationStillProjectsTheLayer() {
+        let residual = 3.3855825590216453e-6
         let turned = view([.rotationY: .number(residual), .rotation: .number(90)], imported: true)
         let transform = rendered(turned, in: screen([turned])).transform
-        #expect(CATransform3DIsAffine(transform))
-        #expect(transform.m34 == 0)
-        #expect(abs(Double(transform.m11)) < 1e-12)
-        #expect(abs(Double(transform.m12) - 1) < 1e-12)
-        #expect(abs(Double(transform.m21) + 1) < 1e-12)
-        #expect(abs(Double(transform.m22)) < 1e-12)
+        let expected = origamiTransform(rotationX: 0, rotationY: residual, rotationZ: 90,
+                                        scale: 1, positionZ: 0, screenWidth: 375)
+        #expect(close(transform, expected, tolerance: 1e-14))
+    }
+
+    @Test func softwareSnapshotScalesTheMaskedPlaneAndRestoresDepth() throws {
+        let card = view([.position: .point(.init(x: 40, y: 40)), .size: .size(.init(width: 20, height: 20)),
+                         .scale: .number(2), .fill: .color(.black)], imported: true)
+        var root = screen([card], width: 100, height: 100)
+        root.set(.fill, .color(.white))
+        let renderer = LayerRenderer()
+        renderer.contentsScale = 1
+        renderer.render(ResolvedLayer(root))
+        let layer = try #require(renderer.layer(for: card.id))
+        let mask = CALayer()
+        mask.bounds = CGRect(x: 0, y: 0, width: 8, height: 8)
+        mask.position = CGPoint(x: 10, y: 10)
+        mask.backgroundColor = CGColor(gray: 0, alpha: 1)
+        mask.transform = CATransform3DMakeScale(2, 2, 2)
+        layer.mask = mask
+        let image = try #require(renderer.snapshot(layer: root.id))
+        // Both scales contribute to the 32-point span of the mask.
+        #expect(pixel(image, x: 36, y: 50).red < 20)
+        #expect(pixel(image, x: 32, y: 50).red > 235)
+        #expect(layer.transform.m33 == 2)
+        #expect(mask.transform.m33 == 2)
+        #expect(layer.mask === mask)
     }
 
     @Test func nativeLayersKeepTheirOwnAffineTransform() {

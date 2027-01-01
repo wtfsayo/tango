@@ -57,24 +57,28 @@ let inspectorSections: [(title: String, symbol: String, rows: [InspectorRow])] =
         .one("scrollJumpOffset"), .one("scrollJumpAnimated"), .one("scrollJump"),
     ]),
     ("Appearance", "paintpalette", [
-        .one("visible"), .one("opacity"), .one("fill"), .one("backgroundBlur"), .one("cornerRadius"), .one("cornerMask"),
+        .one("visible"), .one("opacity"), .one("blendMode"), .one("reflectiveTint"), .one("reflectiveProps"),
+        .one("fill"), .one("gradient"),
+        .one("backgroundBlur"), .one("backgroundSaturation"), .one("backgroundBlurScale"), .one("effects"),
+        .one("cornerRadius"), .one("smoothing"), .one("cornerMask"),
         .group("Stroke", ["strokeColor", "strokeWidth"], ["", "W"]),
         .group("Trim", ["strokeStart", "strokeEnd"], ["Start", "End"]),
+        .one("lineCap"), .one("lineJoin"),
         .one("shapePath"), .one("fitShape"), .one("clips"),
     ]),
     ("Text", "textformat", [
         .one("text"), .one("placeholder"), .one("fontFamily"),
         .group("Size & Weight", ["fontSize", "fontWeight"], ["pt", "wt"]), .one("italic"),
-        .one("textColor"), .one("placeholderColor"), .one("cursorColor"), .one("textAlignment"), .one("textVerticalAlignment"),
+        .one("textColor"), .one("placeholderColor"), .one("cursorColor"), .one("clearButton"), .one("textAlignment"), .one("textVerticalAlignment"),
+        .one("characterSpacing"), .one("lineHeight"), .one("paragraphSpacing"), .one("textTransform"),
         .one("singleLine"), .one("padding"),
     ]),
-    ("Image", "photo", [.one("image")]),
     ("Video", "play.rectangle", [
-        .one("video"), .one("contentMode"), .one("playing"), .one("loops"), .one("time"), .one("playbackRate"),
+        .one("image"), .one("video"), .one("contentMode"), .one("playing"), .one("loops"), .one("time"), .one("playbackRate"),
         .one("muted"), .one("volume"),
     ]),
     ("Symbol", "star", [.one("symbol")]),
-    ("Shadow", "shadow", [.one("shadowColor"), .one("shadowRadius"), .one("shadowOffset")]),
+    ("Shadow", "shadow", [.one("shadowColor"), .one("shadowOpacity"), .one("shadowRadius"), .one("shadowOffset")]),
     ("Interaction", "hand.tap", [.one("enabled")]),
 ]
 
@@ -96,13 +100,15 @@ func optionSymbols(for property: LayerProperty, in layer: Layer) -> [String: Str
             ? ["Start": "align.vertical.top", "Center": "align.vertical.center", "End": "align.vertical.bottom", "Space Between": "distribute.vertical.center", "Space Evenly": "distribute.vertical.space"]
             : ["Start": "align.horizontal.left", "Center": "align.horizontal.center", "End": "align.horizontal.right", "Space Between": "distribute.horizontal.center", "Space Evenly": "distribute.horizontal.space"]
     case .contentMode:
-        return ["Fill": "rectangle.fill", "Fit": "rectangle.center.inset.filled"]
+        var symbols = ["Fill": "rectangle.fill", "Fit": "rectangle.center.inset.filled", "Stretch": "arrow.up.left.and.arrow.down.right"]
+        if layer.kind == .image, layer.origamiTransform == true { symbols["Tile"] = "square.grid.2x2" }
+        return symbols
     case .textAlignment:
         return ["Left": "text.alignleft", "Center": "text.aligncenter", "Right": "text.alignright"]
     case .widthMode:
-        return ["Fixed": "lock", "Grow": "arrow.left.and.right", "Auto": "arrow.right.and.line.vertical.and.arrow.left"]
+        return ["Fixed": "lock", "Grow": "arrow.left.and.right", "Auto": "arrow.right.and.line.vertical.and.arrow.left", "Percent": "percent"]
     case .heightMode:
-        return ["Fixed": "lock", "Grow": "arrow.up.and.down", "Auto": "arrow.down.and.line.horizontal.and.arrow.up"]
+        return ["Fixed": "lock", "Grow": "arrow.up.and.down", "Auto": "arrow.down.and.line.horizontal.and.arrow.up", "Percent": "percent"]
     default:
         return nil
     }
@@ -270,7 +276,7 @@ struct InspectorView: View {
                         return (row, present.compactMap { index in inputs.first { $0.id == row.inputs[index] } }, present.map { row.suffixes[$0] })
                     }
                     if !rows.isEmpty {
-                        Section(isExpanded: expanded(section.title)) {
+                        Section(isExpanded: expanded(section.title == "Video" && layer.kind == .image ? "Image" : section.title)) {
                             ForEach(rows, id: \.row) { item in
                                 if let label = item.row.label, item.inputs.count > 1 {
                                     InputGroupRow(store: store, layer: layer, label: label, inputs: item.inputs, suffixes: item.suffixes)
@@ -324,6 +330,7 @@ struct InspectorView: View {
 
     /// The Children section is named for what the view does with them.
     private func title(of section: String, for layer: Layer) -> String {
+        if section == "Video", layer.kind == .image { return "Image" }
         if section == "Frame", layer.kind == .screen, !layer.pages.isEmpty { return "Size of Every Screen" }
         guard section == "Children" else { return section }
         if layer.isPage { return "Arrange Children" }
@@ -336,6 +343,7 @@ struct InspectorView: View {
     }
 
     private func symbol(of section: String, default fallback: String, for layer: Layer) -> String {
+        if section == "Video", layer.kind == .image { return "photo" }
         guard section == "Children" else { return fallback }
         switch layer.arrangement {
         case .stack: return "rectangle.split.3x1"
@@ -859,6 +867,36 @@ struct PropertyEditor: View {
 
     var body: some View {
         switch property.type {
+        case .number where property == .textTransform:
+            let choices = ["As Written", "Uppercase", "Lowercase", "Capitalized"]
+            let code = layer.properties[.textTransform].map { OrigamiAnimation.integer($0.numberValue) }
+            let selected = code.map { choices.indices.contains($0) ? $0 : 0 } ?? -1
+            Picker(property.displayName, selection: Binding(get: { selected }, set: { set(.number(Double($0))) })) {
+                if code == nil { Text("From Styles").tag(-1) }
+                ForEach(choices.indices, id: \.self) { Text(choices[$0]).tag($0) }
+            }
+            .labelsHidden()
+        case .number where property == .characterSpacing || property == .lineHeight:
+            let automatic = property == .characterSpacing ? OrigamiTextSize.autoCharacterSpacing : 0
+            NumberField(label: nil, value: value.numberValue, automatic: automatic) { set(.number($0)) }
+                .accessibilityLabel(property.displayName)
+                .help("Enter a value in points, or clear the field to use Auto.")
+        case .number where property == .blendMode:
+            Picker(property.displayName, selection: Binding(
+                get: { OrigamiBlendMode(value) },
+                set: { set(.number(Double($0.rawValue))) }
+            )) {
+                ForEach(OrigamiBlendMode.allCases, id: \.self) { mode in Text(mode.name).tag(mode) }
+            }
+            .labelsHidden()
+        case .number where property == .lineCap || property == .lineJoin:
+            let choices = property == .lineCap ? ["Butt", "Round", "Square"] : ["Miter", "Round", "Bevel"]
+            let code = Int(ResolvedLayer.strokeCode(value))
+            let index = choices.indices.contains(code) ? code : 0
+            Picker(property.displayName, selection: Binding(get: { index }, set: { set(.number(Double($0))) })) {
+                ForEach(choices.indices, id: \.self) { Text(choices[$0]).tag($0) }
+            }
+            .labelsHidden()
         case .number:
             NumberField(label: nil, value: value.numberValue) { set(.number($0)) }
         case .point where property == .anchor:
@@ -913,7 +951,7 @@ struct PropertyEditor: View {
                 VideoField(store: store, layer: layer)
             } else if let symbols = optionSymbols(for: property, in: layer) {
                 Picker(property.displayName, selection: Binding(get: { value.textValue }, set: { set(.text($0)) })) {
-                    ForEach(property.options, id: \.self) { option in
+                    ForEach(layer.input(for: property).options, id: \.self) { option in
                         Label(option, systemImage: symbols[option] ?? "questionmark")
                             .labelStyle(.iconOnly)
                             .help(option)
@@ -931,6 +969,10 @@ struct PropertyEditor: View {
             } else {
                 TextValueField(text: value.textValue) { set(.text($0)) }
             }
+        case .array where property == .effects:
+            LayerEffectsEditor(store: store, layer: layer)
+        case .json where property == .reflectiveProps:
+            OrigamiJSONEditor(value: value, commit: set)
         case .pulse, .array, .json:
             EmptyView()
         }
@@ -947,9 +989,14 @@ struct NumberField: View {
     let label: String?
     let value: Double
     var width: CGFloat = NumberField.width
+    var automatic: Double?
     let commit: (Double) -> Void
     @State private var draft = ""
     @FocusState private var focused: Bool
+
+    private func display(_ number: Double) -> String {
+        number == automatic ? "Auto" : Value.format(number)
+    }
 
     var body: some View {
         TextField(label ?? "Value", text: $draft)
@@ -972,23 +1019,24 @@ struct NumberField: View {
                 }
             }
             .frame(width: width)
-            .onAppear { draft = Value.format(value) }
+            .onAppear { draft = display(value) }
             // Changed from elsewhere (undo, a drag on the canvas): the box shows it, also
             // while it has focus, so leaving it never puts back what was undone.
-            .onChange(of: value) { _, newValue in draft = Value.format(newValue) }
+            .onChange(of: value) { _, newValue in draft = display(newValue) }
             // The selection moved on with a number half typed: it still counts.
             .onDisappear { if focused { apply() } }
     }
 
     private func apply() {
         // Focus alone must not round a precise value to its displayed digits.
-        guard draft != Value.format(value) else { return }
+        guard draft != display(value) else { return }
         let cleaned = draft.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)
-        if let parsed = Double(cleaned), parsed.isFinite {
+        let number = cleaned.isEmpty || cleaned.lowercased() == "auto" ? automatic : Double(cleaned)
+        if let parsed = number, parsed.isFinite {
             if parsed != value { commit(parsed) }
-            draft = Value.format(parsed)
+            draft = display(parsed)
         } else {
-            draft = Value.format(value)
+            draft = display(value)
         }
     }
 }
@@ -1358,6 +1406,10 @@ struct PatchInputRow: View {
                     LiveValueText(store: store, style: .flowing(help: "What arrives while the prototype runs")) { [store, type = port.type] in
                         PatchPortValue.shown(store.liveInputValues(of: ref), type: type)
                     }
+                }
+            } else if node.kind == "origamiJSONValue" || (node.kind == "origamiOptionPicker" && port.type == .json) {
+                OrigamiJSONEditor(value: store.literal(for: port, of: node)) {
+                    store.setLiteral($0, node: node.id, port: port.id)
                 }
             } else if node.isCoordinatedGesture && port.id == "requireFailure" {
                 let choices = store.document.graph.nodes.filter { $0.id != node.id && $0.isCoordinatedGesture }

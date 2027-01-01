@@ -45,6 +45,13 @@ package enum OrigamiLayerScale {
     }
 }
 
+/// Origami's Layer port on Interaction and Layer Info. Unwired, the patch reads the view it
+/// is attached to; a cable names the layer each frame by its ID as text, and an empty
+/// name is the root, as Origami's empty layer path is.
+package enum OrigamiLayerTarget {
+    package static let port = "layer"
+}
+
 extension StandardPatches {
     public static let origamiSpatial: [PatchDefinition] = [
         PatchDefinition(kind: "origamiCornerRadii", name: "Corner Radii", category: .math,
@@ -59,12 +66,14 @@ extension StandardPatches {
             ctx.outputs[2] = .number(Double(radii?.mask ?? 0))
         },
         PatchDefinition(kind: "origamiLayerInfo", name: "Origami Layer Info", category: .input,
-            summary: "Reports an imported layer's previous layout: whether it was there, its position, size, scale and anchor.",
+            summary: "Reports whether an imported view was in the previous layout, along with its position, size, scale, anchor and parent.",
+            inputs: [PortSpec(OrigamiLayerTarget.port, "Layer", .text, .text(""))],
             outputs: [PortSpec("enabled", "Enabled", .bool),
                       PortSpec("position", "Position", .point),
                       PortSpec("size", "Size", .size),
                       PortSpec("scale", "Scale", .array, OrigamiLayerScale.fallback),
-                      PortSpec("anchor", "Anchor", .point)]),
+                      PortSpec("anchor", "Anchor", .point),
+                      PortSpec("parent", "Parent", .text)]),
         PatchDefinition(kind: "origamiConvertPosition", name: "Convert Position", category: .math,
             summary: "Convert a position between two view coordinate systems.",
             inputs: [PortSpec("from", "From Parent", .text),

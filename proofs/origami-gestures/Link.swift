@@ -1,6 +1,8 @@
+import Foundation
 import PaperModel
 import PaperGallery
 @testable import PaperEngine
+@testable import PaperEditor
 
 @main struct Link {
     static func main() {
@@ -125,10 +127,148 @@ import PaperGallery
             for a in 0..<7 { for b in 0..<7 { for c in 0..<7 { drag([a, b, c]) } } }
         }
         printFocusTraces()
+        try! printClearTraces()
         printPageTraces()
+        printTargetTraces()
         printOptionTraces()
         printPositionTraces()
         printScrubTraces()
+        printVisibilityTraces()
+        printShimmerTraces()
+        printEdgeTraces()
+        printAppendTraces()
+    }
+
+    static func printContentTouches(enabled: Bool) {
+        for armed in [false, true] {
+            for inside in [false, true] {
+                for child in [false, true] {
+                    let home = Layer.newPage(name: "Home")
+                    var detail = Layer.newPage(name: "Detail")
+                    detail.origamiTransform = true
+                    detail.startsPresented = !armed
+                    var content = Layer(kind: .view, properties: [.size: .size(Size2(width: 180, height: 600))])
+                    content.screenContent = true
+                    detail.children = [content]
+                    let screen = Layer(kind: .screen, properties: [.size: .size(Size2(width: 375, height: 667))],
+                                       children: [home, detail])
+                    let touch = PatchNode.interaction(on: home.id)
+                    let key = PatchNode(kind: "keyboard", inputs: ["key": .text("p")])
+                    let go = PatchNode(kind: PatchKind.navigate, inputs: [
+                        "style": .text("Push"), "origamiTiming": .bool(true), "edgeSwipe": .bool(enabled),
+                    ], layerID: detail.id)
+                    var graph = Graph(nodes: [touch, key, go])
+                    if child { graph.nodes.append(PatchNode.interaction(on: detail.id)) }
+                    graph.connect(from: PortRef(node: key.id, port: "pressed"), to: PortRef(node: go.id, port: "go"))
+                    let runtime = Runtime(document: Document(screen: screen, graph: graph))
+                    runtime.tick(dt: 1 / 60)
+                    if armed {
+                        runtime.send(.keyDown("p"))
+                        runtime.tick(dt: 1 / 60)
+                        runtime.send(.keyUp("p"))
+                        runtime.advance(seconds: 2)
+                    }
+                    let point = Point2(x: inside ? 100 : 300, y: 120)
+                    let hits = runtime.resolved.hitTest(point)
+                    precondition(hits.contains(detail.id) && hits.contains(home.id) && hits.contains(content.id) == inside)
+                    runtime.send(.touchDown(point))
+                    runtime.tick(dt: 1 / 60)
+                    print(runtime.outputValue(PortRef(node: touch.id, port: "down"))!.boolValue)
+                }
+            }
+        }
+    }
+
+    static func printAppendTraces() {
+        let button = PatchNode(kind: PatchKind.button)
+        let delay = PatchNode(kind: "origamiDelayOne", valueType: .pulse)
+        let direct = PatchNode(kind: "origamiArrayAppend")
+        let delayed = PatchNode(kind: "origamiArrayAppend")
+        var graph = Graph(nodes: [button, delay, direct, delayed])
+        let pressed = PortRef(node: button.id, port: "pressed")
+        let previous = PortRef(node: delay.id, port: "value")
+        graph.connect(from: pressed, to: previous)
+        graph.connect(from: pressed, to: .init(node: direct.id, port: "append"))
+        graph.connect(from: previous, to: .init(node: delayed.id, port: "append"))
+        for mask in 0..<64 {
+            var document = Document(graph: graph)
+            let runtime = Runtime(document: document)
+            func sample(_ node: PatchNode) -> Int {
+                let items = runtime.outputValue(.init(node: node.id, port: "array"))!.arrayValue
+                precondition(items.count <= 1)
+                return Int(items.first?.numberValue ?? 0)
+            }
+            for tick in 0..<8 {
+                for node in [direct, delayed] {
+                    document.graph.update(node.id) { $0.inputs["item"] = .number(Double(tick + 1)) }
+                }
+                runtime.update(document: document)
+                if mask & (1 << tick) != 0 { runtime.press(control: button.id) }
+                runtime.tick(dt: 1 / 60)
+                print(sample(direct), sample(delayed))
+            }
+        }
+    }
+
+    static func printEdgeTraces() {
+        let home = Layer.newPage(name: "Home").id
+        let detail = Layer.newPage(name: "Detail").id
+        let frame = 1.0 / 60
+        for enabled in [false, true] {
+            printContentTouches(enabled: enabled)
+            var settled = Navigation()
+            settled.settle(pages: [home, detail])
+            settled.samplePointer(down: false, x: 0, width: 256)
+            settled.go(to: detail, style: .push, origamiTiming: true, edgeSwipe: enabled)
+            while settled.step(dt: frame) {}
+            for captured in [false, true] {
+                func trace(_ xs: [Int]) {
+                    var nav = settled
+                    if captured { nav.touchBegan(1, onScreen: detail) }
+                    for x in xs {
+                        nav.samplePointer(down: true, x: Double(x) / 16 - 128, width: 256)
+                        _ = nav.step(dt: frame)
+                        let presence = nav.importedPresence(of: detail) * 4096
+                        precondition(presence == presence.rounded())
+                        print(nav.isDraggingBack(detail), Int(presence))
+                    }
+                    nav.touchEnded(1)
+                    nav.samplePointer(down: false, x: Double(xs.last!) / 16 - 128, width: 256)
+                    _ = nav.step(dt: frame)
+                    let onLift = nav.presented(of: detail)
+                    _ = nav.step(dt: frame)
+                    print(onLift, nav.presented(of: detail))
+                }
+                for x in [0, 400, 479, 480, 481, 2048] {
+                    for dx in [-16, 0, 3, 4, 320] {
+                        let y = x + dx
+                        trace([x, y])
+                        for a in [-16, 0, 160, 1840, 2048, 2240, 4400] {
+                            let z = y + a
+                            trace([x, y, z])
+                            for b in [-192, -16, 0, 1, 16, 160, 2048] {
+                                trace([x, y, z, z + b])
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    static func printVisibilityTraces() {
+        let samples = [0, 1, 913, 999, 1000, 1100, 1000000].map { Double($0) / 1_000_000 }
+        for shown in samples {
+            for entering in [false, true] {
+                for push in [nil] + samples.map(Optional.some) {
+                    let spring = Navigation.ScreenSpring(
+                        progress: shown, velocity: 0, target: entering ? 1 : 0,
+                        style: push == nil ? .push : .modal, under: nil, rank: 1,
+                        pushGate: push.map { .init(progress: $0, velocity: 0) })
+                    print(spring.iosScreenVisible)
+                }
+            }
+        }
     }
 
     static func printScrubTraces() {
@@ -136,7 +276,7 @@ import PaperGallery
         for duration in 0..<5 {
             for target in -2..<6 {
                 var state: (any Sendable)?
-                for player in 0..<4 {
+                for player in -2..<4 {
                     let inputs: [Value] = [.bool(player.isMultiple(of: 2)), .number(Double(target)),
                                            .number(Double(player)), .number(Double(duration))]
                     var context = EvalContext(inputs: inputs, outputs: [.number(0), .number(0), .bool(false)],
@@ -198,6 +338,46 @@ import PaperGallery
         }
     }
 
+    static func printTargetTraces() {
+        for count in 0...4 {
+            let pages = (0..<count).map { Layer.newPage(name: "Page \($0)") }
+            let screen = Layer(kind: .screen, children: pages)
+            let ids = [screen.id] + pages.map(\.id)
+            for target in [nil] + (0...(count + 1)).map({ Optional(UInt64($0)) }) {
+                var graph = OrigamiGraph(data: Data(), assets: [:])
+                graph.patchOrder = [10]
+                graph.patches[10] = .init(builtin: 7500, prototype: "builtin.layer.interaction",
+                                          name: "Interaction", inputs: [.init(id: 11, name: "Layer")], outputs: [])
+                graph.targets[11] = target
+                for (index, page) in pages.enumerated() { graph.layers[UInt64(index + 1)] = page }
+                var node = PatchNode(kind: PatchKind.interaction)
+                node.origamiInteraction = true
+                graph.nodes[10] = node
+                var cables: [Connection] = []
+                graph.attachInputs(to: screen, cables: &cables)
+                if let id = graph.nodes[10]!.layerID { print(ids.firstIndex(of: id)!) }
+                else { print("unbound") }
+            }
+        }
+    }
+
+    static func printShimmerTraces() {
+        let patch = StandardPatches.origamiPresentation.first { $0.kind == "shimmerProgress" }!
+        for rate in [0, 1, 2, 4, 5] {
+            for mask in 0..<256 {
+                var state: (any Sendable)?
+                for frame in 0..<8 {
+                    let inputs: [Value] = [.bool(mask & (1 << frame) != 0), .number(Double(rate * 60)), .number(4), .number(0.5)]
+                    var context = EvalContext(inputs: inputs, outputs: [.number(0), .bool(false), .color(.black), .number(0)],
+                                              state: state, dt: 1 / 60, time: Double(frame) / 60, valueType: .number)
+                    patch.evaluate(&context)
+                    state = context.state
+                    print(Int((context.outputs[0].numberValue * 4).rounded()), context.outputs[1].boolValue)
+                }
+            }
+        }
+    }
+
     static func printPageTraces() {
         for count in 1...3 {
             for imports in 0..<(1 << count) {
@@ -232,6 +412,76 @@ import PaperGallery
                     for i in 0..<count {
                         guard let id = touches[i] else { print(false); continue }
                         print(runtime.outputValue(PortRef(node: id, port: "down"))!.boolValue)
+                    }
+                }
+            }
+        }
+    }
+
+    static func printClearTraces() throws {
+        enum Finish { case tap, cancel, liftAway }
+        for q in [-1250000, 0, 750000, 1000000, 1500000, 1999000, 1999999,
+                  2000000, 2750000, 3000000, 4250000] {
+            var source = OrigamiGraph(data: Data(), assets: [:])
+            source.patchOrder = [1]
+            source.patches[1] = .init(builtin: 7000, prototype: "ios.TextField", name: "Text Field", inputs: [
+                .init(id: 11, name: "Clear Button", defaultValue: .number(Double(q) / 1_000_000), tag: 28600),
+                .init(id: 12, name: "End Editing", type: 5, subtype: 1),
+            ], outputs: [.init(id: 13, name: "Text"), .init(id: 14, name: "Editing", type: 5),
+                         .init(id: 15, name: "Enter Pressed", type: 5, subtype: 1)])
+            try source.createNodes()
+            var cables: [Connection] = []
+            source.connectPresentation(cables: &cables)
+            let text = source.routedOutputs[1]![13]!
+            let editing = source.routedOutputs[1]![14]!
+            let changed = PortRef(node: text.node, port: "changed")
+            // Dismiss via Enter after typing to exercise Unless Editing with real text.
+            cables.append(Connection(from: source.routedOutputs[1]![15]!, to: source.routedInputs[1]![12]!))
+            var field = source.layers[1]!
+            field.set(.anchor, .point(.zero))
+            field.set(.position, .point(Point2(x: 20, y: 100)))
+            field.set(.size, .size(Size2(width: 257, height: 120)))
+            field.set(.text, .text(""))
+            let document = PaperModel.Document(screen: Layer(kind: .screen, children: [field]),
+                                               graph: Graph(nodes: source.generated, connections: cables))
+            let reopened = try PaperModel.Document.decode(from: document.encoded())
+            print(ResolvedLayer.clearButtonMode(reopened.screen.children[0].value(.clearButton)))
+            let body = Point2(x: 140, y: 160)
+            let clear = Point2(x: 260, y: 160)
+            for focused in [false, true] {
+                for filled in [false, true] {
+                    for finish in [Finish.tap, .cancel, .liftAway] {
+                        let runtime = Runtime(document: reopened)
+                        func tick(_ event: InputEvent? = nil) {
+                            if let event { runtime.send(event) }
+                            runtime.tick(dt: 1 / 60)
+                        }
+                        func report() {
+                            let shown = runtime.resolved.find(field.id)!
+                            let value = runtime.outputValue(text)!
+                            precondition(shown.value(.text) == value)
+                            print(shown.showsClearButton, shown.isClearPressed, runtime.outputValue(editing)!.boolValue,
+                                  runtime.outputValue(changed)!.pulseValue, "[\(value.textValue)]")
+                        }
+                        tick()
+                        tick(.touchDown(body))
+                        tick(.touchUp(body))
+                        if filled { tick(.text("Draft")) }
+                        if !focused { tick(.submit) }
+                        tick()
+                        report()
+                        tick(.touchDown(clear)); report()
+                        tick(); report()
+                        tick(); report()
+                        tick(finish == .liftAway ? .touchMoved(body) : nil); report()
+                        switch finish {
+                        case .tap: tick(.touchUp(clear))
+                        case .cancel: tick(.touchCancelled(id: 0))
+                        case .liftAway: tick(.touchUp(body))
+                        }
+                        report()
+                        tick(); report()
+                        tick(); report()
                     }
                 }
             }

@@ -22,16 +22,34 @@ enum PerspectiveSnapshot {
         return alpha > 0 && alpha < 1
     }
 
-    private static func needsProxies(_ layer: CALayer) -> Bool {
+    /// A regular layer flattens its children (including their Z positions) and mask
+    /// onto its own plane before applying its transform. At anchor Z zero, m33 alone
+    /// cannot move that plane, but prevents render(in:) from seeing the XY transform.
+    private static func planarTransform(_ layer: CALayer) -> CATransform3D? {
+        var t = layer.transform
+        guard t.m33 != 1, layer.anchorPointZ == 0, !(layer is CATransformLayer) else { return nil }
+        t.m33 = 1
+        return CATransform3DIsAffine(t) ? t : nil
+    }
+
+    private static func maskNeedsAffineScale(_ layer: CALayer) -> Bool {
+        if planarTransform(layer) != nil { return true }
+        if let mask = layer.mask, maskNeedsAffineScale(mask) { return true }
         for child in layer.sublayers ?? [] where !child.isHidden {
-            if isProjected(child) || needsShadowPlate(child) || needsProxies(child) { return true }
+            if maskNeedsAffineScale(child) { return true }
         }
         return false
     }
 
-    /// Whether `layer`'s own transform projects its plane. Native Tango layers keep an
-    /// affine approximation with no perspective row, and an imported layer at rest is
-    /// affine too, so neither takes the projected path.
+    private static func needsProxies(_ layer: CALayer) -> Bool {
+        if let mask = layer.mask, maskNeedsAffineScale(mask) { return true }
+        for child in layer.sublayers ?? [] where !child.isHidden {
+            if isProjected(child) || planarTransform(child) != nil || needsShadowPlate(child) || needsProxies(child) { return true }
+        }
+        return false
+    }
+
+    /// A depth-only scale is non-affine but does not project the layer's plane.
     static func isProjected(_ layer: CALayer) -> Bool {
         let t = layer.transform
         guard t.m14.isFinite, t.m24.isFinite, t.m34.isFinite, t.m43.isFinite, t.m44.isFinite else { return false }
@@ -127,6 +145,7 @@ enum PerspectiveSnapshot {
         private var saved: [(layer: CALayer, sublayers: [CALayer]?)] = []
         private var savedIDs: Set<ObjectIdentifier> = []
         private var shadows: [(layer: CALayer, opacity: Float)] = []
+        private var transforms: [(layer: CALayer, transform: CATransform3D)] = []
 
         init(colorSpace: CGColorSpace) {
             self.colorSpace = colorSpace
@@ -141,6 +160,7 @@ enum PerspectiveSnapshot {
         }
 
         func restore() {
+            for item in transforms { item.layer.transform = item.transform }
             for shadow in shadows { shadow.layer.shadowOpacity = shadow.opacity }
             for item in saved.reversed() {
                 item.layer.sublayers = item.sublayers
@@ -149,9 +169,23 @@ enum PerspectiveSnapshot {
             savedIDs.removeAll()
         }
 
+        private func preparePlane(_ layer: CALayer) {
+            if let affine = PerspectiveSnapshot.planarTransform(layer) {
+                transforms.append((layer, layer.transform))
+                layer.transform = affine
+            }
+        }
+
+        private func prepareMask(_ layer: CALayer) {
+            preparePlane(layer)
+            if let mask = layer.mask { prepareMask(mask) }
+            for child in layer.sublayers ?? [] where !child.isHidden { prepareMask(child) }
+        }
+
         /// Replaces every projected descendant of `parent` with an affine proxy in its
         /// place, keeping sibling order (and so back-to-front compositing).
         func installProxies(in parent: CALayer, scale: CGFloat) {
+            if let mask = parent.mask { prepareMask(mask) }
             guard let children = parent.sublayers, !children.isEmpty else { return }
             var updated: [CALayer]?
             for (index, child) in children.enumerated() {
@@ -163,6 +197,7 @@ enum PerspectiveSnapshot {
                             continue
                         }
                     } else {
+                        preparePlane(child)
                         let childScale = scale * PerspectiveSnapshot.affineScale(of: child)
                         installProxies(in: child, scale: childScale)
                         if PerspectiveSnapshot.needsShadowPlate(child), let plate = shadowPlate(child, scale: childScale) {

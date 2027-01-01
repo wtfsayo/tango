@@ -49,16 +49,28 @@ import PaperModel
 
     @Test func sampleTracksUntilReleaseAndResetsWhileIdle() throws {
         let sample = try definition("origamiSample")
-        var context = EvalContext(inputs: [.number(3), .bool(true), .pulse(false)], outputs: [.number(0)], state: nil, dt: 1 / 60, time: 0, valueType: .number)
-        func step(_ value: Double, held: Bool, reset: Bool = false) -> Value {
-            context = EvalContext(inputs: [.number(value), .bool(held), .pulse(reset)], outputs: context.outputs, state: nil, dt: 1 / 60, time: 0, valueType: .number)
-            sample.evaluate(&context)
-            return context.outputs[0]
+        let evaluate = try #require(sample.evaluateLoop)
+        var rows: [[Value]] = []
+        func step(_ values: [Double], _ held: [Bool], reset: [Bool] = []) -> [Value] {
+            var context = LoopContext(inputs: [values.map(Value.number), held.map(Value.bool), reset.map(Value.pulse)],
+                                      outputs: rows, state: nil, dt: 1 / 60, time: 0, valueType: .number)
+            evaluate(&context)
+            rows = context.outputs
+            return rows.map { $0[0] }
         }
-        #expect(step(3, held: true) == .number(3))
-        #expect(step(7, held: true, reset: true) == .number(7))
-        #expect(step(9, held: false) == .number(7))
-        #expect(step(9, held: false, reset: true) == .number(0))
+        #expect(step([], []) == [.number(0)])
+        #expect(step([3], [true]) == [.number(3)])
+        #expect(step([7], [true], reset: [true]) == [.number(7)])
+        #expect(step([9], [false]) == [.number(7)])
+        #expect(step([], []) == [.number(7)])
+        #expect(step([9], [false], reset: [true]) == [.number(0)])
+
+        #expect(step([4, 6], [true, false, true]) == [.number(4), .number(0), .number(4)])
+        #expect(step([], [false, false, false], reset: [false, false, true]) == [.number(4), .number(0), .number(0)])
+        #expect(step([1, 2, 3], [true]) == [.number(1), .number(2), .number(3)])
+        #expect(step([], [false]) == [.number(1)])
+        #expect(step([], [false, false]) == [.number(1), .number(0)])
+        #expect(step([], [true]) == [.number(0)])
     }
 
     @Test func velocityUsesFrameDifferencesNotSeconds() throws {
@@ -289,6 +301,8 @@ import PaperModel
         #expect(try pickerRows(picker, option: [.number(8)], values: values) == [.number(20)])
         #expect(try pickerRows(picker, option: [.number(-2)], values: values) == [.number(10), .number(11), .number(12)])
         #expect(try pickerRows(picker, option: [.number(1.9)], values: values) == [.number(20)])
+        #expect(try pickerRows(picker, option: [.number(0.999999)], values: values) == [.number(20)])
+        #expect(try pickerRows(picker, option: [.number(0.999), .number(0.999999)], values: values) == [.number(10), .number(20)])
         // A scalar option selecting an empty loop writes no rows.
         #expect(try pickerRows(picker, option: [.number(1)], values: [[.number(10)], []]) == [])
     }

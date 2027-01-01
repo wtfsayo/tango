@@ -124,9 +124,8 @@ public final class PictureStore {
     /// The size and scale of a picture that lives with the host, for an imported Origami
     /// Image layer's Natural Size and Scale: a photo the Camera took, a picture a Network
     /// Request fetched or an AI patch made, a library photo, a file of an extension. Its size
-    /// is in pixels at scale 1, as Origami's engine sizes a picture it did not store
-    /// (`ImageResource`: "Network images always assume 1x"). Nil for anything else,
-    /// document assets included (Origami stored their sizes), and for one not here yet.
+    /// is in pixels. Snapshots keep their capture scale; network pictures assume 1×.
+    /// Nil for document assets (Origami stored their sizes) and pictures not here yet.
     public func metadata(named name: String, registry: PatchRegistry?) -> PictureMetadata? {
         let picture: CGImage?
         if name.hasPrefix("capture:") {
@@ -140,7 +139,8 @@ public final class PictureStore {
             picture = nil
         }
         guard let picture else { return nil }
-        return PictureMetadata(size: Size2(width: Double(picture.width), height: Double(picture.height)), scale: 1)
+        return PictureMetadata(size: Size2(width: Double(picture.width), height: Double(picture.height)),
+                               scale: keptPictures[name]?.scale ?? 1)
     }
 
     // MARK: Assets
@@ -206,7 +206,7 @@ public final class PictureStore {
 
     // MARK: Kept pictures
 
-    private var keptPictures: [String: (picture: CGImage, cost: Int)] = [:]
+    private var keptPictures: [String: (picture: CGImage, cost: Int, scale: Double)] = [:]
     private var keptOrder: [String] = []
     private var keptBytes = 0
     /// How many fetched and made pictures are kept; the one shown longest ago goes first.
@@ -223,13 +223,13 @@ public final class PictureStore {
         return entry.picture
     }
 
-    public func keep(_ picture: CGImage, named name: String) {
+    public func keep(_ picture: CGImage, named name: String, scale: Double = 1) {
         if let old = keptPictures.removeValue(forKey: name) {
             keptBytes -= old.cost
             keptOrder.removeAll { $0 == name }
         }
         let cost = Self.cost(of: picture)
-        keptPictures[name] = (picture, cost)
+        keptPictures[name] = (picture, cost, scale)
         keptOrder.append(name)
         keptBytes += cost
         while keptOrder.count > 1, keptOrder.count > Self.mostKept || keptBytes > Self.mostKeptBytes {

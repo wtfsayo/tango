@@ -22,22 +22,36 @@ extension StandardPatches {
                   PortSpec("loading", "Loading", .bool)]
     )
 
-    /// Stored resources carry [width, height, scale]. Only URL inputs can be loading,
-    /// and the importer doesn't use this patch for those.
-    static func origamiImageInfoRows(_ inputs: [[Value]], host: ((String) -> PictureMetadata?)?) -> [[Value]] {
+    static let origamiResourceInfo = PatchDefinition(
+        kind: "origamiResourceInfo", name: "Image Info", category: .media,
+        summary: "Reports each picture’s size in points, scale and original name.",
+        inputs: origamiImageInfo.inputs,
+        outputs: [PortSpec("size", "Size", .size), PortSpec("scale", "Scale", .number, .number(1)),
+                  PortSpec("name", "Name", .text)]
+    )
+
+    // ImageInfoPatch.cpp reports points and defaults to 1×. The Image layer
+    // reports pixels and defaults to 0×. Their third outputs also differ.
+    static func origamiImageInfoRows(_ inputs: [[Value]], forLayer: Bool, host: ((String) -> PictureMetadata?)?) -> [[Value]] {
         guard inputs.count == 2 else { return [] }
         let stored: [String: Value]
         if case let .object(table)? = inputs[1].first { stored = table } else { stored = [:] }
         return inputs[0].map { picture in
             let name = picture.textValue
             var metadata: PictureMetadata?
-            if let entry = stored[name]?.arrayValue, entry.count == 3 {
+            let entry = stored[name]?.arrayValue
+            if let entry, entry.count >= 3 {
                 metadata = PictureMetadata(size: Size2(width: entry[0].numberValue, height: entry[1].numberValue),
                                            scale: entry[2].numberValue)
             } else if !name.isEmpty {
                 metadata = host?(name)
             }
-            return [.size(metadata?.size ?? .zero), .number(metadata?.scale ?? 0), .bool(false)]
+            if forLayer { return [.size(metadata?.size ?? .zero), .number(metadata?.scale ?? 0), .bool(false)] }
+            guard let metadata, metadata.scale > 0 else { return [.size(.zero), .number(1), .text("")] }
+            let size = Size2(width: (metadata.size.width / metadata.scale).clampedFinite,
+                             height: (metadata.size.height / metadata.scale).clampedFinite)
+            let original = entry.flatMap { $0.count >= 4 ? $0[3].textValue : nil } ?? ""
+            return [.size(size), .number(metadata.scale), .text(original)]
         }
     }
 }

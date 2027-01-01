@@ -30,11 +30,11 @@ package final class LottieSurface {
         parent.addSublayer(layer)
     }
 
-    func show(time: Double, bounds: CGRect, fit: Bool, scale: CGFloat) {
+    func show(time: Double, bounds: CGRect, gravity: CALayerContentsGravity, scale: CGFloat) {
         let x = bounds.width / animation.bounds.width, y = bounds.height / animation.bounds.height
-        let zoom = fit ? min(x, y) : max(x, y)
+        let zoom = gravity == .resizeAspect ? min(x, y) : max(x, y)
         layer.position = CGPoint(x: bounds.midX, y: bounds.midY)
-        layer.setAffineTransform(CGAffineTransform(scaleX: zoom, y: zoom))
+        layer.setAffineTransform(gravity == .resize ? CGAffineTransform(scaleX: x, y: y) : CGAffineTransform(scaleX: zoom, y: zoom))
         layer.screenScale = scale
         layer.currentProgress = min(1, max(0, time / duration))
         layer.forceDisplayUpdate()

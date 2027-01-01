@@ -164,6 +164,37 @@ final class FakeMac {
         #expect(recentered == 1)
     }
 
+    /// A finger's pressure is a message a Mac from before would drop the connection on:
+    /// it goes only to a Mac that said it reads it, and the touches go either way.
+    @Test func aFingersPressureGoesOnlyToAMacThatReadsIt() async throws {
+        let (mac, phone, endpoint) = try await start()
+        defer { mac.stop(); phone.unpair() }
+        phone.connect(to: endpoint, name: "Mac")
+        try await wait("the hello") { phone.link == .connected("Mac") && mac.heard.contains { if case .hello = $0 { true } else { false } } }
+        try mac.offer(Gallery.item("card")!.package(), prototype: "doc", name: "Card", revision: 1)
+        try await wait("the prototype") { phone.live?.id == "doc" }
+        let host = try #require(phone.live?.host)
+        func inputs() -> [LinkMessage.Input] { mac.heard.compactMap { if case let .input(input) = $0 { input } else { nil } } }
+
+        #expect(!phone.macTakesForce)
+        host.send(.touchBegan(id: 0, Point2(x: 10, y: 20)))
+        host.send(.touchForce(id: 0, 2))
+        host.send(.touchEnded(id: 0, Point2(x: 10, y: 20)))
+        try await wait("the touch") { inputs().count == 2 }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(inputs().map(\.kind) == [.touchBegan, .touchEnded])
+        #expect(inputs().allSatisfy { $0.force == nil })
+
+        mac.features = [LinkMessage.Feature.touchForce]
+        mac.helloAgain()
+        try await wait("the Mac to read pressure") { phone.macTakesForce }
+        host.send(.touchBegan(id: 0, Point2(x: 10, y: 20)))
+        host.send(.touchForce(id: 0, 2))
+        try await wait("the pressure") { inputs().count == 4 }
+        #expect(inputs().last == .init(prototype: "doc", kind: .touchForce, id: 0, width: host.screenSize.width,
+                                       height: host.screenSize.height, force: 2))
+    }
+
     @Test func aDamagedFileIsCalledDamagedAndRefused() async throws {
         let (mac, phone, endpoint) = try await start { $0.damagesFiles = true }
         defer { mac.stop(); phone.unpair() }

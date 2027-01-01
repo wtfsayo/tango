@@ -17,7 +17,7 @@ import PaperEngine
         let cables: [Connection]
     }
 
-    private func dragFixture() throws -> Fixture {
+    private func dragFixture(target: UInt64? = 99, wired: Bool = false) throws -> Fixture {
         let square = Layer(name: "Square", kind: .view, properties: [
             .position: .point(Point2(x: 20, y: 20)),
             .size: .size(Size2(width: 80, height: 80)),
@@ -38,12 +38,56 @@ import PaperEngine
             Port(id: 23, name: "Translation", type: 17),
         ])
         graph.patchOrder = [1]
-        graph.targets[12] = 99
+        graph.targets[12] = target
+        if wired { graph.connections.append((2, 31, 1, 12)) }
         try graph.createNodes()
         var cables: [Connection] = []
         graph.attachInputs(to: screen, cables: &cables)
         try graph.connectScroll(screen: screen, cables: &cables)
         return Fixture(graph: graph, screen: screen, cables: cables)
+    }
+
+    @Test func aMissingLayerIsNotAnEmptyLayerAfterReopening() throws {
+        for target: UInt64? in [nil, 0, 100] {
+            let fixture = try dragFixture(target: target)
+            let graph = fixture.graph
+            let input = try #require(graph.nodes[1])
+            let position = try #require(graph.routedOutputs[1]?[21])
+            let document = Document(screen: fixture.screen, graph: Graph(nodes: [input] + graph.generated,
+                                                                         connections: fixture.cables))
+            let runtime = Runtime(document: try Document.decode(from: document.encoded()))
+            runtime.tick(dt: 1 / 60)
+            runtime.send(.touchDown(Point2(x: 200, y: 300)))
+            runtime.tick(dt: 1 / 60)
+            runtime.send(.touchChanged(id: 0, Point2(x: 215, y: 320)))
+            runtime.tick(dt: 1 / 60)
+            #expect(runtime.outputValue(position) == .point(target == 100 ? .zero : Point2(x: 15, y: 20)))
+            #expect(graph.warnings.contains { $0.contains("missing view 100") } == (target == 100))
+        }
+    }
+
+    @Test func wiredLayerOverridesTheStoredScreenAfterReopening() throws {
+        let fixture = try dragFixture(target: 0, wired: true)
+        let graph = fixture.graph
+        let input = try #require(graph.nodes[1])
+        let port = try #require(graph.ports[1]?[12])
+        let position = try #require(graph.routedOutputs[1]?[21])
+        let square = try #require(graph.layers[99])
+        let target = PatchNode(kind: "value", inputs: ["value": .text(square.id.uuidString)], valueType: .text)
+        let cable = Connection(from: .init(node: target.id, port: "value"), to: .init(node: input.id, port: port))
+        let document = Document(screen: fixture.screen, graph: Graph(nodes: [target, input] + graph.generated,
+                                                                     connections: fixture.cables + [cable]))
+        let runtime = Runtime(document: try Document.decode(from: document.encoded()))
+        runtime.tick(dt: 1 / 60)
+        for x in [200.0, 40.0] {
+            runtime.send(.touchBegan(id: 1, Point2(x: x, y: 40)))
+            runtime.tick(dt: 1 / 60)
+            runtime.send(.touchChanged(id: 1, Point2(x: x + 20, y: 40)))
+            runtime.tick(dt: 1 / 60)
+            #expect(runtime.outputValue(position) == .point(x == 200 ? .zero : Point2(x: 20, y: 0)))
+            runtime.send(.touchEnded(id: 1, Point2(x: x + 20, y: 40)))
+            runtime.tick(dt: 1 / 60)
+        }
     }
 
     @Test func dragTranslationAndVelocityKeepOrigamiSizeTypeAndValues() throws {

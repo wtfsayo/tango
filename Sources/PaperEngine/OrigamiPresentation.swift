@@ -13,13 +13,9 @@ private enum OrigamiDateTimeFormat {
         // The time is cut to whole seconds toward zero and kept to what gmtime takes:
         // 0 (January 1, 1970) to INT_MAX.
         var seconds = time_t(time.isFinite ? min(max(time, 0), Double(Int32.max)) : 0)
-        // Value's Integer conversion (dconversion.cpp `floatToInteger`) snaps a number within
-        // its accuracy of a whole one, then cuts it toward zero. A negative index compares as
-        // unsigned, so it is Custom.
-        let accuracy = format > 1000 ? 0.0001 : 0.00001
-        let index = ((format / accuracy).rounded() * accuracy).rounded(.towardZero)
+        let index = format.isFinite ? OrigamiAnimation.integer(format) : -1
         var pattern = ""
-        if index >= 0, index < Double(presets.count - 1) { pattern = presets[Int(index)] }
+        if presets.indices.contains(index) { pattern = presets[index] }
         if pattern.isEmpty { pattern = custom }
         var parts = tm()
         gmtime_r(&seconds, &parts)
@@ -34,26 +30,27 @@ private struct ShimmerAnimationState: Sendable {
     var progress = 0.0
     var actuallyShimmering = false
     var lastShimmering = false
+    var lastWrapped = false
     var lastAnd = false
     var fadeValue = 0.0
     var fadeVelocity = 0.0
     var fadeInitialized = false
 }
 
-/// Origami's Material tint, alpha and blur radius per thickness, from ios.Material's
+/// Origami's Material tint, alpha, blur radius and saturation per thickness, from ios.Material's
 /// light and dark tables. `absent` marks a materialTint saved without a material input.
 private enum MaterialTintPalette {
     static let absent = -10000.0
-    typealias Entry = (gray: Double, alpha: Double, radius: Double)
+    typealias Entry = (gray: Double, alpha: Double, radius: Double, saturation: Double)
     // The Light Colors and Dark Colors multiplexers store exact byte fractions.
     // Keep them unrounded through animation and compositing.
     static let light: [Entry] = [
-        (227 / 255, 0.42, 30), (227 / 255, 0.65, 50), (237 / 255, 0.80, 50),
-        (250 / 255, 0.93, 20), (249 / 255, 0.94, 50),
+        (227 / 255, 0.42, 30, 1.2), (227 / 255, 0.65, 50, 1.25), (237 / 255, 0.80, 50, 1.4),
+        (250 / 255, 0.93, 20, 1.5), (249 / 255, 0.94, 50, 2),
     ]
     static let dark: [Entry] = [
-        (42 / 255, 0.45, 30), (17 / 255, 0.65, 50), (24 / 255, 0.70, 50),
-        (21 / 255, 0.85, 20), (29 / 255, 0.94, 20),
+        (42 / 255, 0.45, 30, 1.15), (17 / 255, 0.65, 50, 1.5), (24 / 255, 0.70, 50, 1.4),
+        (21 / 255, 0.85, 20, 1.7), (29 / 255, 0.94, 20, 1.3),
     ]
 
     /// Truncated and clamped like Origami's `clamp(v, lo, hi)`.
@@ -63,8 +60,8 @@ private enum MaterialTintPalette {
     }
 }
 
-/// ios.Material eases the selected color and radius before applying Fade. Changing
-/// appearance can retarget the color without restarting an in-flight radius change.
+/// ios.Material runs independent Classic Animations before applying Fade. Changing
+/// appearance can retarget the color and saturation without restarting a radius change.
 private struct MaterialTintAnimation: Sendable {
     typealias Entry = MaterialTintPalette.Entry
     var current: Entry
@@ -72,6 +69,7 @@ private struct MaterialTintAnimation: Sendable {
     private var target: Entry
     private var colorTime = 0.0
     private var radiusTime = 0.0
+    private var saturationTime = 0.0
 
     init(_ entry: Entry) {
         current = entry
@@ -89,6 +87,10 @@ private struct MaterialTintAnimation: Sendable {
             start.radius = current.radius
             radiusTime = time
         }
+        if target.saturation != entry.saturation {
+            start.saturation = current.saturation
+            saturationTime = time
+        }
         target = entry
         if current.gray != target.gray || current.alpha != target.alpha {
             current.gray = Self.ease(start.gray, target.gray, time - colorTime)
@@ -96,6 +98,9 @@ private struct MaterialTintAnimation: Sendable {
         }
         if current.radius != target.radius {
             current.radius = Self.ease(start.radius, target.radius, time - radiusTime)
+        }
+        if current.saturation != target.saturation {
+            current.saturation = Self.ease(start.saturation, target.saturation, time - saturationTime)
         }
     }
 
@@ -108,7 +113,8 @@ private struct MaterialTintAnimation: Sendable {
 extension StandardPatches {
     /// TransitionPatch passes through endpoints before clamping color inputs.
     /// FloatVec operators round the product before adding; scalars and dimensions fuse it.
-    private static func origamiTransition(_ start: Value, _ end: Value, _ progress: Double) -> Value {
+    private static func origamiTransition(_ start: Value, _ end: Value, _ progress: Double,
+                                          fourAxes: Bool = false, space: OrigamiColorSpace = .sRGB) -> Value {
         if abs(progress) < Double.ulpOfOne || progress.isNaN { return start }
         if abs(progress - 1) < Double.ulpOfOne * abs(progress + 1) { return end }
 
@@ -127,12 +133,16 @@ extension StandardPatches {
             return .point(Point2(x: vector(a.x, b.x), y: vector(a.y, b.y)))
         case let (.size(a), .size(b)):
             return .size(Size2(width: mix(a.width, b.width), height: mix(a.height, b.height)))
-        case let (.color(a), .color(b)):
+        case let (.color(from), .color(to)):
+            let a = space.sourceComponents(of: from), b = space.sourceComponents(of: to)
             func channel(_ x: Double, _ y: Double) -> Double {
                 vector(x.clampedFinite(0...1), y.clampedFinite(0...1))
             }
-            return .color(ColorValue(red: channel(a.red, b.red), green: channel(a.green, b.green),
-                                     blue: channel(a.blue, b.blue), alpha: channel(a.alpha, b.alpha)))
+            let mixed = ColorValue(red: channel(a.red, b.red), green: channel(a.green, b.green),
+                                   blue: channel(a.blue, b.blue), alpha: channel(a.alpha, b.alpha))
+            return .color(space.color(fromSource: mixed))
+        case (.array, .array) where fourAxes:
+            return ScalarMath.components(start, end, vector)
         case (.array, .array):
             let a = SpatialPatches.read(start), b = SpatialPatches.read(end)
             return SpatialPatches.pack(.init(vector(a.x, b.x), vector(a.y, b.y), vector(a.z, b.z)))
@@ -152,9 +162,10 @@ extension StandardPatches {
         },
         PatchDefinition(kind: "origamiTransition", name: "Origami Transition", category: .animation,
             summary: "Maps progress onto a range using Origami’s interpolation.",
-            inputs: [PortSpec("progress", "Progress", .number), .generic("start", "Start"), .generic("end", "End", .number(1))],
+            inputs: [PortSpec("progress", "Progress", .number), .generic("start", "Start"), .generic("end", "End", .number(1)), colorSpacePort],
             outputs: [.generic("value", "Value")], genericTypes: blendable) { ctx in
-            ctx.outputs[0] = origamiTransition(ctx.inputs[1], ctx.inputs[2], ctx.number(0))
+            let space = ctx.valueType == .color ? OrigamiColorSpace(ctx.inputs[3]) : .sRGB
+            ctx.outputs[0] = origamiTransition(ctx.inputs[1], ctx.inputs[2], ctx.number(0), space: space)
         },
         PatchDefinition(kind: "transition3D", name: "3D Transition", category: .animation,
             summary: "Interpolates between two 3D vectors.",
@@ -162,6 +173,15 @@ extension StandardPatches {
                      SpatialPatches.vector("end", "End", .init(repeating: 1))],
             outputs: [SpatialPatches.vector("value", "Value")]) { ctx in
             ctx.outputs[0] = origamiTransition(ctx.inputs[1], ctx.inputs[2], ctx.number(0))
+        },
+        PatchDefinition(kind: "transition4D", name: "4D Transition", category: .animation,
+            summary: "Interpolates all four coordinates of a vector.",
+            inputs: [PortSpec("progress", "Progress", .number),
+                     PortSpec("start", "Start", .array, .array(Array(repeating: .number(0), count: 4))),
+                     PortSpec("end", "End", .array, .array(Array(repeating: .number(1), count: 4)))],
+            outputs: [PortSpec("value", "Value", .array)]) { ctx in
+            ctx.outputs[0] = origamiTransition(OrigamiVec4.read(ctx.inputs[1]), OrigamiVec4.read(ctx.inputs[2]),
+                                              ctx.number(0), fourAxes: true)
         },
         PatchDefinition(kind: "edgeInsets", name: "Edges", category: .math,
             summary: "Combines four margins in top, right, bottom, left order.",
@@ -181,24 +201,34 @@ extension StandardPatches {
             ctx.outputs[0] = .text(ctx.number(0) == 2 ? "Wrap" : "Stack")
             ctx.outputs[1] = .text(ctx.number(0) == 0 ? "Vertical" : "Horizontal")
         },
+        // Older documents use Color on one view. New imports give the Color Fill its
+        // own opacity and leave the backdrop sharp, as in Origami's DRViewRenderer.
         PatchDefinition(kind: "materialTint", name: "Material Tint", category: .math,
-            summary: "Tints a material and sets its blur radius from appearance, fade and thickness.",
+            summary: "Sets the tint, blur and saturation of a material.",
             inputs: [PortSpec("appearance", "Appearance", .number), PortSpec("fade", "Fade", .number, .number(0.5)),
-                     PortSpec("material", "Material", .number, .number(MaterialTintPalette.absent))],
-            outputs: [PortSpec("color", "Color", .color), PortSpec("blur", "Blur", .number)]) { ctx in
+                     PortSpec("material", "Material", .number, .number(MaterialTintPalette.absent)),
+                     PortSpec("dark", "Dark Mode", .bool), PortSpec("frosted", "Frosted Backdrop", .bool, .bool(true))],
+            outputs: [PortSpec("color", "Color", .color), PortSpec("blur", "Blur", .number),
+                      PortSpec("saturation", "Saturation", .number, .number(1)),
+                      PortSpec("tint", "Tint", .color), PortSpec("opacity", "Tint Opacity", .number, .number(1))]) { ctx in
             let appearance = ctx.number(0)
             let fade = ctx.number(1)
             let material = ctx.number(2)
+            let frosted = ctx.bool(4)
             let absent = material == MaterialTintPalette.absent
-            let dark = MaterialTintPalette.index(appearance, 0...2) == 2
+            let mode = MaterialTintPalette.index(appearance, 0...2)
+            let dark = mode == 2 || (mode == 0 && ctx.bool(3))
             let thickness = absent ? 2 : MaterialTintPalette.index(material, 0...4)
             let target = (dark ? MaterialTintPalette.dark : MaterialTintPalette.light)[thickness]
             let radius: Double
+            let saturation: Double
             if absent {
                 // Saved patches without a material input keep their white or black tint.
                 ctx.state = nil
                 ctx.outputs[0] = .color(ColorValue(white: appearance == 2 ? 0 : 1, alpha: fade.clampedFinite(0...1)))
+                ctx.outputs[3] = .color(ColorValue(white: appearance == 2 ? 0 : 1))
                 radius = target.radius
+                saturation = 1
             } else {
                 var animation = ctx.state(as: MaterialTintAnimation.self) ?? MaterialTintAnimation(target)
                 animation.advance(to: target, at: ctx.time)
@@ -207,10 +237,22 @@ extension StandardPatches {
                 ctx.wantsNextFrame = entry != target
                 let alpha = (entry.alpha * fade.clampedFinite(0...1)).clampedFinite(0...1)
                 ctx.outputs[0] = .color(ColorValue(red: entry.gray, green: entry.gray, blue: entry.gray, alpha: alpha))
+                ctx.outputs[3] = .color(ColorValue(red: entry.gray, green: entry.gray, blue: entry.gray,
+                                                   alpha: entry.alpha.clampedFinite(0...1)))
                 radius = entry.radius
+                saturation = entry.saturation
+            }
+            // The Color Fill's Opacity port holds Fade to 0…1.
+            ctx.outputs[4] = .number(fade.clampedFinite(0...1))
+            guard frosted else {
+                ctx.outputs[1] = .number(0)
+                ctx.outputs[2] = .number(1)
+                return
             }
             let scale = fade.isFinite ? fade : 0
             ctx.outputs[1] = .number(min(max(radius * scale, 0), 80))
+            // Fade is the Progress of a Transition from neutral, not a multiplier.
+            ctx.outputs[2] = .number(min(max(1.0.addingProduct(saturation - 1, scale), 0), 4))
         },
         PatchDefinition(kind: "shimmerProgress", name: "Shimmer", category: .animation,
             summary: "Dims a black layer and sweeps a soft band across it, finishing the current sweep before stopping.",
@@ -227,19 +269,22 @@ extension StandardPatches {
             let length = ctx.number(3)
             var state = ctx.state(as: ShimmerAnimationState.self) ?? ShimmerAnimationState()
 
-            // Shimmer Animation's feedback loop moves progress by one frame of the sweep
-            // and lets the current sweep wrap before a stop takes effect.
+            // Shimmer Animation's execution order: the backwards edges are Current Animation
+            // Value → + and Greater Than → And, so And sees last frame's wrap, the switch
+            // settles, and this frame's Rate moves the sweep. A sweep starts on the frame
+            // Shimmer turns on and stops the frame after it wraps.
             let duration = clean(speed == 0 ? 0 : width / speed)
             let ratePerFrame = clean(clean(1.0 / 60.0) / duration)
-            let rate = state.actuallyShimmering ? ratePerFrame : 0
-            let next = clean(state.progress + rate)
-            let wrapped = next > 1
-            let progress = wrapped ? 0 : next
+            let ending = state.lastWrapped && !shimmering
             let turnOn = shimmering && !state.lastShimmering
-            let turnOff = wrapped && !shimmering && !state.lastAnd
+            let turnOff = ending && !state.lastAnd
             var actuallyShimmering = state.actuallyShimmering
             if turnOn { actuallyShimmering = true }
             else if turnOff { actuallyShimmering = false }
+            let rate = actuallyShimmering ? ratePerFrame : 0
+            let next = clean(state.progress + rate)
+            let wrapped = next > 1
+            let progress = wrapped ? 0 : next
 
             // Pop Animation (bounciness 5, speed 10) drives Transition(1 → 0.5) for the base.
             let target = actuallyShimmering ? 1.0 : 0.0
@@ -268,7 +313,8 @@ extension StandardPatches {
             state.progress = progress
             state.actuallyShimmering = actuallyShimmering
             state.lastShimmering = shimmering
-            state.lastAnd = wrapped && !shimmering
+            state.lastWrapped = wrapped
+            state.lastAnd = ending
             ctx.outputs[0] = .number(progress)
             ctx.outputs[1] = .bool(actuallyShimmering)
             ctx.outputs[2] = .color(ColorValue(white: 0, alpha: baseOpacity))

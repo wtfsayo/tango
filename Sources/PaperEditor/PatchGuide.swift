@@ -42,20 +42,29 @@ public struct PatchGuide: Sendable {
         "scene.cameraYaw": "How far round the scene the camera stands, in degrees: 0 looks at its front, 90 at its right side.",
         "scene.cameraPitch": "How far above the horizon the camera stands, in degrees: 0 is level, 90 looks straight down.",
         "backgroundBlur": "How much what is behind the view is blurred where the view covers it, in points. With a fill that is partly clear, the view is a material: a bar or a sheet that what scrolls under shows through.",
+        "backgroundSaturation": "Changes the colors behind the view, even without blur. Use 0 for gray, 1 for the original colors and higher values for richer colors.",
+        "backgroundBlurScale": "How finely to sample the background before blurring it. Lower values give a coarser picture. The default is 1.",
+        "effects": "Filters the view’s picture goes through, first to last: its fill, drawing and the views in it. Add Blur, Brightness, Contrast, Saturation, Hue-Rotate, Invert and Sepia here, switch one off or change their order, or cable a Layer Effect or a Layer Effect Combiner in.",
         "x": "How far right the view's anchor is from the same point of the view it is in, in points: from its left edge with the anchor at the top-left, from its middle with the anchor centered. Dimmed when a stack or grid places it.",
         "y": "How far down the view's anchor is from the same point of the view it is in, in points: from its top edge with the anchor at the top-left, from its bottom edge with the anchor at the bottom. Dimmed when a stack or grid places it.",
         "anchor": "Which point of the view the position places, and which point of the view it is in it counts from, from 0 to 1 across each: (0, 0) the top-left corner, (0.5, 0.5) the middle, (1, 1) the bottom-right. With (1, 1) and a position of (-16, -16) the view sits 16 points in from the bottom-right corner, however big what it is in is. A stack or grid's child counts from the corner it is given. Rotation and scale turn on the view's middle whatever the anchor.",
         "width": "How wide the view is, in points.",
         "height": "How tall the view is, in points.",
         "fill": "The color it is filled with. Clear lets what is behind it show through.",
+        "shadowOpacity": "Multiplies the shadow color’s alpha, from 0 to 1. The view’s own opacity stays the same.",
+        "gradient": "A gradient painted where the fill is, in place of it: cable a Gradient Builder's or a Gradient Fill's Gradient here. With two stops or more it is drawn as a gradient, with one it is that stop's color and with none the view is clear.",
         "spacing": "The gap between neighbouring views inside it, in points.",
         "text": "The words it shows.",
+        "characterSpacing": "Extra space between characters in points. Clear the field for Auto (−10000 on a cable).",
+        "lineHeight": "Height of each line in points. Auto (0) uses the font’s line height.",
+        "paragraphSpacing": "Extra space after a paragraph break in points.",
+        "textTransform": "Changes how the text appears: 0 as written, 1 uppercase, 2 lowercase or 3 capitalized.",
         "image": "The picture it shows: an image added to the document, or one a patch hands it, such as the Photo of a Camera patch.",
         "symbol": "The icon: an SF Symbol by name (heart.fill), or another set before a colon: lucide:heart, material:home, material-rounded:favorite.fill, material-sharp:star. An Icon patch can name one.",
         "fontFamily": "The typeface: empty for the system's (SF Pro), SF Pro Rounded, New York, SF Mono, an Apple family every device has (Avenir Next, Georgia…), or any Google Fonts family (Inter, Playfair Display…), fetched once and kept in the document.",
         "italic": "Sets the text in its typeface's italic.",
         "video": "What it plays: the name of a movie added to the document, or a web address. A video from the web shows a placeholder in pictures of the prototype.",
-        "contentMode": "Fill covers the whole view and crops what does not fit; Fit shows all of the picture, with the fill around it.",
+        "contentMode": "Fill covers the whole view and crops what does not fit; Fit shows all of the picture, with the fill around it; Stretch distorts the picture to the view's exact size.",
         "playing": "On while it plays. Off holds it where it is, which costs nothing.",
         "loops": "Whether it starts over when it reaches its end. Off, it stops on its last frame; turning Playing off and on again plays it from the start.",
         "time": "Where it is, in seconds. Whenever this changes the video jumps there and goes on from there: cable a drag into it to scrub.",
@@ -188,8 +197,11 @@ public struct PatchGuide: Sendable {
         var all: [String: PatchGuide] = [:]
         for group in [input, spatial, dynamics, state, logic, math, animation, loops, data, sockets, media, device,
                       utility, interactionDesign, trackingGuides, hardwareGuides, particleGuides,
-                      origamiPresentation, origamiSpatial, origamiScroll, origamiSignals, origamiShapes, origamiMedia,
-                      origamiAnimation] {
+                      origamiPresentation, origamiSpatial, origamiScroll, origamiSignals, origamiTouches, origamiVirtualTouch, origamiGesture,
+                      origamiShapes, origamiMedia, origamiDevice,
+                      origamiAnimation, origamiColor, origamiGradient, origamiTextOperations, origamiTextSize, origamiStructure,
+                      origamiTextCasts, origamiVectors, origamiArithmetic, origamiComparisons, origamiTextInputInfo,
+                      origamiLayerEffects] {
             all.merge(group) { first, _ in first }
         }
         return all
@@ -198,7 +210,7 @@ public struct PatchGuide: Sendable {
     static let input: [String: PatchGuide] = {
         var guides: [String: PatchGuide] = [
         "interaction": PatchGuide(
-            "Attach it to a view to make that view respond to touch. It reports whether a finger is down on the view, pulses on a tap, a double tap and a long press, and follows a drag: how far the finger has moved since it came down, where it is, and how fast it is going. A tap only counts when the finger lifts near where it came down.",
+            "Attach it to a view to make that view respond to touch. It reports whether a finger is down on the view, pulses on a tap, a double tap and a long press, and follows a drag: how far the finger has moved since it came down, where it is, and how fast it is going. A tap only counts when the finger lifts near where it came down. An imported Interaction can follow a Layer cable instead. Its Force output reports the pressure on each copy of the view. A click or a scripted press without a reading counts as 1. A released finger and a screen that reports no pressure both give 0.",
             tip: "Down into a Spring Animation's Target, and its Value through a Transition (1 to 0.95) into the view's Scale, makes a button that presses in.",
             inputs: ["enabled": "Off ignores touches and clears the current gesture."],
             outputs: [

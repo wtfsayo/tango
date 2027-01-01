@@ -97,7 +97,8 @@ public final class DeviceLink {
     private func hello(_ offered: (models: [DesignChat.Model], model: String?)?) -> LinkMessage.Hello {
         .init(
             kinds: PrototypeHost.kinds, name: Host.current().localizedName ?? "Mac",
-            features: [LinkMessage.Feature.photoSheet, LinkMessage.Feature.photoSelection] + (allowsDesign ? [LinkMessage.Feature.design] : []),
+            features: [LinkMessage.Feature.photoSheet, LinkMessage.Feature.photoSelection, LinkMessage.Feature.touchForce]
+                + (allowsDesign ? [LinkMessage.Feature.design] : []),
             models: offered.map { Array($0.models.prefix(DesignChat.mostModels)) }, model: offered?.model
         )
     }

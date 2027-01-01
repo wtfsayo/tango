@@ -39,6 +39,53 @@ import PaperEngine
         #expect(runtime.outputValues(.init(node: point.id, port: "value")) == [.point(.init(x: 9, y: 2))])
     }
 
+    @Test func delayOneAndWaitKeepTheirPortsAndTypeDefaultsAfterReopening() throws {
+        func delay(_ id: UInt64, _ type: UInt64, _ subtype: UInt64 = 0) -> OrigamiGraph.SourcePatch {
+            .init(builtin: 4002, prototype: "builtin.delay1", name: "Delay 1",
+                  inputs: [Port(id: id, name: "", type: type, subtype: subtype, tag: 1)],
+                  outputs: [Port(id: id + 1, name: "", type: type, subtype: subtype, tag: 2)])
+        }
+        let vector = Value.array([.number(2), .number(3), .number(4)])
+        let graph = try imported([
+            1: delay(11, 5, 1),
+            2: .init(builtin: 4022, prototype: "builtin.waitTimer", name: "Wait",
+                     inputs: [Port(id: 21, name: "Start", type: 5, subtype: 1, tag: 2),
+                              Port(id: 22, name: "Duration", type: 0, subtype: 7, tag: 1)],
+                     outputs: [Port(id: 23, name: "", type: 5, tag: 101)]),
+            3: delay(31, 1, 1), 4: delay(41, 2), 5: delay(51, 3, 4), 6: delay(61, 30),
+        ], values: [22: .number(0.25), 31: .point(.init(x: 4, y: 7)), 41: vector,
+                    51: .color(.black), 61: .color(.clear)])
+        let pulse = try #require(graph.nodes[1])
+        let wait = try #require(graph.nodes[2])
+        #expect(pulse.kind == "origamiDelayOne" && pulse.valueType == .pulse)
+        #expect(graph.ports[1]?[11] == "value" && graph.ports[1]?[12] == "value")
+        #expect(wait.kind == "origamiWait" && wait.inputs["duration"] == .number(0.25))
+        #expect(graph.ports[2] == [21: "start", 22: "duration", 23: "fired"])
+        var editable = Graph(nodes: graph.patchOrder.compactMap { graph.nodes[$0] })
+        let start = editable.add(PatchNode(kind: "startPulse"))
+        editable.connect(from: .init(node: start, port: "pulse"), to: .init(node: pulse.id, port: "value"))
+        editable.connect(from: .init(node: pulse.id, port: "value"), to: .init(node: wait.id, port: "start"))
+        let document = PaperModel.Document(graph: editable)
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: document.encoded()))
+        func output(_ id: UInt64) -> Value? {
+            graph.nodes[id].flatMap { runtime.outputValue(.init(node: $0.id, port: "value")) }
+        }
+        let fired = PortRef(node: wait.id, port: "fired")
+        runtime.tick(dt: 0)
+        #expect(output(3) == .point(.zero))
+        #expect(output(4) == .array([.number(0), .number(0), .number(0)]))
+        #expect(output(5) == .color(.clear))
+        #expect(output(6) == .color(.black))
+        runtime.tick(dt: 1)
+        #expect(output(3) == .point(.init(x: 4, y: 7)))
+        #expect(output(4) == vector)
+        #expect(output(5) == .color(.black))
+        #expect(output(6) == .color(.clear))
+        #expect(runtime.outputValue(fired) == .bool(false))
+        runtime.tick(dt: 0.25)
+        #expect(runtime.outputValue(fired) == .bool(true))
+    }
+
     @Test func timingPatchesKeepTheirSettings() throws {
         let graph = try imported([
             1: .init(builtin: 4004, prototype: "builtin.bouncy", name: "Pop Animation",

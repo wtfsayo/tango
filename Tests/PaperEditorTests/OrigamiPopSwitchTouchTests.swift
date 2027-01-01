@@ -25,6 +25,8 @@ import PaperEngine
         graph.nodes[1] = pop
         var cables = [Connection(from: .init(node: tap.id, port: "tap"), to: .init(node: pop.id, port: "flip"))]
         graph.attachInputs(to: screen, cables: &cables)
+        let drag = graph.generated.first { $0.kind == PatchKind.interaction }
+        #expect(drag?.layerID == (target == 99 ? nil : screen.id))
         let runtime = Runtime(document: Document(screen: screen, graph: Graph(nodes: [tap, pop] + graph.generated, connections: cables)))
         let frame = 1.0 / 60
         let center = Point2(x: 80, y: 80)

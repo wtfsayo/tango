@@ -29,6 +29,16 @@ extension PatchGuide {
             tip: "Connect Progress to a Transition to pulse a view's scale forever.",
             inputs: ["enabled": "Runs while on.", "duration": "Seconds for one run from 0 to 1.", "curve": "Origami curve number, 0 to 12; 3 is quadratic in-out.", "mirrored": "Alternate between rising and falling.", "reset": "Start again from 0."],
             outputs: ["progress": "Eased progress from 0 to 1."], tags: ["loop", "repeat", "cycle", "oscillate", "origami"]),
+        "origamiDelayOne": PatchGuide(
+            "Holds the whole input loop for one frame. On the first frame, each row starts at the default for its type.",
+            tip: "Subtract the delayed position from the current position to measure movement in one frame.",
+            inputs: ["value": "The value to remember."],
+            outputs: ["value": "The previous frame’s value and loop length."], tags: ["delay", "previous", "frame", "feedback", "origami"]),
+        "origamiWait": PatchGuide(
+            "Turns Fired on once Duration has passed. Each Start pulse turns it off and restarts the timer.",
+            tip: "Connect Tap to Start and Fired to a view’s visibility to reveal it after the last tap.",
+            inputs: ["start": "Start counting again.", "duration": "Seconds from the latest Start. Zero or less fires immediately."],
+            outputs: ["fired": "Stays on until the next Start."], tags: ["wait", "timer", "delay", "origami"]),
         "origamiDelay": PatchGuide(
             "Queues each change of its value, the first one included, and passes on the oldest once Duration has gone by since it arrived, one per frame. Style 1 waits only for increases and Style 2 only for decreases; a change it does not wait for passes at once and drops the queue.",
             tip: "Connect a Switch to Value to turn a second view on a moment after the first.",
@@ -65,5 +75,5 @@ extension PatchGuide {
             tip: "Connect Friction and Tension to a Tension Spring to match a Pop Animation.",
             inputs: ["bounciness": "Pop Animation's bounciness.", "speed": "Pop Animation's speed."],
             outputs: ["friction": "Damping of the spring.", "tension": "Stiffness of the spring."], tags: ["pop", "bouncy", "spring", "converter", "origami"]),
-    ]
+    ].merging(origamiBezier) { first, _ in first }.merging(origamiMomentumScrolling) { first, _ in first }
 }

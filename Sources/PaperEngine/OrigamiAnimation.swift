@@ -155,10 +155,12 @@ public enum OrigamiAnimation {
     static func floatsEqual(_ a: Double, _ b: Double) -> Bool { abs(a - b) <= Double.ulpOfOne }
     static func isZero(_ a: Double) -> Bool { floatsEqual(a, 0) }
 
-    /// The C++ conversion of a number to an `Integer` enum: toward zero.
-    static func integer(_ value: Double) -> Int {
+    /// dconversion.cpp snaps to a decimal grid before converting a Float to an Integer.
+    package static func integer(_ value: Double) -> Int {
         guard value.isFinite else { return 0 }
-        return Int(min(max(value, -1e15), 1e15).rounded(.towardZero))
+        let accuracy = value > 1000 ? 0.0001 : 0.00001
+        let bounded = min(max(value, -1e15), 1e15)
+        return Int((bounded / accuracy).rounded() * accuracy)
     }
 
     // MARK: Curves (foundation/easing_functions.h)

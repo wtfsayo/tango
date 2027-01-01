@@ -100,10 +100,16 @@ import PaperEngine
         #expect(cables.contains { $0.from == PortRef(node: clock.id, port: "time") && $0.to == PortRef(node: node.id, port: time) })
     }
 
-    @Test func blendModeGetsATargetedParticleWarning() throws {
-        var (graph, _, _) = source(["Blend Mode": .number(16)])
+    @Test func particleSceneKeepsItsLayerBlendMode() throws {
+        var (graph, id, ports) = source(["Blend Mode": .number(16)])
+        try graph.createNodes()
         try graph.prepareMedia()
-        #expect(graph.warnings.contains { $0.contains("particle Blend Mode 16") })
+        let layer = try #require(graph.layers[id])
+        #expect(layer.value(.blendMode) == .number(16))
+        #expect(layer.applicable.contains(.blendMode))
+        let blend = try #require(ports["Blend Mode"])
+        #expect(graph.ports[id]?[blend] == "blendMode")
+        #expect(!graph.warnings.contains { $0.contains("Blend Mode") })
     }
 
     @Test func runtimeDrivesTimeAndEditedSettingsIntoTheResolvedScene() throws {
@@ -122,7 +128,9 @@ import PaperEngine
         )
         let runtime = Runtime(document: document)
         runtime.tick(dt: 1)
-        let emitter = try #require(runtime.resolved.find(layer.id)?.scene?.origamiParticle)
+        let resolved = try #require(runtime.resolved.find(layer.id))
+        #expect(resolved.size == .zero)
+        let emitter = try #require(resolved.scene?.origamiParticle)
         #expect(emitter.time > 0)
         #expect(emitter.settings.lifetime == 4)
         #expect(emitter.settings.birthrate == 30)
@@ -148,6 +156,7 @@ import PaperEngine
             return nil
         }
         let layer = try #require(find(result.package.document.screen))
+        #expect(layer.value(.size) == .size(.zero))
         let emitter = try #require(layer.scene?.origamiParticle)
         #expect(emitter.settings.lifetime == 4)
         #expect(emitter.settings.birthrate == 50)

@@ -239,7 +239,9 @@ public final class ViewerView: NSView {
                 return
             }
             guard self.usesDevice else { return }
+            if case .origamiHaptic = effect, !self.isVisibleOnScreen || self.isReplaying || self.handlingMirroredInput { return }
             if case .sound = effect, !self.isVisibleOnScreen { return }
+            if case .origamiSound = effect, !self.isVisibleOnScreen { return }
             self.services?.perform(effect, assets: self.host.assets)
         }
         for finger in agentFingers + [agentRest] + ghostFingers {
@@ -286,7 +288,7 @@ public final class ViewerView: NSView {
         host.forwardsRequest = { [weak self] request in self?.forward(request) }
         services.onChange = { [weak self] in self?.wake() }
         store.attach(self)
-        host.start()
+        store.runningPrototype(runtime) { host.start() }
     }
 
     /// Looks up the key an extension's request names. Set by the app; a Viewer made for
@@ -394,7 +396,11 @@ public final class ViewerView: NSView {
     }
 
     private func syncDevice() {
-        let active = usesDevice && isVisibleOnScreen
+        // Trackpad input belongs to the Viewer under the pointer, including a deck
+        // variation that may not use the document's camera and microphone.
+        let visible = isVisibleOnScreen
+        syncTrackpad(active: visible)
+        let active = usesDevice && visible
         host.hardware.isActive = active
         if active { services?.sync(runtime.capabilities) } else { services?.stop() }
     }
@@ -412,6 +418,7 @@ public final class ViewerView: NSView {
         guard isActive != active else { return }
         isActive = active
         if !active {
+            syncTrackpad(active: false)
             debuggerPanel?.close()
             closePhotoSheet()
             host.photoPicker.cancel()
@@ -440,6 +447,7 @@ public final class ViewerView: NSView {
         closePhotoSheet()
         mirror?.leave(self)
         isActive = false
+        syncTrackpad(active: false)
         releasePressedKeys()
         services?.stop()
         ai.stopAll()
@@ -649,7 +657,7 @@ public final class ViewerView: NSView {
     /// whose frames are counted.
     func resolveNow() {
         guard !isReplaying else { return }
-        host.tick(frames: 2, of: 0)
+        store.runningPrototype(runtime) { host.tick(frames: 2, of: 0) }
     }
 
     public override func layout() {
@@ -688,6 +696,7 @@ public final class ViewerView: NSView {
 
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        syncTrackpad(active: false)
         if window == nil { cancelTouches() }
         removeModifierMonitor()
         if let occlusionObserver {
@@ -843,10 +852,12 @@ public final class ViewerView: NSView {
     public func advance(by dt: Double, recordingAt: Double? = nil, waits: Bool = true) {
         // A replay runs the prototype on its own clock, a sixtieth at a time, exactly as the
         // run it shows did. Otherwise time is what has passed on the display.
-        if let ticks = playReplay(dt) {
-            host.step(frames: ticks, of: ViewerSnapshot.frameLength, waits: waits)
-        } else {
-            host.step(dt: dt, waits: waits)
+        store.runningPrototype(runtime) {
+            if let ticks = playReplay(dt) {
+                host.step(frames: ticks, of: ViewerSnapshot.frameLength, waits: waits)
+            } else {
+                host.step(dt: dt, waits: waits)
+            }
         }
         handlingMirroredInput = false
         // What a `tap(at:)` has still to send, seen on the next frame.
@@ -1143,6 +1154,9 @@ public final class ViewerView: NSView {
             guard ghostDown[id] != nil else { return }
             mapped = event
             liftGhost(id)
+        case let .touchForce(id, _):
+            guard ghostDown[id] != nil else { return }
+            mapped = event
         case let .hover(point):
             // The pointer is shown wherever it is. Only a prototype with a Hover patch
             // hears of it, as with its own, and not while the assistant is showing
@@ -1179,6 +1193,12 @@ public final class ViewerView: NSView {
             if isReplaying, !buttons.isSubset(of: ghostButtons) { return }
             ghostButtons = buttons
             runtime.send(.mouseButtons(buttons, here(point)))
+            wake()
+            return
+        case .mouseForce:
+            // Only for buttons the other prototype's mouse holds here.
+            guard !ghostButtons.isEmpty else { return }
+            runtime.send(event)
             wake()
             return
         case .scrollWheel:
@@ -1402,8 +1422,10 @@ public final class ViewerView: NSView {
         runtime.startPage = start
         runtime.restart()
         // The same two first frames the hidden run has had before its steps begin.
-        runtime.tick(dt: 0)
-        runtime.tick(dt: ViewerSnapshot.frameLength)
+        store.runningPrototype(runtime) {
+            runtime.tick(dt: 0)
+            runtime.tick(dt: ViewerSnapshot.frameLength)
+        }
         needsLayout = true
         replayFrames = frames
         replayIndex = 0
@@ -1943,9 +1965,95 @@ public final class ViewerView: NSView {
         wake()
     }
 
+    // MARK: Pressure
+
+    /// How Origami's Viewer measures a press (`DEViewerController.mm`): what AppKit reads
+    /// when a button goes down, then what a Force Touch trackpad or a tablet reads as it is
+    /// pressed harder, scaled to UIKit's units. Nothing here is made up: a mouse without
+    /// pressure reads 1 while its button is down, as AppKit says.
+    enum Pressure {
+        /// Origami's `kInitialClickPressure`, `kSecondaryClickPressure` and `kMaxClickPressure`:
+        /// a click, a force click, and the hardest a 3D Touch screen reads.
+        static let click = 1.0, forceClick = 3.0, most = 6.667
+
+        /// Origami's `scaleRange`.
+        private static func scale(_ value: Double, _ from: ClosedRange<Double>, _ to: ClosedRange<Double>) -> Double {
+            to.lowerBound + (value - from.lowerBound) / (from.upperBound - from.lowerBound) * (to.upperBound - to.lowerBound)
+        }
+
+        /// A Force Touch trackpad (`pressureChange(with:)`): the pressure within a stage,
+        /// counted on from the stage. The click's stage runs from 1 to 3, the force click's
+        /// from 3 to 6.667; before the click it is the pressure as it is.
+        static func forceTouch(pressure: Double, stage: Int) -> Double {
+            let staged = pressure + Double(stage)
+            if (1...2).contains(staged) { return scale(staged, 1...2, click...forceClick) }
+            if staged > 2 { return scale(staged, 2...3, forceClick...most) }
+            return pressure
+        }
+
+        /// A tablet's pen, whose pressure runs from 0 to 1: scaled to the whole range.
+        static func tablet(_ pressure: Double) -> Double {
+            scale(pressure, 0...1, 0...most)
+        }
+    }
+
+    /// How hard the mouse presses now, as Origami's Viewer keeps it: one pressure for every
+    /// button held and the fingers the left one makes, 0 once a button lifts.
+    private(set) var mousePressure = 0.0
+
+    /// The mouse presses this hard now: the fingers it holds down and its buttons say so.
+    /// The prototype keeps it finite and not below zero.
+    private func press(_ pressure: Double) {
+        guard pressure != mousePressure else { return }
+        mousePressure = pressure
+        sendPressure()
+    }
+
+    /// Tells the prototype how hard the fingers and buttons the mouse holds press.
+    private func sendPressure() {
+        if isTouching {
+            sendInput(.touchForce(id: 0, mousePressure))
+            // The mirrored finger is pressed by the same press.
+            if secondFingerDown { sendInput(.touchForce(id: 1, mousePressure)) }
+        }
+        if !heldMouseButtons.isEmpty { sendInput(.mouseForce(mousePressure)) }
+        wake()
+    }
+
+    /// A button came down: its press is what AppKit read then, as in Origami's Viewer,
+    /// where a button going down sets the one pressure every button shares.
+    private func pressedButton(_ event: NSEvent) {
+        mousePressure = Double(event.pressure)
+        sendPressure()
+    }
+
+    /// A button lifted: Origami's Viewer sets the pressure to 0, for what is still held too.
+    private func liftedButton() {
+        press(0)
+    }
+
+    /// A Force Touch trackpad pressed harder or softer.
+    public override func pressureChange(with event: NSEvent) {
+        press(Pressure.forceTouch(pressure: Double(event.pressure), stage: event.stage))
+        super.pressureChange(with: event)
+    }
+
+    /// A tablet's pen, which sends no pressure events of its own.
+    public override func tabletPoint(with event: NSEvent) {
+        press(Pressure.tablet(Double(event.pressure)))
+        super.tabletPoint(with: event)
+    }
+
+    /// A drag from a tablet that makes no pressure events: its pressure comes with it.
+    private func dragPressure(_ event: NSEvent) {
+        guard event.subtype == .tabletPoint, !event.associatedEventsMask.contains(.pressure) else { return }
+        press(Pressure.tablet(Double(event.pressure)))
+    }
+
     public override func rightMouseDown(with event: NSEvent) {
         let location = viewLocation(for: event)
         holdButtons(heldMouseButtons.union(.right), at: location)
+        pressedButton(event)
         // Let a framed `ViewerDeckCell` handle right-drag-to-orbit even when starting over the screen.
         superview?.rightMouseDown(with: event)
         releaseLostButtons(at: location)
@@ -1953,11 +2061,13 @@ public final class ViewerView: NSView {
 
     public override func rightMouseDragged(with event: NSEvent) {
         dragHeldButtons(event)
+        dragPressure(event)
         super.rightMouseDragged(with: event)
     }
 
     public override func rightMouseUp(with event: NSEvent) {
         holdButtons(heldMouseButtons.subtracting(.right), at: viewLocation(for: event))
+        liftedButton()
         super.rightMouseUp(with: event)
     }
 
@@ -1966,18 +2076,57 @@ public final class ViewerView: NSView {
     public override func otherMouseDown(with event: NSEvent) {
         let location = viewLocation(for: event)
         holdButtons(heldMouseButtons.union(.middle), at: location)
+        pressedButton(event)
         super.otherMouseDown(with: event)
         releaseLostButtons(at: location)
     }
 
     public override func otherMouseDragged(with event: NSEvent) {
         dragHeldButtons(event)
+        dragPressure(event)
         super.otherMouseDragged(with: event)
     }
 
     public override func otherMouseUp(with event: NSEvent) {
         holdButtons(heldMouseButtons.subtracting(.middle), at: viewLocation(for: event))
+        liftedButton()
         super.otherMouseUp(with: event)
+    }
+
+    /// Even a cancellation reports the remaining fingers, not the ones that left.
+    private func readTrackpad(_ event: NSEvent) {
+        guard allowedTouchTypes.contains(.indirect), window?.isKeyWindow == true else { return }
+        let fingers = event.touches(matching: .touching, in: self).compactMap { touch -> TrackpadFinger? in
+            guard touch.type == .indirect else { return nil }
+            return TrackpadFinger(identity: touch.identity as AnyObject, position: touch.normalizedPosition)
+        }
+        reportTrackpad(fingers)
+    }
+
+    func reportTrackpad(_ fingers: [TrackpadFinger]) {
+        guard runtime.usesTrackpad, !isReplaying else { return }
+        runtime.setDevice("trackpad.touches", TrackpadFinger.snapshot(fingers, pressure: mousePressure, buttons: heldMouseButtons))
+        wake()
+    }
+
+    public override func touchesBegan(with event: NSEvent) {
+        readTrackpad(event)
+        super.touchesBegan(with: event)
+    }
+
+    public override func touchesMoved(with event: NSEvent) {
+        readTrackpad(event)
+        super.touchesMoved(with: event)
+    }
+
+    public override func touchesEnded(with event: NSEvent) {
+        readTrackpad(event)
+        super.touchesEnded(with: event)
+    }
+
+    public override func touchesCancelled(with event: NSEvent) {
+        readTrackpad(event)
+        super.touchesCancelled(with: event)
     }
 
     /// A Mouse patch's Scroll Velocity: AppKit's delta, unscaled, as Origami passes it on.
@@ -2032,6 +2181,7 @@ public final class ViewerView: NSView {
             sendInput(.touchBegan(id: 1, artboardPoint(view: TwoFingerGesture.mirror(of: location, through: currentPivot))))
         }
         holdButtons(heldMouseButtons.union(.left), at: location)
+        pressedButton(event)
         wake()
     }
 
@@ -2048,6 +2198,7 @@ public final class ViewerView: NSView {
         } else {
             pointer = location
         }
+        dragPressure(event)
         wake()
     }
 
@@ -2065,6 +2216,7 @@ public final class ViewerView: NSView {
             sendInput(.touchEnded(id: 0, artboardPoint(view: location)))
             sendInput(.touchEnded(id: 1, artboardPoint(view: twin)))
             holdButtons(heldMouseButtons.subtracting(.left), at: location)
+            liftedButton()
             window?.invalidateCursorRects(for: self)
             trackFingers(to: location, modifiers: event.modifierFlags)
             wake()
@@ -2081,23 +2233,24 @@ public final class ViewerView: NSView {
         fingersLifted([location])
         sendInput(.touchEnded(id: 0, artboardPoint(view: location)))
         holdButtons(heldMouseButtons.subtracting(.left), at: location)
+        liftedButton()
         wake()
     }
 
-    private func keyName(_ event: NSEvent) -> String? {
-        guard let characters = event.charactersIgnoringModifiers, let first = characters.unicodeScalars.first else {
-            return nil
+    private func keyNames(_ event: NSEvent) -> [String] {
+        guard let characters = event.characters, !characters.isEmpty else { return [] }
+        let alternate: String?
+        if event.keyCode == 53 {
+            alternate = String(UnicodeScalar(NSTextMovement.cancel.rawValue)!)
+        } else if !event.modifierFlags.intersection([.option, .control]).isEmpty {
+            alternate = event.charactersIgnoringModifiers
+        } else if !event.modifierFlags.intersection([.shift, .capsLock]).isEmpty {
+            alternate = characters.localizedLowercase
+        } else {
+            alternate = nil
         }
-        switch Int(first.value) {
-        case 0x20: return "space"
-        case 0x0D, 0x03: return "return"
-        case 0x1B: return "escape"
-        case NSUpArrowFunctionKey: return "up"
-        case NSDownArrowFunctionKey: return "down"
-        case NSLeftArrowFunctionKey: return "left"
-        case NSRightArrowFunctionKey: return "right"
-        default: return characters.lowercased()
-        }
+        if let alternate, !alternate.isEmpty, alternate != characters { return [characters, alternate] }
+        return [characters]
     }
 
     /// While a text field has focus, every key belongs to it: none reaches a Keyboard patch.
@@ -2133,12 +2286,13 @@ public final class ViewerView: NSView {
 
     /// Keys for which `keyDown` actually emitted `.keyDown` to the runtime (excluding keys
     /// consumed by text editing or command shortcuts) so `keyUp` never emits orphan events.
-    private var pressedKeys: Set<String> = []
+    private var pressedKeys: [UInt16: [String]] = [:]
 
     /// Lets go of a finger or pinch still down when the Viewer goes away mid-gesture (the
     /// panel hidden, the window closed): the mouse-up or pinch end never arrives here then,
     /// and the prototype would hold the touch for ever.
     func cancelTouches() {
+        if runtime.usesTrackpad { runtime.setDevice("trackpad.touches", .array([])) }
         isPressPicking = false
         if isTouching {
             isTouching = false
@@ -2155,31 +2309,38 @@ public final class ViewerView: NSView {
             heldMouseButtons = []
             sendInput(.mouseButtons([], .zero))
         }
+        mousePressure = 0
     }
 
     private func releasePressedKeys() {
         guard !pressedKeys.isEmpty else { return }
-        for key in pressedKeys.sorted() { sendInput(.keyUp(key)) }
+        for key in Set(pressedKeys.values.joined()).sorted() { sendInput(.keyUp(key)) }
         pressedKeys.removeAll()
     }
 
     public override func keyDown(with event: NSEvent) {
         cancelReplay()
         if type(event) { return }
-        guard !event.modifierFlags.contains(.command), let key = keyName(event) else {
+        let keys = keyNames(event)
+        guard !event.modifierFlags.contains(.command), !keys.isEmpty else {
             super.keyDown(with: event)
             return
         }
-        if !event.isARepeat {
-            pressedKeys.insert(key)
-            sendInput(.keyDown(key))
+        if !event.isARepeat, pressedKeys[event.keyCode] == nil {
+            for key in keys where !pressedKeys.values.contains(where: { $0.contains(key) }) {
+                sendInput(.keyDown(key))
+            }
+            pressedKeys[event.keyCode] = keys
         }
         wake()
     }
 
     public override func keyUp(with event: NSEvent) {
-        guard let key = keyName(event), pressedKeys.remove(key) != nil else { return }
-        sendInput(.keyUp(key))
+        // Modifiers may have changed since the press.
+        guard let keys = pressedKeys.removeValue(forKey: event.keyCode) else { return }
+        for key in keys where !pressedKeys.values.contains(where: { $0.contains(key) }) {
+            sendInput(.keyUp(key))
+        }
         wake()
     }
 

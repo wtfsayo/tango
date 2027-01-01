@@ -1210,6 +1210,7 @@ public struct AssistantToolbox {
     private func input(_ key: String, for layer: Layer) throws -> ViewInput {
         let properties = LayerProperty.properties(for: layer.kind)
         var allowed = properties.map(ViewInput.init)
+        if layer.kind == .image, layer.origamiTransform == true { allowed.append(layer.input(for: .contentMode)) }
         if properties.contains(.position) { allowed += [ViewInput(.x), ViewInput(.y)] }
         if properties.contains(.size) { allowed += [ViewInput(.width), ViewInput(.height)] }
         let wanted = key.lowercased()
@@ -2088,7 +2089,7 @@ public struct AssistantToolbox {
     /// script with a mistake has no ports, so everything after it would fail confusingly.
     private func setScript(_ script: String, of id: NodeID) throws {
         store.setScript(script, node: id)
-        if let problem = Script.interface(of: script).error {
+        if let problem = try Script.interface(of: script, for: node(id)).error {
             throw Problem("The script does not run: \(problem)")
         }
     }
@@ -2302,7 +2303,8 @@ public struct AssistantToolbox {
         var parsed: [(String, Value)] = []
         for (key, raw) in inputs.sorted(by: { $0.key < $1.key }) {
             let input = try port(key, in: ports, of: patch, "input")
-            var value = try Self.value(raw, as: input.type, options: input.options)
+            let options = input.id == LayerProperty.contentMode.rawValue ? store.options(for: input, of: patch) : input.options
+            var value = try Self.value(raw, as: input.type, options: options)
             if patch.isCoordinatedGesture, input.id == "requireFailure", !value.textValue.isEmpty {
                 let dependency = try nodeID(value.textValue, batch)
                 guard dependency != id, try node(dependency).isCoordinatedGesture else {

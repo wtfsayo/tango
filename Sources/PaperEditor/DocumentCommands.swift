@@ -555,7 +555,11 @@ extension DocumentStore {
             return registry.ports(for: node)
         }
         let all = registry.ports(for: node, sceneInputs: shownScenePorts(of: layer, on: node))
-        var inputs = shownInputs(of: layer, on: node).compactMap { all.input($0.id) }
+        var inputs = shownInputs(of: layer, on: node).compactMap { input -> PaperEngine.Port? in
+            guard let port = all.input(input.id) else { return nil }
+            guard input.property == .contentMode, layer.kind == .image else { return port }
+            return PaperEngine.Port(id: port.id, name: port.name, type: port.type, defaultValue: port.defaultValue, options: input.options)
+        }
         // A scene has an input for everything about every object in it: like the view's own
         // inputs they show when chosen or cabled.
         inputs += all.inputs.filter { ViewInput(id: $0.id) == nil }
@@ -628,7 +632,7 @@ extension DocumentStore {
     /// Whether a view's patch shows this input as a port.
     public func showsPort(_ input: ViewInput, of layer: LayerID) -> Bool {
         guard let view = document.layer(layer), let node = viewNode(for: layer) else { return false }
-        return shownInputs(of: view, on: node).contains(input)
+        return shownInputs(of: view, on: node).contains { $0.id == input.id }
     }
 
     /// Shows or hides an input on a view's patch. An input with a cable always shows.
@@ -707,7 +711,8 @@ extension DocumentStore {
         guard let port = output ? ports.output(ref.port) : ports.input(ref.port) else { return nil }
         let published = PublishedPort(
             name: uniquePortName(name ?? "\(title(for: node)) \(port.name)", on: target),
-            inner: ref, isOutput: output, type: port.type, options: port.options
+            inner: ref, isOutput: output, type: port.type,
+            options: port.id == LayerProperty.contentMode.rawValue ? options(for: port, of: node) : port.options
         )
         apply("Publish \(port.name)") { document in
             document.graph.update(target.id) { $0.published = ($0.published ?? []) + [published] }

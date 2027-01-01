@@ -13,12 +13,14 @@ struct OrigamiExampleTests {
         return URL(fileURLWithPath: path, isDirectory: true)
     }
 
-    @Test func allExamplesKeepTheirConnectionsAfterReopening() throws {
+    @Test func allExamplesKeepTheirConnectionsAfterReopening() async throws {
         let files = try FileManager.default.contentsOfDirectory(at: examples(), includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "origami" }
         try #require(files.count == 69)
         let registry = PatchRegistry.standard
         for file in files {
+            // Let the Viewer's main-actor tasks finish between imports.
+            await Task.yield()
             let name = file.lastPathComponent
             let result = try PrototypeImport.load(file)
             let losses = result.warnings.filter { $0.contains("connection") || $0.contains("no supported target") }
@@ -54,22 +56,33 @@ struct OrigamiExampleTests {
     }
 
     // An absent source route would never appear in a check of the saved cables alone.
-    @Test func everySourceRouteReachesItsDestination() throws {
+    @Test func everySourceRouteReachesItsDestination() async throws {
         let files = try FileManager.default.contentsOfDirectory(at: examples(), includingPropertiesForKeys: nil)
         var count = 0
         for file in files where file.pathExtension == "origami" {
+            await Task.yield()
             let archive = try OrigamiArchive(data: Data(contentsOf: file)).read()
             let data = try #require(archive.first { $0.key.hasSuffix(".diamond/graph") }?.value)
             var source = OrigamiGraph(data: data, assets: [:])
             let document = try PaperModel.Document.decode(from: source.load().encoded())
-            try checkRoutes(source, in: document.graph, name: file.lastPathComponent)
+            try Self.checkRoutes(source, in: document.graph, name: file.lastPathComponent)
             count += source.connections.count
         }
         // Includes the internal cables of every instantiated layer component.
         #expect(count == 3_264)
     }
 
-    private func checkRoutes(_ source: OrigamiGraph, in graph: Graph, name: String) throws {
+    /// The Sublayer Placeholder of an imported Screen, which holds its Background, its
+    /// layout and the layers nested in it.
+    private func content(_ screen: ResolvedLayer?) throws -> ResolvedLayer {
+        try #require(screen?.children.first { $0.isScreenContent })
+    }
+
+    private func content(_ screen: Layer?) throws -> Layer {
+        try #require(screen?.children.first { $0.screenContent == true })
+    }
+
+    static func checkRoutes(_ source: OrigamiGraph, in graph: Graph, name: String) throws {
         let inputs = Dictionary(uniqueKeysWithValues: graph.connections.map { ($0.to, $0.from) })
         let nodes = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0.kind) })
         func port(_ patch: UInt64, _ id: UInt64) -> PortRef? {
@@ -83,8 +96,18 @@ struct OrigamiExampleTests {
                 reaches(origin, PortRef(node: output.node, port: key), depth: depth + 1)
             }
             switch nodes[output.node] {
-            case "origamiPulse", "origamiCornerRadii": return through("value")
-            case "split3D": return through("vector")
+            case "origamiPulse", "origamiCornerRadii", "origamiVectorValue": return through("value")
+            case "origamiSpacingLayout": return through(output.port == "crossAlignment" ? "alignment" : "value")
+            case "origamiColorToRGB": return output.port == "red" && through("color")
+            case "textLength": return output.port == "length" && through("text")
+            case "or": return through("a") && through("b")
+            case "origamiNumberToText": return output.port == "text" && through("number")
+            case "origamiReadJSON": return output.port == "value" && through("json")
+            case "origamiTextCast": return through("text")
+            case "makeColor": return ["red", "green", "blue", "alpha"].allSatisfy(through)
+            case "origamiVectorToColor": return through("vector")
+            case "origamiColorToVector": return through("color")
+            case "split3D", "origamiGetVec4": return through("vector")
             case "splitPoint": return through("point")
             case "makePoint": return through("x") && through("y")
             case "vector3D": return through("z") || (through("x") && through("y"))
@@ -94,13 +117,14 @@ struct OrigamiExampleTests {
 
         var destinations = Set<PortRef>()
         for (from, output, to, input) in source.connections {
-            var start = try #require(source.routedOutputs[from]?[output] ?? port(from, output), "\(name): \(output)")
+            let gradient = source.gradientCable(from, output, to, input)
+            var start = try #require(gradient?.output ?? source.routedOutputs[from]?[output] ?? port(from, output), "\(name): \(output)")
             // Drawing publishes one path, read as either commands or a JSON object.
             if nodes[start.node] == "origamiDrawing",
                source.patches[to]?.inputs.first(where: { $0.id == input })?.type == 13 {
                 start = PortRef(node: start.node, port: "structure")
             }
-            let end = try #require(source.routedInputs[to]?[input] ?? port(to, input), "\(name): \(input)")
+            let end = try #require(gradient?.target ?? source.routedInputs[to]?[input] ?? port(to, input), "\(name): \(input)")
             #expect(destinations.insert(end).inserted && reaches(start, end), "\(name): \(output) → \(input)")
         }
     }
@@ -181,7 +205,7 @@ struct OrigamiExampleTests {
 
     @Test func backgroundUsesTheDeviceGamutWithoutConvertingInsets() throws {
         let runtime = try open("Animation_Delay")
-        let page = try #require(runtime.document.screen.pages.first)
+        let page = try content(runtime.document.screen.pages.first)
         let fill = page.value(.fill).colorValue
         #expect(fill.red < 0.15)
         #expect(fill.green > 0.8)
@@ -194,6 +218,7 @@ struct OrigamiExampleTests {
     func screenInteractionsReachTheFrontPage(_ name: String) throws {
         let runtime = try open(name)
         let node = try #require(runtime.document.graph.nodes.first { $0.kind == "interaction" })
+        #expect(node.layerID == runtime.document.screen.id)
         let point = Point2(x: 120, y: 180)
         runtime.send(.touchDown(point))
         runtime.tick(dt: 1 / 60)
@@ -206,7 +231,7 @@ struct OrigamiExampleTests {
     @Test func layersLayoutKeepsSizeModesThroughDirectionChanges() throws {
         let runtime = try open("Layers_Layout")
         func layout() throws -> ResolvedLayer {
-            let page = try #require(runtime.resolved.children.first)
+            let page = try content(runtime.resolved.children.first)
             return try #require(page.children.first { $0.name == "Layout" })
         }
         func cards() throws -> [ResolvedLayer] {
@@ -293,7 +318,7 @@ struct OrigamiExampleTests {
             let url = try examples().appendingPathComponent(name + ".origami")
             func background(_ profile: OrigamiImport.SourceProfile?) throws -> Value {
                 let document = try PrototypeImport.load(url, sourceProfile: profile).package.document
-                let page = try #require(document.screen.pages.first)
+                let page = try content(document.screen.pages.first)
                 return page.value(.fill)
             }
             let automatic = try background(nil)
@@ -414,8 +439,8 @@ struct OrigamiExampleTests {
 
     @Test func replacementRemovesBeforeInsertingOnTheSameTap() throws {
         let runtime = try open("Loop_Replace")
-        let insert = try #require(runtime.document.graph.nodes.first { $0.kind == "loopInsert" })
-        let remove = try #require(runtime.document.graph.nodes.first { $0.kind == "loopRemove" })
+        let insert = try #require(runtime.document.graph.nodes.first { $0.kind == "origamiLoopInsert" })
+        let remove = try #require(runtime.document.graph.nodes.first { $0.kind == "origamiLoopRemove" })
         let tap = Point2(x: 102.5, y: 163.5)
         runtime.send(.touchDown(tap))
         runtime.tick(dt: 1 / 60)
@@ -550,7 +575,7 @@ struct OrigamiExampleTests {
         let runtime = try open("Loop_Index")
         // The first pulse selects the scalar option; the next selects the six-card loop.
         runtime.advance(seconds: 1.1)
-        let page = try #require(runtime.resolved.children.first)
+        let page = try content(runtime.resolved.children.first)
         let layout = try #require(page.children.first)
         let cards = layout.children.filter { $0.name == "Card" }
         #expect(cards.map(\.instance) == Array(0..<6))
@@ -699,6 +724,35 @@ struct OrigamiExampleTests {
         #expect(countOn() == 0)
     }
 
+    /// Every nested patch the import keeps has its own Origami path, rooted at a root patch:
+    /// copies of one component differ by their instance, an expanded copy's outputs map back
+    /// to the definition's ports, and tracing them changes nothing the import produces.
+    @Test func nestedPathsIdentifyEachCopyWithoutChangingTheImport() async throws {
+        let files = try FileManager.default.contentsOfDirectory(at: examples(), includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "origami" }
+        for file in files {
+            await Task.yield()
+            let name = file.lastPathComponent
+            var traced: OrigamiGraph?
+            let observed = try PrototypeImport.load(file) { traced = $0 }
+            let plain = try PrototypeImport.load(file)
+            #expect(observed.warnings == plain.warnings, "\(name)")
+            #expect(observed.package.document.graph.connections.count == plain.package.document.graph.connections.count, "\(name)")
+            #expect(observed.package.document.graph.nodes.count == plain.package.document.graph.nodes.count, "\(name)")
+            let graph = try #require(traced, "\(name)")
+            let trace = try #require(graph.trace, "\(name)")
+            var seen = Set<[UInt64]>()
+            for (id, path) in trace.paths {
+                #expect(path.count > 1 && graph.rootPatches[path[0]] != nil && graph.rootPatches[id] == nil, "\(name): \(path)")
+                #expect(seen.insert(path).inserted, "\(name): \(path)")
+                guard trace.enclosing[id] != nil else { continue }
+                for port in graph.patches[id]?.outputs ?? [] {
+                    #expect(trace.ports[port.id] != nil, "\(name): \(path) output \(port.id)")
+                }
+            }
+        }
+    }
+
     /// Loop_Rating: the local Card component's Radius input is 55, 55, 55 and 20. Every
     /// copy of the card keeps its tighter bottom-right corner after saving and reopening,
     /// instead of drawing the largest radius, a circle, at all four.
@@ -719,5 +773,238 @@ struct OrigamiExampleTests {
             #expect(card.value(.cornerRadii) == .array([55, 55, 55, 20].map(Value.number)), "card \(card.instance)")
             #expect(card.value(.cornerMask) == .number(15), "card \(card.instance)")
         }
+    }
+}
+
+/// Origami evaluates component bodies and patch groups as containers, so a parity observer
+/// names their state by path. A synthetic file: two copies of a local Card component with a
+/// Pop Animation inside, an ios.Screen whose embedded body holds an Interaction, a Pop
+/// Animation and a third Card, an instance whose definition is missing, and a patch group.
+@MainActor
+@Suite struct OrigamiNestedPathTests {
+    private struct Builder {
+        var data = Data([0, 0, 0, 0, 79, 82, 71, 77])
+
+        mutating func number(_ offset: Int, _ value: UInt64, _ size: Int) {
+            for index in 0..<size { data[offset + index] = UInt8(truncatingIfNeeded: value >> (index * 8)) }
+        }
+        mutating func table(_ fields: Int, _ present: [Int]) -> Int {
+            let vtable = data.count
+            data.append(Data(count: 4 + fields * 2))
+            let object = data.count
+            data.append(Data(count: 8 + fields * 8))
+            number(vtable, UInt64(4 + fields * 2), 2)
+            number(vtable + 2, UInt64(8 + fields * 8), 2)
+            number(object, UInt64(object - vtable), 4)
+            for index in present { number(vtable + 4 + index * 2, UInt64(8 + index * 8), 2) }
+            return object
+        }
+        func slot(_ object: Int, _ index: Int) -> Int { object + 8 + index * 8 }
+        mutating func link(_ location: Int, _ target: Int) { number(location, UInt64(target - location), 4) }
+        mutating func vector(_ count: Int) -> Int {
+            let start = data.count
+            data.append(Data(count: 4 + count * 4))
+            number(start, UInt64(count), 4)
+            return start
+        }
+        mutating func string(_ text: String) -> Int {
+            let start = data.count, bytes = Array(text.utf8)
+            data.append(Data(count: 4))
+            number(start, UInt64(bytes.count), 4)
+            data.append(contentsOf: bytes)
+            data.append(0)
+            return start
+        }
+        mutating func place(_ child: Int, in list: Int, at index: Int) { link(list + 4 + index * 4, child) }
+
+        /// PortF entries: identifier, name, TypeInfoF type and an optional number default.
+        mutating func ports(_ entries: [(UInt64, String, UInt64, Double?)], in patch: Int, field: Int) {
+            let list = vector(entries.count)
+            link(slot(patch, field), list)
+            for (index, (id, name, kind, value)) in entries.enumerated() {
+                let port = table(5, value == nil ? [0, 2, 3] : [0, 2, 3, 4])
+                place(port, in: list, at: index)
+                number(slot(port, 0), id, 8)
+                let label = string(name)
+                link(slot(port, 2), label)
+                let info = table(2, [0, 1])
+                link(slot(port, 3), info)
+                number(slot(info, 0), kind, 1)
+                if let value {
+                    let literal = table(2, [0, 1])
+                    link(slot(port, 4), literal)
+                    number(slot(literal, 1), value.bitPattern, 8)
+                }
+            }
+        }
+
+        /// A PatchF without subpatches; PatchKind 5 is a component instance, 4 a builtin.
+        mutating func patch(
+            _ id: UInt64, builtin: UInt64, prototype: String, name: String,
+            inputs: [(UInt64, String, UInt64, Double?)] = [], outputs: [(UInt64, String, UInt64, Double?)] = [],
+            instance: Bool = false
+        ) -> Int {
+            let patch = table(14, [0, 1, 2, 4, 5, 6, 11])
+            number(slot(patch, 0), id, 8)
+            number(slot(patch, 1), builtin, 2)
+            number(slot(patch, 11), instance ? 5 : 4, 2)
+            let label = string(prototype)
+            link(slot(patch, 2), label)
+            let title = string(name)
+            link(slot(patch, 4), title)
+            ports(inputs, in: patch, field: 5)
+            ports(outputs, in: patch, field: 6)
+            return patch
+        }
+
+        /// A PatchF with subpatches: a file's root, a component definition or a patch group.
+        mutating func container(
+            _ id: UInt64, prototype: String, kind: UInt64, layers: [UInt64], count: Int
+        ) -> (patch: Int, subpatches: Int) {
+            let patch = table(14, [0, 2, 3, 9, 11])
+            number(slot(patch, 0), id, 8)
+            number(slot(patch, 11), kind, 2)
+            let label = string(prototype)
+            link(slot(patch, 2), label)
+            let top = table(3, [1])
+            link(slot(patch, 3), top)
+            let sublayers = vector(layers.count)
+            link(slot(top, 1), sublayers)
+            for (index, layer) in layers.enumerated() {
+                let entry = table(3, [0])
+                place(entry, in: sublayers, at: index)
+                number(slot(entry, 0), layer, 8)
+            }
+            let subpatches = vector(count)
+            link(slot(patch, 9), subpatches)
+            return (patch, subpatches)
+        }
+
+        /// The Card definition's patches: its root layer and a Pop Animation on 0.5.
+        mutating func card(_ list: Int, from index: Int) {
+            let body = patch(1001, builtin: 7000, prototype: "builtin.layer.layer", name: "Card")
+            place(body, in: list, at: index)
+            let pop = patch(1002, builtin: 4004, prototype: "builtin.popAnimation", name: "Pop",
+                            inputs: [(1003, "Number", 0, 0.5)], outputs: [(1004, "Progress", 0, nil)])
+            place(pop, in: list, at: index + 1)
+        }
+    }
+
+    private static func data() -> Data {
+        var b = Builder()
+        let file = b.table(15, [0, 1, 4, 11, 14])
+        b.number(0, UInt64(file), 4)
+        b.number(b.slot(file, 0), 130, 4)
+        b.number(b.slot(file, 1), 132, 4)
+        let root = b.container(0, prototype: "", kind: 1, layers: [10, 20, 30], count: 5)
+        b.link(b.slot(file, 4), root.patch)
+        for (index, id) in [UInt64(10), 20].enumerated() {
+            let card = b.patch(id, builtin: 7000, prototype: "test.Card", name: "Card \(index + 1)", instance: true)
+            b.place(card, in: root.subpatches, at: index)
+        }
+        let screen = b.patch(30, builtin: 7000, prototype: "ios.Screen", name: "Screen", instance: true)
+        b.place(screen, in: root.subpatches, at: 2)
+        let missing = b.patch(40, builtin: 0, prototype: "test.Missing", name: "Missing", instance: true)
+        b.place(missing, in: root.subpatches, at: 3)
+        let group = b.container(50, prototype: "", kind: 5, layers: [], count: 1)
+        b.place(group.patch, in: root.subpatches, at: 4)
+        let grouped = b.patch(51, builtin: 4004, prototype: "builtin.popAnimation", name: "Grouped",
+                              inputs: [(52, "Number", 0, 0.25)], outputs: [(53, "Progress", 0, nil)])
+        b.place(grouped, in: group.subpatches, at: 0)
+
+        let components = b.table(1, [0])
+        b.link(b.slot(file, 11), components)
+        let entries = b.vector(1)
+        b.link(b.slot(components, 0), entries)
+        let entry = b.table(2, [0, 1])
+        b.place(entry, in: entries, at: 0)
+        let key = b.string("test.Card")
+        b.link(b.slot(entry, 0), key)
+        let values = b.table(3, [0])
+        b.link(b.slot(entry, 1), values)
+        let definition = b.container(1000, prototype: "test.Card", kind: 2, layers: [1001], count: 2)
+        b.link(b.slot(values, 0), definition.patch)
+        b.card(definition.subpatches, from: 0)
+
+        let externals = b.vector(1)
+        b.link(b.slot(file, 14), externals)
+        let external = b.table(3, [0])
+        b.place(external, in: externals, at: 0)
+        let container = b.table(3, [0])
+        b.link(b.slot(external, 0), container)
+        let body = b.container(2000, prototype: "ios.Screen", kind: 2, layers: [2001], count: 4)
+        b.link(b.slot(container, 0), body.patch)
+        let layer = b.patch(2001, builtin: 7000, prototype: "builtin.layer.layer", name: "Content")
+        b.place(layer, in: body.subpatches, at: 0)
+        let touch = b.patch(2002, builtin: 7500, prototype: "builtin.interaction", name: "Edge",
+                            outputs: [(2003, "Down", 5, nil)])
+        b.place(touch, in: body.subpatches, at: 1)
+        let push = b.patch(2004, builtin: 4004, prototype: "builtin.popAnimation", name: "Push",
+                           outputs: [(2005, "Progress", 0, nil)])
+        b.place(push, in: body.subpatches, at: 2)
+        let nested = b.patch(2006, builtin: 7000, prototype: "test.Card", name: "Nested", instance: true)
+        b.place(nested, in: body.subpatches, at: 3)
+        return b.data
+    }
+
+    private func load() throws -> (document: PaperModel.Document, graph: OrigamiGraph, trace: OrigamiGraph.SourceTrace) {
+        var traced: OrigamiGraph?
+        let result = try OrigamiImport.load(Self.data(), sourceProfile: .displayP3, preview: nil) { traced = $0 }
+        let graph = try #require(traced)
+        let trace = try #require(graph.trace)
+        let document = try PaperModel.Document.decode(from: result.package.document.encoded())
+        return (document, graph, trace)
+    }
+
+    @Test func repeatedInstancesKeepDistinctPathsAndBindTheirCopiesAfterReopening() throws {
+        let (document, graph, trace) = try load()
+        let copies = trace.paths.filter { graph.patches[$0.key]?.builtin == 4004 && $0.value.last == 1002 }
+        #expect(Set(copies.values) == [[10, 1002], [20, 1002]])
+        let runtime = Runtime(document: document)
+        runtime.tick(dt: 1 / 60)
+        for (id, path) in copies {
+            #expect(trace.enclosing[id] == [path[0]])
+            let output = try #require(graph.patches[id]?.outputs.first)
+            #expect(output.id != 1004)
+            #expect(trace.ports[output.id] == 1004)
+            let node = try #require(graph.nodes[id])
+            let port = try #require(graph.ports[id]?[output.id])
+            #expect(document.graph.node(node.id) != nil)
+            #expect(runtime.outputValues(PortRef(node: node.id, port: port)) == [.number(0.5)])
+        }
+    }
+
+    @Test func nativeAdapterBodiesAreListedFromTheirEmbeddedDefinition() throws {
+        let (_, graph, trace) = try load()
+        // The screen keeps its native adapter; its body is only listed, nested Card included.
+        #expect(graph.componentChildren[30] == nil)
+        #expect(graph.layers[30]?.isPage == true)
+        let skipped = Dictionary(uniqueKeysWithValues: trace.skipped.map { ($0.path, $0) })
+        #expect(skipped[[30, 2002]]?.builtin == 7500)
+        #expect(skipped[[30, 2002]]?.outputs == [2003])
+        #expect(skipped[[30, 2004]]?.outputs == [2005])
+        #expect(skipped[[30, 2006, 1002]]?.outputs == [1004])
+        #expect(!trace.skipped.contains { $0.path.first != 30 })
+        // Nothing here names the missing definition's body.
+        #expect(trace.opaque == [[40]])
+    }
+
+    @Test func groupMembersAreNestedUnderTheirGroupNotTheRoot() throws {
+        let (_, graph, trace) = try load()
+        #expect(trace.paths[51] == [50, 51])
+        #expect(trace.enclosing[51] == nil)
+        #expect(graph.rootPatches[50] != nil)
+        #expect(graph.rootPatches[51] == nil)
+    }
+
+    @Test func importsWithoutAnObserverKeepNoTraceAndTheSameGraph() throws {
+        var plain = OrigamiGraph(data: Self.data(), assets: [:])
+        let document = try plain.load()
+        #expect(plain.trace == nil)
+        var traced = OrigamiGraph(data: Self.data(), assets: [:])
+        let observed = try traced.load(retainSource: true)
+        #expect(plain.warnings == traced.warnings)
+        #expect(document.graph.nodes.map(\.kind).sorted() == observed.graph.nodes.map(\.kind).sorted())
+        #expect(document.graph.connections.count == observed.graph.connections.count)
     }
 }
