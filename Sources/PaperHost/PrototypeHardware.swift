@@ -30,8 +30,12 @@ public final class PrototypeHardware: NSObject, @preconcurrency CBCentralManager
     private var central: CBCentralManager?
     private var peripherals: [UUID: CBPeripheral] = [:]
     private var observers: [NSObjectProtocol] = []
-    private var controllers: [GCController] = []
+    private var controllers: [Int: GCController] = [:]
+    private var activatedSensors: [GCMotion] = []
+    private static let controllerOutputs = PatchRegistry.standard.ports(for: PatchNode(kind: "gameController")).outputs
     private var last: [String: Value] = [:]
+    // A subscription refresh can clear the published values without releasing the physical button.
+    private var heldOptions: [NodeID: ObjectIdentifier] = [:]
     private static let limit = 16
 
     public func sync(_ requests: [NodeID: HardwareRequest]) {
@@ -54,14 +58,24 @@ public final class PrototypeHardware: NSObject, @preconcurrency CBCentralManager
         requested.removeAll()
     }
 
-    private func publish(_ id: NodeID, _ port: String, _ value: Value) {
+    func updateOptions(_ id: NodeID, controller: ObjectIdentifier, pressed: Bool) {
+        guard pressed else {
+            heldOptions[id] = nil
+            return
+        }
+        guard heldOptions[id] != controller else { return }
+        heldOptions[id] = controller
+        report?(HardwareRequest.key(id, "options"), .pulse(true))
+    }
+
+    func publish(_ id: NodeID, _ port: String, _ value: Value) {
         let key = HardwareRequest.key(id, port)
         guard last[key] != value else { return }
         last[key] = value
         report?(key, value)
     }
 
-    private func clear(_ id: NodeID, _ request: HardwareRequest) {
+    func clear(_ id: NodeID, _ request: HardwareRequest, keeping next: HardwareRequest? = nil) {
         switch request {
         case .advertisement:
             publish(id, "available", .bool(false)); publish(id, "peripheral", .text(""))
@@ -69,9 +83,8 @@ public final class PrototypeHardware: NSObject, @preconcurrency CBCentralManager
         case .characteristic:
             publish(id, "connected", .bool(false)); publish(id, "value", .text("")); publish(id, "error", .text(""))
         case .controller:
-            publish(id, "connected", .bool(false)); publish(id, "name", .text(""))
-            for port in ["leftX", "leftY", "rightX", "rightY", "dpadX", "dpadY", "leftTrigger", "rightTrigger"] { publish(id, port, .number(0)) }
-            for port in ["a", "b", "x", "y"] { publish(id, port, .bool(false)) }
+            if next != request { heldOptions[id] = nil }
+            for port in Self.controllerOutputs { publish(id, port.id, port.defaultValue) }
         }
     }
 
@@ -90,7 +103,7 @@ public final class PrototypeHardware: NSObject, @preconcurrency CBCentralManager
             return
         }
         guard requested.isEmpty || authorization == true else { tearDown(); return }
-        tearDown()
+        tearDown(keeping: requested)
         running = requested
         guard !running.isEmpty else { return }
         if running.values.contains(where: { if case .controller = $0 { true } else { false } }) {
@@ -107,12 +120,11 @@ public final class PrototypeHardware: NSObject, @preconcurrency CBCentralManager
         }
     }
 
-    private func tearDown() {
-        for (id, request) in running { clear(id, request) }
+    private func tearDown(keeping next: [NodeID: HardwareRequest] = [:]) {
+        for (id, request) in running { clear(id, request, keeping: next[id]) }
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
-        for controller in controllers { controller.extendedGamepad?.valueChangedHandler = nil }
-        controllers.removeAll()
+        stopControllers()
         central?.stopScan()
         for peripheral in peripherals.values {
             peripheral.delegate = nil
@@ -125,31 +137,89 @@ public final class PrototypeHardware: NSObject, @preconcurrency CBCentralManager
         last.removeAll()
     }
 
+    private func stopControllers() {
+        for controller in controllers.values {
+            controller.extendedGamepad?.valueChangedHandler = nil
+            controller.motion?.valueChangedHandler = nil
+        }
+        for motion in activatedSensors { motion.sensorsActive = false }
+        activatedSensors.removeAll()
+        controllers.removeAll()
+    }
+
     private func refreshControllers() {
-        for controller in controllers { controller.extendedGamepad?.valueChangedHandler = nil }
-        controllers = Array(GCController.controllers().prefix(4))
-        for controller in controllers {
+        stopControllers()
+        for (index, controller) in GCController.controllers().prefix(4).enumerated() {
+            guard running.values.contains(.controller(index: index)), let pad = controller.extendedGamepad else { continue }
+            controllers[index] = controller
             controller.handlerQueue = .main
-            controller.extendedGamepad?.valueChangedHandler = { [weak self] _, _ in
-                MainActor.assumeIsolated { self?.publishControllers() }
+            pad.valueChangedHandler = { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.publishControllers(changed: index) }
             }
+            if let motion = controller.motion {
+                motion.valueChangedHandler = { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, let current = self.controllers[index]?.motion else { return }
+                        self.publishMotion(current, index: index)
+                    }
+                }
+                if motion.sensorsRequireManualActivation && !motion.sensorsActive {
+                    motion.sensorsActive = true
+                    activatedSensors.append(motion)
+                }
+            }
+            publishMotion(controller.motion, index: index)
         }
         publishControllers()
     }
 
-    private func publishControllers() {
+    private func publishMotion(_ motion: GCMotion?, index: Int) {
+        func vector(_ x: Double, _ y: Double, _ z: Double) -> Value {
+            .array([.number(x.clampedFinite), .number(y.clampedFinite), .number(z.clampedFinite)])
+        }
+        let acceleration: Value
+        if let motion {
+            let a = motion.hasGravityAndUserAcceleration ? motion.userAcceleration : motion.acceleration
+            acceleration = vector(a.x, a.y, a.z)
+        } else {
+            acceleration = vector(0, 0, 0)
+        }
+        let rotation: Value
+        if let motion, motion.hasRotationRate {
+            let r = motion.rotationRate
+            rotation = vector(r.x, r.y, r.z)
+        } else {
+            rotation = vector(0, 0, 0)
+        }
+        for (id, request) in running where request == .controller(index: index) {
+            publish(id, "acceleration", acceleration)
+            publish(id, "rotationRate", rotation)
+        }
+    }
+
+    private func publishControllers(changed: Int? = nil) {
         func number(_ n: Float) -> Value { .number(n.isFinite ? Double(max(-1, min(1, n))) : 0) }
         for (id, request) in running {
-            guard case let .controller(index) = request else { continue }
-            guard index < controllers.count, let pad = controllers[index].extendedGamepad else { clear(id, request); continue }
+            guard case let .controller(index) = request, changed == nil || changed == index else { continue }
+            guard let controller = controllers[index], let pad = controller.extendedGamepad else {
+                clear(id, request)
+                continue
+            }
             publish(id, "connected", .bool(true))
-            publish(id, "name", .text(String((controllers[index].vendorName ?? "Game Controller").prefix(128))))
+            publish(id, "name", .text(String((controller.vendorName ?? "Game Controller").prefix(128))))
             publish(id, "leftX", number(pad.leftThumbstick.xAxis.value)); publish(id, "leftY", number(pad.leftThumbstick.yAxis.value))
             publish(id, "rightX", number(pad.rightThumbstick.xAxis.value)); publish(id, "rightY", number(pad.rightThumbstick.yAxis.value))
             publish(id, "dpadX", number(pad.dpad.xAxis.value)); publish(id, "dpadY", number(pad.dpad.yAxis.value))
             publish(id, "a", .bool(pad.buttonA.isPressed)); publish(id, "b", .bool(pad.buttonB.isPressed))
             publish(id, "x", .bool(pad.buttonX.isPressed)); publish(id, "y", .bool(pad.buttonY.isPressed))
             publish(id, "leftTrigger", number(pad.leftTrigger.value)); publish(id, "rightTrigger", number(pad.rightTrigger.value))
+            publish(id, "leftShoulder", .bool(pad.leftShoulder.isPressed))
+            publish(id, "rightShoulder", .bool(pad.rightShoulder.isPressed))
+            publish(id, "leftStickButton", .bool(pad.leftThumbstickButton?.isPressed ?? false))
+            publish(id, "rightStickButton", .bool(pad.rightThumbstickButton?.isPressed ?? false))
+            publish(id, "home", .bool(pad.buttonHome?.isPressed ?? false))
+            publish(id, "menu", .bool(pad.buttonMenu.isPressed))
+            updateOptions(id, controller: ObjectIdentifier(controller), pressed: pad.buttonOptions?.isPressed ?? false)
         }
     }
 

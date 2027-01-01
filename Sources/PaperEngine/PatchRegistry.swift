@@ -43,10 +43,10 @@ public struct PatchRegistry: Sendable {
 
     /// Definitions a person can insert from the Patch Library.
     /// The Scroll patch still runs in documents that have one, but a Scroll View replaced it.
-    /// Origami Layer Info is likewise only for imported documents.
+    /// Origami Layer Info and Hover are only for imported documents.
     /// Nor is a patch whose extension is missing or switched off offered.
     public var library: [PatchDefinition] {
-        ordered.filter { $0.kind != "scroll" && $0.kind != "origamiLayerInfo" && $0.isAvailable }
+        ordered.filter { $0.kind != "scroll" && $0.kind != "origamiLayerInfo" && $0.kind != "origamiHover" && $0.isAvailable }
     }
 
     /// Whether the ports of a patch are known. They are not for a patch from an extension
@@ -140,6 +140,11 @@ public struct PatchRegistry: Sendable {
         // Interaction keeps its own port set.
         if node.kind == PatchKind.interaction, node.origamiInteraction == true {
             outputs.append(Port(id: "force", name: "Force", type: .number, defaultValue: .number(0)))
+        }
+        if node.kind == "textInput", node.origamiTextInput == true {
+            inputs.append(Port(id: "keyboardType", name: "Keyboard Type", type: .number, defaultValue: .number(0)))
+            inputs.append(Port(id: "keyboardTheme", name: "Keyboard Theme", type: .number, defaultValue: .number(0)))
+            outputs.append(Port(id: "keyboardHeight", name: "Keyboard Height", type: .number, defaultValue: .number(0)))
         }
         return NodePorts(inputs: inputs, outputs: outputs)
     }

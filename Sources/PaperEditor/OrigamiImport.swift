@@ -190,27 +190,16 @@ nonisolated struct OrigamiGraph {
             warnings.append("View “\(layers[id]!.name)” had no layer hierarchy entry and was placed at the root.")
         }
         let topPages = Set(children.filter(\.isPage).map(\.id))
-        let presented = Set(connections.compactMap { _, _, id, port -> LayerID? in
-            guard layers[id]?.isPage == true, patches[id]?.inputs.contains(where: { $0.id == port && $0.name == "Present" }) == true else { return nil }
-            return layers[id]?.id
-        })
-        var initialPages = Set(patchOrder.compactMap { id -> LayerID? in
+        let initialPages = Set(patchOrder.compactMap { id -> LayerID? in
             guard let page = layers[id]?.id, topPages.contains(page), setting("Start State", on: id)?.boolValue == true else { return nil }
             return page
         })
-        if initialPages.count > 1, initialPages.subtracting(presented).count == 1 {
-            initialPages.subtract(presented)
-        }
         // Tango stops hit testing at the front screen. Shared controls must stay
         // above every page, not just the one that starts visible.
         if children.contains(where: \.isPage), children.contains(where: { !$0.isPage }) {
             children.sort { $0.isPage && !$1.isPage }
         }
-        if initialPages.count == 1, let index = children.firstIndex(where: { initialPages.contains($0.id) }) {
-            children.insert(children.remove(at: index), at: 0)
-        } else if initialPages.count > 1 {
-            warnings.append("Several screens start visible. Tango shows one screen at a time.")
-        }
+        Self.stackStartScreens(&children, starting: initialPages)
         var screen = Layer(name: "Imported screen", kind: .screen, children: children)
         if let size = try viewportSize(device: buffer.selectedDevice(patch), selected: buffer.editorPair(patch, key: "selectedScreenSize")) {
             screen.set(.size, .size(size))
@@ -224,7 +213,6 @@ nonisolated struct OrigamiGraph {
             for index in layer.children.indices { sizeNestedScreens(&layer.children[index], depth: depth + 1) }
         }
         sizeNestedScreens(&screen, depth: 0)
-        recoverMissingTapTargets(in: &screen)
         var cables: [Connection] = []
         attachInputs(to: screen, cables: &cables)
         attachNavigation(to: screen, cables: &cables)
@@ -291,6 +279,14 @@ nonisolated struct OrigamiGraph {
                 generated.append(split)
                 cables.append(Connection(from: output, to: .init(node: split.id, port: "point")))
                 output = .init(node: split.id, port: "x")
+            } else if left == .number, right == .array, nodes[toPatch]?.kind == "add3D" {
+                // Origami broadcasts a scalar to XYZ, unlike a point or size whose Z is zero.
+                let vector = PatchNode(kind: "vector3D", position: .init(x: origin.x - 288, y: origin.y))
+                generated.append(vector)
+                for axis in ["x", "y", "z"] {
+                    cables.append(.init(from: output, to: .init(node: vector.id, port: axis)))
+                }
+                output = .init(node: vector.id, port: "vector")
             } else if left == .number && right == .array && patches[toPatch]?.inputs.contains(where: { $0.id == toPort && $0.name == "Rotation" }) == true {
                 let rotation = PatchNode(kind: "vector3D", position: .init(x: origin.x - 576, y: origin.y))
                 generated.append(rotation)
@@ -316,6 +312,13 @@ nonisolated struct OrigamiGraph {
                         warnings.append("“\(layers[toPatch]?.name ?? "A view")” uses several corner radii. Tango uses the largest radius for rounded corners.")
                     }
                 }
+            } else if left == .array, right == .number,
+                      nodes[fromPatch]?.kind == "add3D" || (patches[fromPatch]?.builtin == 7100 && sourcePort?.tag == 1003) {
+                // Scalar inputs read X from a vector sum or Layer Info's Scale.
+                let split = PatchNode(kind: "split3D", position: .init(x: origin.x - 288, y: origin.y))
+                generated.append(split)
+                cables.append(Connection(from: output, to: .init(node: split.id, port: "vector")))
+                output = .init(node: split.id, port: "x")
             } else if !Value.canConnect(from: left, to: right) {
                 warnings.append("A connection from patch \(fromPatch) to \(toPatch) requires \(left.rawValue) to \(right.rawValue) conversion and was omitted.")
                 continue
@@ -439,6 +442,20 @@ nonisolated struct OrigamiGraph {
         return initial
     }
 
+    /// Origami opens with every Screen whose Start State is on presented, each over the
+    /// ones before it in the layer list. The first becomes Tango's first screen, where the
+    /// stack starts; the rest keep their order above it and are marked to start presented
+    /// over it, so the last one shows and Dismiss uncovers the one beneath.
+    static func stackStartScreens(_ children: inout [Layer], starting: Set<LayerID>) {
+        let order = children.filter { $0.isPage && starting.contains($0.id) }.map(\.id)
+        guard let base = order.first, let index = children.firstIndex(where: { $0.id == base }) else { return }
+        children.insert(children.remove(at: index), at: 0)
+        let presented = Set(order.dropFirst())
+        for index in children.indices where presented.contains(children[index].id) {
+            children[index].startsPresented = true
+        }
+    }
+
     func setting(_ name: String, on id: UInt64) -> Value? {
         guard let port = patches[id]?.inputs.first(where: { $0.name == name }) else { return nil }
         return values[port.id] ?? port.defaultValue
@@ -469,11 +486,38 @@ nonisolated struct OrigamiGraph {
             default: return nil
             }
         }
+        var nestedViewport: (size: PortRef, offset: PortRef)?
         for id in patchOrder {
-            guard let layer = layers[id], pages.contains(layer.id), let source = patches[id],
+            guard let layer = layers[id], layer.isPage, let source = patches[id],
                   let node = nodes[id] else { continue }
             let origin = node.position
             let used = connected[id] ?? []
+            if !pages.contains(layer.id) {
+                guard source.prototype == "ios.Screen" else { continue }
+                // Nested screens are ordinary views in their parent's layout, not entries
+                // on the device's navigation stack. Only lower a static presentation.
+                guard !source.inputs.contains(where: {
+                    used.contains($0.id) && ["Present", "Dismiss", "Start State"].contains($0.name)
+                }) else { continue }
+                if nestedViewport == nil {
+                    let size = PatchNode(kind: "layerSize", position: .init(x: origin.x - 1344, y: origin.y), layerID: screen.id)
+                    let offset = PatchNode(kind: "multiply", position: .init(x: origin.x - 1008, y: origin.y),
+                                           name: "Screen Parallax", inputs: ["b": .number(-Navigation.parallax)], valueType: .number)
+                    generated += [size, offset]
+                    cables.append(.init(from: .init(node: size.id, port: "width"), to: .init(node: offset.id, port: "a")))
+                    nestedViewport = (.init(node: size.id, port: "size"), .init(node: offset.id, port: "result"))
+                }
+                if let nestedViewport {
+                    let outputs = attachNestedScreen(id, source: source, view: node, layer: layer,
+                                                     viewport: nestedViewport, cables: &cables)
+                    for port in source.outputs {
+                        if let name = screenOutput(port, from: source), let route = outputs[name] {
+                            routedOutputs[id, default: [:]][port.id] = route
+                        }
+                    }
+                }
+                continue
+            }
             let style: Navigation.Style
             if source.prototype == "desktop.Screen" {
                 // desktop.Screen has no transition: Present and Dismiss show or hide it at once.
@@ -545,11 +589,42 @@ nonisolated struct OrigamiGraph {
         }
     }
 
+    private mutating func attachNestedScreen(
+        _ id: UInt64, source: SourcePatch, view: PatchNode, layer: Layer,
+        viewport: (size: PortRef, offset: PortRef), cables: inout [Connection]
+    ) -> [String: PortRef] {
+        let origin = view.position
+        let start = setting("Start State", on: id)?.boolValue ?? false
+        let presented = PatchNode(kind: "value", position: .init(x: origin.x - 1008, y: origin.y + 216),
+                                  name: "\(layer.name) Presented", inputs: ["value": .bool(start)], valueType: .bool)
+        // The spring starts at its target. Enable gates drawing and hit testing only;
+        // disabling the view must not reset Presented or its numeric Progress.
+        let progress = PatchNode(kind: "value", position: .init(x: origin.x - 672, y: origin.y),
+                                 name: "\(layer.name) Progress", valueType: .number)
+        let offset = PatchNode(kind: "multiply", position: .init(x: origin.x - 336, y: origin.y),
+                               name: "\(layer.name) X Offset", valueType: .number)
+        let visible = PatchNode(kind: "and", position: .init(x: origin.x - 336, y: origin.y + 216),
+                                name: "\(layer.name) Visible", inputs: ["b": layer.value(.visible)])
+        generated += [presented, progress, offset, visible]
+        let showing = PortRef(node: presented.id, port: "value")
+        let amount = PortRef(node: progress.id, port: "value")
+        cables.append(.init(from: showing, to: .init(node: progress.id, port: "value")))
+        cables.append(.init(from: showing, to: .init(node: visible.id, port: "a")))
+        cables.append(.init(from: viewport.offset, to: .init(node: offset.id, port: "a")))
+        cables.append(.init(from: amount, to: .init(node: offset.id, port: "b")))
+        cables.append(.init(from: viewport.size, to: .init(node: view.id, port: LayerProperty.size.rawValue)))
+        cables.append(.init(from: .init(node: visible.id, port: "result"), to: .init(node: view.id, port: LayerProperty.visible.rawValue)))
+        if let enable = source.inputs.first(where: { $0.name == "Enable" }) {
+            routedInputs[id, default: [:]][enable.id] = .init(node: visible.id, port: "b")
+        }
+        return ["showing": showing, "progress": amount, "xOffset": .init(node: offset.id, port: "result")]
+    }
+
     // Origami's operators can have more operands than Tango's binary patches.
     mutating func expandOperators(cables: inout [Connection]) throws {
         for id in patchOrder {
             guard let source = patches[id], source.inputs.count > 2, let node = nodes[id],
-                  ["add", "subtract", "multiply", "divide", "mod", "min", "max", "and", "or", "joinText"].contains(node.kind),
+                  ["add", "add3D", "subtract", "multiply", "divide", "mod", "min", "max", "and", "or", "joinText"].contains(node.kind),
                   let output = source.outputs.first else { continue }
             let native = PatchRegistry.standard.ports(for: node)
             guard native.inputs.count == 2, let result = native.outputs.first else { continue }
@@ -559,7 +634,11 @@ nonisolated struct OrigamiGraph {
                 guard generated.count < 30_000 else { throw OrigamiImport.Error.invalidGraph }
                 var next = PatchNode(kind: node.kind, position: .init(x: node.position.x + Double(index + 1) * 288, y: node.position.y),
                                      valueType: node.valueType)
-                next.inputs[rhs.id] = (values[input.id] ?? input.defaultValue)?.coerced(to: rhs.type)
+                if rhs.type == .array {
+                    next.inputs[rhs.id] = try arrayLiteral(input)
+                } else {
+                    next.inputs[rhs.id] = (values[input.id] ?? input.defaultValue)?.coerced(to: rhs.type)
+                }
                 cables.append(Connection(from: previous, to: .init(node: next.id, port: native.inputs[0].id)))
                 generated.append(next)
                 routedInputs[id, default: [:]][input.id] = .init(node: next.id, port: rhs.id)
@@ -629,8 +708,13 @@ nonisolated struct OrigamiGraph {
                     node.inputs["twoFinger"] = .bool(true)
                     nodes[id] = node
                 } else if gesture == 1 || gesture == 2 {
-                    guard let input = source.inputs.first(where: { $0.name == "Layer" }), let target = targets[input.id],
-                          let layer = layers[target]?.id else {
+                    // The default Layer has no entry in the value map. Like an explicit
+                    // zero, it observes the screen; a dangling layer ID must not.
+                    let layer = source.inputs.first(where: { $0.name == "Layer" }).flatMap { input -> LayerID? in
+                        let target = targets[input.id] ?? 0
+                        return target == 0 ? touchSurface : layers[target]?.id
+                    }
+                    guard let layer else {
                         warnings.append("“\(source.name)” has no gesture target. Only its wired controls were imported.")
                         continue
                     }
@@ -650,15 +734,23 @@ nonisolated struct OrigamiGraph {
             }
             guard [7100, 7101, 7500, 7501, 7502].contains(source.builtin) || source.prototype == "origami.Drag" else { continue }
             let scroll = source.builtin == 7502
-            guard let input = source.inputs.first(where: { $0.name == (scroll ? "Content Layer" : "Layer") }),
-                  let target = targets[input.id],
+            let input = source.inputs.first { $0.name == (scroll ? "Content Layer" : "Layer") }
+            let reference = input.flatMap { targets[$0.id] }
+            if node.kind == PatchKind.interaction { node.observesDescendantTouches = true }
+            guard let target = reference,
                   let layer = target == 0 ? (source.builtin == 7500 ? touchSurface : screen.id) : layers[target]?.id else {
+                // Zero denotes the screen. A dangling ID observes nothing; keep the
+                // real Interaction and its cables so assigning a view restores it.
+                if node.origamiInteraction == true, let reference, reference != 0 {
+                    warnings.append("“\(source.name)” targets missing view \(reference). Its Interaction patch is unbound and keeps its cables.")
+                    nodes[id] = node
+                    continue
+                }
                 warnings.append("Interaction patch \(id) has no supported target view.")
                 nodes[id] = nil
                 continue
             }
             node.layerID = layer
-            if node.kind == PatchKind.interaction { node.observesDescendantTouches = true }
             if scroll {
                 // The source graph already applies the offset to its content. A scrolling
                 // stack here would move the same children a second time.
@@ -800,7 +892,7 @@ nonisolated struct OrigamiGraph {
         let registry = PatchRegistry.standard
         let kinds: [UInt64: String] = [
             1000: "add", 1001: "subtract", 1002: "multiply", 1003: "divide", 1004: "mod", 1005: "min", 1006: "max",
-            1007: "transition", 1008: "progress", 1009: "clamp", 1017: "abs",
+            1007: "origamiTransition", 1008: "progress", 1009: "clamp", 1017: "abs",
             2000: "or", 2001: "and", 2002: "not", 3000: "equal", 3001: "greater", 3002: "less", 3003: "greaterEqual", 3004: "lessEqual",
             3005: "approximatelyEqual", 4018: "value",
             4000: "origamiOptionPicker", 4001: "value", 4003: "origamiSwitch", 4004: "origamiPopAnimation", 4005: "origamiPulse", 4006: "origamiSample", 4007: "counter",
@@ -808,8 +900,8 @@ nonisolated struct OrigamiGraph {
             4014: "origamiClassicAnimation", 4015: "origamiRepeatingAnimation", 4008: "origamiRepeatingPulse", 4020: "optionRoute",
             4021: "startPulse", 4027: "origamiSpringAnimation", 4028: "origamiSpringConverter", 4063: "origamiFluidSpring",
             4064: "origamiFluidSpringConverter",
-            5009: "elapsedTime", 5014: "stopwatch", 7502: "scroll", 7120: "keyboardInfo", 7206: "textStyle", 7207: "textStyles", 8002: "edgeInsets",
-            5000: "time", 5002: "deviceInfo", 5004: "keyboard", 7100: "origamiLayerInfo", 7101: "videoTime", 7201: "textLength", 7500: "interaction", 7501: "hover",
+            5009: "origamiDateTimeFormatter", 5014: "stopwatch", 7502: "scroll", 7120: "keyboardInfo", 7206: "textStyle", 7207: "textStyles", 8002: "edgeInsets",
+            5000: "time", 5002: "deviceInfo", 5004: "keyboard", 7100: "origamiLayerInfo", 7101: "videoTime", 7201: "textLength", 7500: "interaction", 7501: "origamiHover",
             8000: "makePoint", 8003: "splitPoint",
             10000: "loop", 10001: "loopRunningTotal", 10004: "loopOverArray",
             10005: "loopFilter", 10006: "loopAny", 10007: "loopToArray", 10008: "loopBuilder", 10009: "loopCount",
@@ -863,6 +955,7 @@ nonisolated struct OrigamiGraph {
                 // views keep their affine transform, so only imported ones ask for it.
                 layer.origamiTransform = true
                 if source.builtin == 7014 { layer.origamiRectangle = true }
+                if kind == .textField { layer.origamiTextInput = true }
                 // Origami's Visual Effect is a Material component with no position or size
                 // ports: it fills the bounds of the layer it is placed in and is absolute,
                 // so it stays out of a stack's layout. Layout sizes its Grow dimensions
@@ -1038,6 +1131,8 @@ nonisolated struct OrigamiGraph {
                     case "loop" where kind == .video: property = .loops
                     case "play" where kind == .video: property = .playing
                     case "rate" where kind == .video: property = .playbackRate
+                    // Playback (tag 147) chooses Tango's video clock: `connectMedia`.
+                    case _ where kind == .video && port.tag == 147: continue
                     case "font name": property = .fontFamily
                     case "font size": property = .fontSize
                     case "corner radius": property = .cornerRadius
@@ -1125,8 +1220,10 @@ nonisolated struct OrigamiGraph {
             } else {
                 let first = source.inputs.first.flatMap { values[$0.id] ?? $0.defaultValue }
                 let kind: String?
-                if source.builtin == 1000 && first?.type == .text { kind = "joinText" }
+                if source.builtin == 1000 && source.outputs.first?.type == 2 { kind = "add3D" }
+                else if source.builtin == 1000 && first?.type == .text { kind = "joinText" }
                 else if source.builtin == 1007 && source.outputs.first?.type == 2 { kind = "transition3D" }
+                else if source.builtin == 8000 && source.outputs.first?.signalType == .size { kind = "makeSize" }
                 else if pulseCounts[id] == source.inputs.count { kind = "mergePulses" }
                 else { kind = kinds[source.builtin] ?? components[source.prototype] }
                 guard let kind, let definition = registry.definition(kind) else {
@@ -1140,14 +1237,14 @@ nonisolated struct OrigamiGraph {
                 if source.builtin == 4018 {
                     patch.valueType = .number
                     warnings.append("“\(source.name)” uses the bound property directly. Check its blend and start value.")
-                } else if (1000...1006).contains(source.builtin), source.outputs.first?.type == 2 {
+                } else if (1001...1006).contains(source.builtin), source.outputs.first?.type == 2 {
                     patch.valueType = .point
                 } else if kind == "loopReorder", source.inputs.first?.type == 2 {
                     patch.valueType = .point
                 } else if source.builtin == 4001, let port = source.inputs.first {
                     patch.valueType = port.signalType ?? first?.type
                 } else if definition.isGeneric {
-                    let index = ["origamiOptionPicker", "optionRoute", "transition"].contains(kind) ? 1 : 0
+                    let index = ["origamiOptionPicker", "optionRoute", "origamiTransition"].contains(kind) ? 1 : 0
                     if index < source.inputs.count {
                         let port = source.inputs[index]
                         if let type = port.signalType ?? (values[port.id] ?? port.defaultValue)?.type, definition.genericTypes.contains(type) {
@@ -1186,6 +1283,7 @@ nonisolated struct OrigamiGraph {
                     switch (node.kind, normal) {
                     case ("deviceInfo", "device"): alias = "name"
                     case ("deviceInfo", "appearance"): alias = "dark"
+                    case ("keyboardInfo", "appearence"): alias = "appearance"
                     case (PatchKind.view, "background"), (PatchKind.view, "fill"): alias = "fill"
                     case (PatchKind.view, "color") where layers[id]?.kind == .textField:
                         alias = port.tag == 15037 ? "placeholderColor" : "textColor"
@@ -1208,7 +1306,7 @@ nonisolated struct OrigamiGraph {
                     case ("scroll", "y"): alias = "offsetY"
                     case ("optionRoute", _) where !input: continue
                     case ("origamiRepeatingPulse", "frequency"): alias = "interval"
-                    case ("hover", "hover"): alias = "hovering"
+                    case ("origamiHover", "hover"): alias = "hovering"
                     case (PatchKind.interaction, "position") where source.prototype == "origami.Drag",
                          (PatchKind.interaction, "translation") where source.prototype == "origami.Drag": alias = "drag"
                     case ("progress", "startvalue"): alias = "start"
@@ -1227,6 +1325,8 @@ nonisolated struct OrigamiGraph {
                     case ("value", _): alias = "value"
                     case ("makePoint", "w"): alias = "x"
                     case ("makePoint", "h"): alias = "y"
+                    case ("makeSize", "w"): alias = "width"
+                    case ("makeSize", "h"): alias = "height"
                     default: alias = nil
                     }
                     let match = nativePorts.first { port in

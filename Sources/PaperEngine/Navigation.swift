@@ -197,6 +197,42 @@ public struct Navigation: Sendable, Equatable {
         stack = [Entry(page: page, style: .replace)]
     }
 
+    /// Starts over the way a prototype opens. On `page` alone, with nothing to go back to,
+    /// when it is given and is not the first screen; otherwise on the first screen, with
+    /// every later screen marked `startsPresented` already presented over it in order, as
+    /// Origami shows every Screen whose Start State is on. Each presented screen is at rest,
+    /// and keeps the style, timing and Edge Swipe of the first Navigate patch attached to
+    /// it, so Navigate Back takes it away the way that patch brings it. `screens` are the
+    /// screens `settle(pages:)` was given.
+    public mutating func start(at page: LayerID?, screens: [Layer], navigates: [PatchNode]) {
+        if let page, pages.contains(page), page != pages.first {
+            start(at: page)
+            return
+        }
+        guard let first = pages.first else { return }
+        start(at: first)
+        for screen in screens where screen.startsPresented == true && screen.id != first && pages.contains(screen.id) {
+            guard !stack.contains(where: { $0.page == screen.id }) else { continue }
+            let node = navigates.first { $0.kind == PatchKind.navigate && $0.layerID == screen.id }
+            let style = node?.inputs["style"].flatMap { Style.named($0.textValue) } ?? .push
+            let origamiTiming = node?.inputs["origamiTiming"]?.boolValue == true
+            let material = node?.inputs["material"]?.boolValue == true
+            let edgeSwipe = node?.inputs["edgeSwipe"]?.boolValue ?? true
+            var entry = Entry(page: screen.id, style: style, edgeSwipe: edgeSwipe, source: node?.id, rank: nextRank)
+            nextRank += 1
+            if material {
+                // As `go` stacks a material.Screen: None switches, Push and Modal keep their timing.
+                entry.origamiTiming = style == .push || style == .modal
+                entry.edgeSwipe = false
+                entry.material = true
+            } else if origamiTiming, style == .push || style == .modal || style == .replace {
+                entry.origamiTiming = true
+                if style == .replace { entry.edgeSwipe = false }
+            }
+            stack.append(entry)
+        }
+    }
+
     /// Whether a finger at the left edge can drag the screen on top away: one that was
     /// pushed with edge swipe allowed, as on iPhone, with nothing else moving.
     public var canSwipeBack: Bool {
@@ -320,8 +356,9 @@ public struct Navigation: Sendable, Equatable {
         guard stack.count > 1 else { return }
         let safeResponse = response.isFinite ? max(response, 0.01) : Navigation.defaultResponse
         let top = stack[stack.count - 1]
-        if top.material, top.style == .replace {
-            // material.Screen None leaves at once, uncovering the screen beneath.
+        if top.style == .replace, top.material || top.origamiTiming {
+            // material.Screen None, and an imported screen with no transition that started
+            // presented, leave at once, uncovering the screen beneath.
             finish()
             stack.removeLast()
             guard let to = current else { return }
@@ -608,6 +645,13 @@ public struct Navigation: Sendable, Equatable {
         return placement
     }
 
+    /// An ios.Screen keeps the screens beneath it drawn, including their live X Offset.
+    /// A native transition, an instant replacement or a material.Screen starts a new base.
+    var drawnStack: ArraySlice<Entry> {
+        let base = stack.lastIndex { !$0.origamiTiming || $0.material || $0.style == .replace }
+        return stack[(base ?? stack.startIndex)...]
+    }
+
     /// Where a screen is, on a device of a size.
     public func placement(of page: LayerID, in size: Size2) -> Placement {
         if let spring = springs[page] {
@@ -627,7 +671,7 @@ public struct Navigation: Sendable, Equatable {
             return Placement(visible: true)
         }
         guard let move, move.over == page || move.under == page else {
-            return Placement(visible: page == current)
+            return Placement(visible: drawnStack.contains { $0.page == page })
         }
         if move.material, move.over == page {
             return materialPlacement(style: move.style, progress: move.shown, in: size)

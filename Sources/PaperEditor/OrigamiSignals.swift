@@ -69,12 +69,19 @@ nonisolated extension OrigamiGraph {
                 }
             }
             for (index, port) in source.outputs.enumerated() where index < outputNames.count { mapped[port.id] = outputNames[index] }
-            if kind == "origamiMouse" || kind == "origamiSingleTouch" {
+            if kind == "origamiMouse" {
+                // builtin.mouse's outputs by their tags (MousePatch.h), or by name.
+                let tags: [UInt64: String] = [100: "left", 101: "right", 102: "middle", 200: "position", 300: "scrollVelocity"]
+                let names = ["left": "left", "right": "right", "middle": "middle", "position": "position", "scroll velocity": "scrollVelocity"]
                 for port in source.outputs {
-                    switch (kind, port.name.lowercased()) {
-                    case ("origamiMouse", "position"): mapped[port.id] = "position"
-                    case ("origamiSingleTouch", "location"): mapped[port.id] = "location"
-                    case ("origamiSingleTouch", "down"): mapped[port.id] = "down"
+                    if let output = tags[port.tag] ?? names[port.name.lowercased()] { mapped[port.id] = output }
+                }
+            }
+            if kind == "origamiSingleTouch" {
+                for port in source.outputs {
+                    switch port.name.lowercased() {
+                    case "location": mapped[port.id] = "location"
+                    case "down": mapped[port.id] = "down"
                     default: break
                     }
                 }
@@ -86,7 +93,13 @@ nonisolated extension OrigamiGraph {
                 }
             }
             if kind == "gameController" {
-                let direct = ["connected": "connected", "a": "a", "b": "b", "x": "x", "y": "y", "l2": "leftTrigger", "r2": "rightTrigger"]
+                let direct = [
+                    "connected": "connected", "a": "a", "b": "b", "x": "x", "y": "y",
+                    "l1": "leftShoulder", "r1": "rightShoulder", "l2": "leftTrigger", "r2": "rightTrigger",
+                    "l3": "leftStickButton", "r3": "rightStickButton",
+                    "home": "home", "menu": "menu", "options": "options",
+                    "acceleration": "acceleration", "rotation rate": "rotationRate",
+                ]
                 for port in source.outputs {
                     if let output = direct[port.name.lowercased()] { mapped[port.id] = output }
                     if ["d-pad", "left thumbstick", "right thumbstick"].contains(port.name.lowercased()) {

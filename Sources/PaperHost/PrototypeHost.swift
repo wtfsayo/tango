@@ -152,7 +152,12 @@ public final class PrototypeHost {
         runtime.onWake = { [weak self] in self?.onWake?() }
         hardware.report = { [weak self] key, value in
             guard let self else { return }
-            self.runtime.setDevice(key, value)
+            if case let .pulse(fired) = value {
+                guard fired else { return }
+                self.runtime.deviceEvent(key)
+            } else {
+                self.runtime.setDevice(key, value)
+            }
             self.onWake?()
         }
         pictures.libraryPhoto = { [photoPicker] name in photoPicker.image(named: name) }

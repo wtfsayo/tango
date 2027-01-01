@@ -48,6 +48,20 @@ public enum HardwareRequest: Sendable, Equatable {
 }
 
 enum HardwarePatches {
+    private static let controllerOutputs = [
+        PortSpec("connected", "Connected", .bool), PortSpec("name", "Name", .text),
+        PortSpec("leftX", "Left Stick X", .number), PortSpec("leftY", "Left Stick Y", .number),
+        PortSpec("rightX", "Right Stick X", .number), PortSpec("rightY", "Right Stick Y", .number),
+        PortSpec("dpadX", "D-Pad X", .number), PortSpec("dpadY", "D-Pad Y", .number),
+        PortSpec("a", "A", .bool), PortSpec("b", "B", .bool), PortSpec("x", "X", .bool),
+        PortSpec("y", "Y", .bool), PortSpec("leftTrigger", "Left Trigger", .number),
+        PortSpec("rightTrigger", "Right Trigger", .number),
+        PortSpec("leftShoulder", "L1", .bool), PortSpec("rightShoulder", "R1", .bool),
+        PortSpec("leftStickButton", "L3", .bool), PortSpec("rightStickButton", "R3", .bool),
+        PortSpec("home", "Home", .bool), PortSpec("menu", "Menu", .bool), PortSpec("options", "Options", .pulse),
+        SpatialPatches.vector("acceleration", "Acceleration"), SpatialPatches.vector("rotationRate", "Rotation Rate"),
+    ]
+
     static let all: [PatchDefinition] = [
         PatchDefinition(kind: "bluetoothAdvertisement", name: "Bluetooth Advertisement", category: .device,
             summary: "Reads nearby Bluetooth LE advertisements for a selected service UUID while enabled.",
@@ -64,15 +78,9 @@ enum HardwarePatches {
                       PortSpec("error", "Error", .text)]
         ).device(.bluetooth, outputs: ["connected", "value", "error"]),
         PatchDefinition(kind: "gameController", name: "Game Controller", category: .device,
-            summary: "Reads an enabled connected game controller's sticks, directional pad and buttons.",
+            summary: "Reads a connected game controller’s sticks, directional pad, buttons and motion.",
             inputs: [PortSpec("enabled", "Enable", .bool), PortSpec("index", "Controller Index", .number)],
-            outputs: [PortSpec("connected", "Connected", .bool), PortSpec("name", "Name", .text),
-                      PortSpec("leftX", "Left Stick X", .number), PortSpec("leftY", "Left Stick Y", .number),
-                      PortSpec("rightX", "Right Stick X", .number), PortSpec("rightY", "Right Stick Y", .number),
-                      PortSpec("dpadX", "D-Pad X", .number), PortSpec("dpadY", "D-Pad Y", .number),
-                      PortSpec("a", "A", .bool), PortSpec("b", "B", .bool), PortSpec("x", "X", .bool),
-                      PortSpec("y", "Y", .bool), PortSpec("leftTrigger", "Left Trigger", .number),
-                      PortSpec("rightTrigger", "Right Trigger", .number)]
-        ).device(.gameController, outputs: ["connected", "name", "leftX", "leftY", "rightX", "rightY", "dpadX", "dpadY", "a", "b", "x", "y", "leftTrigger", "rightTrigger"]),
+            outputs: controllerOutputs
+        ).device(.gameController, outputs: controllerOutputs.map(\.id)),
     ]
 }

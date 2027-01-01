@@ -167,6 +167,29 @@ import PaperEngine
         #expect(!runtime.needsAnotherFrame)
     }
 
+    @Test func vectorAdditionKeepsDepthAndProjectsOnlyAtFlatDestinations() throws {
+        let result = try OrigamiImport.load(OrigamiFixture.vectorAddition())
+        #expect(!result.warnings.contains { $0.contains("omitted") })
+        let store = DocumentStore(package: result.package)
+        func binding(_ name: String) throws -> PortRef {
+            let node = try #require(store.document.graph.nodes.first { $0.name == name })
+            return PortRef(node: node.id, port: "value")
+        }
+        let point = try binding("Point"), size = try binding("Size"), scalar = try binding("Scalar")
+        let position = try binding("Position"), flat = try binding("Flat"), x = try binding("X")
+        store.setLiteral(.point(Point2(x: 5, y: -4)), node: point.node, port: point.port)
+        store.setLiteral(.size(Size2(width: 12, height: 9)), node: size.node, port: size.port)
+        store.setLiteral(.number(2), node: scalar.node, port: scalar.port)
+        let reopened = try PaperModel.Document.decode(from: store.document.encoded())
+        let runtime = Runtime(document: reopened)
+        runtime.tick(dt: 1.0 / 60)
+        // Point and Size contribute zero depth, the literal adds (1, -2, 7)
+        // and the scalar adds 2 to every coordinate.
+        #expect(runtime.outputValue(position) == .array([.number(20), .number(5), .number(9)]))
+        #expect(runtime.outputValue(flat) == .point(Point2(x: 20, y: 5)))
+        #expect(runtime.outputValue(x) == .number(20))
+    }
+
     @Test func importedPopSwitchPinchScaleStartsImmediatelyAndUsesFullScale() throws {
         let page = Layer.newPage(name: "Page")
         let screen = Layer(name: "Screen", kind: .screen, children: [page])
@@ -663,6 +686,40 @@ import PaperEngine
         #expect(result.warnings.contains { $0.contains("number to color") })
     }
 
+    @Test func sizeBuilderDrivesBoundViewAfterEditingAndReopening() throws {
+        let result = try OrigamiImport.load(OrigamiFixture.sizeBuilderGraph())
+        let store = DocumentStore(package: result.package)
+        let layer = try #require(store.document.screen.children.first)
+        let builder = try #require(store.document.graph.nodes.first { $0.kind == "makeSize" })
+        let output = PortRef(node: builder.id, port: "size")
+        let runtime = Runtime(document: store.document)
+        runtime.tick(dt: 1.0 / 60)
+        #expect(runtime.outputValue(output) == .size(Size2(width: 120, height: 48)))
+        #expect(runtime.resolved.find(layer.id)?.size == Size2(width: 120, height: 48))
+
+        store.setLiteral(.number(82), node: builder.id, port: "height")
+        let reopened = try PaperModel.Document.decode(from: store.document.encoded())
+        let replay = Runtime(document: reopened)
+        replay.tick(dt: 1.0 / 60)
+        #expect(replay.outputValue(output) == .size(Size2(width: 120, height: 82)))
+        #expect(replay.resolved.find(layer.id)?.size == Size2(width: 120, height: 82))
+    }
+
+    @Test func sizeBuilderKeepsNonFixedAxisThroughBinding() throws {
+        let result = try OrigamiImport.load(OrigamiFixture.sizeBuilderGraph(widthMode: 2))
+        let store = DocumentStore(package: result.package)
+        let card = try #require(store.document.screen.children.first)
+        // In free layout only an absolute child grows to the parent’s width.
+        store.setProperty(.absolute, of: card.id, to: .bool(true))
+        let reopened = try PaperModel.Document.decode(from: store.document.encoded())
+        let layer = try #require(reopened.screen.children.first)
+        #expect(layer.value(.widthMode) == .text("Grow"))
+        #expect(layer.value(.heightMode) == .text("Fixed"))
+        let runtime = Runtime(document: reopened)
+        runtime.tick(dt: 1.0 / 60)
+        #expect(runtime.resolved.find(layer.id)?.size == Size2(width: runtime.resolved.size.width, height: 48))
+    }
+
     @Test func optionPickerPreservesSizeModesThroughBinding() throws {
         let grow = try OrigamiImport.load(OrigamiFixture.dimensionModeGraph(option: 0)).package.document
         let growLayer = try #require(grow.screen.children.first)
@@ -724,7 +781,8 @@ import PaperEngine
         })
     }
 
-    @Test func builtin7500MapsForceAndImportedInteractionBehavior() throws {
+    @Test(arguments: [UInt64(0), UInt64(99)])
+    func builtin7500MapsForceAndImportedInteractionBehavior(target: UInt64) throws {
         typealias Port = OrigamiGraph.SourcePort
         let screen = Layer(name: "Screen", kind: .screen)
         var graph = OrigamiGraph(data: Data(), assets: [:])
@@ -736,11 +794,12 @@ import PaperEngine
             Port(id: 202, name: "Position"), Port(id: 203, name: "Force"),
         ])]
         graph.patchOrder = [10]
-        graph.targets = [100: 0]
+        graph.targets = [100: target]
         try graph.createNodes()
         var cables: [Connection] = []
         graph.attachInputs(to: screen, cables: &cables)
         let node = try #require(graph.nodes[10])
+        #expect(node.layerID == (target == 0 ? screen.id : nil))
         #expect(node.kind == PatchKind.interaction)
         #expect(node.origamiInteraction == true)
         #expect(node.observesDescendantTouches == true)
@@ -932,13 +991,67 @@ private enum OrigamiFixture {
         b.number(b.slot(t, 3), to.1, 8)
     }
 
-    static func dimensionModeGraph(option: Double = 0, dynamicOption: Bool = false, nested: Bool = false) -> Data {
+    static func vectorAddition() -> Data {
         var b = Builder()
+        let root = b.table(5, [4])
+        b.number(0, UInt64(root), 4)
+        let graph = b.table(11, [9, 10])
+        b.link(b.slot(root, 4), graph)
+        let patches = b.vector(7)
+        b.link(b.slot(graph, 9), patches)
+        func patch(_ id: UInt64, _ name: String, type: UInt64, add: Bool = false) {
+            let node = b.table(7, [0, 1, 4, 5, 6])
+            b.link(patches + Int(id) * 4, node)
+            b.number(b.slot(node, 0), id, 8)
+            b.number(b.slot(node, 1), add ? 1000 : 4001, 2)
+            let label = b.string(name)
+            b.link(b.slot(node, 4), label)
+            for side in [5, 6] {
+                let count = add && side == 5 ? 4 : 1
+                let ports = b.vector(count)
+                b.link(b.slot(node, side), ports)
+                for index in 0..<count {
+                    let literal = index == 2
+                    let port = b.table(5, literal ? [0, 3, 4] : [0, 3])
+                    b.link(ports + 4 + index * 4, port)
+                    b.number(b.slot(port, 0), id * 10 + (side == 5 ? UInt64(index) : 9), 8)
+                    let info = typeInfo(&b, type: type, subtype: name == "Position" ? 1 : 0)
+                    b.link(b.slot(port, 3), info)
+                    if literal {
+                        let value = b.table(6, [0, 3])
+                        b.link(b.slot(port, 4), value)
+                        b.number(b.slot(value, 0), 2, 1)
+                        for (axis, component) in [1.0, -2.0, 7.0].enumerated() {
+                            b.number(b.slot(value, 3) + 8 * axis, component.bitPattern, 8)
+                        }
+                    }
+                }
+            }
+        }
+        patch(1, "Point", type: 1)
+        patch(2, "Size", type: 17)
+        patch(3, "Scalar", type: 0)
+        patch(4, "Sum", type: 2, add: true)
+        patch(5, "Position", type: 2)
+        patch(6, "Flat", type: 1)
+        patch(7, "X", type: 0)
+        let cables = b.vector(6)
+        b.link(b.slot(graph, 10), cables)
+        cable(&b, vector: cables, index: 0, from: (1, 19), to: (4, 40))
+        cable(&b, vector: cables, index: 1, from: (2, 29), to: (4, 41))
+        cable(&b, vector: cables, index: 2, from: (3, 39), to: (4, 43))
+        for id in 5...7 {
+            cable(&b, vector: cables, index: id - 2, from: (4, 49), to: (UInt64(id), UInt64(id * 10)))
+        }
+        return b.data
+    }
+
+    static func boundSizeGraph(_ b: inout Builder, count: Int) -> (Int, Int) {
         let root = b.table(5, [4])
         b.number(0, UInt64(root), 4)
         let patch = b.table(11, [3, 9, 10])
         b.link(b.slot(root, 4), patch)
-        let patches = b.vector(nested ? 5 : (dynamicOption ? 4 : 3))
+        let patches = b.vector(count)
         b.link(b.slot(patch, 9), patches)
         let hierarchy = b.table(3, [1])
         b.link(b.slot(patch, 3), hierarchy)
@@ -975,6 +1088,48 @@ private enum OrigamiFixture {
         b.link(b.slot(binding, 6), bindingOutputs)
         let bindingOutput = sizeOutputPort(&b, id: 101, name: "Size")
         b.link(bindingOutputs + 4, bindingOutput)
+        return (patch, patches)
+    }
+
+    static func sizeBuilderGraph(widthMode: UInt64 = 0) -> Data {
+        var b = Builder()
+        let (patch, patches) = boundSizeGraph(&b, count: 3)
+        let point = b.table(11, [0, 1, 2, 5, 6])
+        b.link(patches + 12, point)
+        b.number(b.slot(point, 0), 44, 8)
+        b.number(b.slot(point, 1), 8000, 2)
+        let prototype = b.string("builtin.point")
+        b.link(b.slot(point, 2), prototype)
+        let inputs = b.vector(2)
+        b.link(b.slot(point, 5), inputs)
+        for (index, axis) in ["W", "H"].enumerated() {
+            let port = b.table(5, [0, 2, 3, 4])
+            b.link(inputs + 4 + index * 4, port)
+            b.number(b.slot(port, 0), UInt64(102 + index), 8)
+            let name = b.string(axis)
+            b.link(b.slot(port, 2), name)
+            let info = typeInfo(&b, type: 16)
+            b.link(b.slot(port, 3), info)
+            let value = b.table(12, [0, 11])
+            b.link(b.slot(port, 4), value)
+            b.number(b.slot(value, 0), 16, 1)
+            let dimension = dimensionTable(&b, mode: index == 0 ? widthMode : 0, value: index == 0 ? 120 : 48)
+            b.link(b.slot(value, 11), dimension)
+        }
+        let outputs = b.vector(1)
+        b.link(b.slot(point, 6), outputs)
+        let output = sizeOutputPort(&b, id: 104, name: "")
+        b.link(outputs + 4, output)
+        let cables = b.vector(2)
+        b.link(b.slot(patch, 10), cables)
+        cable(&b, vector: cables, index: 0, from: (44, 104), to: (43, 100))
+        cable(&b, vector: cables, index: 1, from: (43, 101), to: (42, 99))
+        return b.data
+    }
+
+    static func dimensionModeGraph(option: Double = 0, dynamicOption: Bool = false, nested: Bool = false) -> Data {
+        var b = Builder()
+        let (patch, patches) = boundSizeGraph(&b, count: nested ? 5 : (dynamicOption ? 4 : 3))
 
         let picker = b.table(11, [0, 1, 2, 4, 5, 6])
         b.link(patches + 12, picker)

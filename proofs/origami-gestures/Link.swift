@@ -124,5 +124,51 @@ import PaperGallery
             for p in 0..<9 { for q in 1..<13 { drag([p, q]) } }
             for a in 0..<7 { for b in 0..<7 { for c in 0..<7 { drag([a, b, c]) } } }
         }
+        printFocusTraces()
+    }
+
+    static func printFocusTraces() {
+        func field(_ y: Double) -> Layer {
+            Layer(kind: .textField, properties: [
+                .position: .point(Point2(x: 20, y: y)), .size: .size(Size2(width: 200, height: 44)),
+            ])
+        }
+        let native = field(100)
+        var imported = field(200)
+        imported.origamiTextInput = true
+        let screen = Layer(kind: .screen, children: [native, imported])
+        let inputs = screen.children.map { PatchNode(kind: "textInput", layerID: $0.id) }
+        let feedback = inputs.map {
+            Connection(from: PortRef(node: $0.id, port: "submitted"), to: PortRef(node: $0.id, port: "dismiss"))
+        }
+        // Tap y coordinates in Lean action order; nil sends Enter.
+        let actions: [Double?] = [120, 220, 320, nil]
+        for wired in [false, true] {
+            let document = Document(screen: screen, graph: Graph(nodes: inputs, connections: wired ? feedback : []))
+            func trace(_ taps: [Double?]) {
+                let runtime = Runtime(document: document)
+                func tick() { runtime.tick(dt: 1 / 60) }
+                tick()
+                for y in taps {
+                    if let y {
+                        let point = Point2(x: 80, y: y)
+                        runtime.send(.touchDown(point))
+                        tick()
+                        runtime.send(.touchUp(point))
+                    } else {
+                        runtime.send(.submit)
+                    }
+                    for _ in 0..<2 {
+                        tick()
+                        for input in inputs {
+                            let editing = runtime.outputValue(PortRef(node: input.id, port: "editing"))!
+                            let submitted = runtime.outputValue(PortRef(node: input.id, port: "submitted"))!
+                            print(editing.boolValue, submitted.pulseValue)
+                        }
+                    }
+                }
+            }
+            for a in actions { for b in actions { for c in actions { trace([a, b, c]) } } }
+        }
     }
 }

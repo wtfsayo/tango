@@ -24,20 +24,87 @@ import PaperModel
         #expect(reset.outputs[0] == .point(.init(x: 4, y: 0)))
     }
 
-    @Test func scrollawayReversesWithinBounds() throws {
-        let definition = try #require(StandardPatches.origamiScroll.first { $0.kind == "origamiScrollaway" })
+    // MARK: Scrollaway (the Scrollaway2 component: Velocity sampled inside the bounds, summed and clipped)
+
+    /// A Scrollaway patch run frame by frame.
+    struct ScrollawayRig {
+        let definition: PatchDefinition
         var state: (any Sendable)?
-        func progress(_ position: Double) -> Double {
-            var ctx = EvalContext(inputs: [.number(position), .number(50), .number(0), .number(500)],
+        var offset: Double
+        var bottom: Double
+        var top: Double
+        var wantsNextFrame = false
+
+        init(offset: Double = 50, bottom: Double = 0, top: Double = 500) throws {
+            definition = try #require(StandardPatches.origamiScroll.first { $0.kind == "origamiScrollaway" })
+            self.offset = offset
+            self.bottom = bottom
+            self.top = top
+        }
+
+        @discardableResult
+        mutating func step(_ position: Double) -> Double {
+            var ctx = EvalContext(inputs: [.number(position), .number(offset), .number(bottom), .number(top)],
                                   outputs: [.number(0)], state: state, dt: 1.0 / 60, time: 0, valueType: .number)
             definition.evaluate(&ctx)
             state = ctx.state
+            wantsNextFrame = ctx.wantsNextFrame
             return ctx.outputs[0].numberValue
         }
-        #expect(progress(0) == 1)
-        #expect(progress(100) == 0)
-        #expect(abs(progress(80) - 0.2) < 1e-9)
-        #expect(progress(600) == 0)
+    }
+
+    @Test func scrollawayHidesAsThePositionFallsAndHoldsAsItRises() throws {
+        // Bounds that run downward, as a scroll's negative content offset does.
+        var falling = try ScrollawayRig(offset: 60, top: -2872)
+        #expect(falling.step(0) == 1)
+        #expect(falling.step(-7.5) == 0.9375)
+        #expect(falling.step(-15) == 0.875)
+        // Back up: the bar returns by as much.
+        #expect(falling.step(-7.5) == 0.9375)
+
+        // The same scroll negated, with bounds that run upward, never moves.
+        var rising = try ScrollawayRig(offset: 60, top: 2872)
+        #expect(rising.step(0) == 1)
+        #expect(rising.step(7.5) == 1)
+        #expect(rising.step(15) == 1)
+        #expect(rising.step(7.5) == 0.9375)
+    }
+
+    @Test func scrollawayClipsTheDistanceButNeverThePosition() throws {
+        var rig = try ScrollawayRig()
+        #expect(rig.step(300) == 1)
+        #expect(rig.step(200) == 0)
+        // Reversing inside the bounds brings it back by the distance travelled.
+        #expect(abs(rig.step(220) - 0.2) < 1e-9)
+        #expect(rig.step(320) == 1)
+
+        // Past Top Bound the position is not clipped: coming back inside counts the whole step.
+        var past = try ScrollawayRig(offset: 100)
+        past.step(450)
+        #expect(past.step(600) == 1)
+        #expect(abs(past.step(490) - 0.45) < 1e-9)
+    }
+
+    @Test func scrollawayKeepsTheLastVelocityOutsideItsBounds() throws {
+        var rig = try ScrollawayRig()
+        rig.step(20)
+        #expect(abs(rig.step(10) - 0.9) < 1e-9)
+        // Below Bottom Bound the 15-point step is not read; the 10 from before is added
+        // again every frame, so it asks for frames until the distance reaches its limit.
+        #expect(abs(rig.step(-5) - 0.8) < 1e-9)
+        #expect(rig.wantsNextFrame)
+        #expect(abs(rig.step(-5) - 0.7) < 1e-9)
+        for _ in 0..<7 { rig.step(-5) }
+        #expect(rig.step(-5) == 0)
+        #expect(!rig.wantsNextFrame)
+    }
+
+    @Test func scrollawayNeverReadsADirectionAcrossEmptyBounds() throws {
+        var rig = try ScrollawayRig(bottom: 40, top: 40)
+        rig.step(0)
+        #expect(rig.step(-100) == 1)
+        #expect(rig.step(-200) == 1)
+        #expect(!rig.wantsNextFrame)
     }
 
     // MARK: origami.Drag (its documented behavior, with MomentumScrollingPatch run as Origami does)

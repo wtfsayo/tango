@@ -161,6 +161,8 @@ public struct PatchNode: Codable, Identifiable, Hashable, Sendable {
     /// travel limit with no hold limit, Position is measured from the layer's centre and
     /// clears on release, and Force is reported.
     package var origamiInteraction: Bool?
+    /// The Text Input attached to an imported field has keyboard settings and a height output.
+    package var origamiTextInput: Bool?
     /// In a version 2 document, the property a layer property patch drove.
     public var property: LayerProperty?
     /// How many inputs a patch with a variable number of them has (Loop Builder); nil uses

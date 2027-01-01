@@ -769,6 +769,12 @@ enum StandardPatches {
             outputs: [PortSpec("point", "Point", .point)]
         ) { ctx in ctx.outputs[0] = .point(Point2(x: ctx.number(0), y: ctx.number(1))) },
         PatchDefinition(
+            kind: "makeSize", name: "Make Size", category: .math,
+            summary: "Combines width and height into a size.",
+            inputs: [PortSpec("width", "Width", .number), PortSpec("height", "Height", .number)],
+            outputs: [PortSpec("size", "Size", .size)]
+        ) { ctx in ctx.outputs[0] = .size(Size2(width: ctx.number(0), height: ctx.number(1))) },
+        PatchDefinition(
             kind: "splitPoint", name: "Split Point", category: .math,
             summary: "Separates a point into X and Y.",
             inputs: [PortSpec("point", "Point", .point)],

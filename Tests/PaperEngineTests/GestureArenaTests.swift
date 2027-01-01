@@ -474,6 +474,36 @@ import PaperModel
         #expect(bench.arena.reading(owner: 8, hit: list)?.isActive == false)
     }
 
+    @Test func aCaughtScrollKeepsNativeAndSameAxisDrags() {
+        for sampled in [false, true] {
+            var inner = candidate(8, .scroll(horizontal: !sampled, moving: false), on: photo)
+            var outer = candidate(9, .scroll(horizontal: false, moving: true), on: list)
+            if sampled {
+                inner.coordination.scrollThreshold = 8
+                outer.coordination.scrollThreshold = 8
+            }
+            var bench = Bench()
+            bench.down(0, 100, 100, [inner, outer])
+            let end = sampled ? point(100, 80) : point(80, 100)
+            bench.move([0: end], frames: 1)
+            #expect(bench.arena.reading(owner: 8, hit: photo)?.isActive == false)
+            #expect(bench.arena.reading(owner: 9, hit: list)?.translation == end - point(100, 100))
+        }
+    }
+
+    @Test func aCaughtImportedScrollCommitsToItsAxisBeforeTheDragTurns() {
+        var row = candidate(8, .scroll(horizontal: true, moving: false), on: photo)
+        var feed = candidate(9, .scroll(horizontal: false, moving: true), on: list)
+        row.coordination.scrollThreshold = 8
+        feed.coordination.scrollThreshold = 8
+        var bench = Bench()
+        bench.down(0, 100, 100, [row, feed])
+        bench.move([0: point(100, 90)], frames: 1)
+        bench.move([0: point(40, 80)], frames: 1)
+        #expect(bench.arena.reading(owner: 8, hit: photo)?.isActive == false)
+        #expect(bench.arena.reading(owner: 9, hit: list)?.position == point(40, 80))
+    }
+
     @Test func aScrollTakingAHandoffBeginsAtTheTransferPoint() {
         var bench = Bench()
         var pan = candidate(1, .pan(direction: .horizontal, minFingers: 1, maxFingers: 1))

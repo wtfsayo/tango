@@ -76,7 +76,8 @@ struct OrigamiScroll: Sendable {
     // MARK: Constants (ScrollPatch.cpp)
 
     static let tolerance = 0.01
-    static let jumpDuration = 0.30
+    /// `kJumpAnimationDuration` is the single float 0.30f.
+    static let jumpDuration = Double(Float(0.30))
     static let rubberBandConstant = 0.55
     static let previousTouchLocationCount = 6
     static let minimumVelocityForPreviousTouchLocations = 1.0
@@ -205,8 +206,12 @@ struct OrigamiScroll: Sendable {
 
     private static func single(_ value: Double) -> Double { Double(Float(value)) }
 
+    /// C's `roundf`: rounded as a single float, halves away from zero.
+    private static func singleRounded(_ value: Double) -> Double { Double(Float(value).rounded()) }
+
     private static func roundedPage(_ value: Double) -> Int {
-        value.isFinite ? Int(max(-1e9, min(1e9, value.rounded()))) : 0
+        let rounded = singleRounded(value)
+        return rounded.isFinite ? Int(max(-1e9, min(1e9, rounded))) : 0
     }
 
     private static func isNonZero(_ vector: SIMD2<Double>) -> Bool {
@@ -217,7 +222,7 @@ struct OrigamiScroll: Sendable {
         abs(value) >= tolerance && value > 0
     }
 
-    private static func half(_ value: Double) -> Double { (value * 2).rounded() / 2 }
+    private static func half(_ value: Double) -> Double { singleRounded(value * 2) / 2 }
 
     // MARK: Paging
 
@@ -270,7 +275,7 @@ struct OrigamiScroll: Sendable {
         let size = SIMD2(max(layerSize.x, parent.x), max(layerSize.y, parent.y))
         var bounds = Bounds(x: 0, y: 0, z: size.x, w: size.y)
         func count(_ layer: Double, _ edge: Double, _ page: Double, _ padding: Double) -> Int {
-            let value = ((layer - edge) / (page + padding)).rounded()
+            let value = Self.singleRounded((layer - edge) / (page + padding))
             return max(1, value.isFinite ? Int(max(-1e9, min(1e9, value))) : 1)
         }
         let pagesX = count(layerSize.x, edgePadding.x, pageSize.x, pagePadding.x)
@@ -499,22 +504,24 @@ struct OrigamiScroll: Sendable {
         if isJumping {
             var jumpOffset = SIMD2<Double>.zero
             startingJumpPosition = position
+            // Origami keeps the jump position, and the current one it measures from, as single floats.
+            let jumpPosition = SIMD2(Self.single(settings.jumpPosition.x), Self.single(settings.jumpPosition.y))
             if isJumpingX {
                 if !settings.animatedJumpX {
                     // Instant: the position is in the layer's own anchor space.
-                    position.x = settings.jumpPosition.x - ((layerSize.x * anchorPoint.x) - (containerSize.x * anchorPoint.x))
+                    position.x = jumpPosition.x - ((layerSize.x * anchorPoint.x) - (containerSize.x * anchorPoint.x))
                 } else {
-                    let adjusted = position.x + ((layerSize.x * anchorPoint.x) - (containerSize.x * anchorPoint.x))
-                    jumpOffset.x = settings.jumpPosition.x - adjusted
+                    let adjusted = Self.single(position.x + ((layerSize.x * anchorPoint.x) - (containerSize.x * anchorPoint.x)))
+                    jumpOffset.x = jumpPosition.x - adjusted
                     jumpOffsetRemaining.x = jumpOffset.x
                 }
             }
             if isJumpingY {
                 if !settings.animatedJumpY {
-                    position.y = settings.jumpPosition.y - ((layerSize.y * anchorPoint.y) - (containerSize.y * anchorPoint.y))
+                    position.y = jumpPosition.y - ((layerSize.y * anchorPoint.y) - (containerSize.y * anchorPoint.y))
                 } else {
-                    let adjusted = position.y + ((layerSize.y * anchorPoint.y) - (containerSize.y * anchorPoint.y))
-                    jumpOffset.y = settings.jumpPosition.y - adjusted
+                    let adjusted = Self.single(position.y + ((layerSize.y * anchorPoint.y) - (containerSize.y * anchorPoint.y)))
+                    jumpOffset.y = jumpPosition.y - adjusted
                     jumpOffsetRemaining.y = jumpOffset.y
                 }
             }
@@ -537,11 +544,12 @@ struct OrigamiScroll: Sendable {
                 let total = end - start
                 return -total / 2 * (cos(Double.pi * percent) - 1) + start
             }
-            let percentX = (self.jumpOffset.x - jumpOffsetRemaining.x) / self.jumpOffset.x
+            // The share done is a single float, so the curve steps on float percentages.
+            let percentX = Self.single((self.jumpOffset.x - jumpOffsetRemaining.x) / self.jumpOffset.x)
             if percentX.isFinite {
                 position.x = eased(startingJumpPosition.x, startingJumpPosition.x + self.jumpOffset.x, percentX)
             }
-            let percentY = (self.jumpOffset.y - jumpOffsetRemaining.y) / self.jumpOffset.y
+            let percentY = Self.single((self.jumpOffset.y - jumpOffsetRemaining.y) / self.jumpOffset.y)
             if percentY.isFinite {
                 position.y = eased(startingJumpPosition.y, startingJumpPosition.y + self.jumpOffset.y, percentY)
             }

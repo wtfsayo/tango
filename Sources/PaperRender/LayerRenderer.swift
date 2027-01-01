@@ -1459,6 +1459,9 @@ public final class LayerRenderer {
 
         case .text:
             guard let text = layer as? CATextLayer else { break }
+            // Origami text keeps RenderLayer's clipping default. Core Animation blends
+            // translucent fills underneath unclipped text differently.
+            text.masksToBounds = node.origamiTransform
             let fontSize = finite(node.value(.fontSize).numberValue, or: 1).clampedFinite(FontBook.sizes)
             let baseFont = font(of: node, size: fontSize)
             let string = node.value(.text).textValue

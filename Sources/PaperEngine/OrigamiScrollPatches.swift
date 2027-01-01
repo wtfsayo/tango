@@ -1,9 +1,14 @@
 import Foundation
 import PaperModel
 
+/// Origami's Scrollaway component (`jonhammondsystem.Scrollaway2`) keeps three values between frames.
 private struct OrigamiScrollawayState: Sendable {
-    var previous: Double
-    var distance: Double = 0
+    /// Its Velocity's Delay 1: the position seen last frame, 0 before the first.
+    var previous = 0.0
+    /// Its Sample and Hold: the last velocity taken while the position was inside the bounds.
+    var held = 0.0
+    /// The Clip that feeds back into its Add: how far the bar has scrolled away.
+    var distance = 0.0
 }
 
 /// Origami's Momentum Scrolling patch (`MomentumScrollingPatch.cpp`) for one axis, which
@@ -118,16 +123,29 @@ extension StandardPatches {
             ],
             outputs: [PortSpec("progress", "Progress", .number)]
         ) { ctx in
+            // The component's graph: the bounds only gate when the direction is read; the
+            // position itself is never clipped to them.
             let position = ctx.number(0).clampedFinite
-            var state = ctx.state(as: OrigamiScrollawayState.self) ?? OrigamiScrollawayState(previous: position)
-            let bottom = ctx.number(2), top = ctx.number(3)
-            let old = min(max(state.previous, bottom), top)
-            let current = min(max(position, bottom), top)
-            let extent = max(0, ctx.number(1) * 2)
-            state.distance = min(max(state.distance + current - old, 0), extent)
+            var state = ctx.state(as: OrigamiScrollawayState.self) ?? OrigamiScrollawayState()
+            let bottom = ctx.number(2), span = ctx.number(3) - bottom
+            // Progress patch: 0 across a zero span, so the direction is never read there.
+            let place = abs(span) < .ulpOfOne ? 0 : (position - bottom) / span
+            // This Velocity subtracts the current value from the previous one, so a falling
+            // position scrolls the bar away and a rising one brings it back.
+            let velocity = state.previous - position
             state.previous = position
+            // Greater Than 0 and Less Than 1 sample it; outside the bounds the last one is held.
+            if place > 0, place < 1 { state.held = velocity }
+            let extent = ctx.number(1) * 2
+            let sum = state.held + state.distance
+            // Clip with Min 0 and Max twice the offset; Min wins when they cross.
+            let distance = sum < 0 ? 0 : (extent < sum ? extent : sum)
+            // The Clip feeds the Add one frame later, so a held velocity keeps moving it.
+            ctx.wantsNextFrame = distance != state.distance
+            state.distance = distance
             ctx.state = state
-            ctx.outputs[0] = .number(extent > 0 ? 1 - state.distance / extent : 1)
+            // Progress over 0...extent, then Reverse Progress.
+            ctx.outputs[0] = .number(1 - (abs(extent) < .ulpOfOne ? 0 : distance / extent))
         },
         PatchDefinition(
             kind: "origamiDragPosition", name: "Origami Drag Position", category: .input,

@@ -41,6 +41,23 @@ import PaperModel
         }
     }
 
+    @Test func transitionPassesThroughEndpointsWithoutClippingOvershoot() throws {
+        let definition = try #require(PatchRegistry.standard.definition("origamiTransition"))
+        func transition(_ progress: Double, _ start: Double, _ end: Double) -> Value {
+            var context = EvalContext(inputs: [.number(progress), .number(start), .number(end)],
+                                      outputs: [.number(0)], state: nil, dt: 0, time: 0, valueType: .number)
+            definition.evaluate(&context)
+            return context.outputs[0]
+        }
+        let epsilon = Double.ulpOfOne
+        #expect(transition(epsilon / 2, 0, 1) == .number(0))
+        #expect(transition(epsilon, 0, 1) == .number(epsilon))
+        #expect(transition(1 - 1.5 * epsilon, 1e20, 7) == .number(7))
+        #expect(transition(1 + epsilon, 1e20, 7) == .number(7))
+        #expect(transition(-0.5, 10, 30) == .number(0))
+        #expect(transition(2, 0, .greatestFiniteMagnitude) == .number(.greatestFiniteMagnitude))
+    }
+
     // MARK: Pop Animation
 
     @Test func popSpringMatchesOrigamisConversion() {
@@ -76,6 +93,28 @@ import PaperModel
         #expect(abs(first.x - 3.2476576409313243) < 1e-9 && first.x == first.y)
         while pop.wants { pop.frame([.point(Point2(x: 100, y: 100)), .number(5), .number(10)], dt: 1.0 / 60) }
         #expect(pop.outputs[0] == .point(Point2(x: 100, y: 100)))
+    }
+
+    @Test func popAnimationFusesANumbersArithmeticButNotAVectors() throws {
+        // Origami 2.1.337 captures at its replay frame time of 0.016666667 seconds: Component_Visual
+        // Blur (speed 10, bounciness 5) and Animation_States (speed 22, bounciness 11) spring a
+        // number from 0 to 1; Animation_Options springs a point from (0.5, 1) to (0, 0.5). Rounding
+        // each product of a number on its own misses by one or two units in the last place;
+        // fusing a point's components misses by up to three.
+        let dt = 0.016666667
+        for (speed, bounciness, frames) in [(10.0, 5.0, [0.032476577632985774, 0.11926268281875718, 0.23464180382961819]),
+                                            (22.0, 11.0, [0.06016904776290813, 0.218891701781228, 0.42176322422341767])] {
+            var pop = try Driver("origamiPopAnimation")
+            pop.frame([.number(0), .number(bounciness), .number(speed)], dt: 0)
+            for want in frames {
+                #expect(pop.frame([.number(1), .number(bounciness), .number(speed)], dt: dt) == .number(want), "speed \(speed)")
+            }
+        }
+        var point = try Driver("origamiPopAnimation", .point)
+        point.frame([.point(Point2(x: 0.5, y: 1)), .number(5), .number(10)], dt: 0)
+        for _ in 1..<10 { point.frame([.point(Point2(x: 0, y: 0.5)), .number(5), .number(10)], dt: dt) }
+        #expect(point.frame([.point(Point2(x: 0, y: 0.5)), .number(5), .number(10)], dt: dt)
+                == .point(Point2(x: 0.04800425998097149, y: 0.5480042599809715)))
     }
 
     // MARK: Pop Switch

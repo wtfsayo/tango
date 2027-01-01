@@ -1,6 +1,35 @@
 import Foundation
 import PaperModel
 
+/// The text of Origami's Date & Time Formatter (DateTimeFormatterPatch.cpp).
+private enum OrigamiDateTimeFormat {
+    /// `formatPresets()`, in port order; the last, Custom, has no format of its own.
+    static let presets = [
+        "%-l:%M %p", "%-l:%M:%S %p", "%H:%M", "%H:%M:%S", "%Y-%m-%d", "%d-%m-%Y", "%m-%d-%Y",
+        "%b %-d, %Y", "%-d %b, %Y", "%B %-d, %Y", "%-d %B, %Y", "%M:%S", "%-M:%S", "",
+    ]
+
+    static func text(time: Double, format: Double, custom: String) -> String {
+        // The time is cut to whole seconds toward zero and kept to what gmtime takes:
+        // 0 (January 1, 1970) to INT_MAX.
+        var seconds = time_t(time.isFinite ? min(max(time, 0), Double(Int32.max)) : 0)
+        // Value's Integer conversion (dconversion.cpp `floatToInteger`) snaps a number within
+        // its accuracy of a whole one, then cuts it toward zero. A negative index compares as
+        // unsigned, so it is Custom.
+        let accuracy = format > 1000 ? 0.0001 : 0.00001
+        let index = ((format / accuracy).rounded() * accuracy).rounded(.towardZero)
+        var pattern = ""
+        if index >= 0, index < Double(presets.count - 1) { pattern = presets[Int(index)] }
+        if pattern.isEmpty { pattern = custom }
+        var parts = tm()
+        gmtime_r(&seconds, &parts)
+        return withUnsafeTemporaryAllocation(of: CChar.self, capacity: 128) { buffer in
+            let written = pattern.withCString { strftime(buffer.baseAddress, buffer.count, $0, &parts) }
+            return String(decoding: UnsafeRawBufferPointer(buffer).prefix(written), as: UTF8.self)
+        }
+    }
+}
+
 private struct ShimmerAnimationState: Sendable {
     var progress = 0.0
     var actuallyShimmering = false
@@ -15,10 +44,11 @@ private struct ShimmerAnimationState: Sendable {
 /// light and dark tables. `absent` marks a materialTint saved without a material input.
 private enum MaterialTintPalette {
     static let absent = -10000.0
-    static let light: [(gray: Double, alpha: Double, radius: Double)] = [
+    typealias Entry = (gray: Double, alpha: Double, radius: Double)
+    static let light: [Entry] = [
         (0.890, 0.42, 30), (0.890, 0.65, 50), (0.929, 0.80, 50), (0.980, 0.93, 20), (0.976, 0.94, 50),
     ]
-    static let dark: [(gray: Double, alpha: Double, radius: Double)] = [
+    static let dark: [Entry] = [
         (0.165, 0.45, 30), (0.067, 0.65, 50), (0.094, 0.70, 50), (0.082, 0.85, 20), (0.114, 0.94, 20),
     ]
 
@@ -29,7 +59,81 @@ private enum MaterialTintPalette {
     }
 }
 
+/// ios.Material eases the selected color and radius before applying Fade. Changing
+/// appearance can retarget the color without restarting an in-flight radius change.
+private struct MaterialTintAnimation: Sendable {
+    typealias Entry = MaterialTintPalette.Entry
+    var current: Entry
+    private var start: Entry
+    private var target: Entry
+    private var colorTime = 0.0
+    private var radiusTime = 0.0
+
+    init(_ entry: Entry) {
+        current = entry
+        start = entry
+        target = entry
+    }
+
+    mutating func advance(to entry: Entry, at time: Double) {
+        if target.gray != entry.gray || target.alpha != entry.alpha {
+            start.gray = current.gray
+            start.alpha = current.alpha
+            colorTime = time
+        }
+        if target.radius != entry.radius {
+            start.radius = current.radius
+            radiusTime = time
+        }
+        target = entry
+        if current.gray != target.gray || current.alpha != target.alpha {
+            current.gray = Self.ease(start.gray, target.gray, time - colorTime)
+            current.alpha = Self.ease(start.alpha, target.alpha, time - colorTime)
+        }
+        if current.radius != target.radius {
+            current.radius = Self.ease(start.radius, target.radius, time - radiusTime)
+        }
+    }
+
+    private static func ease(_ start: Double, _ end: Double, _ elapsed: Double) -> Double {
+        let percent = min(elapsed / 0.5, 1)
+        return OrigamiAnimation.floatsEqual(percent, 1) ? end : OrigamiAnimation.ease(8, start, end, percent)
+    }
+}
+
 extension StandardPatches {
+    /// TransitionPatch passes through endpoints before clamping color inputs. Its
+    /// dmath multiply and add round once, even when progress overshoots the range.
+    private static func origamiTransition(_ start: Value, _ end: Value, _ progress: Double) -> Value {
+        if abs(progress) < Double.ulpOfOne || progress.isNaN { return start }
+        if abs(progress - 1) < Double.ulpOfOne * abs(progress + 1) { return end }
+
+        func mix(_ a: Double, _ b: Double) -> Double {
+            if a == b { return a.clampedFinite }
+            let result = a.addingProduct(b - a, progress)
+            return result.isFinite ? result : result.clampedFinite
+        }
+        switch (start, end) {
+        case let (.number(a), .number(b)):
+            return .number(mix(a, b))
+        case let (.point(a), .point(b)):
+            return .point(Point2(x: mix(a.x, b.x), y: mix(a.y, b.y)))
+        case let (.size(a), .size(b)):
+            return .size(Size2(width: mix(a.width, b.width), height: mix(a.height, b.height)))
+        case let (.color(a), .color(b)):
+            func channel(_ x: Double, _ y: Double) -> Double {
+                mix(x.clampedFinite(0...1), y.clampedFinite(0...1))
+            }
+            return .color(ColorValue(red: channel(a.red, b.red), green: channel(a.green, b.green),
+                                     blue: channel(a.blue, b.blue), alpha: channel(a.alpha, b.alpha)))
+        case (.array, .array):
+            let a = SpatialPatches.read(start), b = SpatialPatches.read(end)
+            return SpatialPatches.pack(.init(mix(a.x, b.x), mix(a.y, b.y), mix(a.z, b.z)))
+        default:
+            return Value.lerp(start, end, progress)
+        }
+    }
+
     static let origamiPresentation: [PatchDefinition] = [
         PatchDefinition(kind: "splitInsets", name: "Split Insets", category: .math,
             summary: "Separates clockwise insets into four distances.",
@@ -39,22 +143,30 @@ extension StandardPatches {
             let edges = ctx.inputs[0].arrayValue
             for i in 0..<4 { ctx.outputs[i] = .number(edges.indices.contains(i) ? edges[i].numberValue : 0) }
         },
+        PatchDefinition(kind: "origamiTransition", name: "Origami Transition", category: .animation,
+            summary: "Maps progress onto a range using Origami’s interpolation.",
+            inputs: [PortSpec("progress", "Progress", .number), .generic("start", "Start"), .generic("end", "End", .number(1))],
+            outputs: [.generic("value", "Value")], genericTypes: blendable) { ctx in
+            ctx.outputs[0] = origamiTransition(ctx.inputs[1], ctx.inputs[2], ctx.number(0))
+        },
         PatchDefinition(kind: "transition3D", name: "3D Transition", category: .animation,
             summary: "Interpolates between two 3D vectors.",
             inputs: [SpatialPatches.number("progress", "Progress"), SpatialPatches.vector("start", "Start"),
                      SpatialPatches.vector("end", "End", .init(repeating: 1))],
             outputs: [SpatialPatches.vector("value", "Value")]) { ctx in
-            let start = SpatialPatches.read(ctx.inputs[1]), end = SpatialPatches.read(ctx.inputs[2])
-            ctx.outputs[0] = SpatialPatches.pack(start + (end - start) * ctx.number(0))
+            ctx.outputs[0] = origamiTransition(ctx.inputs[1], ctx.inputs[2], ctx.number(0))
         },
         PatchDefinition(kind: "edgeInsets", name: "Edges", category: .math,
             summary: "Combines four margins in top, right, bottom, left order.",
             inputs: [PortSpec("top", "Top", .number), PortSpec("right", "Right", .number),
                      PortSpec("bottom", "Bottom", .number), PortSpec("left", "Left", .number)],
             outputs: [PortSpec("edges", "Edges", .array)]) { ctx in ctx.outputs[0] = .array(ctx.inputs) },
-        PatchDefinition(kind: "keyboardInfo", name: "Keyboard Height", category: .input,
-            summary: "Reports the space covered by the software keyboard in prototype points.",
-            outputs: [PortSpec("height", "Height", .number)]).device(nil, outputs: ["keyboard.height"]),
+        PatchDefinition(kind: "keyboardInfo", name: "Keyboard Info", category: .input,
+            summary: "Reports the keyboard settings, covered height, opening progress and keyboard taps.",
+            outputs: [PortSpec("type", "Type", .number), PortSpec("appearance", "Appearance", .number),
+                      PortSpec("height", "Height", .number), PortSpec("progress", "Progress", .number),
+                      PortSpec("tap", "Tap", .pulse)])
+            .device(nil, outputs: ["keyboard.type", "keyboard.appearance", "keyboard.height", "keyboard.progress", "keyboard.tap"]),
         PatchDefinition(kind: "layoutDirection", name: "Layout Direction", category: .utility,
             summary: "Switches between vertical, horizontal and wrapping layouts.",
             inputs: [PortSpec("direction", "Direction", .number)],
@@ -73,16 +185,25 @@ extension StandardPatches {
             let absent = material == MaterialTintPalette.absent
             let dark = MaterialTintPalette.index(appearance, 0...2) == 2
             let thickness = absent ? 2 : MaterialTintPalette.index(material, 0...4)
-            let entry = (dark ? MaterialTintPalette.dark : MaterialTintPalette.light)[thickness]
+            let target = (dark ? MaterialTintPalette.dark : MaterialTintPalette.light)[thickness]
+            let radius: Double
             if absent {
                 // Saved patches without a material input keep their white or black tint.
+                ctx.state = nil
                 ctx.outputs[0] = .color(ColorValue(white: appearance == 2 ? 0 : 1, alpha: fade.clampedFinite(0...1)))
+                radius = target.radius
             } else {
+                var animation = ctx.state(as: MaterialTintAnimation.self) ?? MaterialTintAnimation(target)
+                animation.advance(to: target, at: ctx.time)
+                ctx.state = animation
+                let entry = animation.current
+                ctx.wantsNextFrame = entry != target
                 let alpha = (entry.alpha * fade.clampedFinite(0...1)).clampedFinite(0...1)
                 ctx.outputs[0] = .color(ColorValue(red: entry.gray, green: entry.gray, blue: entry.gray, alpha: alpha))
+                radius = entry.radius
             }
             let scale = fade.isFinite ? fade : 0
-            ctx.outputs[1] = .number(min(max(entry.radius * scale, 0), 80))
+            ctx.outputs[1] = .number(min(max(radius * scale, 0), 80))
         },
         PatchDefinition(kind: "shimmerProgress", name: "Shimmer", category: .animation,
             summary: "Dims a black layer and sweeps a soft band across it, finishing the current sweep before stopping.",
@@ -153,6 +274,14 @@ extension StandardPatches {
             outputs: [PortSpec("text", "Text", .text)]) { ctx in
             let seconds = max(0, ctx.number(0).whole)
             ctx.outputs[0] = .text(String(format: "%02ld:%02ld", seconds / 60, seconds % 60))
+        },
+        // DateTimeFormatterPatch.cpp (Apache License 2.0, see LICENSE-Origami).
+        PatchDefinition(kind: "origamiDateTimeFormatter", name: "Date & Time Formatter", category: .data,
+            summary: "Formats whole seconds as a date, clock time or media time in UTC.",
+            inputs: [PortSpec("time", "Time", .number), PortSpec("format", "Format", .number),
+                     PortSpec("customFormat", "Custom Format", .text)],
+            outputs: [PortSpec("text", "Text", .text)]) { ctx in
+            ctx.outputs[0] = .text(OrigamiDateTimeFormat.text(time: ctx.number(0), format: ctx.number(1), custom: ctx.text(2)))
         },
         PatchDefinition(kind: "textStyle", name: "Text Style", category: .data,
             summary: "Styles a range of characters in a text view.",

@@ -326,12 +326,14 @@ The rules:
 
 ### In the Viewer
 
-- The mouse is finger 0.
+- The mouse's left button is finger 0.
 - Holding Option shows a second finger mirrored from the pointer through a pivot in the middle, as in the iOS Simulator; pressing puts both down as two touches (finger 1 is the mirror), and dragging spreads and turns them.
 - Holding Shift as well moves the pivot with the pointer, before pressing (to put the fingers somewhere else) and while pressing (both travel together: a two-finger pan).
 - Both fingers must be on a view for its Pinch to hear them. Trackpad magnify and rotate are the indirect pinch.
 - A swipe is a touch that travelled `Runtime.swipeDistance` and was still moving at `swipeSpeed` when lifted.
 - Hover comes from pointer movement, sent only when the prototype has a Hover patch (`runtime.usesHover`), so other prototypes stay idle under a moving pointer.
+- Mouse buttons are `InputEvent.mouseButtons`: every button held and where the pointer is. The left is finger 0 as well; the right and middle touch nothing, so only the Mouse patch (`origamiMouse`) reads them, one at a time (Left over Right over Middle, as Origami's does). A right press still goes on to a framed phone's orbit drag, and the buttons are let go when the orbit's loop took their release, when the pointer next moves with none down, and with the touches when the Viewer goes away. A finger (the player, a paired phone, `tap(at:)`) presses no button.
+- The scroll wheel is `InputEvent.scrollWheel`, AppKit's delta unscaled, sent only to a prototype with a Mouse patch (`runtime.usesMouse`) and passed on to whatever scrolls around the Viewer. Scroll Velocity is the frame's last scroll, not a sum, and zero the frame after.
 
 ## Text fields, scroll views and layout
 
@@ -343,6 +345,7 @@ The rules:
 - Clear empties the field at once, but Text gives what was there for that one frame more, so a Clear cabled from the field's own Return (a cycle, which may be ordered either way) does not empty the words the same Return sends. The empty Text comes on the next frame with its Changed pulse, a frame the runtime asks for itself (`fieldsCleared`).
 - `ResolvedLayer.isEditing` marks the focused field so the renderer draws a caret; the blink is a Core Animation animation, so an idle field costs no frames.
 - Typing comes from the Mac's keyboard (`ViewerView.type`) or from `.text` events; the Mac's Viewer has no on-screen keyboard. The iPhone player shows the system keyboard while a field has focus (`PlayerView.followFocus`, switching `inputView`).
+- Imported Text Input patches have editable Keyboard Type and Keyboard Theme inputs. Keyboard Info reports the focused field’s settings unless the player supplies its own. Its Height and the field’s Keyboard Height both report the space covered in prototype points. Progress is the fraction shown when the player can measure it. Tap requires a player that reports taps on a simulated keyboard; typing and tapping a field do not fire it.
 
 ### Scroll views are recognizers too
 

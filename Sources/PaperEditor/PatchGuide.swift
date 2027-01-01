@@ -706,6 +706,12 @@ public struct PatchGuide: Sendable {
                 outputs: ["point": "The point (X, Y)."],
                 tags: ["point", "vector", "position", "coordinate", "cgpoint", "combine", "pack", "xy"]
             ),
+            "makeSize": PatchGuide(
+                "Connect the result to a view’s Size to control its width and height separately.",
+                inputs: ["width": "The horizontal extent in points.", "height": "The vertical extent in points."],
+                outputs: ["size": "The combined width and height."],
+                tags: ["size", "width", "height", "dimensions", "combine"]
+            ),
             "oceanSample": PatchGuide(
                 "Follows a point as a wave lifts it and carries it forward, then draws it back. Share the Ocean’s Time and wave settings.",
                 tip: "Connect X, Y and Z to a buoy. Add the water’s position for a translated Ocean.",

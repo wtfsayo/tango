@@ -8,8 +8,10 @@ nonisolated extension OrigamiGraph {
     }
 
     mutating func prepareMedia() throws {
+        let pictures = try patchOrder.contains { patches[$0]?.builtin == 7019 } ? imageResources() : [:]
         for id in patchOrder {
             guard let source = patches[id] else { continue }
+            if source.builtin == 7019 { try prepareImageOutputs(id, resources: pictures) }
             if source.builtin == 7005, var layer = layers[id], var view = nodes[id] {
                 let particlePorts: [String: String] = [
                     "Birthrate": "birthrate", "Lifetime": "lifetime",
@@ -161,7 +163,7 @@ nonisolated extension OrigamiGraph {
                 outputs = ["Volume": "volume", "Peak Volume": "peak"]
             case "builtin.gps":
                 inputs = ["Override": "override"]
-                outputs = ["Latitude": "latitude", "Longitude": "longitude", "Location Name": "name"]
+                outputs = ["Latitude": "latitude", "Longitude": "longitude", "Name": "name"]
             case "builtin.snapshot":
                 inputs = ["Layer": "layer", "Sample": "sample"]
                 outputs = ["Image": "image"]
@@ -271,6 +273,17 @@ nonisolated extension OrigamiGraph {
             guard source.builtin == 7007, let layer = layers[id] else { continue }
             let time = PatchNode(kind: "videoTime", position: .init(x: node.position.x + 300, y: node.position.y), layerID: layer.id)
             generated.append(time)
+            // Playback (LayerPorts::PlaybackType, tag 147): 0 is Synchronous, where Origami's
+            // engine keeps the time; the default, Asynchronous, follows the player, as Tango's
+            // own videos do.
+            if let playbackType = source.inputs.first(where: { $0.tag == 147 }) {
+                if connections.contains(where: { $0.3 == playbackType.id }) {
+                    warnings.append("Playback on “\(layer.name)” is driven by a cable. Tango plays it asynchronously.")
+                } else if (values[playbackType.id] ?? playbackType.defaultValue)?.numberValue == 0 {
+                    connectSynchronousVideo(id, source: source, node: node, time: time, cables: &cables)
+                    continue
+                }
+            }
             for output in source.outputs {
                 let name: String?
                 switch output.name {
@@ -301,6 +314,61 @@ nonisolated extension OrigamiGraph {
             }
             generated.append(scrub)
             cables.append(Connection(from: .init(node: scrub.id, port: "time"), to: .init(node: node.id, port: "time")))
+        }
+    }
+
+    /// A synchronous Video File: an Origami Video Clock keeps its time as Origami's engine
+    /// does (`_calculatePlayingTime` in Engine/builtins/video_patches.cpp) and drives the
+    /// video view's Time and Playing. Enable, Video and Rate reach the view through it, so
+    /// the clock sees every change to them in the same frame.
+    private mutating func connectSynchronousVideo(
+        _ id: UInt64, source: SourcePatch, node: PatchNode, time: PatchNode, cables: inout [Connection]
+    ) {
+        var clock = PatchNode(kind: "origamiVideoClock", position: .init(x: node.position.x - 300, y: node.position.y))
+        for output in source.outputs {
+            let route: PortRef?
+            switch output.name {
+            case "Current Time": route = PortRef(node: clock.id, port: "time")
+            case "Duration": route = PortRef(node: clock.id, port: "duration")
+            case "Playing": route = PortRef(node: clock.id, port: "playing")
+            case "Natural Size": route = PortRef(node: time.id, port: "size")
+            case "Progress": route = PortRef(node: time.id, port: "progress")
+            case "Ended": route = PortRef(node: time.id, port: "ended")
+            default: route = nil
+            }
+            if let route { routedOutputs[id, default: [:]][output.id] = route }
+        }
+        for input in source.inputs {
+            let destination: String
+            // Inputs the view itself reads, which reach it through the clock when cabled.
+            var passesThrough = false
+            // LayerPorts tags (foundation/layer_ports.h).
+            switch input.tag {
+            case 1: destination = "enabled"; passesThrough = true
+            case 23: destination = "video"; passesThrough = true
+            case 141: destination = "play"
+            case 144: destination = "rate"
+            case 145: destination = "loop"
+            case 142: destination = "scrub"
+            case 143: destination = "scrubTime"
+            default: continue
+            }
+            if connections.contains(where: { $0.3 == input.id }) {
+                if passesThrough {
+                    guard let viewPort = ports[id]?[input.id] else { continue }
+                    cables.append(Connection(from: .init(node: clock.id, port: destination), to: .init(node: node.id, port: viewPort)))
+                }
+                routedInputs[id, default: [:]][input.id] = .init(node: clock.id, port: destination)
+            } else if destination != "video", let value = values[input.id] ?? input.defaultValue,
+                      let coerced = value.coerced(to: destination == "rate" || destination == "scrubTime" ? .number : .bool) {
+                clock.inputs[destination] = coerced
+            }
+        }
+        generated.append(clock)
+        cables.append(Connection(from: .init(node: time.id, port: "duration"), to: .init(node: clock.id, port: "duration")))
+        let drives: [(output: String, property: LayerProperty)] = [("time", .time), ("playing", .playing), ("rate", .playbackRate)]
+        for (output, property) in drives {
+            cables.append(Connection(from: .init(node: clock.id, port: output), to: .init(node: node.id, port: property.rawValue)))
         }
     }
 }

@@ -75,6 +75,26 @@ extension StandardPatches {
         var wasDown: Bool
     }
 
+    // LocationPatch.cpp stores only the presets as floats. Override zero uses live device values.
+    private static let locationPresets: [(name: String, latitude: Float, longitude: Float)] = [
+        ("None", 0, 0), ("London, England", 51.50998, -0.1337),
+        ("Johannesburg, South Africa", -26.2041028, 28.0473051), ("Moscow, Russia", 55.755786, 37.617633),
+        ("Mumbai, India", 19.0176147, 72.8561644), ("Tokyo, Japan", 35.7020691, 139.7753269),
+        ("Sydney, Australia", -33.8634, 151.211), ("Hong Kong, China", 22.284681, 114.158177),
+        ("Honolulu, HI, USA", 21.2827778, -157.8294444), ("San Francisco, CA, USA", 37.7873589, -122.408227),
+        ("Menlo Park, CA, USA", 37.4846, -122.1495), ("Mexico City, Mexico", 19.4354778, -99.1364789),
+        ("New York, NY", 40.759211, -73.984638), ("Rio de Janeiro, Brazil", -22.9035393, -43.2095869),
+    ]
+
+    /// Origami's `VideoLayerPatchState`, with the last Video value seen standing in for the
+    /// engine's dirty flag on that port.
+    struct OrigamiVideoClockState: Sendable {
+        var playing = false
+        var currentTime = 0.0
+        var lastTime = 0.0
+        var video: String?
+    }
+
     static let origamiMedia: [PatchDefinition] = [
         PatchDefinition(
             kind: "origamiCameraSample", name: "Sample Camera", category: .media,
@@ -153,21 +173,15 @@ extension StandardPatches {
             inputs: [PortSpec("override", "Override", .number), PortSpec("latitude", "Device Latitude", .number),
                      PortSpec("longitude", "Device Longitude", .number)],
             outputs: [PortSpec("latitude", "Latitude", .number), PortSpec("longitude", "Longitude", .number),
-                      PortSpec("name", "Location Name", .text)]
+                      PortSpec("name", "Name", .text)]
         ) { ctx in
-            let places: [(String, Double, Double)] = [
-                ("", 0, 0), ("London, England", 51.50998, -0.1337),
-                ("Johannesburg, South Africa", -26.2041028, 28.0473051), ("Moscow, Russia", 55.755786, 37.617633),
-                ("Mumbai, India", 19.0176147, 72.8561644), ("Tokyo, Japan", 35.7020691, 139.7753269),
-                ("Sydney, Australia", -33.8634, 151.211), ("Hong Kong, China", 22.284681, 114.158177),
-                ("Honolulu, HI, USA", 21.2827778, -157.8294444), ("San Francisco, CA, USA", 37.7873589, -122.408227),
-                ("Menlo Park, CA, USA", 37.4846, -122.1495), ("Mexico City, Mexico", 19.4354778, -99.1364789),
-                ("New York, NY", 40.759211, -73.984638), ("Rio de Janeiro, Brazil", -22.9035393, -43.2095869),
-            ]
-            let index = min(places.count - 1, max(0, ctx.number(0).whole))
-            let place = places[index]
-            ctx.outputs = [.number(index == 0 ? ctx.number(1) : place.1),
-                           .number(index == 0 ? ctx.number(2) : place.2), .text(place.0)]
+            let index = min(locationPresets.count - 1, max(0, ctx.number(0).whole))
+            if index == 0 {
+                ctx.outputs = [.number(ctx.number(1)), .number(ctx.number(2)), .text("")]
+            } else {
+                let place = locationPresets[index]
+                ctx.outputs = [.number(Double(place.latitude)), .number(Double(place.longitude)), .text(place.name)]
+            }
         },
         PatchDefinition(
             kind: "origamiMicrophone", name: "Microphone Metering", category: .media,
@@ -271,6 +285,102 @@ extension StandardPatches {
             if ctx.bool(0) { time = ctx.number(1) }
             ctx.state = time
             ctx.outputs[0] = .number(time)
+        },
+        // Origami's synchronous Video File clock: `_calculatePlayingTime` and
+        // `VideoLayerPatch::evaluate` in xplat/diamond/Engine/Engine/builtins/video_patches.cpp
+        // (Apache License 2.0, see LICENSE-Origami). Enable, Video and Rate pass through to
+        // the video view, and Playing drives it, so the picture follows this time exactly.
+        PatchDefinition(
+            kind: "origamiVideoClock", name: "Video Clock", category: .media,
+            summary: "Keeps a synchronous Origami video's time on the prototype's clock: it starts where it is, holds while paused or scrubbing, and wraps or stops at the ends.",
+            inputs: [
+                PortSpec("enabled", "Enable", .bool, .bool(true)),
+                PortSpec("video", "Video", .text),
+                PortSpec("play", "Play", .bool, .bool(true)),
+                PortSpec("rate", "Rate", .number, .number(1)),
+                PortSpec("loop", "Loop", .bool, .bool(true)),
+                PortSpec("scrub", "Scrub", .bool),
+                PortSpec("scrubTime", "Scrub Time", .number),
+                PortSpec("duration", "Duration", .number),
+            ],
+            outputs: [
+                PortSpec("time", "Current Time", .number),
+                PortSpec("duration", "Duration", .number),
+                PortSpec("playing", "Playing", .bool),
+                PortSpec("rate", "Rate", .number, .number(1)),
+                PortSpec("enabled", "Enable", .bool, .bool(true)),
+                PortSpec("video", "Video", .text),
+                PortSpec("ended", "Ended", .pulse),
+            ]
+        ) { ctx in
+            var state = ctx.state(as: OrigamiVideoClockState.self) ?? OrigamiVideoClockState()
+            let now = ctx.time
+            let enabled = ctx.bool(0)
+            let video = ctx.text(1)
+            let rate = ctx.number(3)
+            let videoChanged = state.video != video
+            state.video = video
+            var playing = false
+            var currentTime = 0.0
+            var lastTime = 0.0
+            var duration = 0.0
+            // Tango's own: a pulse when playing carries the time onto an end, not when a
+            // scrub, a seek or the first frame of playing puts it there.
+            var ended = false
+            if enabled {
+                let play = ctx.bool(2)
+                let scrub = ctx.bool(5)
+                duration = ctx.number(7)
+                playing = state.playing
+                currentTime = state.currentTime
+                if scrub {
+                    playing = false
+                    // std::clamp(scrubTime, 0, duration).
+                    let scrubTime = ctx.number(6)
+                    currentTime = scrubTime < 0 ? 0 : duration < scrubTime ? duration : scrubTime
+                } else if play && rate != 0 {
+                    // The first frame it plays holds the time where it is.
+                    let advanced = playing
+                    let before = currentTime
+                    if playing {
+                        currentTime += (now - state.lastTime) * rate
+                    } else {
+                        playing = true
+                    }
+                    if rate > 0 {
+                        if duration > 0 && currentTime >= duration {
+                            ended = advanced && before < duration
+                            currentTime = ctx.bool(4) ? 0 : duration
+                        }
+                    } else if rate < 0 {
+                        if currentTime <= 0 {
+                            ended = advanced && before > 0
+                            currentTime = ctx.bool(4) ? duration : 0
+                        }
+                    }
+                } else {
+                    playing = false
+                }
+                lastTime = now
+                // A new video starts at its beginning.
+                if !scrub && videoChanged {
+                    currentTime = 0
+                    ended = false
+                }
+            }
+            state.playing = playing
+            state.currentTime = currentTime
+            state.lastTime = lastTime
+            ctx.state = state
+            ctx.outputs[0] = .number(currentTime)
+            ctx.outputs[1] = .number(duration)
+            ctx.outputs[2] = .bool(playing)
+            ctx.outputs[3] = .number(rate)
+            ctx.outputs[4] = .bool(enabled)
+            ctx.outputs[5] = .text(video)
+            ctx.outputs[6] = .pulse(ended)
+            // Origami schedules the next frame only while it plays.
+            ctx.wantsNextFrame = playing
         },
     ]
 }

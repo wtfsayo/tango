@@ -88,6 +88,87 @@ import PaperModel
         #expect(truncated.outputs[0] == .number(0.0625))
     }
 
+    @Test func importedHoverWakesForOneLayoutChangeUnderAStillPointer() throws {
+        let card = Layer(name: "Card", kind: .view, properties: [.size: .size(.init(width: 80, height: 80))])
+        var screen = Layer(name: "Screen", kind: .screen)
+        screen.children = [card]
+        var document = Document(screen: screen)
+        let view = try #require(document.graph.viewNode(layer: card.id))
+        let hover = document.graph.add(PatchNode(kind: "origamiHover", layerID: card.id))
+        let place = document.graph.add(PatchNode(kind: "makePoint"))
+        document.graph.connect(from: .init(node: place, port: "point"), to: .init(node: view.id, port: "position"))
+        let runtime = Runtime(document: document)
+        let hovering = PortRef(node: hover, port: "hovering")
+        runtime.send(.hover(.init(x: 150, y: 40)))
+        runtime.advance(seconds: 0.1)
+        #expect(runtime.outputValue(hovering) == .bool(false))
+        #expect(!runtime.needsAnotherFrame)
+
+        func move(to x: Double) {
+            document.graph.update(place) { $0.inputs["x"] = .number(x) }
+            runtime.update(document: document)
+            runtime.tick(dt: 1 / 60)
+        }
+        move(to: 120)
+        #expect(runtime.needsAnotherFrame)
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(hovering) == .bool(true))
+        #expect(!runtime.needsAnotherFrame)
+        move(to: 0)
+        #expect(runtime.needsAnotherFrame)
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(hovering) == .bool(false))
+        #expect(!runtime.needsAnotherFrame)
+
+        document.graph.update(hover) { $0.inputs["enabled"] = .bool(false) }
+        move(to: 120)
+        #expect(!runtime.needsAnotherFrame)
+        #expect(runtime.outputValue(hovering) == .bool(false))
+    }
+
+    @Test func importedHoverObservesOverlappingCopiesAndClearsEachRow() throws {
+        let size = Value.size(Size2(width: 100, height: 100))
+        let card = Layer(name: "Card", kind: .view, properties: [.size: size])
+        let cover = Layer(name: "Cover", kind: .view, properties: [.size: size])
+        var screen = Layer(name: "Screen", kind: .screen)
+        screen.children = [card, cover]
+        var document = Document(screen: screen)
+        let view = try #require(document.graph.viewNode(layer: card.id))
+        let hover = document.graph.add(PatchNode(kind: "origamiHover", layerID: card.id))
+        let top = document.graph.add(PatchNode(kind: "origamiHover", layerID: cover.id))
+        let native = document.graph.add(PatchNode(kind: "hover", layerID: card.id))
+        let visible = document.graph.add(PatchNode(kind: "loopBuilder", inputs: [
+            "value0": .bool(true), "value1": .bool(true), "value2": .bool(false), "value3": .bool(true),
+        ], valueType: .bool, inputCount: 4))
+        let enabled = document.graph.add(PatchNode(kind: "loopBuilder", inputs: [
+            "value0": .bool(true), "value1": .bool(false), "value2": .bool(true), "value3": .bool(true),
+        ], valueType: .bool, inputCount: 4))
+        document.graph.connect(from: .init(node: visible, port: "loop"), to: .init(node: view.id, port: "visible"))
+        document.graph.connect(from: .init(node: enabled, port: "loop"), to: .init(node: hover, port: "enabled"))
+        let runtime = Runtime(document: try Document.decode(from: document.encoded()))
+        runtime.advance(seconds: 0.1)
+        let point = Point2(x: 23, y: 45)
+        let offset = point - Point2(x: runtime.resolved.size.width / 2, y: runtime.resolved.size.height / 2)
+        let position = PortRef(node: hover, port: "position")
+        let hovering = PortRef(node: hover, port: "hovering")
+        runtime.send(.hover(point))
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValues(hovering) == [.bool(true), .bool(false), .bool(false), .bool(true)])
+        #expect(runtime.outputValues(position) == [.point(offset), .point(.zero), .point(.zero), .point(offset)])
+        #expect(runtime.outputValue(.init(node: top, port: "position")) == .point(offset))
+        #expect(runtime.outputValues(.init(node: native, port: "position")).contains(.point(point)))
+        document.graph.update(enabled) { $0.inputs["value0"] = .bool(false) }
+        runtime.update(document: document)
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValues(position) == [.point(.zero), .point(.zero), .point(.zero), .point(offset)])
+        runtime.send(.hover(nil))
+        runtime.send(.touchDown(point))
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValues(hovering) == Array(repeating: .bool(false), count: 4))
+        #expect(runtime.outputValues(position) == Array(repeating: .point(.zero), count: 4))
+        #expect(runtime.outputValues(.init(node: native, port: "position")).contains(.point(point)))
+    }
+
     @Test func pointerAndTouchReachTheGraph() {
         let mouse = PatchNode(kind: "origamiMouse")
         let touch = PatchNode(kind: "origamiSingleTouch")
@@ -116,6 +197,77 @@ import PaperModel
         runtime.restart()
         runtime.tick(dt: 1 / 60)
         #expect(runtime.outputValue(.init(node: touch.id, port: "location")) == .point(.zero))
+    }
+
+    @Test func mouseButtonsAndScrollReachOnlyTheMousePatchAndLetGo() throws {
+        let mouse = PatchNode(kind: "origamiMouse")
+        let runtime = Runtime(document: try Document.decode(from: Document(graph: Graph(nodes: [mouse])).encoded()))
+        #expect(runtime.usesMouse && !Runtime(document: Document()).usesMouse)
+        let center = Point2(x: runtime.resolved.size.width / 2, y: runtime.resolved.size.height / 2)
+        func value(_ port: String) -> Value? { runtime.outputValue(.init(node: mouse.id, port: port)) }
+        func buttons() -> [Value?] { [value("left"), value("right"), value("middle")] }
+        let none: [Value?] = [.bool(false), .bool(false), .bool(false)]
+        func tick() { runtime.tick(dt: 1 / 60) }
+        tick()
+        #expect(buttons() == none && value("scrollVelocity") == .point(.zero))
+
+        // A finger presses no button, though Position follows it.
+        let finger = Point2(x: 10, y: 20)
+        runtime.send(.touchDown(finger))
+        tick()
+        #expect(buttons() == none && value("position") == .point(finger - center))
+        runtime.send(.touchUp(finger))
+        tick()
+
+        // The right button held touches nothing, and Position follows it.
+        let press = Point2(x: 60, y: 90)
+        let drag = Point2(x: 75, y: 120)
+        runtime.send(.mouseButtons(.right, press))
+        tick()
+        #expect(buttons() == [.bool(false), .bool(true), .bool(false)] && value("position") == .point(press - center))
+        runtime.send(.mouseButtons(.right, drag))
+        tick()
+        #expect(value("position") == .point(drag - center))
+        // One button at a time: Left over Right, Right over Middle.
+        runtime.send(.touchDown(drag))
+        runtime.send(.mouseButtons([.left, .right], drag))
+        tick()
+        #expect(buttons() == [.bool(true), .bool(false), .bool(false)])
+        runtime.send(.touchUp(drag))
+        runtime.send(.mouseButtons([.right, .middle], drag))
+        tick()
+        #expect(buttons() == [.bool(false), .bool(true), .bool(false)])
+        runtime.send(.mouseButtons(.middle, drag))
+        tick()
+        #expect(buttons() == [.bool(false), .bool(false), .bool(true)])
+        // Released, Position goes back to the resting pointer: none here.
+        runtime.send(.mouseButtons([], drag))
+        tick()
+        #expect(buttons() == none && value("position") == .point(.zero))
+
+        // A click within one frame is still seen, for one frame.
+        runtime.send(.mouseButtons(.right, press))
+        runtime.send(.mouseButtons([], press))
+        tick()
+        #expect(value("right") == .bool(true))
+        tick()
+        #expect(value("right") == .bool(false))
+
+        // The last scroll of a frame, not their sum, and zero in the frame after, which it asks for.
+        runtime.send(.scrollWheel(dx: 3, dy: -4))
+        runtime.send(.scrollWheel(dx: -1.5, dy: 12))
+        tick()
+        #expect(value("scrollVelocity") == .point(Point2(x: -1.5, y: 12)) && runtime.needsAnotherFrame)
+        tick()
+        #expect(value("scrollVelocity") == .point(.zero) && !runtime.needsAnotherFrame)
+
+        // Starting over lets go of a held button.
+        runtime.send(.mouseButtons(.middle, press))
+        tick()
+        #expect(value("middle") == .bool(true))
+        runtime.restart()
+        tick()
+        #expect(buttons() == none && value("position") == .point(.zero))
     }
 
     private func pickerRows(_ picker: PatchDefinition, option: [Value], values: [[Value]], type: PortType = .number) throws -> [Value] {

@@ -7,6 +7,45 @@ import PaperEngine
 @Suite struct OrigamiMediaImportTests {
     private typealias Port = OrigamiGraph.SourcePort
 
+    @Test func locationReopensWithNamedFloatPresetsAndFullPrecisionDeviceCoordinates() throws {
+        let latitude = 19.0176147
+        let longitude = 72.8561644
+        let cases: [(Double, String, Double, Double)] = [
+            (0, "", latitude, longitude),
+            (1, "London, England", Double(Float(51.50998)), Double(Float(-0.1337))),
+            (4, "Mumbai, India", 19.017614364624023, Double(Float(longitude))),
+            (13, "Rio de Janeiro, Brazil", Double(Float(-22.9035393)), Double(Float(-43.2095869))),
+        ]
+        for (index, name, expectedLatitude, expectedLongitude) in cases {
+            var graph = OrigamiGraph(data: Data(), assets: [:])
+            graph.patches[1] = .init(
+                builtin: 7113, prototype: "builtin.gps", name: "Location",
+                inputs: [Port(id: 11, name: "Override", defaultValue: .number(0), type: 6)],
+                outputs: [Port(id: 12, name: "Latitude", type: 0), Port(id: 13, name: "Longitude", type: 0),
+                          Port(id: 14, name: "Name", type: 11)]
+            )
+            graph.patchOrder = [1]
+            graph.values[11] = .number(index)
+            try graph.prepareMedia()
+            var cables: [Connection] = []
+            try graph.connectMedia(screen: Layer(kind: .screen), cables: &cables)
+            let location = try #require(graph.nodes[1])
+            let lat = try #require(graph.ports[1]?[12])
+            let lon = try #require(graph.ports[1]?[13])
+            let label = try #require(graph.ports[1]?[14])
+            #expect(PatchRegistry.standard.ports(for: location).output(label)?.name == "Name")
+            let document = PaperModel.Document(graph: Graph(nodes: [location] + graph.generated, connections: cables))
+            let reopened = try JSONDecoder().decode(PaperModel.Document.self, from: JSONEncoder().encode(document))
+            let runtime = Runtime(document: reopened)
+            runtime.setDevice("location.latitude", .number(latitude))
+            runtime.setDevice("location.longitude", .number(longitude))
+            runtime.tick(dt: 0)
+            #expect(runtime.outputValues(.init(node: location.id, port: lat)) == [.number(expectedLatitude)])
+            #expect(runtime.outputValues(.init(node: location.id, port: lon)) == [.number(expectedLongitude)])
+            #expect(runtime.outputValues(.init(node: location.id, port: label)) == [.text(name)])
+        }
+    }
+
     @Test func videoLayerRoutesNaturalSizeThroughVideoTime() throws {
         let videoID: UInt64 = 7007
         let layer = Layer(name: "Video", kind: .video)

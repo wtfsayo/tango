@@ -102,18 +102,35 @@ public enum OrigamiAnimation {
     // MARK: Pop Animation (Engine/builtins/BouncyPatch.cpp)
 
     /// One frame of Pop Animation: eight explicit Euler steps of a unit-mass spring.
+    /// A single component is Origami's `Float` and steps as `popStep(value:velocity:…)` does.
+    /// A point, size, color or longer vector goes through `FloatVec` operators
+    /// (`foundation/dmath.h`), each a function of its own, so clang fuses nothing and
+    /// every product and sum rounds on its own.
     static func popStep(value: inout [Double], velocity: inout [Double], target: [Double],
                         tension: Double, friction: Double, dt: Double) {
+        if value.count == 1 {
+            popStep(value: &value[0], velocity: &velocity[0], target: target[0], tension: tension, friction: friction, dt: dt)
+            return
+        }
         for i in value.indices {
-            popStep(value: &value[i], velocity: &velocity[i], target: target[i], tension: tension, friction: friction, dt: dt)
+            for _ in 0..<8 {
+                let acceleration = tension * (target[i] - value[i]) - friction * velocity[i]
+                value[i] += dt / 8 * velocity[i]
+                velocity[i] += acceleration * dt / 8
+            }
         }
     }
 
+    /// The `Float` loop as Origami's build compiles it: clang's default `-ffp-contract=on`
+    /// fuses a product into the sum or difference of the same expression, taking the left
+    /// product first, so `tension * (target - value) - friction * velocity` is one fused
+    /// multiply-add over the rounded `friction * velocity`, and `value += dt / n * velocity`
+    /// is another. `acceleration * dt / n` divides its product, so nothing fuses there.
     static func popStep(value: inout Double, velocity: inout Double, target: Double,
                         tension: Double, friction: Double, dt: Double) {
         for _ in 0..<8 {
-            let acceleration = tension * (target - value) - friction * velocity
-            value += dt / 8 * velocity
+            let acceleration = (-(friction * velocity)).addingProduct(tension, target - value)
+            value.addProduct(dt / 8, velocity)
             velocity += acceleration * dt / 8
         }
     }

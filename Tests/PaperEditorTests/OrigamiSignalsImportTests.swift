@@ -15,7 +15,42 @@ import PaperEngine
         graph.patchOrder = patches.keys.sorted()
         graph.values = values
         try graph.createNodes()
+        try graph.prepareSignals()
         return graph
+    }
+
+    @Test func gameControllerSignalsRemainEditableAfterReopening() throws {
+        let outputs = [
+            Port(id: 11, name: "L1", type: 5), Port(id: 12, name: "R1", type: 5),
+            Port(id: 13, name: "L3", type: 5), Port(id: 14, name: "R3", type: 5),
+            Port(id: 15, name: "Home", type: 5), Port(id: 16, name: "Menu", type: 5),
+            Port(id: 17, name: "Options", type: 5, subtype: 1),
+            Port(id: 18, name: "Acceleration", type: 2), Port(id: 19, name: "Rotation Rate", type: 2),
+        ]
+        let source = try imported([
+            1: .init(builtin: 5012, prototype: "builtin.gameController", name: "Game Controller",
+                     inputs: [], outputs: outputs),
+        ])
+        let controller = try #require(source.nodes[1])
+        let ports = PatchRegistry.standard.ports(for: controller)
+        for output in outputs {
+            let key = try #require(source.ports[1]?[output.id])
+            let port = try #require(ports.output(key))
+            #expect(port.name == output.name)
+            #expect(port.type == output.signalType)
+        }
+        let acceleration = try #require(source.ports[1]?[18])
+        let split = PatchNode(kind: "split3D")
+        let cable = Connection(from: .init(node: controller.id, port: acceleration), to: .init(node: split.id, port: "vector"))
+        let document = PaperModel.Document(graph: Graph(nodes: [controller, split], connections: [cable]))
+        let reopened = try JSONDecoder().decode(PaperModel.Document.self, from: JSONEncoder().encode(document))
+        let runtime = Runtime(document: reopened)
+        runtime.tick(dt: 0)
+        #expect(runtime.hardwareRequests[controller.id] == .controller(index: 0))
+        let reading: Value = .array([.number(0.1), .number(0.2), .number(-1.5)])
+        runtime.setDevice(HardwareRequest.key(controller.id, acceleration), reading)
+        runtime.tick(dt: 0)
+        #expect(runtime.outputValues(.init(node: split.id, port: "z")) == [.number(-1.5)])
     }
 
     @Test func optionPickerAndRepeatingPulseImportAsTheirOrigamiPatches() throws {

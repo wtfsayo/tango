@@ -18,6 +18,27 @@ import PaperEngine
         return graph
     }
 
+    @Test func transitionsKeepPrecisionAndGenericPortsAfterReopening() throws {
+        let graph = try imported([
+            1: .init(builtin: 1007, prototype: "builtin.transition", name: "Transition",
+                     inputs: [Port(id: 11, name: "Progress", type: 0), Port(id: 12, name: "Start", type: 0),
+                              Port(id: 13, name: "End", type: 0)], outputs: [Port(id: 14, name: "", type: 0)]),
+            2: .init(builtin: 1007, prototype: "builtin.transition", name: "Transition",
+                     inputs: [Port(id: 21, name: "Progress", type: 0), Port(id: 22, name: "Start", type: 1),
+                              Port(id: 23, name: "End", type: 1)], outputs: [Port(id: 24, name: "", type: 1)]),
+        ], values: [11: .number(0.5377777699555564), 12: .number(90), 13: .number(180),
+                    21: .number(1.25), 22: .point(.init(x: 4, y: 12)), 23: .point(.init(x: 8, y: 4))])
+        let scalar = try #require(graph.nodes[1])
+        let point = try #require(graph.nodes[2])
+        #expect(scalar.valueType == .number && point.valueType == .point)
+        #expect(graph.ports[1]?[14] == "value" && graph.ports[2]?[24] == "value")
+        let document = PaperModel.Document(screen: Layer(name: "Screen", kind: .screen), graph: Graph(nodes: [scalar, point]))
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: document.encoded()))
+        runtime.tick(dt: 0)
+        #expect(runtime.outputValues(.init(node: scalar.id, port: "value")) == [.number(138.39999929600006)])
+        #expect(runtime.outputValues(.init(node: point.id, port: "value")) == [.point(.init(x: 9, y: 2))])
+    }
+
     @Test func timingPatchesKeepTheirSettings() throws {
         let graph = try imported([
             1: .init(builtin: 4004, prototype: "builtin.bouncy", name: "Pop Animation",

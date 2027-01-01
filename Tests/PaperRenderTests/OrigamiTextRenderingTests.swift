@@ -35,6 +35,28 @@ import PaperModel
         #expect(text.bounds.height < 240)
     }
 
+    /// Origami's Text Layer has no Masks To Bounds port, so DRTextLayer keeps RenderLayer's
+    /// clipping default. Left unclipped, the translucent card fill behind imported text
+    /// (Logic_Math's Instructions) composites to (232,215,194) instead of (232,214,194).
+    @Test func importedTextClipsToItsBoundsAsOrigamiDoesAndNativeTextDoesNot() throws {
+        func label(imported: Bool) -> Layer {
+            var text = Layer(kind: .text, properties: [
+                .text: .text("Text"), .fontSize: .number(70),
+                .size: .size(.init(width: 375, height: 166.75)), .textVerticalAlignment: .text("Middle"),
+            ])
+            if imported { text.origamiTransform = true }
+            return text
+        }
+        let imported = label(imported: true)
+        let native = label(imported: false)
+        let renderer = LayerRenderer()
+        renderer.render(ResolvedLayer(Layer(kind: .screen, children: [imported, native])))
+        let importedText = try #require(renderer.layer(for: imported.id) as? CATextLayer)
+        let nativeText = try #require(renderer.layer(for: native.id) as? CATextLayer)
+        #expect(importedText.masksToBounds)
+        #expect(!nativeText.masksToBounds)
+    }
+
     @Test func expandingCaseConversionKeepsLaterUTF16RangesAndChangesAutoWidth() throws {
         let styles = [style(2, transform: 1), style(3, size: 120, transform: 1)]
         let content = "\u{1F600}ßi"

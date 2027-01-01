@@ -368,36 +368,6 @@ nonisolated extension OrigamiGraph {
         return result
     }
 
-    mutating func recoverMissingTapTargets(in screen: inout Layer) {
-        var count = 0
-        for id in patchOrder {
-            guard let patch = patches[id], patch.builtin == 7500,
-                  let input = patch.inputs.first(where: { $0.name == "Layer" }),
-                  let target = targets[input.id], target != 0, layers[target] == nil,
-                  let tap = patch.outputs.first(where: { $0.name == "Tap" }) else { continue }
-            let outgoing = connections.filter { $0.0 == id }
-            guard !outgoing.isEmpty, outgoing.allSatisfy({ $0.1 == tap.id }) else { continue }
-            let reset = outgoing.allSatisfy { patches[$0.2]?.name == "Turn Off" }
-            let title = reset ? "Reset" : "Tap"
-            var label = Layer(name: title, kind: .text)
-            label.set(.text, .text(title))
-            label.set(.textAlignment, .text("Center"))
-            label.set(.fontSize, .number(16))
-            label.set(.size, .size(.init(width: 96, height: 21)))
-            label.set(.anchor, .point(.init(x: 0.5, y: 0.5)))
-            var control = Layer(name: title, kind: .view, children: [label])
-            control.set(.anchor, .point(.init(x: 0.5, y: 1)))
-            control.set(.position, .point(.init(x: 0, y: -4 - Double(count) * 48)))
-            control.set(.size, .size(.init(width: 96, height: 44)))
-            control.set(.fill, .color(.white))
-            control.set(.cornerRadius, .number(22))
-            screen.children.append(control)
-            layers[target] = control
-            count += 1
-            warnings.append("The target of “\(patch.name)” is missing from the source. Its tap now uses a new “\(title)” button.")
-        }
-    }
-
     mutating func connectPresentation(cables: inout [Connection]) {
         let connected = Set(connections.map { $0.3 })
         for id in patchOrder {
@@ -426,14 +396,34 @@ nonisolated extension OrigamiGraph {
                 link(layout, "axis", .axis)
             }
             switch patch.prototype {
-            case "ios.TextField":
+            case _ where layer.kind == .textField:
                 var field = helper("textInput")
                 field.layerID = layer.id
-                for port in patch.inputs where port.name == "Begin Editing" || port.name == "End Editing" {
-                    routedInputs[id, default: [:]][port.id] = .init(node: field.id, port: port.name == "Begin Editing" ? "focus" : "dismiss")
+                field.origamiTextInput = true
+                for port in patch.inputs {
+                    let input: String
+                    switch port.name {
+                    case "Begin Editing": input = "focus"
+                    case "End Editing": input = "dismiss"
+                    case "Keyboard Type": input = "keyboardType"
+                    case "Keyboard Theme", "Appearance": input = "keyboardTheme"
+                    default: continue
+                    }
+                    if input == "keyboardType" || input == "keyboardTheme" {
+                        field.inputs[input] = (values[port.id] ?? port.defaultValue)?.coerced(to: .number)
+                    }
+                    routedInputs[id, default: [:]][port.id] = .init(node: field.id, port: input)
                 }
-                for port in patch.outputs where port.name == "Text" || port.name == "Editing" {
-                    routedOutputs[id, default: [:]][port.id] = .init(node: field.id, port: port.name.lowercased())
+                for port in patch.outputs {
+                    let output: String
+                    switch port.name {
+                    case "Text": output = "text"
+                    case "Editing": output = "editing"
+                    case "Enter Pressed": output = "submitted"
+                    case "Keyboard Height": output = "keyboardHeight"
+                    default: continue
+                    }
+                    routedOutputs[id, default: [:]][port.id] = .init(node: field.id, port: output)
                 }
                 generated.append(field)
             case "ios.VisualEffect":
@@ -478,16 +468,26 @@ nonisolated extension OrigamiGraph {
 
 extension PatchGuide {
     static let origamiPresentation: [String: PatchGuide] = [
+        "origamiTransition": PatchGuide(
+            "Blends numbers, points, sizes or colors as Origami does. Progress below 0 or above 1 carries a spring’s overshoot past the ends.",
+            inputs: ["progress": "How far along the range to go.", "start": "The value at 0.", "end": "The value at 1."],
+            outputs: ["value": "The interpolated value."], tags: ["transition", "lerp", "interpolate", "origami"]),
         "splitInsets": PatchGuide("Separates the four sides of an inset.", inputs: ["edges": "Clockwise insets starting at the top."], outputs: ["top": "Top inset.", "right": "Right inset.", "bottom": "Bottom inset.", "left": "Left inset."], tags: ["padding", "edges"]),
         "transition3D": PatchGuide("Interpolates X, Y and Z together.", inputs: ["progress": "Fraction of the distance from Start to End.", "start": "Starting vector.", "end": "Ending vector."], outputs: ["value": "Interpolated vector."], tags: ["transition", "3d", "vector"]),
         "edgeInsets": PatchGuide("Combines four margins in clockwise order.",
             inputs: ["top": "Space above.", "right": "Space on the right.", "bottom": "Space below.", "left": "Space on the left."],
             outputs: ["edges": "Cable to a view’s Margin."], tags: ["spacing", "margin"]),
-        "keyboardInfo": PatchGuide("Measures the software keyboard in the player.", outputs: ["height": "Covered height in points, zero with a hardware keyboard."], tags: ["keyboard", "inset"]),
+        "keyboardInfo": PatchGuide("Reports the keyboard settings and how much of the prototype the keyboard covers.",
+            outputs: ["type": "Keyboard type requested by the focused field, such as 4 for a number pad.",
+                      "appearance": "0 for default, 1 for light or 2 for dark.",
+                      "height": "Covered height in prototype points.",
+                      "progress": "Fraction of the keyboard shown, from 0 to 1.",
+                      "tap": "Pulses when a player reports a tap on its simulated keyboard."], tags: ["keyboard", "inset"]),
         "layoutDirection": PatchGuide("Switches a container’s layout and axis together.", inputs: ["direction": "0 for vertical, 1 for horizontal, 2 for wrapping rows."], outputs: ["layout": "Stack or Wrap.", "axis": "The direction of the stack."], tags: ["layout", "stack"]),
         "materialTint": PatchGuide("Tints a material and sets its blur radius from appearance, fade and thickness.", inputs: ["appearance": "2 for dark, otherwise light.", "fade": "Scales the tint's opacity and the blur radius.", "material": "0 Ultra thin to 4 Ultra thick; absent keeps the legacy white or black tint."], outputs: ["color": "Cable to Fill.", "blur": "Cable to Background Blur."], tags: ["material", "blur"]),
         "shimmerProgress": PatchGuide("Dims a black layer and sweeps a soft band across it, finishing the current sweep before stopping.", inputs: ["trigger": "Turns the shimmer on; turning it off lets the current sweep finish.", "speed": "Sets the sweep duration as width ÷ speed.", "width": "Width of the shimmer layer.", "length": "Width of each half of the band as a fraction of the width."], outputs: ["progress": "Sweep progress; 0 puts the band just off the left edge.", "active": "On until the current sweep finishes.", "base": "Black fill at the base opacity the fade springs to.", "slope": "Width of each half of the band."], tags: ["shimmer", "highlight", "skeleton", "loading"]),
         "elapsedTime": PatchGuide("Shows elapsed minutes and seconds.", inputs: ["time": "Seconds since the start."], outputs: ["text": "Time in MM:SS format."], tags: ["video", "duration"]),
+        "origamiDateTimeFormatter": PatchGuide("Formats a date, clock time or video position in UTC.", inputs: ["time": "Seconds since January 1, 1970. Fractions are discarded.", "format": "0–3: 12- or 24-hour time, with or without seconds. 4–10: short, medium or long date. 11: 03:20. 12: 3:20. 13: custom.", "customFormat": "A strftime pattern such as %H:%M:%S for format 13."], outputs: ["text": "The formatted time."], tags: ["video", "duration", "date", "clock"]),
         "textStyle": PatchGuide("Applies a style to a range of text.", inputs: ["start": "First UTF-16 index.", "length": "Length of the range.", "font": "Font name.", "size": "Size in points.", "color": "Text color.", "background": "Color behind the text.", "stroke": "Outline color.", "width": "Outline thickness.", "spacing": "Space between letters.", "decoration": "Underline or strike through.", "transform": "Uppercase or lowercase."], outputs: ["style": "Range and attributes for the style builder."], tags: ["text", "range"]),
         "textStyles": PatchGuide("Layers text styles in input order.", inputs: ["style": "Style ranges to apply."], outputs: ["styles": "Combined ranges for a text view."], tags: ["text", "style"]),
     ]

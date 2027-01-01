@@ -111,9 +111,19 @@ extension StandardPatches {
                 return [loop.isEmpty ? fallback : loop[row % loop.count]]
             }
         },
+        PatchDefinition(kind: "origamiHover", name: "Origami Hover", category: .input,
+            summary: "Reports the pointer position from the prototype center while over the attached view.",
+            inputs: [PortSpec("enabled", "Enable", .bool, .bool(true))],
+            outputs: [PortSpec("hovering", "Hover", .bool), PortSpec("position", "Position", .point)]),
         PatchDefinition(kind: "origamiMouse", name: "Mouse", category: .input,
-            summary: "Reports the pointer position measured from the center of the prototype.",
-            outputs: [PortSpec("position", "Position", .point)]),
+            summary: "Reports which mouse button is held, the pointer position measured from the center of the prototype, and this frame’s scroll.",
+            outputs: [
+                PortSpec("left", "Left", .bool),
+                PortSpec("right", "Right", .bool),
+                PortSpec("middle", "Middle", .bool),
+                PortSpec("position", "Position", .point),
+                PortSpec("scrollVelocity", "Scroll Velocity", .point),
+            ]),
         PatchDefinition(kind: "origamiSingleTouch", name: "Single Touch", category: .input,
             summary: "Reports whether a finger is down and its last location measured from the center of the prototype.",
             outputs: [PortSpec("down", "Down", .bool), PortSpec("location", "Location", .point)]),

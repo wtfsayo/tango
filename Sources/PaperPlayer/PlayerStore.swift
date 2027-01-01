@@ -400,7 +400,7 @@ public final class PlayerStore {
     }
 
     /// An input event as the link carries it; nil for one a phone does not make (a
-    /// trackpad's pinch, a pointer's hover).
+    /// trackpad's pinch, a pointer's hover, a mouse's buttons or scroll wheel).
     static func linkInput(_ event: InputEvent, prototype: String, screen: CGSize) -> LinkMessage.Input? {
         func input(_ kind: LinkMessage.Input.Kind, id: Int? = nil, _ point: Point2? = nil, text: String? = nil) -> LinkMessage.Input {
             .init(prototype: prototype, kind: kind, id: id, x: point?.x, y: point?.y, text: text, width: screen.width, height: screen.height)
@@ -418,7 +418,7 @@ public final class PlayerStore {
         case let .text(text): return input(.text, text: text)
         case .deleteBackward: return input(.deleteBackward)
         case .submit: return input(.submit)
-        case .pinchBegan, .pinchChanged, .pinchEnded, .hover: return nil
+        case .pinchBegan, .pinchChanged, .pinchEnded, .hover, .mouseButtons, .scrollWheel: return nil
         }
     }
 

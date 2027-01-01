@@ -88,6 +88,8 @@ public final class PlayerView: UIView, UIKeyInput {
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: PlayerView, _: UITraitCollection) in
             view.device?.appearanceChanged()
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardFrameChanging(_:)),
+                                               name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         let menu = UILongPressGestureRecognizer(target: self, action: #selector(menuPressed(_:)))
         menu.numberOfTouchesRequired = 3
         menu.minimumPressDuration = 0.6
@@ -121,12 +123,27 @@ public final class PlayerView: UIView, UIKeyInput {
 
     // MARK: Layout
 
+    // The guide gives the current overlap, not the keyboard’s full size during a transition.
+    private var keyboardFrameHeight: CGFloat = 0
+
+    @objc private func keyboardFrameChanging(_ notification: Notification) {
+        guard isShowing, let screen = window?.screen,
+              let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        if let source = notification.object as? UIScreen, source !== screen { return }
+        keyboardFrameHeight = convert(frame, from: screen.coordinateSpace).height
+        setNeedsLayout()
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
         host.layout(in: bounds, fills: true, backingScale: window?.screen.scale ?? traitCollection.displayScale)
         let keyboard = keyboardLayoutGuide.layoutFrame
         let height = max(0, bounds.intersection(keyboard).height - safeAreaInsets.bottom)
         host.runtime.setDevice("keyboard.height", .number(height / max(host.scale, 0.001)))
+        let fullHeight = keyboardFrameHeight - safeAreaInsets.bottom
+        if height == 0 || fullHeight > 0 {
+            host.runtime.setDevice("keyboard.progress", .number(height == 0 ? 0 : min(1, height / fullHeight)))
+        }
         if host.runtime.needsAnotherFrame { wake() }
     }
 

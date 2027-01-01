@@ -206,7 +206,9 @@ public struct GestureArena: Sendable {
         }
     }
 
-    private enum State: Sendable { case possible, active, ended, failed }
+    // A held coast still supplies a stationary finger to the solver until lift, but
+    // no longer competes with the scroll that took the drag across it.
+    private enum State: Sendable { case possible, active, holdingCoast, ended, failed }
 
     private struct Recognizer: Sendable {
         /// Changes only when the host renumbers its owners.
@@ -517,9 +519,14 @@ public struct GestureArena: Sendable {
         // Stop the coast at once. An imported Interaction keeps the press until a drag.
         for key in order {
             if let recognizer = recognizers[key], recognizer.state == .possible, recognizer.touches == [id],
-               case .scroll(_, moving: true) = recognizer.kind {
+               case let .scroll(horizontal, moving: true) = recognizer.kind {
                 recognizers[key]?.base = point
-                recognizers[key]?.caught = candidates.contains { $0.kind == .origamiTouch }
+                recognizers[key]?.caught = candidates.contains { candidate in
+                    if candidate.kind == .origamiTouch { return true }
+                    guard recognizer.coordination.scrollThreshold != nil, candidate.coordination.scrollThreshold != nil,
+                          case let .scroll(other, _) = candidate.kind else { return false }
+                    return other != horizontal
+                }
                 begin(key)
                 break
             }
@@ -697,19 +704,31 @@ public struct GestureArena: Sendable {
                 } else if recognizer.state == .active {
                     measure(&recognizer, spread: spread, center: center)
                 }
-            case .scroll:
+            case let .scroll(horizontal, _):
                 guard let id = recognizer.touches.first, ids.contains(id), let touch = touches[id] else { continue }
                 if recognizer.state == .active {
                     if recognizer.caught, recognizer.canBeginScroll(touch) {
                         recognizer.caught = false
+                        let travel = touch.current - touch.start
+                        if recognizer.coordination.scrollThreshold != nil, horizontal != (abs(travel.x) > abs(travel.y)) {
+                            let choices = scrollChoices(for: touch, sampledOnly: true, canScroll: canScroll)
+                            if let next = choices.able ?? choices.along, recognizers[next]?.canBeginScroll(touch) == true {
+                                // Unlike an edge handoff, this is the first drag sample.
+                                // Keep the pending history and count the crossing frame.
+                                recognizer.state = .holdingCoast
+                                recognizers[key] = recognizer
+                                recognizers[next]?.base = touch.previous
+                                if begin(next) { continue }
+                                recognizer.state = .active
+                            }
+                        }
+                        recognizers[key] = recognizer
+                        failOthers(than: key)
                         takeOverScroll(recognizer)
                     }
                     if recognizer.coordination.handoff {
                         let delta = touch.current - touch.previous
-                        let along: Double
-                        if case let .scroll(horizontal, _) = recognizer.kind {
-                            along = horizontal ? delta.x : delta.y
-                        } else { along = 0 }
+                        let along = horizontal ? delta.x : delta.y
                         if along != 0, !canScroll(key, along),
                            let next = order.first(where: { other in
                                guard let rival = recognizers[other], rival.state == .possible,
@@ -871,7 +890,10 @@ public struct GestureArena: Sendable {
                 }
             case .scroll:
                 guard recognizer.touches.first == id else { break }
-                if recognizer.state == .active {
+                if recognizer.state == .holdingCoast {
+                    recognizer.reading.resetScrollSamples = true
+                    finish(&recognizer)
+                } else if recognizer.state == .active {
                     recognizer.reading.translation = finite(point - recognizer.base)
                     finish(&recognizer)
                 } else if recognizer.state == .possible {
@@ -895,7 +917,7 @@ public struct GestureArena: Sendable {
         touches[id] = touch
         for key in order {
             guard var recognizer = recognizers[key], recognizer.touches.contains(id) else { continue }
-            if recognizer.state == .active {
+            if recognizer.state == .active || recognizer.state == .holdingCoast {
                 emit(.cancelled, recognizer)
                 finish(&recognizer)
                 // Nothing to throw with: what it drives settles from where it is.
@@ -1207,7 +1229,7 @@ public struct GestureArena: Sendable {
             if current.key == recognizer.key {
                 switch dependency.state {
                 case .possible: immediate = .waiting
-                case .active, .ended: immediate = .recognized
+                case .active, .holdingCoast, .ended: immediate = .recognized
                 case .failed: immediate = .failed
                 }
             }
@@ -1304,16 +1326,16 @@ public struct GestureArena: Sendable {
         }
     }
 
-    /// Once a finger has left the slop, the scroll views waiting on it are settled: the
-    /// innermost along the way it went that can still move takes it. A drag across them
-    /// all is left to the content when the content has a use for it.
-    private mutating func decideScroll(for touch: TouchPoint, canScroll: (Key, Double) -> Bool) {
+    private func scrollChoices(
+        for touch: TouchPoint, sampledOnly: Bool = false, canScroll: (Key, Double) -> Bool
+    ) -> (first: Key?, along: Key?, able: Key?) {
         let travel = touch.current - touch.start
         let sideways = abs(travel.x) > abs(travel.y)
         let distance = (sideways ? travel.x : travel.y).clampedFinite
         var first: Key?, along: Key?, able: Key?
         for key in order {
             guard let scroll = recognizers[key], scroll.state == .possible, scroll.touches.first == touch.id,
+                  !sampledOnly || scroll.coordination.scrollThreshold != nil,
                   case let .scroll(horizontal, _) = scroll.kind else { continue }
             if first == nil { first = key }
             guard horizontal == sideways else { continue }
@@ -1323,6 +1345,15 @@ public struct GestureArena: Sendable {
                 break
             }
         }
+        return (first, along, able)
+    }
+
+    /// Once a finger has left the slop, the scroll views waiting on it are settled: the
+    /// innermost along the way it went that can still move takes it. A drag across them
+    /// all is left to the content when the content has a use for it.
+    private mutating func decideScroll(for touch: TouchPoint, canScroll: (Key, Double) -> Bool) {
+        let travel = touch.current - touch.start
+        let (first, along, able) = scrollChoices(for: touch, canScroll: canScroll)
         // A nested scroll reaching its threshold must not start a native view early.
         guard let chosen = able ?? along ?? first, let scroll = recognizers[chosen],
               scroll.canBeginScroll(touch) else { return }

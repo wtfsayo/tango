@@ -47,6 +47,34 @@ import PaperModel
         #expect(runtime.outputValue(PortRef(node: second, port: "leftX")) == .number(-0.5))
     }
 
+    @Test func controllerMotionUsesOneThreeAxisValueAndClearsWhenDisabled() {
+        var graph = Graph()
+        let id = graph.add(PatchNode(kind: "gameController", inputs: ["enabled": .bool(true)]))
+        let runtime = Runtime(document: Document(graph: graph))
+        let zero: Value = .array([.number(0), .number(0), .number(0)])
+        let acceleration = PortRef(node: id, port: "acceleration")
+        let rotation = PortRef(node: id, port: "rotationRate")
+        let shoulder = PortRef(node: id, port: "leftShoulder")
+        runtime.tick(dt: 0)
+        #expect(runtime.outputValues(acceleration) == [zero])
+        #expect(runtime.outputValues(rotation) == [zero])
+        #expect(runtime.outputValue(shoulder) == .bool(false))
+
+        let reading: Value = .array([.number(-2.5), .number(0), .number(1.25)])
+        runtime.setDevice(HardwareRequest.key(id, acceleration.port), reading)
+        runtime.setDevice(HardwareRequest.key(id, shoulder.port), .bool(true))
+        runtime.tick(dt: 0)
+        #expect(runtime.outputValues(acceleration) == [reading])
+        #expect(runtime.outputValues(rotation) == [zero])
+        #expect(runtime.outputValue(shoulder) == .bool(true))
+
+        graph.nodes[0].inputs["enabled"] = .bool(false)
+        runtime.update(document: Document(graph: graph))
+        runtime.tick(dt: 0)
+        #expect(runtime.outputValues(acceleration) == [zero])
+        #expect(runtime.outputValue(shoulder) == .bool(false))
+    }
+
     @Test func characteristicUsesSelectedPeripheralAndUUIDs() {
         let device = UUID()
         var graph = Graph()

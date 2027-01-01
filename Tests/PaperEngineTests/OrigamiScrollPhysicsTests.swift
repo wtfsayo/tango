@@ -225,6 +225,56 @@ import Testing
         ])
     }
 
+    @Test func anAnimatedJumpStepsOnSingleFloatPercentagesOfAThreeTenthsSecondFloat() {
+        // Navigation_Jumping's Scroll: 359 x 1819 content anchored top centre (0.5, 0), in a
+        // 375 x 578 viewport, at rest on -24 when it is asked to jump to -742, well inside its
+        // end at -1241. The expected values are Origami's own Y output for those frames, exact
+        // to a double, and it stays where it landed.
+        var rig = Rig()
+        rig.layer = v(359, 1819)
+        rig.container = v(375, 578)
+        rig.anchor = v(0.5, 0)
+        rig.idle(3)
+        rig.jump(y: -24, animated: false)
+        rig.idle(2)
+        rig.jump(y: -742, animated: true)
+        rig.idle(20)
+        let expected = [
+            -29.454016749682086, -45.650349457191737, -72.096874439385701, -107.99004612058579, -152.23923381792696,
+            -203.49998059409975, -260.21477556496353, -320.66030789550126, -382.99999999999994, -445.33965900313439,
+            -505.78522443503641, -562.49996118819729, -613.76074043378287, -658.0099646821044, -693.90310875461103,
+            -720.3496534168039, -736.54597814323608, -742, -742,
+        ]
+        #expect(rig.outputs[5].position.y == -24)
+        #expect(rig.outputs[6].position.y == -24)
+        for (offset, y) in expected.enumerated() {
+            let output = rig.outputs[7 + offset]
+            #expect(abs(output.position.y - y) < 1e-9, "frame \(8 + offset) y \(output.position.y) vs \(y)")
+        }
+    }
+
+    @Test func contentNarrowerThanItsViewportSpringsToItsAnchorFromTheSecondFrame() {
+        // The same Scroll free on both axes: 359 wide in 375, centred, so it sits 8 points past
+        // its left edge. Origami's first frame moves nothing; from the second, the content
+        // springs from rest, and a touch that locks vertical holds X where it is.
+        var rig = Rig()
+        rig.layer = v(359, 1819)
+        rig.container = v(375, 578)
+        rig.anchor = v(0.5, 0)
+        rig.xStyle = .free
+        rig.frame(dt: 0)
+        rig.idle(7)
+        rig.drag(from: v(187.5, 289), [v(0, -7.5), v(0, -7.5)])
+        let expected = [
+            -0.16543436050415039, -0.59833049774169922, -1.1733345985412598, -1.8084511756896973, -2.4935479164123535,
+            -3.1523127555847168, -3.7639622688293457, -3.7639622688293457, -3.7639622688293457, -3.7639622688293457,
+        ]
+        #expect(rig.outputs[0].position.x == 0)
+        for (offset, x) in expected.enumerated() {
+            #expect(abs(rig.outputs[1 + offset].position.x - x) < 1e-9, "frame \(2 + offset) x \(rig.outputs[1 + offset].position.x) vs \(x)")
+        }
+    }
+
     @Test func aSidewaysJumpReportsThePageItLandsOn() {
         var rig = Rig()
         rig.layer = v(2000, 700)

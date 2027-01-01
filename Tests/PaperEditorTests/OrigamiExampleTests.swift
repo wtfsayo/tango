@@ -29,8 +29,13 @@ struct OrigamiExampleTests {
             #expect(graph.connections == original.graph.connections, "\(name)")
             let runtime = Runtime(document: document)
             runtime.advance(seconds: 0.1)
-            let page = try #require(document.screen.pages.first, "\(name)")
-            #expect(runtime.resolved.find(page.id)?.size == runtime.resolved.size, "\(name)")
+            let page = try #require(runtime.navigation.current, "\(name)")
+            #expect(runtime.resolved.find(page)?.size == runtime.resolved.size, "\(name)")
+            if name == "Loop_Option.origami" {
+                let under = try #require(document.screen.pages.first)
+                #expect(runtime.resolved.find(under.id)?.frame.minX == -40)
+                #expect(runtime.resolved.children.last(where: \.isPage)?.id == page)
+            }
             let previous = graph.connections.map { runtime.outputValues($0.from) }
             runtime.tick(dt: 1 / 60)
             for (index, cable) in graph.connections.enumerated() {
@@ -317,14 +322,28 @@ struct OrigamiExampleTests {
     }
 
     @Test func hoveringRowsRequestsTheirCursors() throws {
-        let runtime = try open("Interaction_Hover")
+        let imported = try open("Interaction_Hover")
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: imported.document.encoded()))
+        runtime.advance(seconds: 0.1)
+        let hovers = runtime.document.graph.nodes.filter { $0.kind == "origamiHover" }
+        try #require(hovers.count == 3)
+        #expect(runtime.usesHover)
         for (row, cursor) in [2, 10, 18].enumerated() {
-            runtime.send(.hover(.init(x: 300, y: Double(160 + row * 290))))
+            let y = Double(160 + row * 290)
+            runtime.send(.hover(.init(x: 300, y: y)))
             runtime.advance(seconds: 0.1)
             #expect(runtime.takeEffects().contains {
                 if case let .mouseCursor(index, _, _) = $0 { return index == cursor }
                 return false
             })
+            runtime.send(.hover(.init(x: 720, y: y)))
+            runtime.tick(dt: 1 / 60)
+            let active = hovers.filter { runtime.outputValue(.init(node: $0.id, port: "hovering")) == .bool(true) }
+            #expect(active.count == 1)
+            for hover in hovers {
+                let expected = hover.id == active.first?.id ? Point2(x: 0, y: y - 450) : .zero
+                #expect(runtime.outputValue(.init(node: hover.id, port: "position")) == .point(expected))
+            }
         }
     }
 
@@ -574,30 +593,58 @@ struct OrigamiExampleTests {
     }
 
     @Test func nestedSwitchesAreIndependentAndResetTogether() throws {
-        let runtime = try open("Layer_List")
-        let nodes = runtime.document.graph.nodes
+        let result = try PrototypeImport.load(examples().appendingPathComponent("Layer_List.origami"))
+        // The archive references this view only in the Interaction’s Layer input.
+        #expect(result.warnings.contains { $0.contains("16719467607901405261") })
+        var document = try PaperModel.Document.decode(from: result.package.document.encoded())
+        let runtime = Runtime(document: document)
+        runtime.advance(seconds: 0.1)
+        let nodes = document.graph.nodes
         let switches = nodes.filter { $0.kind == "origamiSwitch" }
         func countOn() -> Int {
             switches.count { runtime.outputValue(.init(node: $0.id, port: "on")) == .bool(true) }
         }
-        func tap(_ node: PatchNode) throws {
-            let id = try #require(node.layerID)
-            let point = try #require(ViewerSnapshot.center(of: id, in: runtime.resolved))
+        let targets = nodes.filter { $0.kind == PatchKind.interaction }
+        let reset = try #require(targets.first { $0.layerID == nil })
+        let rows = targets.compactMap(\.layerID)
+        try #require(targets.count == 7 && rows.count == 6)
+        #expect(!document.screen.flattened.contains { $0.name == "Reset" })
+        let tap = PortRef(node: reset.id, port: "tap")
+        #expect(document.graph.connections.count { $0.from == tap } == 6)
+        #expect(countOn() == 0)
+        for (index, row) in rows.enumerated() {
+            let point = try #require(ViewerSnapshot.center(of: row, in: runtime.resolved))
             runtime.send(.touchDown(point))
             runtime.tick(dt: 1 / 60)
             runtime.send(.touchUp(point))
             runtime.advance(seconds: 0.1)
-        }
-        let targets = nodes.filter { $0.kind == "interaction" }
-        let reset = try #require(targets.first { $0.layerID.flatMap { runtime.document.layer($0)?.name } == "Reset" })
-        let rows = targets.filter { $0.id != reset.id }
-        try #require(rows.count == 6)
-        #expect(countOn() == 0)
-        for (index, row) in rows.enumerated() {
-            try tap(row)
             #expect(countOn() == index + 1)
         }
-        try tap(reset)
+
+        let bottom = Point2(x: 187.5, y: 641)
+        runtime.send(.touchDown(bottom))
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(.init(node: reset.id, port: "down")) == .bool(false))
+        #expect(runtime.outputValue(.init(node: reset.id, port: "force")) == .number(0))
+        #expect(runtime.outputValue(.init(node: reset.id, port: "position")) == .point(.zero))
+        runtime.send(.touchUp(bottom))
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(tap) == .pulse(false))
+        runtime.advance(seconds: 0.1)
+        #expect(countOn() == 6)
+
+        // Bind the same patch to the real artboard, without rewiring its fan-out.
+        let page = try #require(document.screen.pages.first)
+        document.graph.update(reset.id) { $0.layerID = page.id }
+        runtime.update(document: try PaperModel.Document.decode(from: document.encoded()))
+        runtime.advance(seconds: 0.1)
+        #expect(countOn() == 6)
+        runtime.send(.touchDown(bottom))
+        runtime.tick(dt: 1 / 60)
+        runtime.send(.touchUp(bottom))
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(tap) == .pulse(true))
+        runtime.advance(seconds: 0.1)
         #expect(countOn() == 0)
     }
 }

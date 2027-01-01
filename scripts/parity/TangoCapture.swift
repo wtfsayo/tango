@@ -115,6 +115,7 @@ struct TangoCapture {
         let bindings = makePortBindings(
             source: source, document: package.document, registry: host.registry
         )
+        let gestureLayers = makeGestureLayers(source: source, document: package.document)
         var layoutSize: Size2?
         for (index, frame) in schedule.enumerated() {
             let dt = try actualDelta(for: frame.dt, index: index)
@@ -167,7 +168,9 @@ struct TangoCapture {
                 }
                 let rgba = try renderRGBA(image: image, width: width, height: height, index: index)
                 let layers = try layerReport(runtime.resolved, sources: source.layerSources, context: "frame \(index)")
-                let report = makeFrameReport(runtime: runtime, source: source, bindings: bindings)
+                let report = makeFrameReport(
+                    runtime: runtime, source: source, bindings: bindings, gestureLayers: gestureLayers
+                )
                 let object: [String: Any] = [
                     "width": width,
                     "height": height,
@@ -588,9 +591,59 @@ struct TangoCapture {
         return bindings
     }
 
+    // Resolve static bindings once, from the graph that survived the package round trip.
+    private static func makeGestureLayers(
+        source: SourceIdentity, document: PaperModel.Document
+    ) -> [UInt64: String] {
+        let graph = document.graph
+        var layers: [UInt64: String] = [:]
+        for id in source.rootPatches {
+            guard let kind = source.builtins[id], StateGroups.gestures.contains(kind),
+                  let nodeID = source.nodes[id]?.id, let node = graph.node(nodeID),
+                  let hitID = node.layerID, let hit = source.layerSources[hitID] else { continue }
+            guard kind == 7502 else {
+                layers[id] = hit
+                continue
+            }
+
+            // Scroll hits the viewport, but Origami observes its Content Layer input.
+            // Neither a single dimension nor the child order identifies that view.
+            func dimensionView(width: String, height: String) -> LayerID? {
+                var widthNode: NodeID?
+                var heightNode: NodeID?
+                for cable in graph.connections where cable.to.node == nodeID {
+                    switch cable.to.port {
+                    case width:
+                        guard widthNode == nil, cable.from.port == "frameWidth" else { return nil }
+                        widthNode = cable.from.node
+                    case height:
+                        guard heightNode == nil, cable.from.port == "frameHeight" else { return nil }
+                        heightNode = cable.from.node
+                    default: continue
+                    }
+                }
+                guard let widthNode, widthNode == heightNode,
+                      let view = graph.node(widthNode), view.kind == PatchKind.view else { return nil }
+                return view.layerID
+            }
+
+            if node.kind == "scroll",
+               let contentID = dimensionView(width: "contentWidth", height: "contentHeight"),
+               contentID != hitID, document.screen.parent(of: contentID)?.id == hitID,
+               dimensionView(width: "viewportWidth", height: "viewportHeight") == hitID,
+               let content = source.layerSources[contentID] {
+                layers[id] = content
+            }
+            // The runner retains stderr separately from the strict frame schema.
+            let evidence = "Scroll source=\(id) hitViewport=\(hit) contentLayer=\(layers[id] ?? "unavailable")\n"
+            FileHandle.standardError.write(Data(evidence.utf8))
+        }
+        return layers
+    }
+
     @MainActor
     private static func makeFrameReport(
-        runtime: Runtime, source: SourceIdentity, bindings: [PortBinding]
+        runtime: Runtime, source: SourceIdentity, bindings: [PortBinding], gestureLayers: [UInt64: String]
     ) -> FrameReport {
         var ports: [String: Any] = [:]
         var unavailable = Set<String>()
@@ -616,16 +669,14 @@ struct TangoCapture {
                     if let value = ports[key] { state[key] = value }
                     else { incomplete = true }
                 }
+                if state.isEmpty { incomplete = true }
                 var entry: [String: Any] = [
                     "source": String(patchID),
                     "kind": String(kind),
                     "state": state,
                 ]
-                // The layer this imported gesture patch is actually bound to, named by
-                // its root source id. Internal layers have none and stay unobserved.
                 if gestures {
-                    if let layerID = source.nodes[patchID]?.layerID,
-                       let layer = source.layerSources[layerID] {
+                    if let layer = gestureLayers[patchID] {
                         entry["layer"] = layer
                     } else {
                         incomplete = true

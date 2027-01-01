@@ -1045,7 +1045,7 @@ public final class ViewerView: NSView {
 
     /// Whether the person is holding something here now: a finger, a pinch, a key.
     var holdsInput: Bool {
-        isTouching || secondFingerDown || isMagnifying || isRotating || !pressedKeys.isEmpty
+        isTouching || secondFingerDown || isMagnifying || isRotating || !pressedKeys.isEmpty || !heldMouseButtons.isEmpty
     }
 
     /// The setting for whether touches are mirrored across the prototypes in the Viewer.
@@ -1064,6 +1064,8 @@ public final class ViewerView: NSView {
     private var ghostDown: [Int: Point2] = [:]
     private var ghostHovers = false
     private var ghostPinches = false
+    /// The mouse buttons held here by another prototype's mouse.
+    private var ghostButtons: MouseButtons = []
     /// The keys held down here by another prototype's keyboard.
     private var ghostKeys: Set<String> = []
     /// Where mirrored fingers just lifted, and how much of their fade is left.
@@ -1095,6 +1097,7 @@ public final class ViewerView: NSView {
         if isTouching || isMagnifying || isRotating {
             switch event {
             case .touchEnded, .touchUp, .touchCancelled, .pinchEnded, .keyUp, .hover(.none): break
+            case let .mouseButtons(buttons, _) where buttons.isSubset(of: ghostButtons): break
             default: return
             }
         }
@@ -1169,6 +1172,21 @@ public final class ViewerView: NSView {
             mapped = event
         case .text, .deleteBackward, .submit:
             mapped = event
+        case let .mouseButtons(buttons, point):
+            // As in the Viewer pressed: a press while the assistant shows something here is
+            // not the person taking over, so only a release goes through then.
+            guard !(buttons.isEmpty && ghostButtons.isEmpty) else { return }
+            if isReplaying, !buttons.isSubset(of: ghostButtons) { return }
+            ghostButtons = buttons
+            runtime.send(.mouseButtons(buttons, here(point)))
+            wake()
+            return
+        case .scrollWheel:
+            // Only a prototype with a Mouse patch hears of it, as with its own.
+            guard !isReplaying, runtime.usesMouse else { return }
+            runtime.send(event)
+            wake()
+            return
         }
         // What the assistant was showing here ends, as it does where the person touches.
         cancelReplay()
@@ -1210,7 +1228,7 @@ public final class ViewerView: NSView {
     /// A paired phone's fingers and keys are not another Viewer's: `DeviceLink` lets go of them.
     func dropMirrored() {
         let others = ghostDown.keys.filter { !PhoneInputs.isPhoneFinger($0) }
-        guard !others.isEmpty || ghostHovers || ghostPinches || ghostPointer != nil || !ghostKeys.isEmpty else { return }
+        guard !others.isEmpty || ghostHovers || ghostPinches || ghostPointer != nil || !ghostKeys.isEmpty || !ghostButtons.isEmpty else { return }
         ghostPointer = nil
         // A key held there would stay held here for good: its release is never mirrored now.
         for key in ghostKeys.sorted() { runtime.send(.keyUp(key)) }
@@ -1221,8 +1239,10 @@ public final class ViewerView: NSView {
         }
         if ghostHovers { runtime.send(.hover(nil)) }
         if ghostPinches { runtime.send(.pinchEnded) }
+        if !ghostButtons.isEmpty { runtime.send(.mouseButtons([], .zero)) }
         ghostHovers = false
         ghostPinches = false
+        ghostButtons = []
         drawGhosts()
         wake()
     }
@@ -1712,6 +1732,8 @@ public final class ViewerView: NSView {
     public override func cursorUpdate(with event: NSEvent) { showTouchCursor(modifiers: event.modifierFlags) }
     public override func mouseEntered(with event: NSEvent) { showTouchCursor(modifiers: event.modifierFlags) }
     public override func mouseMoved(with event: NSEvent) {
+        // No button is down while the pointer moves: one still held here was let go elsewhere.
+        if !heldMouseButtons.subtracting(.left).isEmpty { releaseLostButtons(at: viewLocation(for: event)) }
         let picking = isPickingView(modifiers: event.modifierFlags)
         // Over a screen that faces away, or in 3D mode, there is nothing to hover.
         guard let location = screenLocation(for: event), !isTiltInspecting || picking else {
@@ -1887,9 +1909,88 @@ public final class ViewerView: NSView {
         artboardPoint(view: viewLocation(for: event))
     }
 
+    // MARK: Mouse buttons
+
+    /// The mouse buttons held over the screen, as the prototype was last told
+    /// (`InputEvent.mouseButtons`). The left is also finger 0; the right and middle touch
+    /// nothing, so a framed phone still turns under a right-drag: only a Mouse patch reads them.
+    private(set) var heldMouseButtons: MouseButtons = []
+    /// The buttons AppKit holds down now (`NSEvent.pressedMouseButtons`); tests replace it.
+    var pressedMouseButtons: () -> Int = { NSEvent.pressedMouseButtons }
+
+    /// Tells the prototype which buttons are held now, and where the pointer is.
+    private func holdButtons(_ buttons: MouseButtons, at location: CGPoint) {
+        guard buttons != heldMouseButtons else { return }
+        // A press while the assistant shows something is not the person taking over (the
+        // right button turns a framed phone): only a release goes through then.
+        if isReplaying, !buttons.isSubset(of: heldMouseButtons) { return }
+        heldMouseButtons = buttons
+        sendInput(.mouseButtons(buttons, artboardPoint(view: location)))
+        wake()
+    }
+
+    /// Lets go of a right or middle button AppKit no longer holds: its release went
+    /// elsewhere (a framed phone's orbit drag follows the right button until it lifts).
+    private func releaseLostButtons(at location: CGPoint) {
+        let lost = heldMouseButtons.subtracting(.left).subtracting(.pressed(pressedMouseButtons()))
+        if !lost.isEmpty { holdButtons(heldMouseButtons.subtracting(lost), at: location) }
+    }
+
+    /// The pointer moved with the right or middle button held: the prototype follows it.
+    private func dragHeldButtons(_ event: NSEvent) {
+        guard !heldMouseButtons.subtracting(.left).isEmpty, !isReplaying else { return }
+        sendInput(.mouseButtons(heldMouseButtons, artboardPoint(event)))
+        wake()
+    }
+
     public override func rightMouseDown(with event: NSEvent) {
+        let location = viewLocation(for: event)
+        holdButtons(heldMouseButtons.union(.right), at: location)
         // Let a framed `ViewerDeckCell` handle right-drag-to-orbit even when starting over the screen.
         superview?.rightMouseDown(with: event)
+        releaseLostButtons(at: location)
+    }
+
+    public override func rightMouseDragged(with event: NSEvent) {
+        dragHeldButtons(event)
+        super.rightMouseDragged(with: event)
+    }
+
+    public override func rightMouseUp(with event: NSEvent) {
+        holdButtons(heldMouseButtons.subtracting(.right), at: viewLocation(for: event))
+        super.rightMouseUp(with: event)
+    }
+
+    /// Any button past the right counts as the middle, and any of them lifting lets it go,
+    /// as in Origami's Viewer.
+    public override func otherMouseDown(with event: NSEvent) {
+        let location = viewLocation(for: event)
+        holdButtons(heldMouseButtons.union(.middle), at: location)
+        super.otherMouseDown(with: event)
+        releaseLostButtons(at: location)
+    }
+
+    public override func otherMouseDragged(with event: NSEvent) {
+        dragHeldButtons(event)
+        super.otherMouseDragged(with: event)
+    }
+
+    public override func otherMouseUp(with event: NSEvent) {
+        holdButtons(heldMouseButtons.subtracting(.middle), at: viewLocation(for: event))
+        super.otherMouseUp(with: event)
+    }
+
+    /// A Mouse patch's Scroll Velocity: AppKit's delta, unscaled, as Origami passes it on.
+    /// The scroll still goes on to whatever scrolls around the Viewer.
+    public override func scrollWheel(with event: NSEvent) {
+        let scroll = InputEvent.scrollWheel(dx: Double(event.scrollingDeltaX), dy: Double(event.scrollingDeltaY))
+        mirror?.broadcast(scroll, from: self)
+        if !isReplaying, runtime.usesMouse {
+            handlingMirroredInput = false
+            runtime.send(scroll)
+            wake()
+        }
+        super.scrollWheel(with: event)
     }
 
     public override func mouseDown(with event: NSEvent) {
@@ -1930,6 +2031,7 @@ public final class ViewerView: NSView {
             placeSecondFinger()
             sendInput(.touchBegan(id: 1, artboardPoint(view: TwoFingerGesture.mirror(of: location, through: currentPivot))))
         }
+        holdButtons(heldMouseButtons.union(.left), at: location)
         wake()
     }
 
@@ -1962,6 +2064,7 @@ public final class ViewerView: NSView {
             secondFingerDown = false
             sendInput(.touchEnded(id: 0, artboardPoint(view: location)))
             sendInput(.touchEnded(id: 1, artboardPoint(view: twin)))
+            holdButtons(heldMouseButtons.subtracting(.left), at: location)
             window?.invalidateCursorRects(for: self)
             trackFingers(to: location, modifiers: event.modifierFlags)
             wake()
@@ -1977,6 +2080,7 @@ public final class ViewerView: NSView {
         pointer = location
         fingersLifted([location])
         sendInput(.touchEnded(id: 0, artboardPoint(view: location)))
+        holdButtons(heldMouseButtons.subtracting(.left), at: location)
         wake()
     }
 
@@ -2046,6 +2150,10 @@ public final class ViewerView: NSView {
             isMagnifying = false
             isRotating = false
             sendInput(.pinchEnded)
+        }
+        if !heldMouseButtons.isEmpty {
+            heldMouseButtons = []
+            sendInput(.mouseButtons([], .zero))
         }
     }
 

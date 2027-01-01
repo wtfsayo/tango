@@ -105,6 +105,11 @@ enum SpatialPatches {
             inputs: [vector("vector", "Vector")], outputs: axes) { ctx in
             ctx.outputs = pack(read(ctx.inputs[0])).arrayValue
         },
+        PatchDefinition(kind: "add3D", name: "Add 3D Vectors", category: .math,
+            summary: "Add the corresponding X, Y and Z coordinates of two vectors.",
+            inputs: [vector("a", "A"), vector("b", "B")], outputs: [vector("result", "Result")]) { ctx in
+            ctx.outputs[0] = pack(read(ctx.inputs[0]) + read(ctx.inputs[1]))
+        },
         PatchDefinition(kind: "distance3D", name: "Distance 3D", category: .math,
             summary: "Measure the distance and unit direction from A to B.",
             inputs: [vector("a", "A"), vector("b", "B")],

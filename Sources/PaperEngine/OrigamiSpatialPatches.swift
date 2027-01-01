@@ -30,6 +30,18 @@ package struct OrigamiCornerRadii {
     }
 }
 
+/// Origami Layer Info's Scale: a VEC3 as X, Y, Z, in which a Y or Z of -10000 follows X.
+package enum OrigamiLayerScale {
+    /// What it reports with no layer to read (LayerDefaults::SCALE): the follow markers kept.
+    package static let fallback: Value = .array([.number(1), .number(-10000), .number(-10000)])
+
+    /// A drawn layer's scale with the axes that follow X filled in. Tango draws one scale
+    /// on every axis.
+    package static func drawn(_ scale: Double) -> Value {
+        .array([.number(scale), .number(scale), .number(scale)])
+    }
+}
+
 extension StandardPatches {
     public static let origamiSpatial: [PatchDefinition] = [
         PatchDefinition(kind: "origamiCornerRadii", name: "Corner Radii", category: .math,
@@ -44,10 +56,11 @@ extension StandardPatches {
             ctx.outputs[2] = .number(Double(radii?.mask ?? 0))
         },
         PatchDefinition(kind: "origamiLayerInfo", name: "Origami Layer Info", category: .input,
-            summary: "Reports an imported layer's previous layout: whether it was there, its position, size and anchor.",
+            summary: "Reports an imported layer's previous layout: whether it was there, its position, size, scale and anchor.",
             outputs: [PortSpec("enabled", "Enabled", .bool),
                       PortSpec("position", "Position", .point),
                       PortSpec("size", "Size", .size),
+                      PortSpec("scale", "Scale", .array, OrigamiLayerScale.fallback),
                       PortSpec("anchor", "Anchor", .point)]),
         PatchDefinition(kind: "origamiConvertPosition", name: "Convert Position", category: .math,
             summary: "Convert a position between two view coordinate systems.",

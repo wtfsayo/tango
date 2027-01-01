@@ -249,7 +249,7 @@ extension SketchChanges {
         var out: [String] = []
         for connection in side.graph.connections where connection.from.node == node.id && connection.from.port == "value" {
             guard let target = side.nodes[connection.to.node] else { continue }
-            if target.kind == "transition", connection.to.port == "progress" {
+            if target.kind == "transition" || target.kind == "origamiTransition", connection.to.port == "progress" {
                 // An end that a cable sets as the prototype runs is named by where it comes from.
                 func value(_ port: String, _ fallback: Double) -> String {
                     let held = carried(port, of: target, in: side, registry)

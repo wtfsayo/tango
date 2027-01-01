@@ -19,7 +19,23 @@ extension PatchGuide {
             "gameController": PatchGuide(
                 "Reads an extended game controller while enabled and the prototype is visible. Index selects among the first four connected controllers. A disconnected or unsupported controller reports zero and Connected off.",
                 inputs: ["enabled": "Opt in to controller input.", "index": "Zero-based controller index, from 0 to 3."],
-                outputs: ["connected": "Whether a supported controller is connected.", "name": "The controller’s reported name.", "leftX": "Left stick horizontal position, −1 to 1.", "leftY": "Left stick vertical position, −1 to 1.", "rightX": "Right stick horizontal position, −1 to 1.", "rightY": "Right stick vertical position, −1 to 1.", "dpadX": "Directional pad horizontal position, −1 to 1.", "dpadY": "Directional pad vertical position, −1 to 1.", "a": "Whether the A button is pressed.", "b": "Whether the B button is pressed.", "x": "Whether the X button is pressed.", "y": "Whether the Y button is pressed.", "leftTrigger": "Left trigger pressure, 0 to 1.", "rightTrigger": "Right trigger pressure, 0 to 1."],
+                outputs: [
+                    "connected": "Whether a supported controller is connected.", "name": "The controller’s reported name.",
+                    "leftX": "Left stick horizontal position, −1 to 1.", "leftY": "Left stick vertical position, −1 to 1.",
+                    "rightX": "Right stick horizontal position, −1 to 1.", "rightY": "Right stick vertical position, −1 to 1.",
+                    "dpadX": "Directional pad horizontal position, −1 to 1.", "dpadY": "Directional pad vertical position, −1 to 1.",
+                    "a": "Whether the A button is pressed.", "b": "Whether the B button is pressed.",
+                    "x": "Whether the X button is pressed.", "y": "Whether the Y button is pressed.",
+                    "leftTrigger": "Left trigger pressure, 0 to 1.", "rightTrigger": "Right trigger pressure, 0 to 1.",
+                    "leftShoulder": "Whether the left shoulder button is pressed.",
+                    "rightShoulder": "Whether the right shoulder button is pressed.",
+                    "leftStickButton": "Whether the left stick is pressed in.",
+                    "rightStickButton": "Whether the right stick is pressed in.",
+                    "home": "Whether Home is pressed, if the system reports it.", "menu": "Whether Menu is pressed.",
+                    "options": "Pulses once when you press Options.",
+                    "acceleration": "X, Y and Z acceleration in g, excluding gravity when supported. All zeros without a sensor.",
+                    "rotationRate": "X, Y and Z rotation rates in radians per second. All zeros without a gyroscope.",
+                ],
                 tags: ["gamepad", "joystick", "buttons", "controller"]
             ),
         ]

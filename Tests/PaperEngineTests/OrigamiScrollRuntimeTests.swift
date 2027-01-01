@@ -110,6 +110,42 @@ import PaperModel
         #expect(offset(runtime, node) == caught + 20)
     }
 
+    @Test func catchingACoastingListLeavesItsPagedRowFreeToScrollAcrossIt() {
+        let row = Layer(kind: .view, properties: [.size: .size(Size2(width: 200, height: 200))])
+        let list = Layer(kind: .view, properties: [.size: .size(Size2(width: 200, height: 600))], children: [row])
+        let pages = PatchNode(kind: "scroll", inputs: [
+            "axis": .text("Horizontal"), "modeX": .number(2), "modeY": .number(0),
+            "viewportWidth": .number(200), "viewportHeight": .number(200),
+            "contentWidth": .number(600), "contentHeight": .number(200),
+        ], layerID: row.id)
+        let feed = PatchNode(kind: "scroll", inputs: [
+            "modeX": .number(0), "modeY": .number(1),
+            "viewportWidth": .number(200), "viewportHeight": .number(600),
+            "contentWidth": .number(200), "contentHeight": .number(2000),
+        ], layerID: list.id)
+        let runtime = Runtime(document: Document(screen: Layer(kind: .screen, children: [list]), graph: Graph(nodes: [pages, feed])))
+        runtime.tick(dt: frame)
+        flick(runtime, from: Point2(x: 100, y: 500), step: Point2(x: 0, y: -12), frames: 8)
+        for _ in 0..<4 { runtime.tick(dt: frame) }
+        #expect(offset(runtime, feed.id, "velocity") < 0)
+        let held = offset(runtime, feed.id)
+        runtime.send(.touchDown(Point2(x: 150, y: 100)))
+        runtime.tick(dt: frame)
+        #expect(offset(runtime, feed.id, "velocity") == 0)
+        for step in 1...16 {
+            runtime.send(.touchMoved(Point2(x: 150 - Double(step) * 4.6875, y: 100)))
+            runtime.tick(dt: frame)
+            #expect(offset(runtime, feed.id) == held)
+            #expect(offset(runtime, pages.id, "offsetX") == -Double(step - 1) * 4.6875)
+        }
+        runtime.send(.touchUp(Point2(x: 75, y: 100)))
+        runtime.tick(dt: frame)
+        runtime.tick(dt: frame)
+        #expect(output(runtime, pages.id, "pageX") == .number(1))
+        #expect(offset(runtime, feed.id, "velocity") == 0)
+        #expect(offset(runtime, feed.id) == (held * 2).rounded() / 2)
+    }
+
     @Test func releaseVelocityIncludesSamplesBeforeDirectionLock() {
         let (runtime, node) = make(content: (200, 2000))
         // Down, then 2 and 7.8 points: under the lock, so nothing moves and nothing drags yet.

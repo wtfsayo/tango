@@ -673,6 +673,11 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     /// fills the device, and only the one being shown is there while the prototype runs.
     /// A document with none has one screen, the root itself.
     public var page: Bool?
+    /// Set on a screen that is already presented when the prototype starts, over the
+    /// screens before it, as an Origami Screen whose Start State is on. Nothing moves at
+    /// the start; Navigate Back takes it away the way its Navigate patch brings it. The
+    /// first screen is where the stack starts, so it is never presented over another.
+    public var startsPresented: Bool?
     /// In a mask group the first child supplies alpha for the remaining children.
     public var maskGroup: Bool?
     /// Set on layers imported from Origami: the renderer builds their transform the way
@@ -687,6 +692,8 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     /// Set on layers imported from Origami's Rectangle: its fill is a rounded-rectangle
     /// path, so equal corners rasterize as a path rather than a layer's native corner mask.
     public var origamiRectangle: Bool?
+    /// Origami fields keep focus until End Editing or another field takes it.
+    package var origamiTextInput: Bool?
     /// Where this view came from when the screen was sketched from code: a note an agent
     /// writes, such as `ProfileHeader.swift:42`, and reads back when it carries changes home.
     public var source: String?
@@ -695,7 +702,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     /// which is right for a stack, a grid and a component's root.
     public static let viewFill = ColorValue(white: 0.85)
 
-    private enum CodingKeys: String, CodingKey { case id, name, kind, properties, children, component, shader, custom, scene, page, maskGroup, source, origamiTransform, smoothCorners, origamiRectangle }
+    private enum CodingKeys: String, CodingKey { case id, name, kind, properties, children, component, shader, custom, scene, page, startsPresented, maskGroup, source, origamiTransform, smoothCorners, origamiRectangle, origamiTextInput }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -709,10 +716,12 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         custom = try container.decodeIfPresent(CustomViewUse.self, forKey: .custom)
         scene = try container.decodeIfPresent(SceneUse.self, forKey: .scene)
         page = try container.decodeIfPresent(Bool.self, forKey: .page)
+        startsPresented = try container.decodeIfPresent(Bool.self, forKey: .startsPresented)
         maskGroup = try container.decodeIfPresent(Bool.self, forKey: .maskGroup)
         origamiTransform = try container.decodeIfPresent(Bool.self, forKey: .origamiTransform)
         smoothCorners = try container.decodeIfPresent(Bool.self, forKey: .smoothCorners)
         origamiRectangle = try container.decodeIfPresent(Bool.self, forKey: .origamiRectangle)
+        origamiTextInput = try container.decodeIfPresent(Bool.self, forKey: .origamiTextInput)
         source = try container.decodeIfPresent(String.self, forKey: .source)
         // A version 2 rectangle was gray unless told otherwise.
         if try container.decode(String.self, forKey: .kind) == "rectangle", properties[.fill] == nil {
@@ -756,14 +765,20 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         for index in children.indices { children[index].settleStoredValues() }
     }
 
-    /// Keeps `page` only where it means something: on a plain view directly in the root.
-    /// `inRoot` says whether this layer is the root (a component's root never is).
+    /// Keeps `page` and `startsPresented` only where they mean something: on a plain view
+    /// directly in the root. `inRoot` says whether this layer is the root (a component's
+    /// root never is).
     public mutating func settlePages(inRoot: Bool) {
         page = nil
+        startsPresented = nil
         for index in children.indices {
             let kept = inRoot && children[index].isPage
+            let presented = children[index].startsPresented == true ? true : nil
             children[index].settlePages(inRoot: false)
-            if kept { children[index].page = true }
+            if kept {
+                children[index].page = true
+                children[index].startsPresented = presented
+            }
         }
     }
 

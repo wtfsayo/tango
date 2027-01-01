@@ -774,6 +774,86 @@ void WaitForVideoPlayersReady(DRRenderer *renderer,
   }
 }
 
+// Stepping leaves the renderer stopped, so DRAVPlayerLayer skips timing updates.
+// Its snapshot reads the AVPlayer's clock, not the evaluated VideoSettings.
+using PendingVideos = std::map<PatchIndexPath, NSURL *>;
+BOOL SeekSynchronousVideos(CALayer *layer, const RenderState &state, PendingVideos &pending,
+                           size_t frameIndex, CFTimeInterval deadline)
+{
+  if ([layer isKindOfClass:[DRAVPlayerLayer class]]) {
+    DRAVPlayerLayer *source = (DRAVPlayerLayer *)layer;
+    const auto path = source.associatedLayerPath;
+    auto requested = pending.find(path);
+    if (requested == pending.end()) {
+      return YES;
+    }
+    if (![source.videoURL isEqual:requested->second]) {
+      return NO;
+    }
+    AVPlayer *player = source.player;
+    const double seconds = state.getLayerMustCheckIfValid(path).video->currentTime;
+    if (!std::isfinite(seconds) || seconds < 0 || player.rate != 0) {
+      return NO;
+    }
+    // A URL change can leave the previous item ready.
+    AVPlayerItem *item = nil;
+    while (CACurrentMediaTime() < deadline) {
+      item = player.currentItem;
+      AVAsset *asset = item.asset;
+      if (source.isReadyToPlay && item.status == AVPlayerItemStatusReadyToPlay &&
+          [asset isKindOfClass:[AVURLAsset class]] && [((AVURLAsset *)asset).URL isEqual:source.videoURL]) {
+        break;
+      }
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, true);
+    }
+    if (CACurrentMediaTime() >= deadline || player.rate != 0) {
+      return NO;
+    }
+
+    // Match DRAVPlayerLayer's seek timescale, but allow no keyframe slop.
+    const CMTime target = CMTimeMakeWithSeconds(seconds, 600);
+    if (!CMTIME_IS_NUMERIC(target)) {
+      return NO;
+    }
+    __block BOOL done = NO;
+    __block BOOL finished = NO;
+    [player seekToTime:target toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero
+        completionHandler:^(BOOL completed) {
+          dispatch_async(dispatch_get_main_queue(), ^{
+            finished = completed;
+            done = YES;
+          });
+        }];
+    while (!done && CACurrentMediaTime() < deadline) {
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.002, true);
+    }
+    if (!done) {
+      [item cancelPendingSeeks];
+    }
+    // CMTimeMakeWithSeconds can truncate by more than half a tick. Check the exact seek target.
+    const CMTime actual = player.currentTime;
+    const BOOL accurate = finished && source.isReadyToPlay && player.currentItem == item &&
+      item.status == AVPlayerItemStatusReadyToPlay && player.rate == 0 && CMTIME_IS_NUMERIC(actual) &&
+      CMTimeCompare(actual, target) == 0;
+    fprintf(stderr, "OrigamiCapture: frame %zu synchronous video seek patch=%llu loop=%llu requested=%.9f "
+                    "target=%.9f actual=%.9f finished=%d accurate=%d\n",
+            frameIndex, static_cast<unsigned long long>(path.lastPatchID()),
+            static_cast<unsigned long long>(path.lastLoopIndex()), seconds, CMTimeGetSeconds(target),
+            CMTimeGetSeconds(actual), finished, accurate);
+    pending.erase(requested);
+    return accurate;
+  }
+  if (layer.mask && !SeekSynchronousVideos(layer.mask, state, pending, frameIndex, deadline)) {
+    return NO;
+  }
+  for (CALayer *sublayer in layer.sublayers) {
+    if (!SeekSynchronousVideos(sublayer, state, pending, frameIndex, deadline)) {
+      return NO;
+    }
+  }
+  return YES;
+}
+
 } // namespace
 
 @interface CaptureTouchState : NSObject
@@ -1606,6 +1686,24 @@ int main(int argc, const char *argv[])
       }];
 
       WaitForVideoPlayersReady(renderer, timedOutVideoURLs, 5.0);
+      const RenderState &renderState = [evaluator renderState];
+      PendingVideos pending;
+      for (const auto &path : renderState.getVideoLayerPaths()) {
+        const auto &layer = renderState.getLayerMustCheckIfValid(path);
+        if (layer.isValid() && layer.video && layer.video->playbackType == VideoPlaybackType::SYNCHRONOUS &&
+            localResources[@(layer.contents)].type == DEResourceTypeVideo) {
+          NSURL *url = [renderer.mediaManager videoURLWithId:layer.contents];
+          if (!url.isFileURL) {
+            return Fail([NSString stringWithFormat:@"frame %zu missing synchronous video resource", frameIndex]);
+          }
+          pending.emplace(path, url);
+        }
+      }
+      if (!pending.empty() &&
+          (!SeekSynchronousVideos(renderer.outputView.layer, renderState, pending, frameIndex, CACurrentMediaTime() + 5.0) ||
+           !pending.empty() || testEvaluator->frameNumber() != frameIndex + 1)) {
+        return Fail([NSString stringWithFormat:@"frame %zu could not sample synchronous video", frameIndex]);
+      }
 
       __block DRImage *image = nil;
       if (composited) {
@@ -1658,7 +1756,6 @@ int main(int argc, const char *argv[])
 
       NSMutableArray<NSDictionary *> *layers = [NSMutableArray array];
       NSMutableSet<NSString *> *unavailable = [NSMutableSet set];
-      const RenderState &renderState = [evaluator renderState];
       std::function<void(const RenderLayerHierarchy &)> walk =
         [&](const RenderLayerHierarchy &hierarchy) {
           const RenderLayer &layer = renderState.getLayerMustCheckIfValid(hierarchy.layerPath);

@@ -183,6 +183,72 @@ def printDrag (lock : Bool) (ds : List Nat) : IO Unit := do
     s := s.step lock d
     IO.println s.moved
 
+-- Two visible, single-copy fields. Taps have passed hit testing and slop checks.
+-- Each action ends with one idle tick: the only possible graph input is a
+-- submitted → dismiss self-edge, read one tick after Enter. No typing or host UI.
+inductive Field where
+  | native | imported
+  deriving DecidableEq
+
+inductive Action where
+  | tap (hit : Option Field)
+  | enter
+
+-- Focus and the field pulsing submitted on the action tick. Before the fix
+-- neither field required explicit dismissal.
+def fieldEvent (fixed : Bool) (active : Option Field) (action : Action) :
+    Option Field × Option Field :=
+  let keep := fixed && decide (active = some .imported)
+  match action with
+  | .tap hit => (if hit.isSome || !keep then hit else active, none)
+  | .enter => (if keep then active else none, active)
+
+def idleFocus (wired : Bool) (active submitted : Option Field) : Option Field :=
+  if wired && submitted.isSome && decide (active = submitted) then none else active
+
+theorem enterReports (f : Field) :
+    fieldEvent true (some f) .enter =
+      (if f = .imported then some f else none, some f) := by cases f <;> rfl
+
+theorem outsideTap (f : Field) :
+    fieldEvent true (some f) (.tap none) =
+      (if f = .imported then some f else none, none) := by cases f <;> rfl
+
+theorem tapTransfers (active : Option Field) (f : Field) :
+    fieldEvent true active (.tap (some f)) = (some f, none) := by rfl
+
+theorem enterFeedback (wired : Bool) :
+    let (active, pulse) := fieldEvent true (some .imported) .enter
+    idleFocus wired active pulse = if wired then none else some .imported := by
+  cases wired <;> rfl
+
+theorem oldImportedBlur :
+    (fieldEvent false (some .imported) .enter).1 ≠ some .imported ∧
+    (fieldEvent false (some .imported) (.tap none)).1 ≠ some .imported := by decide
+
+#print axioms enterReports
+#print axioms outsideTap
+#print axioms tapTransfers
+#print axioms enterFeedback
+#print axioms oldImportedBlur
+
+def printFields (active pulse : Option Field) : IO Unit := do
+  for f in [Field.native, Field.imported] do
+    IO.println s!"{decide (active = some f)} {decide (pulse = some f)}"
+
+def printFocusTraces : IO Unit := do
+  let actions : List Action := [.tap (some .native), .tap (some .imported), .tap none, .enter]
+  for wired in [false, true] do
+    for a in actions do
+      for b in actions do
+        for c in actions do
+          let mut active := none
+          for action in [a, b, c] do
+            let (current, pulse) := fieldEvent true active action
+            printFields current pulse
+            active := idleFocus wired current pulse
+            printFields active none
+
 def main : IO Unit := do
   for d in [:5] do
     for mask in [:256] do
@@ -219,3 +285,4 @@ def main : IO Unit := do
       for b in [:7] do
         for c in [:7] do
           printDrag lock [a, b, c]
+  printFocusTraces
