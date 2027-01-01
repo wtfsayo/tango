@@ -162,6 +162,11 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     case cursorColor
     /// When an imported iOS Text Field shows its clear button: one of `clearButtonModes`.
     case clearButton
+    /// Masks the imported iOS field's display and Text output, not the text being edited.
+    case secureText
+    /// The color behind an imported iOS Text Field's typed text: its second Background
+    /// (tag 6), which the component binds to its Display Text's own Background.
+    case textBackground
     case singleLine
     /// What a text field shows while it is empty.
     case placeholder
@@ -203,6 +208,14 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     case paddingLeft
     case paddingRight
     case margin, textStyles, pageOffsetX, shimmer, shimmerWidth
+    /// An imported Screen's content, as Origami's Sublayer Container Stack (port 41):
+    /// 0 First On Top keeps the order the children have, anything else (1 Last On Top)
+    /// draws and hits them in reverse. Layout keeps their order either way.
+    case sublayerStacking
+    /// An imported Screen's content, as Origami's Cap & Baseline (port 417): while it lays
+    /// its children out, each imported text of Auto height takes the room from its first
+    /// line's cap height to its last baseline, and is drawn whole around it.
+    case capBaseline
     case alignment
     /// What a stack does with space its children leave along its axis.
     case distribution
@@ -269,6 +282,8 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .placeholderColor: "Placeholder Color"
         case .cursorColor: "Cursor Color"
         case .clearButton: "Clear Button"
+        case .secureText: "Secure Text"
+        case .textBackground: "Text Background"
         case .fitShape: "Fit Shape to Bounds"
         case .cornerMask: "Rounded Corners"
         case .cornerRadii: "Corner Radii"
@@ -302,6 +317,10 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .pageOffsetX: "Screen X Offset"
         case .shimmer: "Shimmer Progress"
         case .shimmerWidth: "Shimmer Band Width"
+        case .sublayerStacking: "Stack Order"
+        // Not Origami's "Cap & Baseline", so a Group's port of that name, which Tango's
+        // views do not follow, is never matched to it by name.
+        case .capBaseline: "Cap Height & Baseline"
         case .alignment: "Alignment"
         case .distribution: "Distribution"
         case .columns: "Columns"
@@ -351,8 +370,8 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .margin, .textStyles, .cornerRadii, .effects: .array
         case .gradient, .reflectiveProps: .json
         case .reflectiveTint: .color
-        case .pageOffsetX, .shimmer, .shimmerWidth, .cornerMask, .shadowOpacity: .number
-        case .fitShape, .smoothing: .bool
+        case .pageOffsetX, .shimmer, .shimmerWidth, .cornerMask, .shadowOpacity, .sublayerStacking: .number
+        case .fitShape, .smoothing, .capBaseline: .bool
         case .lineCap, .lineJoin, .blendMode: .number
         case .textVerticalAlignment: .text
         case .size: .size
@@ -365,10 +384,11 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
              .scrollDeceleration, .scrollRubberBand, .scrollPageProjection, .scrollPagePadding,
              .scrollSnapResponse, .scrollSnapDamping, .scrollBoundaryResponse, .scrollBoundaryDamping,
              .scrollJumpOffset: .number
-        case .fill, .strokeColor, .shadowColor, .textColor, .placeholderColor, .cursorColor: .color
+        case .fill, .strokeColor, .shadowColor, .textColor, .placeholderColor, .cursorColor, .textBackground: .color
         case .text, .placeholder, .image, .symbol, .fontFamily, .video, .contentMode, .textAlignment, .layout, .axis, .alignment, .distribution,
              .widthMode, .heightMode, .clearButton: .text
-        case .clips, .enabled, .visible, .absolute, .singleLine, .italic, .scrolls, .playing, .loops, .muted, .scrollJumpAnimated: .bool
+        case .clips, .enabled, .visible, .absolute, .singleLine, .italic, .scrolls, .playing, .loops, .muted, .scrollJumpAnimated,
+             .secureText: .bool
         case .scrollJump: .pulse
         }
     }
@@ -421,6 +441,8 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .cursorColor: return .color(ColorValue(red: 0, green: 0.478, blue: 1))
         // Tango's own text fields have no clear button; an imported iOS Text Field stores its setting.
         case .clearButton: return .text("Never")
+        case .secureText: return .bool(false)
+        case .textBackground: return .color(.clear)
         case .textVerticalAlignment: return .text(kind == .textField ? "Middle" : "Top")
         case .characterSpacing: return .number(-10000)
         case .lineHeight, .paragraphSpacing, .textTransform: return .number(0)
@@ -449,6 +471,8 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .pageOffsetX: return .number(0)
         case .shimmer: return .number(-1)
         case .shimmerWidth: return .number(0)
+        case .sublayerStacking: return .number(0)
+        case .capBaseline: return .bool(false)
         case .paddingHorizontal, .paddingVertical, .paddingTop, .paddingBottom, .paddingLeft, .paddingRight: return .number(0)
         case .alignment: return .text("Start")
         case .distribution: return .text("Start")
@@ -1026,6 +1050,10 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         if origamiTransform == true, properties[.blendMode] != nil {
             result.insert(.blendMode, at: result.firstIndex(of: .opacity).map { $0 + 1 } ?? 0)
         }
+        // An imported Screen's content keeps its Stack and Cap & Baseline.
+        if screenContent == true {
+            result += [LayerProperty.sublayerStacking, .capBaseline].filter { properties[$0] != nil }
+        }
         return result
     }
 
@@ -1051,9 +1079,14 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
                let fill = properties.firstIndex(of: .fill) {
                 properties.insert(contentsOf: [.reflectiveTint, .reflectiveProps], at: fill)
             }
-            // Only an imported iOS Text Field, which stores its Clear Button, has a clear button.
+            // Only an imported iOS Text Field, which stores its Clear Button, has a clear button,
+            // and the component's Secure Text, Display Text Background and Character Spacing.
             if kind == .textField, self.properties[.clearButton] != nil, let cursor = properties.firstIndex(of: .cursorColor) {
-                properties.insert(.clearButton, at: cursor + 1)
+                properties.insert(contentsOf: [.clearButton, .secureText], at: cursor + 1)
+                if let color = properties.firstIndex(of: .textColor) { properties.insert(.textBackground, at: color + 1) }
+                if let vertical = properties.firstIndex(of: .textVerticalAlignment) {
+                    properties.insert(.characterSpacing, at: vertical + 1)
+                }
             }
             if kind == .image, origamiTransform == true, let image = properties.firstIndex(of: .image) {
                 properties.insert(.contentMode, at: image + 1)

@@ -242,6 +242,11 @@ public struct Navigation: Sendable, Equatable {
     private var edgeClock = 0.0
     private var edgeStarts: [LayerID: EdgeDrag] = [:]
     private var edgePulses: [LayerID: EdgePulse] = [:]
+    /// Screens a Navigate or Navigate Back has moved since the prototype started. An
+    /// imported material.Screen follows its Start State only until the first of them.
+    private var navigated: Set<LayerID> = []
+    /// Each screen's Starts Presented as its Navigate last read it.
+    private var startStates: [LayerID: Bool] = [:]
 
     public init() {}
 
@@ -271,6 +276,8 @@ public struct Navigation: Sendable, Equatable {
         edges = edges.filter { known.contains($0.key) }
         edgeStarts = edgeStarts.filter { known.contains($0.key) }
         edgePulses = edgePulses.filter { known.contains($0.key) }
+        navigated = navigated.filter(known.contains)
+        startStates = startStates.filter { known.contains($0.key) }
         if let move, !known.contains(move.over) || !known.contains(move.under) {
             self.move = nil
             springMove = nil
@@ -298,6 +305,8 @@ public struct Navigation: Sendable, Equatable {
         edges.removeAll()
         edgeStarts.removeAll()
         edgePulses.removeAll()
+        navigated.removeAll()
+        startStates.removeAll()
         pointer = EdgePointer()
     }
 
@@ -315,26 +324,57 @@ public struct Navigation: Sendable, Equatable {
         }
         guard let first = pages.first else { return }
         start(at: first)
-        for screen in screens where screen.startsPresented == true && screen.id != first && pages.contains(screen.id) {
-            guard !stack.contains(where: { $0.page == screen.id }) else { continue }
+        for screen in screens where screen.startsPresented == true && screen.id != first {
             let node = navigates.first { $0.kind == PatchKind.navigate && $0.layerID == screen.id }
-            let style = node?.inputs["style"].flatMap { Style.named($0.textValue) } ?? .push
-            let origamiTiming = node?.inputs["origamiTiming"]?.boolValue == true
-            let material = node?.inputs["material"]?.boolValue == true
-            let edgeSwipe = node?.inputs["edgeSwipe"]?.boolValue ?? true
-            var entry = Entry(page: screen.id, style: style, edgeSwipe: edgeSwipe, source: node?.id, rank: nextRank)
-            nextRank += 1
-            if material {
-                // As `go` stacks a material.Screen: None switches, Push and Modal keep their timing.
-                entry.origamiTiming = style == .push || style == .modal
-                entry.edgeSwipe = false
-                entry.material = true
-            } else if origamiTiming, style == .push || style == .modal || style == .replace {
-                entry.origamiTiming = true
-                if style == .replace { entry.edgeSwipe = false }
-            }
-            stack.append(entry)
+            presentAtRest(screen.id, style: node?.inputs["style"].flatMap { Style.named($0.textValue) } ?? .push,
+                          origamiTiming: node?.inputs["origamiTiming"]?.boolValue == true,
+                          edgeSwipe: node?.inputs["edgeSwipe"]?.boolValue ?? true,
+                          material: node?.inputs["material"]?.boolValue == true, source: node?.id)
         }
+    }
+
+    /// Puts a screen on the stack already in place, over the screens there, with no
+    /// transition: how a prototype opens on a screen that starts presented, whether its
+    /// layer says so (`Layer.startsPresented`) or its Navigate's Starts Presented input
+    /// is on when the prototype starts. It keeps the style, timing and Edge Swipe given,
+    /// so Navigate Back takes it away the way its Navigate brings it. A screen already
+    /// on the stack, or not among the screens, is left as it is.
+    public mutating func presentAtRest(
+        _ page: LayerID, style: Style, origamiTiming: Bool = false, edgeSwipe: Bool = true,
+        material: Bool = false, source: NodeID? = nil
+    ) {
+        guard pages.contains(page), !stack.contains(where: { $0.page == page }) else { return }
+        var entry = Entry(page: page, style: style, edgeSwipe: edgeSwipe, source: source, rank: nextRank)
+        nextRank += 1
+        if material {
+            // As `go` stacks a material.Screen: None switches, Push and Modal keep their timing.
+            entry.origamiTiming = style == .push || style == .modal
+            entry.edgeSwipe = false
+            entry.material = true
+        } else if origamiTiming, style == .push || style == .modal || style == .replace {
+            entry.origamiTiming = true
+            if style == .replace { entry.edgeSwipe = false }
+        }
+        stack.append(entry)
+    }
+
+    /// Takes a screen off the stack at once, with no transition, uncovering the one
+    /// beneath: a material.Screen whose Start State turns Dismissed before anything has
+    /// navigated it. The first screen, with nothing beneath it, stays.
+    public mutating func dismissAtRest(_ page: LayerID) {
+        guard let index = stack.lastIndex(where: { $0.page == page }), index > 0, springs[page] == nil else { return }
+        if let move, move.over == page || move.under == page { return }
+        stack.remove(at: index)
+    }
+
+    /// Whether a Navigate or Navigate Back has moved this screen since the prototype started.
+    public func hasNavigated(_ page: LayerID) -> Bool { navigated.contains(page) }
+
+    /// Notes a screen's Starts Presented this frame, and says whether it changed since it
+    /// was last noted. The first reading is no change.
+    public mutating func noteStartState(_ page: LayerID, _ presented: Bool) -> Bool {
+        defer { startStates[page] = presented }
+        return startStates[page].map { $0 != presented } ?? false
     }
 
     /// Whether a finger at the left edge can drag the screen on top away: one that Tango
@@ -394,6 +434,7 @@ public struct Navigation: Sendable, Equatable {
         origamiTiming: Bool = false, edgeSwipe: Bool = true, material: Bool = false, source: NodeID? = nil
     ) {
         guard pages.contains(page), let from = current else { return }
+        navigated.insert(page)
         guard from != page else {
             // Present on a shown ios.Screen changes no spring, but still resets its edge
             // swipe and turns Dismissed by Dragging off.
@@ -466,6 +507,7 @@ public struct Navigation: Sendable, Equatable {
     /// Goes back to the screen before. One that is still arriving turns round where it is.
     public mutating func back(response: Double = Navigation.defaultResponse) {
         guard stack.count > 1 else { return }
+        if let top = stack.last { navigated.insert(top.page) }
         let safeResponse = response.isFinite ? max(response, 0.01) : Navigation.defaultResponse
         let top = stack[stack.count - 1]
         if top.style == .replace, top.material || top.origamiTiming {

@@ -9,6 +9,20 @@ nonisolated extension OrigamiGraph {
         180: .characterSpacing, 181: .lineHeight, 182: .paragraphSpacing, 186: .textTransform,
     ]
 
+    /// The published inputs of Origami's iOS Text Field (ios.TextField.diamond) that drive the
+    /// field's own drawing rather than its Text Input: Character Spacing (tag 180), bound to
+    /// both the Display Text and the Placeholder text; the second Background (tag 6), bound to
+    /// the Display Text's Background; and Secure Text (tag 23300), the Option Picker that gives
+    /// the Display Text a bullet for each character of the Text Input's text.
+    static func textFieldProperty(tag: UInt64) -> LayerProperty? {
+        switch tag {
+        case 180: .characterSpacing
+        case 6: .textBackground
+        case 23300: .secureText
+        default: nil
+        }
+    }
+
     /// `connected` holds the ids of the inputs cables arrive at.
     func applyText(_ source: SourcePatch, to layer: inout Layer, connected: Set<UInt64> = []) throws {
         func input(_ tag: UInt64) -> Value? {
@@ -35,8 +49,15 @@ nonisolated extension OrigamiGraph {
             if source.builtin == 7010 {
                 layer.set(.placeholder, .text(""))
                 layer.set(.fill, .color(.clear))
-            } else if source.prototype == "ios.TextField", layer.properties[.cursorColor] == nil {
-                layer.set(.cursorColor, .color(sourceProfile.sRGBColor(ResolvedLayer.origamiDefaultCursor)))
+            } else if source.prototype == "ios.TextField" {
+                if layer.properties[.cursorColor] == nil {
+                    layer.set(.cursorColor, .color(sourceProfile.sRGBColor(ResolvedLayer.origamiDefaultCursor)))
+                }
+                // Auto (-10000) sets none, as the Text Layers it is bound to take it.
+                if let spacing = input(180)?.coerced(to: .number),
+                   spacing != LayerProperty.characterSpacing.defaultValue(for: .textField) {
+                    layer.set(.characterSpacing, spacing)
+                }
             }
             return
         }

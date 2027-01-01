@@ -48,6 +48,7 @@ let inspectorSections: [(title: String, symbol: String, rows: [InspectorRow])] =
         .one("layout"), .one("axis"), .one("columns"), .one("alignment"), .one("distribution"), .one("spacing"),
         .group("Padding", ["paddingHorizontal", "paddingVertical"], ["H", "V"]),
         .group("Sides", ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft"], ["T", "R", "B", "L"]),
+        .one("sublayerStacking"), .one("capBaseline"),
     ]),
     ("Scrolling", "scroll", [
         .one("pageSize"), .one("scrollPagePadding"), .one("scrollPageProjection"),
@@ -69,7 +70,8 @@ let inspectorSections: [(title: String, symbol: String, rows: [InspectorRow])] =
     ("Text", "textformat", [
         .one("text"), .one("placeholder"), .one("fontFamily"),
         .group("Size & Weight", ["fontSize", "fontWeight"], ["pt", "wt"]), .one("italic"),
-        .one("textColor"), .one("placeholderColor"), .one("cursorColor"), .one("clearButton"), .one("textAlignment"), .one("textVerticalAlignment"),
+        .one("textColor"), .one("textBackground"), .one("placeholderColor"), .one("cursorColor"), .one("clearButton"), .one("secureText"),
+        .one("textAlignment"), .one("textVerticalAlignment"),
         .one("characterSpacing"), .one("lineHeight"), .one("paragraphSpacing"), .one("textTransform"),
         .one("singleLine"), .one("padding"),
     ]),

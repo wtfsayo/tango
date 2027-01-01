@@ -332,6 +332,12 @@ extension ResolvedLayer {
             )
             if autoWidth { width = measured.width }
             if autoHeight { height = measured.height }
+            // Cap & Baseline measures an Auto height (not a stretched one) from the first
+            // line's cap height to the last baseline (CustomYogaMeasurements.cpp, measureText).
+            if let caps = capBaseline(width: autoWidth || value(.singleLine).boolValue ? nil : width) {
+                if autoWidth { width = caps.width }
+                height = caps.height
+            }
         } else if value(.fitShape).boolValue {
             let bounds = origamiShapePath(value(.shapePath)).boundingBoxOfPath
             if autoWidth { width = bounds.width }
@@ -797,6 +803,32 @@ extension ResolvedLayer {
         return (size, bounds, anchorFreeChildren(in: bounds, restoringMaskSlots: true))
     }
 
+    /// What Cap & Baseline measures this text as, or nil when it is measured whole: it must
+    /// be marked (`measuresCapBaseline`) and of Auto height.
+    private func capBaseline(width: Double?) -> TextMeasurer.CapBaseline? {
+        guard measuresCapBaseline, kind == .text, mode(.heightMode) == "Auto" else { return nil }
+        return TextMeasurer.capBaseline(
+            value(.text).textValue, fontSize: value(.fontSize).numberValue, weight: value(.fontWeight).numberValue,
+            family: value(.fontFamily).textValue, italic: value(.italic).boolValue, styles: value(.textStyles).arrayValue,
+            maxWidth: width, fallbackFace: origamiFallbackFace, typography: OrigamiTextLayout.Typography(self)
+        )
+    }
+
+    /// Origami lays a Cap & Baseline text out by its cap height and draws it in its whole
+    /// box: the alignment insets measureText sets move the frame up by the room above the
+    /// cap height and make it taller by that and the room below the baseline
+    /// (RenderStateBuilder.cpp, copyLayoutFromYoga).
+    private mutating func applyCapBaselineInsets() {
+        guard let caps = capBaseline(width: mode(.widthMode) == "Auto" || value(.singleLine).boolValue ? nil : size.width) else { return }
+        let origin = self.origin, anchor = self.anchor
+        let whole = Size2(width: size.width, height: (size.height + caps.above + caps.below).clampedFinite)
+        overrides[.size] = .size(whole)
+        overrides[.position] = .point(Point2(
+            x: (origin.x - anchorOffset.x + anchor.x * whole.width).clampedFinite,
+            y: (origin.y - caps.above - anchorOffset.y + anchor.y * whole.height).clampedFinite
+        ))
+    }
+
     /// Lays this layer and its children out. `known` holds the wanted sizes of its subtree
     /// as it is now (`Wanted`), with this layer's at `slot`; when there is none (the root,
     /// or a view that was moved or laid out once already) they are worked out here.
@@ -808,6 +840,13 @@ extension ResolvedLayer {
             return
         }
         let (size, bounds, hasMaskGroups) = prepareLayout(width: width, height: height, known: known, at: slot, finalHeight: finalHeight)
+        defer {
+            if isScreenContent {
+                for index in children.indices where children[index].measuresCapBaseline {
+                    children[index].applyCapBaselineInsets()
+                }
+            }
+        }
         defer {
             if hasMaskGroups {
                 for index in children.indices where children[index].isMaskGroup {
@@ -1121,6 +1160,49 @@ public enum TextMeasurer {
             cache[asked] = size
         }
         return size
+    }
+
+    /// An imported text measured for Cap & Baseline: its width, the height from its first
+    /// line's cap height to its last baseline, and the room its drawing takes above and
+    /// below that (DTTextBuilder's `measureFromCapHeightToBaselineWithSize:`).
+    public struct CapBaseline: Hashable, Sendable {
+        public var width: Double
+        public var height: Double
+        public var above: Double
+        public var below: Double
+    }
+
+    private static let capBaselines = Mutex<[Asked: CapBaseline]>([:])
+
+    /// Measures imported text the way Origami's Cap & Baseline does, remembered like `measure`.
+    public static func capBaseline(
+        _ text: String, fontSize: Double, weight: Double, family: String = "", italic: Bool = false,
+        styles: [Value] = [], maxWidth: Double?, fallbackFace: String? = nil,
+        typography: OrigamiTextLayout.Typography = OrigamiTextLayout.Typography()
+    ) -> CapBaseline {
+        let asked = Asked(
+            text: text, fontSize: fontSize, weight: weight, family: family, italic: italic, styles: styles, maxWidth: maxWidth,
+            fonts: FontBook.generation, origami: true, fallbackFace: fallbackFace, typography: typography
+        )
+        if let known = capBaselines.withLock({ $0[asked] }) { return known }
+        let font = font(size: fontSize, weight: weight, family: family, italic: italic)
+        let layout = OrigamiTextLayout(text, styles: styles, font: font, family: family,
+                                       fallbackFace: fallbackFace, typography: typography)
+        let sizing = layout.layout(width: maxWidth ?? .greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        let bounds = sizing.boundingRect
+        // The cap height and baseline count from the top of the bounding rect, which starts
+        // at its own y (`lineOffsetAdjustment`).
+        let measured = CapBaseline(
+            width: Double(bounds.width),
+            height: Double(sizing.insetFromTopToBaseline - sizing.insetFromTopToCapHeight),
+            above: Double(sizing.insetFromTopToCapHeight + bounds.minY),
+            below: Double(bounds.height - (sizing.insetFromTopToBaseline + bounds.minY))
+        )
+        capBaselines.withLock { cache in
+            if cache.count >= mostKept { cache.removeAll(keepingCapacity: true) }
+            cache[asked] = measured
+        }
+        return measured
     }
 
     /// Sets the text with Core Text and reads its size: what `measure` remembers.

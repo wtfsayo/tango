@@ -279,7 +279,7 @@ enum StandardPatches {
             kind: PatchKind.navigate,
             name: "Navigate",
             category: .state,
-            summary: "Shows a screen. A pulse brings its screen in over the one showing: pushed in from the side, up from the bottom, faded in, or switched at once. A pushed screen can be swiped back from the left edge unless Edge Swipe is off. Material Screen switches to an imported material.Screen's own timing: a delayed stiff spring for Push and a 100-point rise and fade for Modal, with no edge swipe.",
+            summary: "Shows a screen. A pulse brings its screen in over the one showing: pushed in from the side, up from the bottom, faded in, or switched at once. A pushed screen can be swiped back from the left edge unless Edge Swipe is off. Material Screen switches to an imported material.Screen's own timing: a delayed stiff spring for Push and a 100-point rise and fade for Modal, with no edge swipe. Starts Presented, on when the prototype starts, opens with the screen already in place; an imported material.Screen keeps following it until the screen is first navigated.",
             inputs: [
                 PortSpec("go", "Go", .pulse),
                 PortSpec("style", "Style", .text, .text(Navigation.Style.push.rawValue), options: Navigation.Style.allCases.map(\.rawValue)),
@@ -287,6 +287,7 @@ enum StandardPatches {
                 PortSpec("origamiTiming", "Origami Timing", .bool),
                 PortSpec("edgeSwipe", "Edge Swipe", .bool, .bool(true)),
                 PortSpec("material", "Material Screen", .bool),
+                PortSpec("startsPresented", "Starts Presented", .bool),
             ],
             outputs: [
                 PortSpec("progress", "Progress", .number),

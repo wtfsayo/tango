@@ -451,6 +451,7 @@ public struct PatchGuide: Sendable {
                 "origamiTiming": "Use Origami’s screen springs instead of Response for Push and Modal, including the return trip.",
                 "edgeSwipe": "On by default. While on, a pushed screen can be dragged back from the left edge; off locks that swipe, as on a checkout step. A modal never swipes back.",
                 "material": "Set on Navigates imported from a material.Screen. Its Push is a stiff spring that starts a tenth of a second after the pulse and slides in from the right, its Modal rises 100 points and fades over 0.4 seconds in and 0.25 seconds out, and None switches in place with Navigate Back switching straight back. It never swipes back from the edge.",
+                "startsPresented": "Read when the prototype starts: on opens it with this screen already in place over the first, with no transition, as an Origami Screen whose Start State is Presented. Later changes do nothing, except on a Navigate imported from a material.Screen, which shows or hides its screen at once until it is first presented or dismissed.",
             ],
             outputs: [
                 "progress": "How much of the screen is in place: 0 while it is away, 1 while it shows, and in between as it arrives or leaves.",

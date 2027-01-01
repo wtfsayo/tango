@@ -172,6 +172,8 @@ public struct PatchRegistry: Sendable {
             inputs.append(Port(id: "keyboardType", name: "Keyboard Type", type: .number, defaultValue: .number(0)))
             inputs.append(Port(id: "keyboardTheme", name: "Keyboard Theme", type: .number, defaultValue: .number(0)))
             inputs.append(Port(id: "setText", name: "Set Text", type: .pulse, defaultValue: .pulse(false)))
+            // Enable Spellcheck (layer port 307), ios.TextField's Spellcheck Bar.
+            inputs.append(Port(id: "spellcheck", name: "Enable Spellcheck", type: .bool, defaultValue: .bool(false)))
             outputs.append(Port(id: "keyboardHeight", name: "Keyboard Height", type: .number, defaultValue: .number(0)))
         }
         return NodePorts(inputs: inputs, outputs: outputs)

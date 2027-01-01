@@ -2226,29 +2226,38 @@ public final class LayerRenderer {
         let family = node.value(.fontFamily).textValue
         let weight = finite(node.value(.fontWeight).numberValue, or: 400)
         let italic = node.value(.italic).boolValue
+        // Character Spacing is bound to the Display Text, the Placeholder text and the Text
+        // Size that measures the Display Text, so it spaces whichever is drawn and the overflow.
+        let typography = OrigamiTextLayout.Typography(characterSpacing: node.value(.characterSpacing).numberValue)
         func measure(_ string: String) -> Size2 {
             let size = TextMeasurer.measure(string, fontSize: fontSize, weight: weight, family: family, italic: italic,
-                                            maxWidth: nil, origami: true, fallbackFace: node.origamiFallbackFace)
+                                            maxWidth: nil, origami: true, fallbackFace: node.origamiFallbackFace,
+                                            typography: typography)
             return Size2(width: max(finite(size.width), 0), height: max(finite(size.height), 0))
         }
         let typed = node.value(.text).textValue
+        // Secure Text swaps bullets in for the Display Text (`fieldDisplayText`); the field
+        // measures, cuts and places those, and its Text stays as typed.
+        let secure = node.value(.secureText).boolValue
+        let display = node.fieldDisplayText
         let editing = node.isEditing
         let clearShown = node.showsClearButton
         let containerWidth = max(width - (clearShown ? ResolvedLayer.clearColumnWidth : 0), 0)
         let inner = max(containerWidth - 4, 0)
         // The field compares the text's width with the Text Container's. Once editing ends,
         // text that overflows is cut to the longest start that fits, less 2 characters, and
-        // "..." is added.
-        let fullSize = typed.isEmpty ? nil : measure(typed)
+        // "..." is added. Secure Text is left out of the And that cuts it: its longest start
+        // that fits stays whole, with no "...".
+        let fullSize = display.isEmpty ? nil : measure(display)
         let overflows = fullSize.map { $0.width >= containerWidth } ?? false
-        var shown = typed
+        var shown = display
         if overflows, !editing {
-            var fit = 0, over = typed.count + 1
+            var fit = 0, over = display.count + 1
             while over - fit > 1 {
                 let middle = (fit + over) / 2
-                if measure(String(typed.prefix(middle))).width <= containerWidth { fit = middle } else { over = middle }
+                if measure(String(display.prefix(middle))).width <= containerWidth { fit = middle } else { over = middle }
             }
-            shown = String(typed.prefix(max(fit - 2, 0))) + "..."
+            shown = secure ? String(display.prefix(fit)) : String(display.prefix(max(fit - 2, 0))) + "..."
         }
         let string = typed.isEmpty ? node.value(.placeholder).textValue : shown
         let drawn = overflows && !editing ? measure(shown) : fullSize ?? measure(string)
@@ -2272,14 +2281,21 @@ public final class LayerRenderer {
         let inputs = ImportedText(
             text: string, styles: [], family: family, fallbackFace: node.origamiFallbackFace, size: fontSize,
             weight: weight, italic: italic, color: typed.isEmpty ? placeholderColor(of: node, typed: textColor) : textColor,
-            alignment: alignment, vertical: "Middle", singleLine: false, fonts: FontBook.generation
+            alignment: alignment, vertical: "Middle", singleLine: false, fonts: FontBook.generation, typography: typography
         )
+        // The Text Background is the Display Text's own Background, which a Text Layer gives
+        // its text (DRTextLayer's bgColor); the Placeholder text has none.
+        let background = typed.isEmpty ? ColorValue.clear : finiteColor(node.value(.textBackground).colorValue)
         let textAlignment: NSTextAlignment = alignment == "Center" ? .center : alignment == "Right" ? .right : .left
-        text.show(inputs, alignment: textAlignment, vertical: .middle) {
+        text.show(ImportedFieldText(text: inputs, background: background), alignment: textAlignment, vertical: .middle) {
             var base: [NSAttributedString.Key: Any] = [:]
             base[.foregroundColor] = PlatformColor(cgColor: inputs.color.cgColor)
+            if background.alpha > 0 {
+                base[NSAttributedString.Key(kCTBackgroundColorAttributeName as String)] = background.cgColor
+            }
             return OrigamiTextLayout(inputs.text, styles: [], font: baseFont, family: inputs.family,
-                                     fallbackFace: inputs.fallbackFace, alignment: textAlignment, base: base)
+                                     fallbackFace: inputs.fallbackFace, alignment: textAlignment,
+                                     typography: inputs.typography, base: base)
         }
 
         // The Animated Cursor: 2 points wide, 1.3 times the font size tall, fully rounded,
@@ -2297,6 +2313,13 @@ public final class LayerRenderer {
         clear.fillColor = (node.isClearPressed ? Self.pressedClearColor : Self.clearColor).cgColor
         clear.contentsScale = scale
         clear.position = CGPoint(x: finite(width - 24.5), y: finite(height / 2 - 8.5))
+    }
+
+    /// What an imported iOS Text Field's Display Text is set from: its text and the
+    /// background its Text Background gives it.
+    nonisolated private struct ImportedFieldText: Hashable {
+        var text: ImportedText
+        var background: ColorValue
     }
 
     /// What imported text is set from. The faces Core Text knows are part of it: a family

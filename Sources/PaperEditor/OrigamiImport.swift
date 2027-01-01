@@ -280,6 +280,9 @@ nonisolated struct OrigamiGraph {
         let topPages = Set(children.filter(\.isPage).map(\.id))
         let initialPages = Set(patchOrder.compactMap { id -> LayerID? in
             guard let page = layers[id]?.id, topPages.contains(page), setting("Start State", on: id)?.boolValue == true else { return nil }
+            // A cabled Start State is read by the screen's Navigate as the prototype starts.
+            if let start = patches[id]?.inputs.first(where: { $0.name == "Start State" }),
+               connections.contains(where: { $0.2 == id && $0.3 == start.id }) { return nil }
             return page
         })
         // Tango stops hit testing at the front screen. Shared controls must stay
@@ -728,6 +731,47 @@ nonisolated struct OrigamiGraph {
                 if present { usesShow = true } else { usesBack = true }
                 routedInputs[id, default: [:]][port.id] = .init(node: present ? show.id : back.id, port: "go")
             }
+            // A cabled Start State is read as the prototype starts (ios.Screen and
+            // desktop.Screen: And with When Prototype Starts into the Switch's Flip), and by
+            // material.Screen until either of its switches is pulsed.
+            if let start = source.inputs.first(where: { $0.name == "Start State" }), used.contains(start.id) {
+                routedInputs[id, default: [:]][start.id] = .init(node: show.id, port: "startsPresented")
+            }
+            // A cabled Transition picks the style each time Present or Dismiss runs, as the
+            // body's Option Pickers read it every frame; under material.Screen it also picks
+            // what Previous Screen Scale and the Push Background reach.
+            var liveTransition: PortRef?
+            if source.prototype != "desktop.Screen",
+               let transition = source.inputs.first(where: { $0.name == "Transition" }), used.contains(transition.id) {
+                let material = source.prototype == "material.Screen"
+                let index = PatchNode(kind: "value", position: .init(x: origin.x - 1008, y: origin.y - 216),
+                                      name: "\(layer.name) Transition",
+                                      inputs: ["value": setting("Transition", on: id)?.coerced(to: .number) ?? .number(material ? 1 : 0)],
+                                      valueType: .number)
+                let styles: [Navigation.Style] = material ? [.modal, .push, .replace] : [.push, .modal, .replace]
+                var picker = PatchNode(kind: "origamiOptionPicker", position: .init(x: origin.x - 672, y: origin.y - 216),
+                                       name: "\(layer.name) Style", valueType: .text)
+                picker.inputCount = styles.count
+                for (slot, choice) in styles.enumerated() { picker.inputs["value\(slot)"] = .text(choice.rawValue) }
+                generated += [index, picker]
+                let value = PortRef(node: index.id, port: "value")
+                cables.append(Connection(from: value, to: .init(node: picker.id, port: "option")))
+                cables.append(Connection(from: .init(node: picker.id, port: "value"), to: .init(node: show.id, port: "style")))
+                routedInputs[id, default: [:]][transition.id] = .init(node: index.id, port: "value")
+                liveTransition = value
+            }
+            /// What a transition patch reaches under each Transition, live when it is cabled.
+            func transitionEnd(_ node: PatchNode, push: Double, other: Double) {
+                guard let liveTransition else { return }
+                var picker = PatchNode(kind: "origamiOptionPicker", position: .init(x: node.position.x - 336, y: node.position.y),
+                                       name: "\(node.name ?? "") End", valueType: .number)
+                picker.inputCount = 3
+                // material.Screen's Transition: 0 Modal, 1 Push, 2 None.
+                for (slot, end) in [other, push, other].enumerated() { picker.inputs["value\(slot)"] = .number(end) }
+                generated.append(picker)
+                cables.append(Connection(from: liveTransition, to: .init(node: picker.id, port: "option")))
+                cables.append(Connection(from: .init(node: picker.id, port: "value"), to: .init(node: node.id, port: "end")))
+            }
             for port in source.outputs {
                 guard let name = screenOutput(port, from: source) else { continue }
                 if used.contains(port.id) { usesShow = true }
@@ -738,6 +782,7 @@ nonisolated struct OrigamiGraph {
                                           inputs: ["start": .number(1), "end": .number(style == .push ? 0.85 : 1)],
                                           valueType: .number)
                     generated.append(scale)
+                    transitionEnd(scale, push: 0.85, other: 1)
                     cables.append(Connection(from: .init(node: show.id, port: "progress"),
                                              to: .init(node: scale.id, port: "progress")))
                     routedOutputs[id, default: [:]][port.id] = .init(node: scale.id, port: "value")
@@ -763,6 +808,7 @@ nonisolated struct OrigamiGraph {
                                          inputs: ["start": .number(0), "end": .number(style == .push ? 0.8 : 0)],
                                          valueType: .number)
                 generated.append(backdrop)
+                transitionEnd(backdrop, push: 0.8, other: 0)
                 cables.append(Connection(from: .init(node: show.id, port: "progress"),
                                          to: .init(node: backdrop.id, port: "progress")))
                 cables.append(Connection(from: .init(node: backdrop.id, port: "value"),
@@ -1490,6 +1536,16 @@ nonisolated struct OrigamiGraph {
                         continue
                     }
                     if page, name == "start state" || name == "transition" { continue }
+                    // A Screen passes Stack and Cap & Baseline to its Sublayer Container
+                    // unchanged; they move to its content view below.
+                    if page, port.tag == 41 || name == "stack", let number = value.coerced(to: .number) {
+                        layer.set(.sublayerStacking, number)
+                        continue
+                    }
+                    if page, port.tag == 417 || name == "cap & baseline", let flag = value.coerced(to: .bool) {
+                        layer.set(.capBaseline, flag)
+                        continue
+                    }
                     if page, source.prototype == "ios.Screen", name == "edge swipe", case .bool = value { continue }
                     // Tag 29 is the stroke's Position, not the layer's translation.
                     if port.tag == 29, name == "position", kind == .view || kind == .ellipse {
@@ -1553,6 +1609,12 @@ nonisolated struct OrigamiGraph {
                     // Editing or Always, by number as its Option Picker takes it.
                     if port.tag == 28600, source.prototype == "ios.TextField" {
                         layer.set(.clearButton, .text(LayerProperty.clearButtonModes[ResolvedLayer.clearButtonMode(value)]))
+                        continue
+                    }
+                    // Its second Background (tag 6) is bound to the Display Text's Background, not
+                    // the field's, and Secure Text (tag 23300) picks bullets for what it displays.
+                    if source.prototype == "ios.TextField", let property = Self.textFieldProperty(tag: port.tag) {
+                        if let converted = value.coerced(to: property.type) { layer.set(property, converted) }
                         continue
                     }
                     let property: LayerProperty?
@@ -1854,6 +1916,9 @@ nonisolated struct OrigamiGraph {
                         alias = port.outlineProperty?.rawValue
                     case (PatchKind.view, _) where input && shadowProperty(port, at: index) != nil:
                         alias = shadowProperty(port, at: index)?.rawValue
+                    case (PatchKind.view, _) where input && source.prototype == "ios.TextField"
+                        && Self.textFieldProperty(tag: port.tag) != nil:
+                        alias = Self.textFieldProperty(tag: port.tag)?.rawValue
                     // A text's own typography (`textTypography`), by tag; another layer's is not drawn.
                     case (PatchKind.view, _) where input && Self.textTypography[port.tag] != nil && layers[id]?.kind == .text:
                         alias = Self.textTypography[port.tag]?.rawValue
@@ -2041,6 +2106,15 @@ nonisolated struct OrigamiGraph {
                     guard let property = mapped[port.id].flatMap(LayerProperty.init(rawValue:)), moved.contains(property) else { continue }
                     routedInputs[id, default: [:]][port.id] = .init(node: content, port: property.rawValue)
                 }
+                // Stack and Cap & Baseline have no port of their name on a view: the Screen's
+                // own reach its content's (ios.Screen.diamond: Content Stack, Layout Cap & Baseline).
+                for port in source.inputs {
+                    let property: LayerProperty
+                    if port.tag == 41 || port.name == "Stack" { property = .sublayerStacking }
+                    else if port.tag == 417 || port.name == "Cap & Baseline" { property = .capBaseline }
+                    else { continue }
+                    routedInputs[id, default: [:]][port.id] = .init(node: content, port: property.rawValue)
+                }
             }
             nodes[id] = mutable
             ports[id] = mapped
@@ -2049,7 +2123,7 @@ nonisolated struct OrigamiGraph {
 
     private static let screenLayout: Set<LayerProperty> = [
         .fill, .layout, .axis, .alignment, .distribution, .spacing,
-        .paddingLeft, .paddingRight, .paddingTop, .paddingBottom,
+        .paddingLeft, .paddingRight, .paddingTop, .paddingBottom, .sublayerStacking, .capBaseline,
     ]
     private static let materialLayout = screenLayout.union([.scale])
 

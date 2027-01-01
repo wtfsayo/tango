@@ -60,6 +60,10 @@ public struct OrigamiTextLayout {
         public let boundingRect: CGRect
         /// The rect Core Text set the text in (`inputRectUsedForSizing`).
         public let sizingRect: CGRect
+        /// From the top of the sizing rect to the first line's cap height, and to the last
+        /// line's baseline, which Cap & Baseline measures between.
+        public var insetFromTopToCapHeight: CGFloat = 0
+        public var insetFromTopToBaseline: CGFloat = 0
     }
 
     /// The text layer's own typography, which DTTextBuilder's `applyTextSettings:` reads
@@ -113,6 +117,9 @@ public struct OrigamiTextLayout {
     public let naturalLineHeight: CGFloat
     /// Line Height as given, 0 for auto (`_lineHeight`).
     public let givenLineHeight: CGFloat
+    /// The largest cap height of the Text Styles' faces, 0 without any (`_capHeight`):
+    /// where an empty text's cap height sits.
+    public let capHeight: CGFloat
 
     /// `family` is what Tango stores for the text's face, and `styles` its Text Style
     /// Builder runs, which keep Origami's face names.
@@ -132,6 +139,7 @@ public struct OrigamiTextLayout {
             faces.append((fields[2].textValue, FontBook.font(family: face.family, size: fields[3].numberValue,
                                                             weight: face.weight, italic: face.italic)))
         }
+        capHeight = faces.map { CTFontGetCapHeight($0.font) }.max() ?? 0
         if faces.isEmpty {
             let face = family.isEmpty ? fallbackFace ?? "System" : Self.face(family: family)
             faces = [(face, font)]
@@ -181,6 +189,7 @@ public struct OrigamiTextLayout {
         let lines = CTFrameGetLines(frame) as? [CTLine] ?? []
         var width: CGFloat = 0
         var height = minHeight
+        var toCapHeight: CGFloat = 0, toBaseline: CGFloat = 0
         if !lines.isEmpty {
             var origins = [CGPoint](repeating: .zero, count: lines.count)
             CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
@@ -189,14 +198,35 @@ public struct OrigamiTextLayout {
                 width = max(width, CGFloat(CTLineGetTypographicBounds(line, nil, &descent, nil)))
             }
             height = sizingRect.height - origins[origins.count - 1].y + descent
+            // The first line's cap height is the largest of its runs' fonts', or its
+            // ascent less its descent when none has one; the last line's origin is the
+            // baseline.
+            var ascent: CGFloat = 0, firstDescent: CGFloat = 0
+            _ = CTLineGetTypographicBounds(lines[0], &ascent, &firstDescent, nil)
+            var fontCapHeight: CGFloat = 0
+            for run in CTLineGetGlyphRuns(lines[0]) as? [CTRun] ?? [] {
+                let attributes = CTRunGetAttributes(run) as? [NSAttributedString.Key: Any] ?? [:]
+                if let value = attributes[NSAttributedString.Key(kCTFontAttributeName as String)] {
+                    fontCapHeight = max(fontCapHeight, CTFontGetCapHeight(value as! CTFont))
+                }
+            }
+            toCapHeight = sizingRect.height - origins[0].y - (fontCapHeight > 0 ? fontCapHeight : ascent - firstDescent)
+            toBaseline = sizingRect.height - origins[origins.count - 1].y
+        } else {
+            // An empty text is one line tall, its cap height centered in it.
+            toCapHeight = (minHeight - capHeight) / 2
+            toBaseline = toCapHeight + capHeight
         }
         if adjustment > 0 { height += adjustment }
         height = max(height, minHeight)
-        return Sizing(
+        var sizing = Sizing(
             frame: frame,
             boundingRect: CGRect(x: 0, y: offset, width: min(size.width, ceil(width)), height: min(size.height, height)),
             sizingRect: sizingRect
         )
+        sizing.insetFromTopToCapHeight = toCapHeight
+        sizing.insetFromTopToBaseline = toBaseline
+        return sizing
     }
 
     /// DTFontLineHeight: iOS's line heights for the faces Origami measured them for, so a

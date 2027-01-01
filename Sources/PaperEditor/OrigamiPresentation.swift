@@ -87,6 +87,8 @@ nonisolated extension OrigamiGraph.SourcePort {
         case 303: return "setText"
         case 304: return "keyboardType"
         case 306: return "keyboardTheme"
+        // Enable Spellcheck, published by ios.TextField as Spellcheck Bar (tag 28400).
+        case 307, 28400: return "spellcheck"
         default: break
         }
         switch name {
@@ -95,6 +97,7 @@ nonisolated extension OrigamiGraph.SourcePort {
         case "Set Text": return "setText"
         case "Keyboard Type": return "keyboardType"
         case "Keyboard Theme", "Appearance": return "keyboardTheme"
+        case "Enable Spellcheck", "Spellcheck Bar": return "spellcheck"
         default: return nil
         }
     }
@@ -441,13 +444,38 @@ nonisolated extension OrigamiGraph {
                 link(split, "left", .paddingLeft)
             }
             var liveAxis: PortRef?
+            // A Screen's Layout turns its content's layout on and off while Direction picks
+            // which; both reach the Sublayer Container as on a Group.
+            let screen = screenContainerViews[id] != nil
+            let layoutInput = screen ? patch.inputs.first(where: { $0.tag == 408 || $0.name == "Layout" }) : nil
+            var liveLayout: PortRef?
             if let direction = patch.inputs.first(where: { ($0.tag == 401 || $0.name == "Direction") && connected.contains($0.id) }) {
                 let layout = helper("layoutDirection")
                 generated.append(layout)
                 routedInputs[id, default: [:]][direction.id] = .init(node: layout.id, port: "direction")
-                link(layout, "layout", .layout)
+                if layoutInput != nil { liveLayout = .init(node: layout.id, port: "layout") } else { link(layout, "layout", .layout) }
                 link(layout, "axis", .axis)
                 liveAxis = .init(node: layout.id, port: "axis")
+            }
+            if let layoutInput, connected.contains(layoutInput.id) || liveLayout != nil {
+                var arrange = helper("origamiOptionPicker")
+                arrange.name = "Layout"
+                arrange.valueType = .text
+                arrange.inputCount = 2
+                arrange.position.y -= 240
+                arrange.inputs["value0"] = .text("None")
+                if let liveLayout {
+                    cables.append(.init(from: liveLayout, to: .init(node: arrange.id, port: "value1")))
+                } else {
+                    arrange.inputs["value1"] = .text(setting("Direction", on: id)?.numberValue == 2 ? "Wrap" : "Stack")
+                }
+                if connected.contains(layoutInput.id) {
+                    routedInputs[id, default: [:]][layoutInput.id] = .init(node: arrange.id, port: "option")
+                } else {
+                    arrange.inputs["option"] = .number(setting("Layout", on: id)?.boolValue == true ? 1 : 0)
+                }
+                generated.append(arrange)
+                link(arrange, "value", .layout)
             }
             if let spacing = patch.inputs.first(where: \.isLayoutSpacing), connected.contains(spacing.id) || liveAxis != nil {
                 var layout = helper("origamiSpacingLayout")
@@ -473,6 +501,8 @@ nonisolated extension OrigamiGraph {
                     guard let input = port.textInputControl else { continue }
                     if input == "keyboardType" || input == "keyboardTheme" {
                         field.inputs[input] = (values[port.id] ?? port.defaultValue)?.coerced(to: .number)
+                    } else if input == "spellcheck" {
+                        field.inputs[input] = (values[port.id] ?? port.defaultValue)?.coerced(to: .bool)
                     }
                     routedInputs[id, default: [:]][port.id] = .init(node: field.id, port: input)
                 }

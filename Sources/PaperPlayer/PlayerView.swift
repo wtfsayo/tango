@@ -319,9 +319,12 @@ public final class PlayerView: UIView, UIKeyInput {
     /// sheet's own text field above the player keeps it.
     private func followFocus() {
         let editing = host.runtime.isEditingText
-        guard editing != showsKeyboard else { return }
+        let spelling: UITextSpellCheckingType = host.runtime.keyboardSpellcheck ? .yes : .no
+        guard editing != showsKeyboard || spelling != spellCheckingType else { return }
+        let gainingFocus = editing && !showsKeyboard
         showsKeyboard = editing
-        if editing, !isFirstResponder, isShowing { becomeFirstResponder() }
+        spellCheckingType = spelling
+        if gainingFocus, !isFirstResponder, isShowing { becomeFirstResponder() }
         if isFirstResponder { reloadInputViews() }
     }
 

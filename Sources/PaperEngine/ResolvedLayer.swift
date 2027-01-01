@@ -62,6 +62,9 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
     public var playhead: Playhead?
     /// An imported Push screen keeps its backdrop when its spring settles.
     public var importedPush: ImportedPush?
+    /// Set on an imported text whose Screen content lays it out with Cap & Baseline on
+    /// (`markCapBaselineChildren`): layout measures it from cap height to baseline.
+    package internal(set) var measuresCapBaseline = false
 
     // Camera streams and held frames are pictures, not seekable movie files.
     package static func isCameraFrame(_ source: String) -> Bool {
@@ -152,6 +155,12 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
             }
             start = end
         }
+        // An imported Screen's Stack set to Last On Top reverses the z-order it sends to
+        // the render state, loop copies included, and not the order layout reads
+        // (EvalLayerEnumerator.cpp, setReverseSublayerZIndex).
+        if isScreenContent, OrigamiAnimation.integer(value(.sublayerStacking).numberValue) != 0 {
+            ordered.reverse()
+        }
         return ordered
     }
 
@@ -230,6 +239,18 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         case 3: return true
         default: return false
         }
+    }
+
+    // The stock component trims five joined strings of 100 bullets. Its Option Picker
+    // feeds both Display Text and the published Text output, not the editing buffer.
+    static func maskedText(_ typed: String) -> String {
+        String(repeating: "•", count: typed.prefix(500).count)
+    }
+
+    public var fieldDisplayText: String {
+        let typed = value(.text).textValue
+        guard origamiFieldCursor != nil, value(.secureText).boolValue else { return typed }
+        return Self.maskedText(typed)
     }
 
     /// Whether `point` (in this layer's parent coordinates) is on the Clear column of the
@@ -311,6 +332,17 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
             children = []
         } else {
             children = layer.children.map { ResolvedLayer($0, overrides: overrides) }.filter(\.isThere)
+            if isScreenContent { markCapBaselineChildren() }
+        }
+    }
+
+    /// Origami's Cap & Baseline on a Screen's Sublayer Container reaches the text layers it
+    /// holds while its Layout is on (`parentUsesCapHeightBaseline_` in
+    /// render_layer_configurator.cpp); each measures that way only at Auto height.
+    private mutating func markCapBaselineChildren() {
+        let on = value(.capBaseline).boolValue && arrangesChildren
+        for index in children.indices where children[index].kind == .text && children[index].origamiTransform {
+            children[index].measuresCapBaseline = on
         }
     }
 
@@ -370,6 +402,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         children = layer.children.flatMap { child in
             ResolvedLayer.instances(of: child, loops: loops, repeats: repeats, index: index, inherited: inside)
         }
+        if isScreenContent { markCapBaselineChildren() }
     }
 
     private static func instances(

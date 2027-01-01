@@ -899,6 +899,8 @@ public final class Runtime {
         let field: ResolvedLayer.Hit
         let type: Value
         let appearance: Value
+        /// Enable Spellcheck (layer port 307), which ios.TextField publishes as Spellcheck Bar.
+        let spellcheck: Bool
     }
     private var keyboardStatus: KeyboardStatus?
     /// Origami's text input status as the fields leave it during a frame, and as Text Input
@@ -933,6 +935,9 @@ public final class Runtime {
 
     /// Whether a text field has focus, so typing belongs to it.
     public var isEditingText: Bool { focus != nil }
+
+    /// The spellcheck setting when the current field gained focus.
+    public var keyboardSpellcheck: Bool { keyboardStatus?.spellcheck ?? false }
 
     private var hoverPoint: Point2?
     /// The mouse buttons held (`InputEvent.mouseButtons`), and where the pointer is while
@@ -2508,13 +2513,33 @@ public final class Runtime {
             case let .videoTime(layer):
                 outputs[index] = videoRows(of: layer, asking: frameCount)
             case let .navigate(layer):
-                // Inputs: go, style, response, origamiTiming, edgeSwipe, material.
+                // Inputs: go, style, response, origamiTiming, edgeSwipe, material, startsPresented.
                 let edgeSwipe = inputs.count > 4 ? (inputs[4].first?.boolValue ?? true) : true
                 let style = Navigation.Style.named(inputs[1].first?.textValue ?? "") ?? .push
                 let origamiTiming = inputs[3].first?.boolValue == true
                 let material = inputs.count > 5 ? (inputs[5].first?.boolValue ?? false) : false
                 let imported = material || (origamiTiming && (style == .push || style == .modal || style == .replace))
                 if let layer {
+                    // Starts Presented is read when the prototype starts, before Go, as
+                    // ios.Screen's Switch takes its Start State flip before Present. An
+                    // imported material.Screen's Start State picks between its two switches
+                    // (material.Screen.diamond, State State): until either is pulsed it is
+                    // the screen's presence, and a change shows or hides it at once.
+                    let starts = inputs.count > 6 ? (inputs[6].first?.boolValue ?? false) : false
+                    let changed = navigation.noteStartState(layer, starts)
+                    // A prototype previewed from a later screen starts there alone, as
+                    // `Navigation.start(at:screens:navigates:)` does.
+                    let opening = startPage == nil || startPage == navigation.pages.first
+                    if frameCount == 1 ? (starts && opening) : (material && changed && !navigation.hasNavigated(layer)) {
+                        if starts {
+                            navigation.presentAtRest(layer, style: style, origamiTiming: origamiTiming, edgeSwipe: edgeSwipe,
+                                                     material: material, source: node.id)
+                        } else {
+                            navigation.dismissAtRest(layer)
+                        }
+                        if imported { refreshNavigateOutputs(for: layer, before: index) }
+                        stillActive = true
+                    }
                     if inputs[0].contains(where: \.pulseValue) {
                         var previousPages: [LayerID] = []
                         if imported, style == .replace {
@@ -2565,6 +2590,7 @@ public final class Runtime {
                     count = inherited > 1 ? inherited : own
                 }
                 evaluateTextInput(at: index, layer: layer, inputs: inputs, count: count,
+                                  secureText: driven[layer]?[LayerProperty.secureText.rawValue],
                                   focusChanged: &focusChanged, keyboard: &focusedKeyboard)
             case let .swipe(layer):
                 // Outputs: left, right, up, down.
@@ -3890,7 +3916,7 @@ public final class Runtime {
     }
 
     private func evaluateTextInput(at index: Int, layer: LayerID, inputs: [[Value]], count: Int?,
-                                   focusChanged: inout Bool, keyboard: inout KeyboardStatus?) {
+                                   secureText: [Value]?, focusChanged: inout Bool, keyboard: inout KeyboardStatus?) {
         let imported = count != nil
         if let count, count < outputs[index].count {
             for row in count..<outputs[index].count {
@@ -3916,15 +3942,24 @@ public final class Runtime {
             }
             // TextInputLayerPatch follows Text until the first Set Text or Begin Editing.
             // From then on the field owns its string, independently for each loop index.
+            let previous = setText ? fieldText[hit] : nil
             let shown: String
             if imported, setText || fieldText[hit] == nil {
-                shown = value(6, row)?.textValue ?? layersByID[layer]?.value(.text).textValue ?? ""
+                shown = value(7, row)?.textValue ?? layersByID[layer]?.value(.text).textValue ?? ""
                 if setText || focus == hit { fieldText[hit] = shown }
             } else {
                 shown = text(of: hit)
             }
             // Emptied by a Clear last frame: the empty Text arrives now, with its Changed.
-            var changed = setText ? rows[row][0] != .text(shown) : fieldChanged.contains(hit) || fieldsClearedBefore.contains(hit)
+            let secure: Bool
+            if let secureText, !secureText.isEmpty {
+                secure = secureText[row % secureText.count].boolValue
+            } else {
+                secure = imported && layersByID[layer]?.properties[.secureText]?.boolValue == true
+            }
+            let published = secure ? ResolvedLayer.maskedText(shown) : shown
+            var changed = setText ? (previous.map { $0 != shown } ?? (rows[row][0] != .text(published)))
+                                  : fieldChanged.contains(hit) || fieldsClearedBefore.contains(hit)
             if pulsed(2, row), !shown.isEmpty {
                 // The field empties now, but Text gives what was there for this one frame
                 // more: a Clear that comes from the field's own Return (through a cycle, which
@@ -3939,15 +3974,17 @@ public final class Runtime {
             if focus == hit, textInputStatus?.field != hit || setText || pulsed(2, row) || fieldChanged.contains(hit) {
                 textInputStatus = OrigamiTextInputStatus(field: hit, keyboardType: rows[row].count > 4 ? value(3, row) : nil)
             }
-            rows[row][0] = .text(shown)
+            rows[row][0] = .text(published)
             rows[row][1] = .bool(focus == hit)
             rows[row][2] = .pulse(changed)
             rows[row][3] = .pulse(!setText && fieldSubmitted.contains(hit))
             if rows[row].count > 4 {
                 rows[row][4] = device["keyboard.height"]?.coerced(to: .number) ?? .number(0)
                 if focus == hit {
+                    // Origami configures the keyboard on entry and when switching fields.
+                    let spellcheck = keyboardStatus?.field == hit ? keyboardStatus?.spellcheck : value(6, row)?.boolValue
                     keyboard = KeyboardStatus(field: hit, type: value(3, row) ?? .number(0),
-                                              appearance: value(4, row) ?? .number(0))
+                                              appearance: value(4, row) ?? .number(0), spellcheck: spellcheck ?? false)
                 }
             }
         }

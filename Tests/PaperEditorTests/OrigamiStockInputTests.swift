@@ -181,10 +181,7 @@ struct OrigamiStockInputTests {
         ])
     }
 
-    /// Cables a root Value patch into every published input, edits each Value, saves and
-    /// reopens. Every input the import routes must still reach its destination and deliver
-    /// the edit there. Inputs it cannot route are gaps: listed, and written to the report,
-    /// not asserted away.
+    /// Each published input must keep its own route and deliver an edit or pulse after reopening.
     @Test func everyRoutedStockInputCarriesAnEditAfterReopening() async throws {
         let folders = try OrigamiFixture.stockFolders()
         try #require(folders.count == 67)
@@ -378,8 +375,12 @@ struct OrigamiStockInputTests {
                 .map { "\($0.key)×\($0.value)" }.joined(separator: " ")
         }
         let routed = rows.filter { !$0.route.isGap }
-        for row in routed {
-            #expect(row.edited, "\(row.component): \(row.input) never received a test edit")
+        for row in rows {
+            if row.route.isGap {
+                Issue.record("\(row.component): \(row.input) is \(row.route.rawValue): \(row.note)")
+            } else {
+                #expect(row.edited, "\(row.component): \(row.input) never received a test edit")
+            }
         }
         var summary = ["Stock published inputs: \(rows.count)"]
         summary.append(Route.allCases.map { route in "\(route.rawValue) \(rows.filter { $0.route == route }.count)" }
@@ -390,7 +391,6 @@ struct OrigamiStockInputTests {
         summary.append("Tango cables from the driver: \(histogram(routed.map(\.cables)))")
         summary.append("readers at the destination: \(histogram(routed.map(\.readers)))")
         print(summary.joined(separator: "\n"))
-        for gap in rows where gap.route.isGap { print("gap\t" + gap.line) }
         if let path = ProcessInfo.processInfo.environment["TANGO_ORIGAMI_STOCK_INPUT_REPORT"] {
             let header = "component\tinput\ttype\troute\tunused\treads\troutes\tcables\treaders\tedited\tnote"
             try ([header] + rows.map(\.line)).joined(separator: "\n")
