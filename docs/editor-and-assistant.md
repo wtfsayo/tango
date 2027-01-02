@@ -846,7 +846,7 @@ For a local movie, choose **Touch → Video Metering** on its Video view and con
 
 **Clone Layer** mirrors the selected view at its own size from the clone’s top left. Pick a different **Layer** or connect a layer reference. Copy both views together to point the new clone at the new source. Missing sources and cycles show nothing. A frame can draw up to 20,000 mirrored views.
 
-On an imported view, **Scale Y** and **Scale Z** follow **Scale** until you set them separately. A number wired to the original Scale input drives all three axes. A 3D vector drives each axis independently. A point or size supplies X and Y and sets depth to zero.
+On an imported view, **Scale Y** and **Scale Z** follow **Scale** until you set them separately. A number wired to the original Scale input drives all three axes. A 3D vector drives each axis independently. A point or size supplies X and Y and sets depth to zero. On a **3D Scene**, these controls scale the whole view without changing the objects inside it.
 
 **Perspective Group** gives its children one camera. Change **Perspective**, **Camera Origin** or **Camera Rotation** to move the scene. Set Perspective to zero for a flat projection. Nested perspective groups share the outer camera. Wrap a group in a regular view to give it a separate camera or rotate the whole picture.
 
@@ -922,7 +922,7 @@ An Origami Point set to Size imports as Make Size. Edit Width and Height separat
 
 Point 4D, Edges and Corner Radius unpack in source order: X/Y/Z/W, top/right/bottom/left and top left/top right/bottom left/bottom right. **Spacing** and **Spacing Unpack** keep each axis’s distance and mode together, including in loops. Use **Spacing Axis** to change either input. **Spacing Layout** reads the stack’s active axis and maps Between to Space Between and Around to Space Evenly.
 
-Tango keeps linear and radial gradients saved directly on a fill or Color Value, including stop order, opacity and radial ratio. A connected color overrides a saved fill.
+Tango keeps linear and radial gradients saved directly on a fill or Color Value, including stop order, opacity and radial ratio. A connected color overrides a saved fill. Use **Gradient Option Picker** to switch between gradients and solid colors. Connect **Gradient** to a view’s Gradient and **First Color** to inputs that take a single color.
 
 Origami’s **Gradient Builder** keeps every stop in port order. Each stop is a JSON object with a hex `color` and a `progress`. Add stops from the patch’s menu. A **Gradient Value** passes the stops through a Color Value or published input. Edit the builder to change every connected fill, or disconnect a Gradient Value and edit just that branch.
 

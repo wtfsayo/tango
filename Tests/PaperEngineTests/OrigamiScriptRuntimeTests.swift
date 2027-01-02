@@ -63,6 +63,18 @@ import PaperModel
         #expect(!heard.lines.contains { $0.isError })
     }
 
+    @Test func integerInputAndOutputKeepRepresentableValuesAboveTheOldClamp() {
+        let (runtime, _) = make("""
+        var patch = new Patch();
+        patch.inputs = [new PatchInput("Index", types.INTEGER, 0)];
+        patch.outputs = [new PatchOutput("Result", types.INTEGER, 0)];
+        patch.evaluate = function() { patch.outputs[0].value = patch.inputs[0].value; };
+        return patch;
+        """, inputs: [slot("1000", "Index", .number)], outputs: [slot("1001", "Result", .number)])
+        let result = runtime.run(inputs: [[.number(9.21e18)]], dt: frame, time: 0)
+        #expect(result.outputs == [[.number(9.21e18)]])
+    }
+
     @Test func aScriptReadsAndWritesItsPortsByValue() {
         let (runtime, heard) = make("""
         var patch = new Patch();

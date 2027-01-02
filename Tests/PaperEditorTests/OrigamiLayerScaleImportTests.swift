@@ -49,9 +49,35 @@ import PaperEngine
         #expect(try axes(store.document, card.id) == SIMD3(3, 3, -0.5))
     }
 
-    @Test(arguments: [UInt64(2), 1, 0])
-    func cableDrivesEachAxis(type: UInt64) throws {
-        let result = try OrigamiImport.load(Self.graph(scale: [1, 0.25, 4], source: type))
+    @Test func sceneViewAxesStaySeparateFromObjectScaleAfterReopening() throws {
+        let result = try OrigamiImport.load(Self.graph(scale: [-2, 0.5, -10000], builtin: 14000))
+        #expect(!result.warnings.contains { $0.contains("Nonuniform scale") }, "\(result.warnings)")
+        let store = DocumentStore(package: result.package)
+        let view = try #require(store.document.screen.children.first { $0.scene != nil })
+        #expect(view.inputs.contains(ViewInput(.scaleY)) && view.inputs.contains(ViewInput(.scaleZ)))
+        #expect(try axes(store.document, view.id) == SIMD3(-2, 0.5, -2))
+        store.setProperty(.scale, of: view.id, to: .number(3))
+        #expect(try axes(store.document, view.id) == SIMD3(3, 0.5, 3))
+        store.setProperty(.scaleZ, of: view.id, to: .number(-4))
+
+        let box = SceneObject(id: "box", name: "Box", shape: .box, values: ["scale": .number(5), "scaleY": .number(6)])
+        var document = store.document
+        document.screen.update(view.id) { $0.scene?.objects.append(box) }
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: document.encoded()))
+        runtime.tick(dt: 0)
+        let resolved = try #require(runtime.resolved.find(view.id))
+        #expect(resolved.scaleAxes == SIMD3(3, 0.5, -4))
+        let object = try #require(resolved.scene?.object(box.id))
+        #expect(SceneMath.size(of: object) == SIMD3(5, 6, 5))
+
+        var native = Layer(name: "Native", kind: .view)
+        native.scene = SceneUse(objects: [box], values: [:])
+        #expect(!native.inputs.contains(ViewInput(.scaleY)) && !native.inputs.contains(ViewInput(.scaleZ)))
+    }
+
+    @Test(arguments: [UInt64(2), 1, 0], [UInt64(7000), 14000])
+    func cableDrivesEachAxis(type: UInt64, builtin: UInt64) throws {
+        let result = try OrigamiImport.load(Self.graph(scale: [1, 0.25, 4], source: type, builtin: builtin))
         #expect(!result.warnings.contains { $0.contains("omitted") || $0.contains("could not be represented") }, "\(result.warnings)")
         #expect(!result.warnings.contains { $0.contains("Scale") }, "\(result.warnings)")
         let store = DocumentStore(package: result.package)
@@ -66,6 +92,8 @@ import PaperEngine
         case 2:
             store.setLiteral(.array([.number(2), .number(0.5), .number(1)]), node: source.id, port: "value")
             #expect(try axes(store.document, card.id) == SIMD3(2, 0.5, 1))
+            store.setLiteral(.array([.number(-2), .number(-10000), .number(-0.75)]), node: source.id, port: "value")
+            #expect(try axes(store.document, card.id) == SIMD3(-2, -2, -0.75))
             store.setLiteral(.array([.number(3), .number(-10000), .number(-10000)]), node: source.id, port: "value")
             #expect(try axes(store.document, card.id) == SIMD3(3, 3, 3))
         case 1:
@@ -85,9 +113,9 @@ import PaperEngine
         #expect(try axes(document, card.id) == SIMD3(1, 0.25, 4))
     }
 
-    /// A Layer patch (builtin 7000) “Card” with a 100 × 40 Size and a Scale vector, and
-    /// optionally a Value patch “Source” of Origami type `source` cabled into that Scale.
-    static func graph(scale: [Double], source: UInt64? = nil) -> Data {
+    /// A Layer or 3D Scene with a 100 × 40 Size and a Scale vector, and optionally
+    /// a Value patch “Source” of Origami type `source` cabled into that Scale.
+    static func graph(scale: [Double], source: UInt64? = nil, builtin: UInt64 = 7000) -> Data {
         var b = OrigamiFixture.Builder()
         let root = b.file()
         let patch = b.table(11, source == nil ? [3, 9] : [3, 9, 10])
@@ -105,16 +133,17 @@ import PaperEngine
         let layer = b.table(11, [0, 1, 4, 5])
         b.link(patches + 4, layer)
         b.number(b.slot(layer, 0), 42, 8)
-        b.number(b.slot(layer, 1), 7000, 2)
+        b.number(b.slot(layer, 1), builtin, 2)
         let name = b.string("Card")
         b.link(b.slot(layer, 4), name)
         let inputs = b.vector(2)
         b.link(b.slot(layer, 5), inputs)
         let size = OrigamiFixture.sizePort(&b, id: 99, name: "Size", widthMode: 0, width: 100, heightMode: 0, height: 40)
         b.link(inputs + 4, size)
-        let port = b.table(5, [0, 2, 3, 4])
+        let port = b.table(5, [0, 1, 2, 3, 4])
         b.link(inputs + 8, port)
         b.number(b.slot(port, 0), 98, 8)
+        b.number(b.slot(port, 1), 13, 8)
         let label = b.string("Scale")
         b.link(b.slot(port, 2), label)
         let info = OrigamiFixture.typeInfo(&b, type: 2)

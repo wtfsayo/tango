@@ -1010,6 +1010,14 @@ import Testing
         abs(a.x - b.x) < tolerance && abs(a.y - b.y) < tolerance
     }
 
+    @Test func fractionalMapOptionsDoNotRoundUpOrStartLocationTracking() throws {
+        let map = make(["style": .number(1.9), "appearance": .number(0.9),
+                        "userLocationMode": .number(0.9), "useDeviceLocation": .bool(true)])
+        #expect(map.out("locatingUser") == .bool(false))
+        let request = try #require(map.requests().first)
+        #expect(request.style == 1 && request.appearance == 0)
+    }
+
     @Test func refusalBeforeTheFirstFixEndsLocatingWithoutRestartingTheRequest() {
         let map = make(["userLocationMode": .number(1), "useDeviceLocation": .bool(true)])
         map.runtime.tick(dt: frame)

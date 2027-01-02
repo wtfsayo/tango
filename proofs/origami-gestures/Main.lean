@@ -1857,6 +1857,70 @@ def printTraces : IO Unit := do
 
 end ScreenSelector
 
+namespace ImportedIndex
+
+-- The argument is the integral part after the source's floating-point grid snap.
+def narrow (n : Int) : Int :=
+  if n ≥ 9223372036854775808 then 9223372036854775807
+  else if n ≤ -9223372036854775808 then -9223372036854775808 else n
+
+theorem inRange (n : Int) (lo : -9223372036854775808 ≤ n) (hi : n < 9223372036854775808) :
+    narrow n = n := by
+  unfold narrow
+  split
+  · omega
+  · split <;> omega
+
+theorem oldClampLostRow :
+    narrow 2000000000000000 % 3 ≠ (1000000000000000 : Int) % 3 := by decide
+
+def groupEnd (start rows count : Int) : Int :=
+  if count = -1 ∨ count < -start then rows else start + min (rows - start) count
+
+theorem bounded (start rows count : Int) (h : 0 ≤ start) (k : start < rows) :
+    0 ≤ groupEnd start rows count ∧ groupEnd start rows count ≤ rows := by
+  unfold groupEnd
+  split <;> omega
+
+theorem fillsRemainder (start rows count : Int) (h : rows - start ≤ count) :
+    groupEnd start rows count = rows := by unfold groupEnd; split <;> omega
+
+#print axioms inRange
+#print axioms oldClampLostRow
+#print axioms bounded
+#print axioms fillsRemainder
+
+def printTraces : IO Unit := do
+  for n in ([-10000000000000000000, -2000000000000000, -2, 0, 1, 2000000000000000,
+             10000000000000000000] : List Int) do
+    IO.println (narrow n)
+    for start in [0:5] do
+      -- The first row is false, all following rows true.
+      IO.println (decide (groupEnd start 5 (narrow n) > max start 1))
+
+end ImportedIndex
+
+namespace SceneScale
+
+def axis (x saved : Int) := if saved = -10000 then x else saved
+
+theorem independent (x y : Int) (h : y ≠ -10000) : axis x y = y := by simp [axis, h]
+theorem follows (x : Int) : axis x (-10000) = x := by simp [axis]
+theorem oldUniformLostMirror : axis 2 (-3) ≠ 2 := by decide
+
+#print axioms independent
+#print axioms follows
+#print axioms oldUniformLostMirror
+
+def printTraces : IO Unit := do
+  let axes : List Int := [-10000, -3, 0, 1, 2]
+  for x in ([-2, 0, 3] : List Int) do
+    for y in axes do
+      for z in axes do
+        IO.println s!"{x} {axis x y} {axis x z}"
+
+end SceneScale
+
 def main : IO Unit := do
   for schedule in [:6] do
     for mask in [:256] do
@@ -1934,3 +1998,5 @@ def main : IO Unit := do
   ScreenStack.printTraces
   PlaybackPort.printTraces
   ScreenSelector.printTraces
+  ImportedIndex.printTraces
+  SceneScale.printTraces

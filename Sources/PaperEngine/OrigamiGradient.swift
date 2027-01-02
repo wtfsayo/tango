@@ -43,6 +43,7 @@ public struct LayerGradient: Sendable, Hashable {
     /// The patches that produce a gradient or relay one.
     public static let builderKind = "origamiGradientBuilder"
     public static let relayKind = "origamiGradientValue"
+    public static let pickerKind = "origamiGradientOptionPicker"
     public static let fillKind = "origamiGradientFill"
 
     /// Reads a Gradient input. Nil for anything without a `stops` array, the empty default
@@ -59,20 +60,22 @@ public struct LayerGradient: Sendable, Hashable {
             }
         }
         if case let .text(type)? = fields["type"], type == Shape.radial.rawValue { shape = .radial } else { shape = .linear }
-        stops = items.compactMap { item in
-            guard case let .object(stop) = item else { return nil }
-            let color: ColorValue
-            switch stop["color"] {
-            case let .color(value)?: color = value
-            case let .text(hex)?: color = ColorValue(hex: hex) ?? .black
-            default: color = .black
-            }
-            guard case let .number(position)? = stop["position"] else { return Stop(position: 0, color: color) }
-            return Stop(position: position, color: color)
-        }
+        stops = items.compactMap(Self.readStop)
         start = point(fields["start"]) ?? .zero
         end = point(fields["end"]) ?? Point2(x: 1, y: 1)
         if case let .number(ratio)? = fields["ratio"] { self.ratio = ratio } else { ratio = 1 }
+    }
+
+    fileprivate static func readStop(_ item: Value) -> Stop? {
+        guard case let .object(stop) = item else { return nil }
+        let color: ColorValue
+        switch stop["color"] {
+        case let .color(value)?: color = value
+        case let .text(hex)?: color = ColorValue(hex: hex) ?? .black
+        default: color = .black
+        }
+        guard case let .number(position)? = stop["position"] else { return Stop(position: 0, color: color) }
+        return Stop(position: position, color: color)
     }
 
     public var value: Value {
@@ -129,14 +132,17 @@ extension LayerGradient {
                       start: start, end: end)
     }
 
+    fileprivate static func solid(_ input: Value) -> LayerGradient {
+        LayerGradient(shape: .linear, stops: [Stop(position: 0, color: input.converted(to: .color).colorValue)],
+                      start: .zero, end: .init(x: 1, y: 1))
+    }
+
     /// BaseSplitterPatch<Color> clamps every stop in the document's color space, not
     /// its position or the gradient's geometry (splitter.h, dmath.h). Keep the original
     /// value when nothing clips, especially for extended sRGB colors from Display P3.
     fileprivate static func relay(_ input: Value, space: OrigamiColorSpace) -> (Value, ColorValue) {
         let parsed = LayerGradient(input)
-        var gradient = parsed ?? LayerGradient(
-            shape: .linear, stops: [Stop(position: 0, color: input.converted(to: .color).colorValue)],
-            start: .zero, end: .init(x: 1, y: 1))
+        var gradient = parsed ?? solid(input)
         var changed = parsed == nil
         for index in gradient.stops.indices {
             let color = space.sourceComponents(of: gradient.stops[index].color)
@@ -204,6 +210,23 @@ extension StandardPatches {
                 ratio: radial ? inputs[3].first?.numberValue ?? 1 : 1)
             // Always one value, whatever loops arrive.
             ctx.outputs = [[gradient.value, .color(gradient.firstColor)]]
+        },
+        PatchDefinition(kind: LayerGradient.pickerKind, name: "Gradient Option Picker", category: .state,
+            summary: "Chooses a gradient or solid color by option.",
+            inputs: [PortSpec("option", "Option", .number), PortSpec("value", "Value", .json, .color(.black))],
+            outputs: [PortSpec("gradient", "Gradient", .json), PortSpec("color", "First Color", .color)],
+            variableInputs: VariableInputs(standard: 3, range: 1...100)
+        ).wholeLoop { ctx in
+            // COLOR is GradientColor, even for a solid or an empty choice’s typed default.
+            // Unlike the splitter, the picker does not clamp the selected stops.
+            ctx.outputs = ctx.optionRows(type: .color) { input in
+                if case let .object(fields) = input, case let .array(items)? = fields["stops"] {
+                    let first = items.lazy.compactMap(LayerGradient.readStop).first
+                    return [input, .color(first?.color ?? .clear)]
+                }
+                let solid = LayerGradient.solid(input)
+                return [solid.value, .color(solid.firstColor)]
+            }
         },
         PatchDefinition(kind: LayerGradient.relayKind, name: "Gradient Value", category: .utility,
             summary: "Shares a gradient or solid color with both gradient and single-color inputs.",

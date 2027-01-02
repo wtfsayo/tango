@@ -80,7 +80,7 @@ nonisolated extension OrigamiGraph {
                     if let value = values[input.id] ?? input.defaultValue { patch.inputs[port] = value }
                     if port == "showScale", cabled(input) || patch.inputs[port]?.boolValue == true { drawsScale = true }
                     if port == "showCompass" { showsCompass = cabled(input) || patch.inputs[port]?.boolValue != false }
-                    if port == "userLocationMode", cabled(input) || (patch.inputs[port]?.numberValue ?? 0).whole != 0 {
+                    if port == "userLocationMode", cabled(input) || OrigamiAnimation.integer(patch.inputs[port]?.numberValue ?? 0) != 0 {
                         showsUser = true
                     }
                     // The patch takes it, not the view.

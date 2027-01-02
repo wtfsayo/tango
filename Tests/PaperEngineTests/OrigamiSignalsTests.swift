@@ -92,6 +92,21 @@ import PaperModel
         #expect(step(7) == .number(0))
     }
 
+    @Test func decimalPlacesAndCursorUseTheIntegerPortGrid() throws {
+        var round = EvalContext(inputs: [.number(12.345), .number(1.9)], outputs: [.number(0), .number(0), .number(0)],
+                                state: nil, dt: 0, time: 0, valueType: .number)
+        try definition("origamiRound").evaluate(&round)
+        #expect(round.outputs == [.number(12.3), .number(12.3), .number(12.4)])
+        let cursor = try definition("origamiMouseCursor")
+        let size = Size2(width: 16, height: 16)
+        for (value, expected) in [(2.9, 2), (2.999999, 3), (19.9, 19), (20, nil), (-1, nil)] as [(Double, Int?)] {
+            var context = EvalContext(inputs: [.number(value), .text(""), .pulse(true), .size(size)],
+                                      outputs: [], state: nil, dt: 0, time: 0, valueType: .number)
+            cursor.evaluate(&context)
+            #expect(context.effects == (expected.map { [.mouseCursor(index: $0, image: "", size: size)] } ?? []))
+        }
+    }
+
     @Test func roundAndCurvePreserveOrigamiSemantics() throws {
         var round = EvalContext(inputs: [.number(-1.234), .number(2)], outputs: [.number(0), .number(0), .number(0)], state: nil, dt: 0, time: 0, valueType: .number)
         try definition("origamiRound").evaluate(&round)

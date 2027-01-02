@@ -57,6 +57,18 @@ import Testing
         #expect(runtime.takeEffects() == [.origamiHaptic(.impactHeavy)])
     }
 
+    @Test func outOfRangeTrackpadChoicesDoNotTriggerFeedback() {
+        var graph = Graph()
+        let mac = graph.add(PatchNode(kind: "origamiHapticmacOS", inputs: ["type": .number(1e30)]))
+        let button = graph.add(PatchNode(kind: PatchKind.button))
+        graph.connect(from: .init(node: button, port: "pressed"), to: .init(node: mac, port: "play"))
+        let runtime = Runtime(document: PaperModel.Document(graph: graph))
+        runtime.tick(dt: 0)
+        runtime.press(control: button)
+        runtime.tick(dt: 0)
+        #expect(runtime.takeEffects().isEmpty)
+    }
+
     @Test func agentEditsCustomPatternsAndTrackpadTypeAcrossReopening() throws {
         let data = OrigamiStructureImportTests.file([
             .init(id: 1, builtin: 7108, name: "Feedback", inputs: [

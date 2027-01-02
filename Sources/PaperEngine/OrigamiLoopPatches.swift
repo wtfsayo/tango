@@ -63,7 +63,7 @@ extension StandardPatches {
                 guard start < rows.count else { break }
                 let count = OrigamiAnimation.integer(group.numberValue)
                 // Diamond compares an unsigned end index to the input length.
-                let end = count == -1 || start + count < 0 ? rows.count : min(rows.count, start + count)
+                let end = count == -1 || count < -start ? rows.count : start + min(rows.count - start, count)
                 let any = end > start && rows[start..<end].contains(where: \.boolValue)
                 ctx.outputs.append([.bool(any)])
                 start = max(start, end)

@@ -149,11 +149,10 @@ nonisolated extension OrigamiGraph {
         if !OrigamiLayerScale.isAuto(z) { layer.set(.scaleZ, .number(z)) }
     }
 
-    /// The imported 2D view a cable into `target` scales, when `target` is its Scale.
-    /// A Scene 3D view and a particle emitter's Scale are not the view's axes.
+    /// A 3D Scene's Scale transforms the outer view. An emitter's Scale sizes particles.
     func scaleTarget(_ id: UInt64, target: PortRef) -> Layer? {
         guard target.port == LayerProperty.scale.rawValue, let source = patches[id],
-              source.builtin != Self.view3DBuiltin, source.builtin != 7005 else { return nil }
+              source.builtin != 7005 else { return nil }
         // A material Screen's Scale reaches its content (`screenContentProperties`).
         if let content = screenContainers[id]?.sublayer, screenContainerViews[id]?.sublayer == target.node { return content }
         guard let node = nodes[id], node.id == target.node, node.kind == PatchKind.view,

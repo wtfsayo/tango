@@ -343,6 +343,11 @@ import PaperModel
         #expect(OrigamiJSON.integer(-1.5) == -1)
         #expect(OrigamiJSON.integer(2.9999999) == 3)
         #expect(OrigamiJSON.integer(.nan) == 0)
+        // Diamond’s divide, round and multiply move these doubles by one ULP.
+        #expect(OrigamiJSON.integer(9.1e18) == 9_100_000_000_000_001_024)
+        #expect(OrigamiJSON.integer(Double(Int.min)) == -9_223_372_036_854_774_784)
+        #expect(OrigamiJSON.integer(.greatestFiniteMagnitude) == Int.max)
+        #expect(OrigamiJSON.integer(-.greatestFiniteMagnitude) == Int.min)
         let gradient: Value = .object(["stops": .array([.object(["color": .text("FF000080")])])])
         #expect(OrigamiJSON.read(gradient, as: .color) == .color(ColorValue(red: 1, green: 0, blue: 0, alpha: 128.0 / 255)))
     }

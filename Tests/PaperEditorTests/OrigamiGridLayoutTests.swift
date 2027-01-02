@@ -35,6 +35,15 @@ import Testing
         #expect(runtime.outputValues(size) == Array(repeating: Value.size(.init(width: 52, height: 10.25)), count: 3))
     }
 
+    @Test func negativeColumnCanReflectTheLowestIndex() {
+        let grid = PatchNode(kind: "origamiGridLayout", inputs: [
+            "index": .number(Double(Int.min).nextDown), "columns": .number(-1), "itemHeight": .number(1), "padding": .number(0),
+        ])
+        let runtime = Runtime(document: PaperModel.Document(graph: Graph(nodes: [grid])))
+        runtime.tick(dt: 0)
+        #expect(runtime.outputValue(.init(node: grid.id, port: "position"))?.pointValue.y == -Double(Int.min))
+    }
+
     @Test func fractionalRowAndColumnUseDifferentConversions() throws {
         var graph = Graph()
         let grid = graph.add(PatchNode(kind: "origamiGridLayout", inputs: [

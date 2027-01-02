@@ -60,6 +60,24 @@ import PaperModel
         }
     }
 
+    @Test func largeIndicesWrapWithoutCollapsingAndLargeGroupsConsumeTheRemainder() throws {
+        var graph = Graph()
+        let rows = graph.add(PatchNode(kind: "origamiLoop", inputs: ["count": .number(3)]))
+        let select = graph.add(PatchNode(kind: "origamiLoopSelect", inputs: ["indices": .number(2e15)]))
+        let groups = graph.add(PatchNode(kind: "loopBuilder", inputs: [
+            "value0": .number(1), "value1": .number(1e30),
+        ], inputCount: 2))
+        let any = graph.add(PatchNode(kind: "origamiLoopAny"))
+        for target in [select, any] {
+            graph.connect(from: .init(node: rows, port: "index"), to: .init(node: target, port: "loop"))
+        }
+        graph.connect(from: .init(node: groups, port: "loop"), to: .init(node: any, port: "grouping"))
+        let runtime = Runtime(document: try Document.decode(from: Document(graph: graph).encoded()))
+        runtime.tick(dt: 0)
+        #expect(runtime.outputValues(.init(node: select, port: "loop")) == [.number(2)])
+        #expect(runtime.outputValues(.init(node: any, port: "any")) == [.bool(false), .bool(true)])
+    }
+
     @Test func emptyIndexLoopsSelectNothingAndGroupsStopAtTheLastRow() {
         var graph = Graph()
         let source = graph.add(PatchNode(kind: "origamiLoop", inputs: ["count": .number(3)]))

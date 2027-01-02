@@ -24,6 +24,29 @@ private func sourceProgress(_ value: Double, from start: Double, to end: Double)
     return abs(span) < .ulpOfOne ? 0 : ((value - start) / span).clampedFinite
 }
 
+extension LoopContext {
+    /// OptionPickerPatch.h: one option forwards an entire input, several select one
+    /// item per row. Project only after choosing, so every output has the same rows.
+    func optionRows(type: PortType, project: (Value) -> [Value]) -> [[Value]] {
+        let options = inputs.first ?? []
+        let values = inputs.dropFirst()
+        guard !values.isEmpty else { return [] }
+        func selected(_ index: Int) -> [Value] {
+            let slot = min(max(index, 0), values.count - 1)
+            return values[values.startIndex + slot]
+        }
+        if options.count <= 1 {
+            let index = options.first.map { OrigamiAnimation.integer($0.numberValue) } ?? 0
+            return selected(index).map(project)
+        }
+        let fallback = Value.defaultValue(for: type)
+        return options.enumerated().map { row, option in
+            let loop = selected(OrigamiAnimation.integer(option.numberValue))
+            return project(loop.isEmpty ? fallback : loop[row % loop.count])
+        }
+    }
+}
+
 private struct PeekPopSignals: Sendable {
     var peek = false
     var release = false
@@ -176,23 +199,7 @@ extension StandardPatches {
             genericTypes: anyValue + [.array, .pulse, .json],
             variableInputs: VariableInputs(standard: 3, range: 1...100)
         ).wholeLoop { ctx in
-            let options = ctx.inputs.first ?? []
-            let values = ctx.inputs.dropFirst()
-            guard !values.isEmpty else { ctx.outputs = []; return }
-            func selected(_ index: Int) -> [Value] {
-                let slot = min(max(index, 0), values.count - 1)
-                return values[values.startIndex + slot]
-            }
-            if options.count <= 1 {
-                let index = options.first.map { OrigamiAnimation.integer($0.numberValue) } ?? 0
-                ctx.outputs = selected(index).map { [$0] }
-                return
-            }
-            let fallback = Value.defaultValue(for: ctx.valueType)
-            ctx.outputs = options.enumerated().map { row, option in
-                let loop = selected(OrigamiAnimation.integer(option.numberValue))
-                return [loop.isEmpty ? fallback : loop[row % loop.count]]
-            }
+            ctx.outputs = ctx.optionRows(type: ctx.valueType) { [$0] }
         },
         PatchDefinition(kind: "origamiHover", name: "Origami Hover", category: .input,
             summary: "Reports the pointer position from the prototype center while over the selected view.",
@@ -230,7 +237,9 @@ extension StandardPatches {
                      PortSpec("set", "Set", .pulse), PortSpec("size", "Size", .size, .size(Size2(width: 16, height: 16)))]
         ) { ctx in
             if ctx.pulse(2) {
-                ctx.effects.append(.mouseCursor(index: ctx.number(0).whole, image: ctx.text(1), size: ctx.inputs[3].sizeValue))
+                let index = OrigamiAnimation.integer(ctx.number(0))
+                guard (0...19).contains(index) else { return }
+                ctx.effects.append(.mouseCursor(index: index, image: ctx.text(1), size: ctx.inputs[3].sizeValue))
             }
         },
         .origamiRandom { Double.random(in: 0..<1) },
@@ -239,7 +248,7 @@ extension StandardPatches {
             inputs: [PortSpec("value", "Value", .number), PortSpec("places", "Places", .number)],
             outputs: [PortSpec("rounded", "Rounded", .number), PortSpec("down", "Rounded Down", .number), PortSpec("up", "Rounded Up", .number)]
         ) { ctx in
-            let factor = pow(10.0, Double(min(308, max(-308, ctx.number(1).whole))))
+            let factor = pow(10.0, Double(OrigamiAnimation.integer(ctx.number(1))))
             let scaled = ctx.number(0) * factor
             ctx.outputs[0] = .number((scaled.rounded() / factor).clampedFinite)
             ctx.outputs[1] = .number((floor(scaled) / factor).clampedFinite)

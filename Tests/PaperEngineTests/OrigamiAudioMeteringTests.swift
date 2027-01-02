@@ -52,10 +52,14 @@ import PaperModel
         #expect(runtime.outputValue(indices) == .array((0..<5).map { .number(Double($0)) }))
 
         // Percent is linear gain, 10^(dB / 20); any Format but 0 is decibels.
-        doc.graph.update(meter.id) { $0.inputs["format"] = .number(0) }
+        doc.graph.update(meter.id) {
+            $0.inputs["format"] = .number(0.9)
+            $0.inputs["resolution"] = .number(5.9)
+        }
         runtime.update(document: doc)
         runtime.tick(dt: 1.0 / 60)
         #expect(abs(runtime.outputValue(volume)!.numberValue - pow(10, -12.0 / 20)) < 0.00001)
+        #expect(runtime.outputValue(bands)?.arrayValue.count == 5)
         doc.graph.update(meter.id) { $0.inputs["format"] = .number(2) }
         runtime.update(document: doc)
         runtime.tick(dt: 1.0 / 60)

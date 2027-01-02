@@ -1166,12 +1166,13 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
 
     /// The properties this view shows, in Inspector order.
     public var applicable: [LayerProperty] {
-        var result = typeProperties
+        let isOrigamiEmitter = scene?.objects.contains { $0.values[OrigamiParticleSettings.markerKey] != nil } == true
+        var result = typeProperties(isOrigamiEmitter: isOrigamiEmitter)
         if origamiTransform == true, properties[.blendMode] != nil, !result.contains(.blendMode) {
             result.insert(.blendMode, at: result.firstIndex(of: .opacity).map { $0 + 1 } ?? 0)
         }
-        // Imported 2D views scale each axis independently. Scene views keep one scale.
-        if origamiTransform == true, type != .scene, let scale = result.firstIndex(of: .scale) {
+        // The outer view of an imported 3D Scene has the same axes as other layers.
+        if origamiTransform == true, !isOrigamiEmitter, let scale = result.firstIndex(of: .scale) {
             result.insert(contentsOf: [.scaleY, .scaleZ], at: scale + 1)
         }
         // An imported Screen's content keeps its Stack and Cap & Baseline.
@@ -1181,7 +1182,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         return result
     }
 
-    private var typeProperties: [LayerProperty] {
+    private func typeProperties(isOrigamiEmitter: Bool) -> [LayerProperty] {
         // One of the prototype's screens fills the device: where it is and how large are not
         // its own, and nor is anything that only means something to a view inside another.
         if isPage {
@@ -1243,8 +1244,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
             var all = LayerProperty.properties(for: ViewType.shader)
             all.insert(contentsOf: [.layout] + settings, at: all.count - 3)
             // An imported emitter uses the view's Image as its sprite, even when empty.
-            if scene?.objects.contains(where: { $0.values[OrigamiParticleSettings.markerKey] != nil }) == true,
-               let fill = all.firstIndex(of: .fill) {
+            if isOrigamiEmitter, let fill = all.firstIndex(of: .fill) {
                 all.insert(.image, at: fill)
             }
             return all

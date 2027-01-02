@@ -56,7 +56,7 @@ package enum OrigamiInterfaceOrientation: Int, CaseIterable, Sendable {
                 guard inputs.indices.contains(port), !inputs[port].isEmpty else { return nil }
                 return inputs[port][last % inputs[port].count]
             }
-            let start = (value(0)?.numberValue ?? 0).rounded(.towardZero).whole
+            let start = OrigamiAnimation.integer(value(0)?.numberValue ?? 0)
             guard start != -1 else { return nil }
             // Port order: Start In, Portrait, Landscape Left, Landscape Right, Upside Down.
             let ports: [(Int, OrigamiInterfaceOrientation)] = [(1, .portrait), (2, .landscapeLeft), (3, .landscapeRight), (4, .upsideDown)]

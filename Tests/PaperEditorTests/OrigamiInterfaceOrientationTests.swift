@@ -28,6 +28,14 @@ import PaperEngine
         return graph
     }
 
+    @Test func startInSnapsJustBelowAnOrientationBoundary() throws {
+        let graph = try imported(values: [11: .number(0.999999)])
+        let patch = try #require(graph.nodes[1])
+        let runtime = Runtime(document: PaperModel.Document(graph: Graph(nodes: [patch])))
+        runtime.tick(dt: 0)
+        #expect(runtime.interfaceOrientation == .landscapeRight)
+    }
+
     @Test func importedPatchKeepsItsSettingsAndCabledInputsTurnTheScreenThroughRestartAndReopen() throws {
         let graph = try imported(values: [11: .number(0), 14: .bool(false)])
         let orientation = try #require(graph.nodes[1])

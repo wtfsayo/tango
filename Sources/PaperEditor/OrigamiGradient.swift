@@ -31,6 +31,12 @@ nonisolated extension OrigamiGraph {
             ports[id]?[source.inputs[0].id] == "value" && ports[id]?[source.outputs[0].id] == "value"
     }
 
+    private func colorPicker(_ id: UInt64, _ source: SourcePatch) -> Bool {
+        source.builtin == 4000 && nodes[id]?.kind == "origamiOptionPicker" &&
+            source.outputs.count == 1 && source.outputs[0].type == 30 &&
+            source.inputs.count > 1 && source.inputs.dropFirst().allSatisfy { $0.type == 30 }
+    }
+
     func isGradientBuilder(_ source: SourcePatch) -> Bool {
         source.builtin == 8015 || source.prototype == "builtin.gradient.builder"
     }
@@ -67,10 +73,12 @@ nonisolated extension OrigamiGraph {
                 layers[id] = layer
                 continue
             }
-            if colorRelay(id, source), nodes[id]?.kind == "value" {
-                let port = source.inputs[0]
-                if let raw = valueTables[port.id] ?? port.defaultTable, let gradient = try buffer.gradient(raw, space: space) {
-                    nodes[id]?.inputs["value"] = gradient.value
+            if colorPicker(id, source) || (colorRelay(id, source) && nodes[id]?.kind == "value") {
+                for port in source.inputs where port.type == 30 {
+                    if let key = ports[id]?[port.id], let raw = valueTables[port.id] ?? port.defaultTable,
+                       let gradient = try buffer.gradient(raw, space: space) {
+                        nodes[id]?.inputs[key] = gradient.value
+                    }
                 }
                 continue
             }
@@ -125,20 +133,25 @@ nonisolated extension OrigamiGraph {
         return value.type == .json || value.type == .array ? value : .object([:])
     }
 
-    /// Origami's Value, Group Input and Group Output all use BaseSplitterPatch. Follow
-    /// only COLOR splitters (not legacy VEC4 or color operations). Promote each reached
-    /// relay in place, never short-circuiting its editable input with a builder-to-view wire.
+    /// Follow COLOR splitters and Option Picker choices, not legacy VEC4 or color operations.
+    /// Promote only paths reached from a builder or a stored gradient, leaving solid-only
+    /// pickers with their ordinary color ports. Never bypass the editable selection.
     private mutating func connectGradientRelays(cables: inout [Connection]) {
-        var pending = patchOrder.filter { id in
-            guard let node = nodes[id] else { return false }
-            if node.kind == LayerGradient.builderKind { return true }
-            guard case .object? = node.inputs["value"], let source = patches[id] else { return false }
-            return colorRelay(id, source)
+        var pending: [UInt64] = []
+        var relays = Set<UInt64>()
+        for id in patchOrder {
+            guard let node = nodes[id], let source = patches[id] else { continue }
+            if node.kind == LayerGradient.builderKind {
+                pending.append(id)
+            } else if colorRelay(id, source) || colorPicker(id, source) {
+                relays.insert(id)
+                if node.inputs.values.contains(where: { $0.type == .json }) { pending.append(id) }
+            }
         }
         guard !pending.isEmpty else { return }
         var next: [UInt64: [UInt64]] = [:]
         for (from, output, to, input) in connections {
-            guard let source = patches[to], colorRelay(to, source), source.inputs[0].id == input,
+            guard relays.contains(to), ports[to]?[input]?.hasPrefix("value") == true,
                   let name = ports[from]?[output], name == "color" || name == "value" else { continue }
             next[from, default: []].append(to)
         }
@@ -146,7 +159,12 @@ nonisolated extension OrigamiGraph {
         var reached = Set<UInt64>()
         while let id = pending.popLast() {
             guard reached.insert(id).inserted, let source = patches[id], var node = nodes[id] else { continue }
-            if node.kind != LayerGradient.builderKind {
+            if node.kind == "origamiOptionPicker" {
+                node.kind = LayerGradient.pickerKind
+                node.valueType = nil
+                nodes[id] = node
+                ports[id]?[source.outputs[0].id] = "color"
+            } else if node.kind != LayerGradient.builderKind {
                 guard node.kind == "value" || node.kind == PatchKind.componentInput else { continue }
                 let output = source.outputs[0].id
                 let boundary = node.kind == PatchKind.componentInput
@@ -178,7 +196,7 @@ nonisolated extension OrigamiGraph {
            let output = routedOutputs[patch]?[port], output.port == "color" {
             return .init(node: output.node, port: "gradient")
         }
-        guard node.kind == LayerGradient.builderKind || node.kind == LayerGradient.relayKind,
+        guard node.kind == LayerGradient.builderKind || node.kind == LayerGradient.relayKind || node.kind == LayerGradient.pickerKind,
               ports[patch]?[port] == "color" else { return nil }
         return .init(node: node.id, port: "gradient")
     }
@@ -186,9 +204,13 @@ nonisolated extension OrigamiGraph {
     /// The same output can feed a gradient-capable fill, another Value, and scalar colors.
     func gradientCable(_ fromPatch: UInt64, _ fromPort: UInt64, _ toPatch: UInt64, _ toPort: UInt64) -> (output: PortRef, target: PortRef)? {
         guard let output = gradientOutput(fromPatch, fromPort) else { return nil }
-        if let node = nodes[toPatch], ports[toPatch]?[toPort] == "value",
-           node.kind == LayerGradient.relayKind || (node.kind == PatchKind.componentInput && node.valueType == .json) {
-            return (output, PortRef(node: node.id, port: "value"))
+        if let node = nodes[toPatch], let input = ports[toPatch]?[toPort] {
+            if node.kind == LayerGradient.pickerKind, input.hasPrefix("value") {
+                return (output, PortRef(node: node.id, port: input))
+            }
+            if input == "value", node.kind == LayerGradient.relayKind || (node.kind == PatchKind.componentInput && node.valueType == .json) {
+                return (output, PortRef(node: node.id, port: input))
+            }
         }
         let target: PortRef
         if let routed = routedInputs[toPatch]?[toPort] {
@@ -231,7 +253,7 @@ nonisolated extension OrigamiGraph {
                   routedInputs[toPatch]?[toPort].map({ route in generated.contains { $0.id == route.node && $0.kind == LayerGradient.fillKind } }) != true,
                   warned.insert([fromPatch, toPatch]).inserted else { continue }
             let target = patches[toPatch].map { $0.name.isEmpty ? $0.prototype : $0.name } ?? "a patch"
-            let fallback = isGradientBuilder(source) ? "Gradient Builder" : "Gradient Value"
+            let fallback = isGradientBuilder(source) ? "Gradient Builder" : source.builtin == 4000 ? "Option Picker" : "Gradient Value"
             warnings.append("“\(source.name.isEmpty ? fallback : source.name)” gives “\(target)” only its first color in Tango.")
         }
     }

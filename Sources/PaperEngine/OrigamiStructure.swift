@@ -161,10 +161,7 @@ public enum OrigamiJSON {
 
     /// `conversion::floatToInteger`: rounded to 0.00001 (0.0001 above 1000), then truncated.
     public static func integer(_ n: Double) -> Int {
-        guard n.isFinite else { return 0 }
-        let accuracy = n > 1000 ? 0.0001 : 0.00001
-        let rounded = ((n / accuracy).rounded() * accuracy).clampedFinite(-9e18...9e18)
-        return Int(rounded)
+        OrigamiAnimation.integer(n)
     }
 
     /// `AsFloatVec2/3/4Visitor`: an object's X, Y, Z and W, matched without case and the

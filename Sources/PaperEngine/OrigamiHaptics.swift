@@ -33,10 +33,9 @@ extension StandardPatches {
             inputs: [PortSpec("play", "Play", .pulse), PortSpec("type", "Type", .number, options: trackpadTypes)]
         ) { ctx in
             guard ctx.pulse(0) else { return }
-            // The stock graph adds 8 to Type before the Haptic Player.
-            let index = OrigamiJSON.integer(ctx.number(1)) + 8
-            guard let type = OrigamiHaptic(rawValue: index), type == .alignment || type == .levelChange else { return }
-            ctx.effects.append(.origamiHaptic(type))
+            let index = OrigamiJSON.integer(ctx.number(1))
+            guard trackpadTypes.indices.contains(index) else { return }
+            ctx.effects.append(.origamiHaptic(index == 0 ? .alignment : .levelChange))
         },
         PatchDefinition(kind: "origamiVibrate", name: "Vibrate", category: .device,
             summary: "Vibrates a supported phone once per pulse.",

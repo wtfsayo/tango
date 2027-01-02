@@ -25,9 +25,11 @@ extension StandardPatches {
         let remainder = index - columns * (index / columns).rounded(.down)
         let column = Double(OrigamiAnimation.integer(remainder))
         let count = OrigamiAnimation.integer(columns)
-        let row = count == 0 ? 0 : OrigamiAnimation.integer(index) / count
+        let dividend = OrigamiAnimation.integer(index)
+        // Negate after widening: Int.min / -1 does not fit in an Int.
+        let row = count == 0 ? 0 : count == -1 ? -Double(dividend) : Double(dividend / count)
         let x = finite(column * finite(itemWidth + padding))
-        let y = finite(Double(row) * finite(height + padding))
+        let y = finite(row * finite(height + padding))
         ctx.outputs[0] = .point(.init(x: finite(origin.x + x), y: finite(origin.y + y)))
         ctx.outputs[1] = .size(.init(width: itemWidth, height: height))
     }

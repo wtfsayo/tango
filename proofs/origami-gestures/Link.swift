@@ -339,6 +339,44 @@ import PaperGallery
             }
         }
         printScreenSelectors()
+        printImportedIndices()
+        printSceneAxes()
+    }
+
+    private static func printImportedIndices() {
+        for n: Double in [-1e19, -2e15, -2, 0, 1, 2e15, 1e19] {
+            print(OrigamiAnimation.integer(n))
+            for start in 0..<5 {
+                var graph = Graph()
+                let rows = graph.add(PatchNode(kind: "origamiLoop", inputs: ["count": .number(5)]))
+                let groups = graph.add(PatchNode(kind: "loopBuilder", inputs: [
+                    "value0": .number(Double(start)), "value1": .number(n),
+                ], inputCount: 2))
+                let any = graph.add(PatchNode(kind: "origamiLoopAny"))
+                graph.connect(from: .init(node: rows, port: "index"), to: .init(node: any, port: "loop"))
+                graph.connect(from: .init(node: groups, port: "loop"), to: .init(node: any, port: "grouping"))
+                let runtime = Runtime(document: PaperModel.Document(graph: graph))
+                runtime.tick(dt: 0)
+                print(runtime.outputValues(.init(node: any, port: "any"))[1].boolValue)
+            }
+        }
+    }
+
+    private static func printSceneAxes() {
+        let axes = [-10000.0, -3, 0, 1, 2]
+        let graph = OrigamiGraph(data: Data(), assets: [:])
+        for x: Double in [-2, 0, 3] {
+            for y in axes {
+                for z in axes {
+                    var view = Layer(name: "Scene", kind: .view, properties: [.scale: .number(x)])
+                    view.origamiTransform = true
+                    view.scene = SceneUse(objects: [], values: [:])
+                    graph.importScaleAxes(y: y, z: z, into: &view)
+                    let scale = ResolvedLayer(view).scaleAxes
+                    print(Int(scale.x), Int(scale.y), Int(scale.z))
+                }
+            }
+        }
     }
 
     private static func printScreenSelectors() {

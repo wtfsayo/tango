@@ -171,8 +171,8 @@ public enum OrigamiAudioMetering {
         var indices = previous.first.flatMap { $0.count > 3 ? $0[3] : nil } ?? .array([])
         for row in 0..<count {
             func input(_ index: Int) -> Value { inputs[index][row % inputs[index].count] }
-            let resolution = min(max(input(1).numberValue.whole, 0), maximumResolution)
-            let outputAsPercent = input(2).numberValue.whole == 0
+            let resolution = min(max(OrigamiAnimation.integer(input(1).numberValue), 0), maximumResolution)
+            let outputAsPercent = OrigamiAnimation.integer(input(2).numberValue) == 0
             let last = row < previous.count ? previous[row] : []
             var volume = last.first ?? .number(0)
             var peak = last.count > 1 ? last[1] : .number(0)

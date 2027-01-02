@@ -510,7 +510,7 @@ public enum OrigamiMapView {
         // Heading (plain Follow on hosts without a heading). Only a map opted in with Use
         // Device Location asks for the device, and the runtime hands it the fix from the
         // next frame on; one that stops keeps no reading.
-        let mode = ctx.number(23).whole
+        let mode = OrigamiAnimation.integer(ctx.number(23))
         let locates = (1...3).contains(mode) && ctx.bool(24)
         if locates, !state.locates { ctx.wantsNextFrame = true }
         if !locates {
@@ -687,7 +687,8 @@ public enum OrigamiMapView {
         let drawn = OrigamiMapProjection.drawn(state.rect, turned: state.rotation)
         let look = Look(size: Size2(width: size.width * (drawn.width / state.rect.width),
                                     height: size.height * (drawn.height / state.rect.height)),
-                        style: ctx.number(3).whole, showsPointsOfInterest: ctx.bool(4), appearance: ctx.number(5).whole)
+                        style: OrigamiAnimation.integer(ctx.number(3)), showsPointsOfInterest: ctx.bool(4),
+                        appearance: OrigamiAnimation.integer(ctx.number(5)))
         // A picture the host kept for the last request: Image Info sees it a frame late,
         // so only what it saw after the frame of the request counts.
         if let pending = state.pending, pending.frame < ctx.frameCount {

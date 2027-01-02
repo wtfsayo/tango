@@ -430,7 +430,8 @@ nonisolated struct OrigamiGraph {
                 cables.append(.init(from: output, to: .init(node: length.id, port: "text")))
                 output = .init(node: length.id, port: "length")
             } else if left == .color, sourcePort?.type == 3, sourcePort?.subtype == 4, right == .number,
-                      targetPort?.type == 0 || (targetPort?.type == 6 && nodes[toPatch]?.kind == "origamiOptionPicker" && target.port == "option") {
+                      targetPort?.type == 0 || (targetPort?.type == 6 && target.port == "option" &&
+                          (nodes[toPatch]?.kind == "origamiOptionPicker" || nodes[toPatch]?.kind == LayerGradient.pickerKind)) {
                 // Legacy colors are VEC4, not GradientColor. Both scalar visitors read
                 // X in the source profile; Option Picker applies floatToInteger itself.
                 if let red = colorComponents[output] {
@@ -1986,12 +1987,8 @@ nonisolated struct OrigamiGraph {
                         if name == "scale" {
                             let x = try buffer.double(vector), y = try buffer.double(vector + 8)
                             layer.set(.scale, .number(x))
-                            if source.builtin == Self.view3DBuiltin {
-                                if !OrigamiLayerScale.isAuto(y) && x != y { warnings.append("Nonuniform scale on “\(layer.name)” was approximated.") }
-                            } else {
-                                let z = try buffer.double(vector + 16)
-                                importScaleAxes(y: y, z: z, into: &layer)
-                            }
+                            let z = try buffer.double(vector + 16)
+                            importScaleAxes(y: y, z: z, into: &layer)
                             continue
                         }
                         if ["position", "rotation", "pivot"].contains(name) { continue }

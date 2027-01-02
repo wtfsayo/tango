@@ -593,19 +593,13 @@ final class OrigamiScriptRuntime: @unchecked Sendable {
 
     static func killNaN(_ number: Double) -> Double { number.isFinite ? number : 0 }
 
-    /// `floatToInteger`.
-    static func integer(_ number: Double) -> Double {
-        let accuracy = number > 1000 ? 0.0001 : 0.00001
-        return Double((number / accuracy).rounded() * accuracy).rounded(.towardZero).clampedFinite(-9.2e18...9.2e18)
-    }
-
     private func native(_ js: JSValue?, type: OrigamiType?) -> Result<Native, ConversionError> {
         guard let js else { return .failure(ConversionError(message: Self.unconvertible)) }
         let type = type ?? OrigamiType(type: OrigamiType.float, subtype: 0)
         if type.type == OrigamiType.unstructured { return .success(.json(Self.unstructured(js))) }
         if js.isNumber {
             let number = Self.killNaN(js.toDouble())
-            return .success(.number(type.type == OrigamiType.integer ? Self.integer(number) : number))
+            return .success(.number(type.type == OrigamiType.integer ? Double(OrigamiAnimation.integer(number)) : number))
         }
         if js.isBoolean { return .success(.bool(js.toBool())) }
         if js.isString { return .success(.text(js.toString())) }
@@ -781,7 +775,7 @@ final class OrigamiScriptRuntime: @unchecked Sendable {
             }
             return .success(JSValue(bool: on, in: context))
         case OrigamiType.integer:
-            return .success(JSValue(double: Self.integer(number(value)), in: context))
+            return .success(JSValue(double: Double(OrigamiAnimation.integer(number(value))), in: context))
         case OrigamiType.string:
             let text: String = switch value {
             case let .text(t): t

@@ -18,6 +18,17 @@ extension PatchGuide {
                 "color": "The first stop’s color, or clear with no stops.",
             ],
             tags: ["gradient", "linear gradient", "radial gradient", "color stops", "ramp", "fade", "vignette", "origami"]),
+        LayerGradient.pickerKind: PatchGuide(
+            "Chooses a gradient or solid color. One option passes through the entire selected loop. A loop of options chooses a value for each row.",
+            inputs: [
+                "option": "Which value to use, starting at zero. Options outside the range select the nearest end.",
+                "value": "A gradient, a color or a hex string such as #FF5F6D.",
+            ],
+            outputs: [
+                "gradient": "The selected gradient, or one stop for a solid color.",
+                "color": "The first stop’s color, or clear with no stops.",
+            ],
+            tags: ["gradient", "color", "option", "picker", "multiplexer", "loop", "origami"]),
         LayerGradient.relayKind: PatchGuide(
             "Shares a gradient like Origami’s Color Value. Each stop’s color channels stay between 0 and 1 in the chosen color space. Its position and the gradient’s shape stay unchanged.",
             tip: "Cable a Gradient Builder into Value, or enter a hex color for a solid fill.",

@@ -16,6 +16,27 @@ import PaperModel
         try #require(runtime.outputValue(.init(node: node, port: "gradient")).flatMap(LayerGradient.init))
     }
 
+    @Test func colorPickerSelectsWholeLoopsOrIndividualRowsWithoutClipping() throws {
+        let evaluate = try #require(PatchRegistry.standard.definition(LayerGradient.pickerKind)?.evaluateLoop)
+        let extended = ColorValue(red: 1.2, green: -0.1, blue: 0.4)
+        let radial = LayerGradient.origamiFill(type: 1, start: .zero, end: .init(x: 1, y: 0),
+                                               startColor: extended, endColor: .white).value
+        func rows(_ options: [Value]) -> [[Value]] {
+            var context = LoopContext(inputs: [options, [.color(.white), radial], [], [.color(.clear)]],
+                                      outputs: [], state: nil, dt: 0, time: 0, valueType: .json)
+            evaluate(&context)
+            return context.outputs
+        }
+        let whole = rows([])
+        #expect(whole.map { $0[1] } == [.color(.white), .color(extended)])
+        #expect(whole.last?.first == radial)
+        #expect(rows([.number(1)]).isEmpty)
+        let selected = rows([.number(1), .number(0), .number(99), .number(-1)])
+        #expect(selected.map { $0[1] } == [.color(.black), .color(extended), .color(.clear), .color(extended)])
+        #expect(selected.map { LayerGradient($0[0])?.firstColor } == [.black, extended, .clear, extended])
+        #expect(selected.last?.first == radial)
+    }
+
     @Test func newStopsCopyTheLastDefault() {
         let ports = PatchRegistry.standard.ports(for: PatchNode(kind: LayerGradient.builderKind, inputCount: 3)).inputs
         #expect(ports.map(\.id) == ["type", "start", "end", "ratio", "colorSpace", "stop0", "stop1", "stop2"])

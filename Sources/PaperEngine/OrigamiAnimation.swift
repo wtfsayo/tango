@@ -159,8 +159,11 @@ public enum OrigamiAnimation {
     package static func integer(_ value: Double) -> Int {
         guard value.isFinite else { return 0 }
         let accuracy = value > 1000 ? 0.0001 : 0.00001
-        let bounded = min(max(value, -1e15), 1e15)
-        return Int((bounded / accuracy).rounded() * accuracy)
+        let snapped = (value / accuracy).rounded() * accuracy
+        // Double(Int.max) rounds up to 2^63. Bound the snapped result before the cast.
+        if snapped >= Double(Int.max) { return .max }
+        if snapped <= Double(Int.min) { return .min }
+        return Int(snapped)
     }
 
     // MARK: Curves (foundation/easing_functions.h)
