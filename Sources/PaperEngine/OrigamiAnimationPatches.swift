@@ -37,6 +37,20 @@ extension StandardPatches {
         a.count == b.count && zip(a, b).allSatisfy { DelayState.same($0, $1) }
     }
 
+    static func delayOne(_ ctx: inout LoopContext, initial: [Value], project: (Value) -> [Value]) {
+        let input = ctx.inputs[0]
+        if let previous = ctx.state(as: [Value].self) {
+            ctx.outputs = previous.map(project)
+            ctx.wantsNextFrame = ctx.triggerForcedDirty || !same(previous, input)
+        } else {
+            // DelayOnePatch starts at the current width, then returns the previous
+            // width too, even when the new loop is empty.
+            ctx.outputs = Array(repeating: initial, count: input.count)
+            ctx.wantsNextFrame = true
+        }
+        ctx.state = input
+    }
+
     struct OrigamiPopState: Sendable {
         var value: [Double]
         var velocity: [Double]
@@ -229,18 +243,8 @@ extension StandardPatches {
             inputs: [.generic("value", "Value")], outputs: [.generic("value", "Value")],
             genericTypes: loopValue + [.array, .pulse]
         ).wholeLoop { ctx in
-            let input = ctx.inputs[0]
-            if let previous = ctx.state(as: [Value].self) {
-                ctx.outputs = previous.map { [$0] }
-                ctx.wantsNextFrame = ctx.triggerForcedDirty || !same(previous, input)
-            } else {
-                // DelayOnePatch starts with the type default at the current width. Subsequent
-                // frames return the old width too, even when the new loop is empty.
-                let initial = ctx.outputs.first?.first ?? Value.defaultValue(for: ctx.valueType)
-                ctx.outputs = Array(repeating: [initial], count: input.count)
-                ctx.wantsNextFrame = true
-            }
-            ctx.state = input
+            let initial = ctx.outputs.first ?? [Value.defaultValue(for: ctx.valueType)]
+            delayOne(&ctx, initial: initial) { [$0] }
         },
         PatchDefinition(kind: "origamiWait", name: "Wait", category: .state,
             summary: "Turns on after the duration and stays on until the next Start pulse.",

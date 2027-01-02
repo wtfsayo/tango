@@ -44,6 +44,8 @@ public struct LayerGradient: Sendable, Hashable {
     public static let builderKind = "origamiGradientBuilder"
     public static let relayKind = "origamiGradientValue"
     public static let pickerKind = "origamiGradientOptionPicker"
+    public static let delayKind = "origamiGradientDelayOne"
+    public static let sampleKind = "origamiGradientSample"
     public static let fillKind = "origamiGradientFill"
 
     /// Reads a Gradient input. Nil for anything without a `stops` array, the empty default
@@ -132,28 +134,41 @@ extension LayerGradient {
                       start: start, end: end)
     }
 
-    fileprivate static func solid(_ input: Value) -> LayerGradient {
+    static func solid(_ input: Value) -> LayerGradient {
         LayerGradient(shape: .linear, stops: [Stop(position: 0, color: input.converted(to: .color).colorValue)],
                       start: .zero, end: .init(x: 1, y: 1))
+    }
+
+    static func colorRow(_ input: Value) -> [Value] {
+        if case let .object(fields) = input, case let .array(items)? = fields["stops"] {
+            let first = items.lazy.compactMap(readStop).first
+            return [input, .color(first?.color ?? .clear)]
+        }
+        let gradient = solid(input)
+        return [gradient.value, .color(gradient.firstColor)]
     }
 
     /// BaseSplitterPatch<Color> clamps every stop in the document's color space, not
     /// its position or the gradient's geometry (splitter.h, dmath.h). Keep the original
     /// value when nothing clips, especially for extended sRGB colors from Display P3.
-    fileprivate static func relay(_ input: Value, space: OrigamiColorSpace) -> (Value, ColorValue) {
-        let parsed = LayerGradient(input)
-        var gradient = parsed ?? solid(input)
-        var changed = parsed == nil
-        for index in gradient.stops.indices {
-            let color = space.sourceComponents(of: gradient.stops[index].color)
+    mutating func clampStops(space: OrigamiColorSpace) -> Bool {
+        var changed = false
+        for index in stops.indices {
+            let color = space.sourceComponents(of: stops[index].color)
             let clipped = ColorValue(red: color.red.clampedFinite(0...1), green: color.green.clampedFinite(0...1),
                                      blue: color.blue.clampedFinite(0...1), alpha: color.alpha.clampedFinite(0...1))
             if clipped != color {
-                gradient.stops[index].color = space.color(fromSource: clipped)
+                stops[index].color = space.color(fromSource: clipped)
                 changed = true
             }
         }
-        return (changed ? gradient.value : input, gradient.firstColor)
+        return changed
+    }
+
+    static func relay(_ input: Value, space: OrigamiColorSpace) -> (Value, ColorValue) {
+        let parsed = LayerGradient(input)
+        var gradient = parsed ?? solid(input)
+        return (gradient.clampStops(space: space) || parsed == nil ? gradient.value : input, gradient.firstColor)
     }
 
     /// The stop port literal a new Gradient Builder gives its `index`th stop: white at 0 for
@@ -179,7 +194,15 @@ extension StandardPatches {
     private static let defaultFill = LayerGradient.origamiFill(
         type: 0, start: Point2(x: 0.5, y: 0), end: Point2(x: 0.5, y: 1), startColor: .black, endColor: .white)
 
+    // Feedback can read a state patch before its first evaluation.
+    private static let initialGradient = LayerGradient.colorRow(.color(.black))
+    private static let gradientStateOutputs = [
+        PortSpec("gradient", "Gradient", .json, initialGradient[0]),
+        PortSpec("color", "First Color", .color, initialGradient[1]),
+    ]
+
     static let origamiGradient: [PatchDefinition] = [
+        gradientTransition,
         PatchDefinition(kind: LayerGradient.builderKind, name: "Gradient Builder", category: .utility,
             summary: "Builds a linear or radial gradient from color stops, each a JSON object of a hex color and a progress.",
             inputs: [PortSpec("type", "Type", .number, .number(0)),
@@ -217,16 +240,22 @@ extension StandardPatches {
             outputs: [PortSpec("gradient", "Gradient", .json), PortSpec("color", "First Color", .color)],
             variableInputs: VariableInputs(standard: 3, range: 1...100)
         ).wholeLoop { ctx in
-            // COLOR is GradientColor, even for a solid or an empty choice’s typed default.
-            // Unlike the splitter, the picker does not clamp the selected stops.
-            ctx.outputs = ctx.optionRows(type: .color) { input in
-                if case let .object(fields) = input, case let .array(items)? = fields["stops"] {
-                    let first = items.lazy.compactMap(LayerGradient.readStop).first
-                    return [input, .color(first?.color ?? .clear)]
-                }
-                let solid = LayerGradient.solid(input)
-                return [solid.value, .color(solid.firstColor)]
-            }
+            ctx.outputs = ctx.optionRows(type: .color, project: LayerGradient.colorRow)
+        },
+        PatchDefinition(kind: LayerGradient.delayKind, name: "Gradient Delay 1", category: .state,
+            summary: "Returns the previous frame’s gradient or solid color, including the entire loop.",
+            inputs: [PortSpec("value", "Value", .json, .color(.black))],
+            outputs: gradientStateOutputs
+        ).wholeLoop { ctx in
+            delayOne(&ctx, initial: initialGradient, project: LayerGradient.colorRow)
+        },
+        PatchDefinition(kind: LayerGradient.sampleKind, name: "Gradient Sample While On", category: .state,
+            summary: "Tracks a gradient or solid color while Sample is on and holds it on release.",
+            inputs: [PortSpec("value", "Value", .json, .color(.black)),
+                     PortSpec("sample", "Sample", .bool), PortSpec("reset", "Reset", .pulse)],
+            outputs: gradientStateOutputs
+        ).wholeLoop { ctx in
+            ctx.sampleWhileOn(type: .color, project: LayerGradient.colorRow)
         },
         PatchDefinition(kind: LayerGradient.relayKind, name: "Gradient Value", category: .utility,
             summary: "Shares a gradient or solid color with both gradient and single-color inputs.",

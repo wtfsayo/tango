@@ -341,6 +341,45 @@ import PaperGallery
         printScreenSelectors()
         printImportedIndices()
         printSceneAxes()
+        printGradientFlow()
+    }
+
+    private static func printGradientFlow() {
+        let registry = PatchRegistry.standard
+        let transition = registry.definition(LayerGradient.transitionKind)!
+        let delay = registry.definition(LayerGradient.delayKind)!.evaluateLoop!
+        let sample = registry.definition(LayerGradient.sampleKind)!.evaluateLoop!
+        let choices = (0...4).map { count in
+            LayerGradient(shape: .linear, stops: (0..<count).map { .init(position: Double($0), color: .white) },
+                          start: .zero, end: .init(x: 1, y: 1)).value
+        }
+        func count(_ row: [Value]) -> Int {
+            let gradient = LayerGradient(row[0])!
+            precondition(row[1] == .color(gradient.firstColor))
+            return gradient.stops.count
+        }
+        for a in choices {
+            for b in choices {
+                var delayed = LoopContext(inputs: [], outputs: [], state: nil, dt: 0, time: 0, valueType: .json)
+                var held = delayed
+                for step in 0...4 {
+                    var blend = EvalContext(inputs: [.number(Double(step) / 4), a, b, .text("sRGB")],
+                                            outputs: [.object([:]), .color(.clear)], state: nil, dt: 0, time: 0, valueType: .json)
+                    transition.evaluate(&blend)
+                    for on in [false, true] {
+                        for reset in [false, true] {
+                            delayed = LoopContext(inputs: [[blend.outputs[0]]], outputs: delayed.outputs,
+                                                  state: delayed.state, dt: 0, time: 0, valueType: .json)
+                            delay(&delayed)
+                            held = LoopContext(inputs: [[delayed.outputs[0][0]], [.bool(on)], [.pulse(reset)]],
+                                               outputs: held.outputs, state: held.state, dt: 0, time: 0, valueType: .json)
+                            sample(&held)
+                            print(count(blend.outputs), count(delayed.outputs[0]), count(held.outputs[0]))
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private static func printImportedIndices() {

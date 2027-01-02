@@ -2657,6 +2657,9 @@ nonisolated struct OrigamiGraph {
                        let raw = valueTables[port.id] ?? port.defaultTable, let value = try buffer.value(raw) {
                         // Legacy color is a Float4 here. Only COLOR clamps before interpolation.
                         mutable.inputs[match.id] = OrigamiVec4.read(value)
+                    } else if input, match.type == .color, node.kind == "origamiTransition",
+                              let gradient = try transitionGradient(source, port: port) {
+                        mutable.inputs[match.id] = gradient.value
                     } else if input, match.type == .color,
                               node.kind == "origamiCombiner" || node.kind == "origamiTransition" ||
                               (node.kind == "value" && port.type == 3 && port.subtype == 4),

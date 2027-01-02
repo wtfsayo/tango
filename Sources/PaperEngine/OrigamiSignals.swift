@@ -25,6 +25,24 @@ private func sourceProgress(_ value: Double, from start: Double, to end: Double)
 }
 
 extension LoopContext {
+    mutating func sampleWhileOn(type: PortType, project: (Value) -> [Value]) {
+        // SampleHoldPatch resizes its retained output, even when a filter returns
+        // no values between taps. Sample takes precedence over a simultaneous reset.
+        let count = min(1_000, inputs.reduce(1) { max($0, $1.count) })
+        outputs.removeLast(max(0, outputs.count - count))
+        if outputs.count < count {
+            let initial = project(.defaultValue(for: type))
+            while outputs.count < count { outputs.append(initial) }
+        }
+        for row in 0..<count {
+            if OrigamiComparison.value(self, 1, row: row, type: .bool).boolValue {
+                outputs[row] = project(OrigamiComparison.value(self, 0, row: row, type: type))
+            } else if OrigamiComparison.value(self, 2, row: row, type: .pulse).pulseValue {
+                outputs[row] = project(.defaultValue(for: type))
+            }
+        }
+    }
+
     /// OptionPickerPatch.h: one option forwards an entire input, several select one
     /// item per row. Project only after choosing, so every output has the same rows.
     func optionRows(type: PortType, project: (Value) -> [Value]) -> [[Value]] {
@@ -149,19 +167,7 @@ extension StandardPatches {
             inputs: [.generic("value", "Value"), PortSpec("sample", "Sample", .bool), PortSpec("reset", "Reset", .pulse)],
             outputs: [.generic("value", "Value")], genericTypes: loopValue + [.array]
         ).wholeLoop { ctx in
-            // SampleHoldPatch sizes its retained output by maxInputLoopSize. A filter
-            // returning no values between taps must not discard the last selection.
-            let count = min(1_000, ctx.inputs.reduce(1) { max($0, $1.count) })
-            let initial = Value.defaultValue(for: ctx.valueType)
-            ctx.outputs.removeLast(max(0, ctx.outputs.count - count))
-            while ctx.outputs.count < count { ctx.outputs.append([initial]) }
-            for row in 0..<count {
-                if OrigamiComparison.value(ctx, 1, row: row, type: .bool).boolValue {
-                    ctx.outputs[row][0] = OrigamiComparison.value(ctx, 0, row: row, type: ctx.valueType)
-                } else if OrigamiComparison.value(ctx, 2, row: row, type: .pulse).pulseValue {
-                    ctx.outputs[row][0] = initial
-                }
-            }
+            ctx.sampleWhileOn(type: ctx.valueType) { [$0] }
         },
         PatchDefinition(kind: "origamiDelta", name: "Frame Delta", category: .animation,
             summary: "Measures the change since the previous evaluation, in units per frame.",

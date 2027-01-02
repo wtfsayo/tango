@@ -1921,6 +1921,54 @@ def printTraces : IO Unit := do
 
 end SceneScale
 
+namespace GradientFlow
+
+-- Count stops, not channels. Quarter steps include both exact endpoints.
+def transition (a b step : Nat) : Nat :=
+  if step = 0 then a else if step = 4 then b
+  else if a = 0 then b else if b = 0 then a
+  else if a = b then a else if step ≥ 2 then b else a
+
+def sample (held input : Nat) (on reset : Bool) : Nat :=
+  if on then input else if reset then 1 else held
+
+theorem switches (a b step : Nat) (ha : 0 < a) (hb : 0 < b) :
+    transition a b step = if step ≥ 2 then b else a := by
+  by_cases h : step ≥ 2
+  · by_cases e : a = b <;> simp [transition, h, show step ≠ 0 by omega, e, Nat.ne_of_gt ha, Nat.ne_of_gt hb]
+  · simp [transition, h, show step ≠ 4 by omega, Nat.ne_of_gt ha, Nat.ne_of_gt hb]
+
+theorem emptyStart (b step : Nat) (hp : step ≠ 0) :
+    transition 0 b step = b := by simp [transition, hp]
+
+theorem sampleWins (held input : Nat) (reset : Bool) :
+    sample held input true reset = input := by simp [sample]
+
+theorem holds (held input : Nat) : sample held input false false = held := by simp [sample]
+
+theorem flattenLosesStops : sample 1 (transition 2 3 2) true true ≠ 1 := by decide
+
+#print axioms switches
+#print axioms emptyStart
+#print axioms sampleWins
+#print axioms holds
+#print axioms flattenLosesStops
+
+def printTraces : IO Unit := do
+  for a in [:5] do
+    for b in [:5] do
+      let mut previous := 1
+      let mut held := 1
+      for step in [:5] do
+        let n := transition a b step
+        for on in [false, true] do
+          for reset in [false, true] do
+            held := sample held previous on reset
+            IO.println s!"{n} {previous} {held}"
+            previous := n
+
+end GradientFlow
+
 def main : IO Unit := do
   for schedule in [:6] do
     for mask in [:256] do
@@ -2000,3 +2048,4 @@ def main : IO Unit := do
   ScreenSelector.printTraces
   ImportedIndex.printTraces
   SceneScale.printTraces
+  GradientFlow.printTraces

@@ -924,6 +924,8 @@ Point 4D, Edges and Corner Radius unpack in source order: X/Y/Z/W, top/right/bot
 
 Tango keeps linear and radial gradients saved directly on a fill or Color Value, including stop order, opacity and radial ratio. A connected color overrides a saved fill. Use **Gradient Option Picker** to switch between gradients and solid colors. Connect **Gradient** to a view’s Gradient and **First Color** to inputs that take a single color.
 
+**Gradient Delay 1** returns the previous frame’s gradient. **Gradient Sample While On** holds the last gradient when Sample turns off. Reset returns it to black while Sample is off. **Gradient Transition** blends corresponding stops and moves their positions. Different shapes or stop counts switch at 50% progress.
+
 Origami’s **Gradient Builder** keeps every stop in port order. Each stop is a JSON object with a hex `color` and a `progress`. Add stops from the patch’s menu. A **Gradient Value** passes the stops through a Color Value or published input. Edit the builder to change every connected fill, or disconnect a Gradient Value and edit just that branch.
 
 The **Gradient** output paints a view, rectangle, ellipse or screen in place of its fill. Single-color inputs such as text color take **First Color**. A **Gradient Fill** layer becomes a view that fills its parent, with a patch for its type, positions and colors. Tango reads stop colors in the import’s color space and draws them in sRGB.

@@ -29,6 +29,30 @@ extension PatchGuide {
                 "color": "The first stop’s color, or clear with no stops.",
             ],
             tags: ["gradient", "color", "option", "picker", "multiplexer", "loop", "origami"]),
+        LayerGradient.delayKind: PatchGuide(
+            "Returns the previous frame’s gradient. The first frame starts with black for each row.",
+            inputs: ["value": "The gradient or solid color to show next frame."],
+            outputs: ["gradient": "The previous frame’s full gradient.", "color": "The first stop’s color."],
+            tags: ["gradient", "delay", "feedback", "origami"]),
+        LayerGradient.sampleKind: PatchGuide(
+            "Follows Value while Sample is on. Turn Sample off to hold the last gradient.",
+            inputs: [
+                "value": "The gradient or solid color to capture.",
+                "sample": "Turn on to update the gradient every frame.",
+                "reset": "Return to black when Sample is off.",
+            ],
+            outputs: ["gradient": "The current or held gradient.", "color": "The first stop’s color."],
+            tags: ["gradient", "sample", "hold", "freeze", "origami"]),
+        LayerGradient.transitionKind: PatchGuide(
+            "Blends the colors and positions of matching stops in order. Different shapes or stop counts switch halfway through.",
+            inputs: [
+                "progress": "0 returns Start and 1 returns End. Values outside that range extend the blend.",
+                "start": "The initial gradient or solid color.",
+                "end": "The destination gradient or solid color.",
+                "colorSpace": "Blend color channels in sRGB or Display P3.",
+            ],
+            outputs: ["gradient": "The blended gradient.", "color": "The first stop’s color."],
+            tags: ["gradient", "transition", "blend", "interpolate", "origami"]),
         LayerGradient.relayKind: PatchGuide(
             "Shares a gradient like Origami’s Color Value. Each stop’s color channels stay between 0 and 1 in the chosen color space. Its position and the gradient’s shape stay unchanged.",
             tip: "Cable a Gradient Builder into Value, or enter a hex color for a solid fill.",

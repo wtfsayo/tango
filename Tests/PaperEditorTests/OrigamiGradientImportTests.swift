@@ -304,6 +304,147 @@ import PaperRender
         }
     }
 
+    @Test func reopenedGradientFeedbackDelaysThenRetainsBothOutputs() throws {
+        let (package, warnings) = try OrigamiImport.load(GradientFixture.literalGraph(.feedback), sourceProfile: .displayP3)
+        #expect(!warnings.contains { $0.contains("omitted") || $0.contains("first color") }, "\(warnings)")
+        var document = package.document
+        let card = try #require(document.screen.children.first { $0.name == "Card" })
+        let backdrop = try #require(document.screen.children.first { $0.name == "Backdrop" })
+        let picker = try #require(document.graph.nodes.first { $0.name == "Palette" })
+        let touch = document.graph.add(PatchNode(kind: PatchKind.interaction, layerID: card.id))
+        document.graph.connect(from: .init(node: touch, port: "down"), to: .init(node: picker.id, port: "option"))
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: document.encoded()))
+        func check(_ colors: [ColorValue]) throws {
+            let gradient = try #require(runtime.resolvedLayer(card.id).flatMap { LayerGradient($0.value(.gradient)) })
+            #expect(gradient.stops.map(\.color) == colors)
+            let scalar = try #require(runtime.resolvedLayer(backdrop.id).flatMap { LayerGradient($0.value(.gradient)) })
+            #expect(scalar.stops.last?.color == colors.first)
+        }
+        runtime.tick(dt: 0)
+        try check([.black])
+        let point = try #require(runtime.resolvedLayer(card.id)).origin + Point2(x: 50, y: 50)
+        runtime.send(.touchDown(point))
+        runtime.tick(dt: 1 / 60)
+        try check([.black])
+        let colors = [Self.red, Self.green, Self.blue].map { OrigamiColorSpace.displayP3.color(fromSource: $0) }
+        runtime.tick(dt: 1 / 60)
+        try check(colors)
+        runtime.send(.touchUp(point))
+        for _ in 0..<4 { runtime.tick(dt: 1 / 60) }
+        try check(colors)
+        #expect(!runtime.needsAnotherFrame)
+    }
+
+    @Test func reopenedGradientStateUsesSavedValueUntilReset() throws {
+        let (package, _) = try OrigamiImport.load(GradientFixture.literalGraph(.savedState), sourceProfile: .sRGB)
+        var document = package.document
+        let card = try #require(document.screen.children.first { $0.name == "Card" })
+        let sample = try #require(document.graph.nodes.first { $0.name == "Held" })
+        let delay = try #require(document.graph.nodes.first { $0.name == "Previous" })
+        let touch = document.graph.add(PatchNode(kind: PatchKind.interaction, layerID: card.id))
+        document.graph.connect(from: .init(node: touch, port: "down"), to: .init(node: sample.id, port: "sample"))
+        document.graph.connect(from: .init(node: touch, port: "tap"), to: .init(node: sample.id, port: "reset"))
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: document.encoded()))
+        func painted() throws -> LayerGradient {
+            try #require(runtime.resolvedLayer(card.id).flatMap { LayerGradient($0.value(.gradient)) })
+        }
+        runtime.tick(dt: 0)
+        #expect(try painted().stops.map(\.color) == [.black])
+        runtime.tick(dt: 1 / 60)
+        let previous = try #require(runtime.outputValue(.init(node: delay.id, port: "gradient")).flatMap(LayerGradient.init))
+        #expect(previous.shape == .radial && previous.ratio == 0.5)
+        #expect(previous.stops.map(\.color) == [Self.red, Self.green, Self.blue])
+        #expect(try painted().stops.map(\.color) == [.black])
+        let point = try #require(runtime.resolvedLayer(card.id)).origin + Point2(x: 50, y: 50)
+        runtime.send(.touchDown(point))
+        runtime.tick(dt: 1 / 60)
+        #expect(try painted() == previous)
+        runtime.send(.touchUp(point))
+        runtime.tick(dt: 1 / 60)
+        #expect(try painted().stops.map(\.color) == [.black])
+        #expect(runtime.outputValue(.init(node: sample.id, port: "color")) == .color(.black))
+
+        // Disconnecting after import reveals Sample’s own saved port default.
+        document.graph.disconnect(input: .init(node: sample.id, port: "value"))
+        document.graph.disconnect(input: .init(node: sample.id, port: "reset"))
+        let held = Runtime(document: try PaperModel.Document.decode(from: document.encoded()))
+        held.tick(dt: 0)
+        held.send(.touchDown(point))
+        held.tick(dt: 1 / 60)
+        let literal = try #require(held.resolvedLayer(card.id).flatMap { LayerGradient($0.value(.gradient)) })
+        #expect(literal.stops.map(\.position) == [0, 1.25, 0.75])
+        #expect(literal.stops.dropFirst().first?.color.alpha == 0.25)
+        held.send(.touchUp(point))
+        held.tick(dt: 1 / 60)
+        document.graph.update(sample.id) { $0.inputs["value"] = previous.value }
+        held.update(document: document)
+        held.tick(dt: 1 / 60)
+        #expect(held.resolvedLayer(card.id)?.value(.gradient) == literal.value)
+        held.send(.touchDown(point))
+        held.tick(dt: 1 / 60)
+        #expect(held.resolvedLayer(card.id)?.value(.gradient) == previous.value)
+    }
+
+    @Test func solidStateRemainsOrdinaryColorAfterReopening() throws {
+        let (package, _) = try OrigamiImport.load(GradientFixture.literalGraph(.solidState), sourceProfile: .sRGB)
+        let document = try PaperModel.Document.decode(from: package.document.encoded())
+        let card = try #require(document.screen.children.first { $0.name == "Card" })
+        let runtime = Runtime(document: document)
+        runtime.tick(dt: 0)
+        #expect(runtime.resolvedLayer(card.id)?.value(.fill) == .color(.black))
+        runtime.tick(dt: 1 / 60)
+        let layer = try #require(runtime.resolvedLayer(card.id))
+        #expect(layer.value(.fill) == .color(Self.yellow))
+        #expect(LayerGradient(layer.value(.gradient)) == nil)
+    }
+
+    @Test func reopenedTransitionsKeepCabledAndStoredStopsAndFanOutInDisplayP3() throws {
+        let (package, warnings) = try OrigamiImport.load(GradientFixture.literalGraph(.transition), sourceProfile: .displayP3)
+        #expect(!warnings.contains { $0.contains("omitted") || $0.contains("first color") }, "\(warnings)")
+        var document = package.document
+        let card = try #require(document.screen.children.first { $0.name == "Card" })
+        let backdrop = try #require(document.screen.children.first { $0.name == "Backdrop" })
+        let sky = try #require(document.graph.nodes.first { $0.name == "Sky" })
+        let blend = try #require(document.graph.nodes.first { $0.name == "Blend" })
+        document.graph.update(sky.id) { $0.inputs["stop0"] = .object(["color": .text("#0000FF")]) }
+        let space = OrigamiColorSpace.displayP3
+        for progress in [0.25, 0.75] {
+            document.graph.update(blend.id) { $0.inputs["progress"] = .number(progress) }
+            let saved = try JSONEncoder().encode(document)
+            let runtime = Runtime(document: try JSONDecoder().decode(PaperModel.Document.self, from: saved))
+            runtime.tick(dt: 0)
+            let gradient = try #require(runtime.resolvedLayer(card.id).flatMap { LayerGradient($0.value(.gradient)) })
+            #expect(gradient.shape == .linear)
+            #expect(gradient.start == Point2(x: 0, y: 0.5 - progress * 0.5))
+            #expect(gradient.end == Point2(x: 1, y: 0.5 + progress * 0.5))
+            #expect(gradient.stops.map(\.position) == [0, 0.5 + progress * 0.75, 1 - progress * 0.25])
+            let first = ColorValue(red: progress, green: 0, blue: 1 - progress)
+            #expect(gradient.stops.map { space.sourceComponents(of: $0.color) } ==
+                [first, ColorValue(red: 0, green: 1, blue: 0, alpha: 1 - progress * 0.75), Self.blue])
+            let scalar = try #require(runtime.resolvedLayer(backdrop.id).flatMap { LayerGradient($0.value(.gradient)) })
+            #expect(scalar.stops.last?.color == space.color(fromSource: first))
+        }
+    }
+
+    @Test func storedTransitionPromotesOnlyGradientEndpoints() throws {
+        for route in [GradientFixture.Route.literalTransition, .solidTransition] {
+            let (package, _) = try OrigamiImport.load(GradientFixture.literalGraph(route), sourceProfile: .sRGB)
+            let document = try JSONDecoder().decode(PaperModel.Document.self, from: JSONEncoder().encode(package.document))
+            let card = try #require(document.screen.children.first { $0.name == "Card" })
+            let runtime = Runtime(document: document)
+            runtime.tick(dt: 0)
+            let layer = try #require(runtime.resolvedLayer(card.id))
+            if route == .solidTransition {
+                #expect(layer.value(.fill) == .color(.init(red: 0.5, green: 0.5, blue: 0.5)))
+                #expect(LayerGradient(layer.value(.gradient)) == nil)
+            } else {
+                let gradient = try #require(LayerGradient(layer.value(.gradient)))
+                #expect(gradient.shape == .radial && gradient.ratio == 0.5)
+                #expect(gradient.stops.map(\.color) == [Self.red, Self.green, Self.blue])
+            }
+        }
+    }
+
     @Test func publishedInputSelectsTheGradientBeforeSplittingItsOutputs() throws {
         var graph = OrigamiGraph(data: Data(), assets: [:], sourceProfile: .sRGB)
         graph.patches = [
@@ -389,7 +530,10 @@ private enum GradientFixture {
         var literal: Literal? = nil
     }
 
-    enum Route { case linear, direct, relayed, solid, picker, literalPicker, solidPicker }
+    enum Route {
+        case linear, direct, relayed, solid, picker, literalPicker, solidPicker
+        case feedback, savedState, solidState, transition, literalTransition, solidTransition
+    }
 
     static func graph(relays: Bool = false) -> Data {
         file(route: nil, relays: relays)
@@ -401,16 +545,18 @@ private enum GradientFixture {
 
     private static func file(route: Route?, relays: Bool) -> Data {
         var b = OrigamiFixture.Builder()
-        let root = b.file(route == .direct || route == .solid ? [3, 4] : [4])
+        let savedState = route == .savedState
+        let state = savedState || route == .solidState || route == .feedback
+        let root = b.file(route == .direct || route == .solid || savedState ? [3, 4] : [4])
         let graph = b.table(11, [3, 9, 10])
         b.link(b.slot(root, 4), graph)
-        if route == .direct || route == .solid {
-            // A saved fill overrides the white port default, but not a live cable.
+        if route == .direct || route == .solid || savedState {
+            // A saved color overrides the port default, but not a live cable.
             let map = b.table(1, [0]), entries = b.vector(1), entry = b.table(2, [0, 1])
             b.link(b.slot(root, 3), map)
             b.link(b.slot(map, 0), entries)
             b.link(entries + 4, entry)
-            b.number(b.slot(entry, 0), 21, 8)
+            b.number(b.slot(entry, 0), savedState ? 81 : 21, 8)
             b.link(b.slot(entry, 1), value(&b, .radial))
         }
         // The Backdrop is behind the Card.
@@ -448,7 +594,37 @@ private enum GradientFixture {
                 Spec(id: 37, tag: 7, name: "Opacity", type: 0, subtype: 6, literal: .number(1)),
             ], []),
         ]
-        if route != nil && route != .picker { patches.removeFirst() }
+        if route != nil && route != .picker && route != .feedback && route != .transition { patches.removeFirst() }
+        if state {
+            patches.append((8, 4002, "builtin.delay1", "Previous", [
+                Spec(id: 81, tag: 1, name: "", type: 30, literal: .solid),
+            ], [Spec(id: 82, tag: 2, name: "", type: 30)]))
+            patches.append((9, 4006, "builtin.sample", "Held", [
+                Spec(id: 91, tag: 1, name: "Value", type: 30, literal: savedState ? .linear : .solid),
+                Spec(id: 92, tag: 2, name: "Sample", type: 5, literal: .bool(true)),
+                Spec(id: 93, tag: 3, name: "Reset", type: 5, subtype: 1),
+            ], [Spec(id: 94, tag: 100, name: "", type: 30)]))
+            if route == .feedback {
+                patches.append((6, 4000, "builtin.multiplexer", "Palette", [
+                    Spec(id: 61, tag: 1, name: "Option", type: 6, literal: .integer(0)),
+                    Spec(id: 62, tag: 2, name: "", type: 30, literal: .solid),
+                    Spec(id: 63, tag: 2, name: "", type: 30, literal: .solid),
+                ], [Spec(id: 65, tag: 2, name: "", type: 30)]))
+            }
+        }
+        let transition = route == .transition || route == .literalTransition || route == .solidTransition
+        if transition {
+            func blend(_ id: UInt64, _ name: String, _ progress: Double, _ end: Literal) {
+                patches.append((id, 1007, "builtin.transition", name, [
+                    Spec(id: id * 10 + 1, tag: 1, name: "Progress", type: 0, literal: .number(progress)),
+                    Spec(id: id * 10 + 2, tag: 2, name: "Start", type: 30, literal: .color(0, 0, 1, 1)),
+                    Spec(id: id * 10 + 3, tag: 3, name: "End", type: 30, literal: end),
+                ], [Spec(id: id * 10 + 4, tag: 100, name: "", type: 30)]))
+            }
+            blend(8, "Blend", 0.5, route == .transition ? .linear : route == .literalTransition ? .radial : .color(1, 1, 0, 1))
+            // This transition has no gradient literals; only the cable promotes it.
+            if route == .transition { blend(9, "Source", 1, .color(1, 1, 1, 1)) }
+        }
         let picker = route == .picker || route == .literalPicker || route == .solidPicker
         if picker {
             let choices = [
@@ -507,7 +683,15 @@ private enum GradientFixture {
             }
         }
         var cables: [((UInt64, UInt64), (UInt64, UInt64))] = []
-        if picker {
+        if state {
+            cables = [((9, 94), (2, 21)), ((9, 94), (3, 36)), ((8, 82), (9, 91))]
+            if route == .feedback {
+                cables += [((9, 94), (6, 62)), ((1, 18), (6, 63)), ((6, 65), (8, 81))]
+            }
+        } else if transition {
+            cables = [((8, 84), (2, 21)), ((8, 84), (3, 36))]
+            if route == .transition { cables += [((9, 94), (8, 82)), ((1, 18), (9, 93))] }
+        } else if picker {
             cables = [((6, 65), (2, 21)), ((6, 65), (3, 36))]
             if route == .picker { cables += [((7, 74), (6, 62)), ((1, 18), (7, 73))] }
         } else if relays {

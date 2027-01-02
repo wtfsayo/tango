@@ -37,6 +37,61 @@ import PaperModel
         #expect(selected.last?.first == radial)
     }
 
+    @Test func delayedGradientsScheduleChangesBeyondTheFirstStopAndKeepThePreviousWidth() throws {
+        let first = LayerGradient.origamiFill(type: 1, start: .zero, end: .init(x: 0.5, y: 0.5),
+                                              startColor: .white, endColor: .black)
+        var second = first
+        second.ratio = 0.25
+        second.stops[1].color = .clear
+        var graph = Graph()
+        let source = graph.add(PatchNode(kind: "loopOverArray", inputs: ["array": .array([first.value, .color(.clear)])],
+                                         valueType: .json))
+        let delay = graph.add(PatchNode(kind: LayerGradient.delayKind))
+        graph.connect(from: .init(node: source, port: "value"), to: .init(node: delay, port: "value"))
+        var document = try Document.decode(from: Document(graph: graph).encoded())
+        let runtime = Runtime(document: document)
+        let gradients = PortRef(node: delay, port: "gradient")
+        let colors = PortRef(node: delay, port: "color")
+        #expect(runtime.tick(dt: 0))
+        #expect(runtime.outputValues(colors) == [.color(.black), .color(.black)])
+        document.graph.update(source) { $0.inputs["array"] = .array([second.value, .color(.clear)]) }
+        runtime.update(document: document)
+        #expect(runtime.tick(dt: 0))
+        #expect(runtime.outputValues(gradients).first == first.value)
+        #expect(runtime.outputValues(colors) == [.color(.white), .color(.clear)])
+        document.graph.update(source) { $0.inputs["array"] = .array([]) }
+        runtime.update(document: document)
+        #expect(runtime.tick(dt: 0))
+        #expect(runtime.outputValues(gradients).first == second.value)
+        #expect(runtime.outputValues(colors) == [.color(.white), .color(.clear)])
+        #expect(!runtime.tick(dt: 0))
+        #expect(runtime.outputValues(gradients).isEmpty && runtime.outputValues(colors).isEmpty)
+    }
+
+    @Test func sampleKeepsEachGradientAndItsFirstColorTogetherAcrossResets() throws {
+        let evaluate = try #require(PatchRegistry.standard.definition(LayerGradient.sampleKind)?.evaluateLoop)
+        let wide = ColorValue(red: 1.1, green: -0.2, blue: 0.6)
+        let radial = LayerGradient.origamiFill(type: 1, start: .zero, end: .init(x: 1, y: 0),
+                                               startColor: wide, endColor: .clear).value
+        var rows: [[Value]] = []
+        func step(_ input: [Value], _ sample: [Bool], reset: [Bool] = []) {
+            var ctx = LoopContext(inputs: [input, sample.map(Value.bool), reset.map(Value.pulse)],
+                                  outputs: rows, state: nil, dt: 0, time: 0, valueType: .json)
+            evaluate(&ctx)
+            rows = ctx.outputs
+        }
+        step([radial, .color(.white)], [true], reset: [true])
+        #expect(rows.map { $0[1] } == [.color(wide), .color(.white)])
+        step([], [false, false], reset: [false, true])
+        #expect(rows.first == [radial, .color(wide)])
+        #expect(rows.map { LayerGradient($0[0])?.firstColor } == [wide, .black])
+        step([.color(.clear)], [false])
+        #expect(rows == [[radial, .color(wide)]])
+        step([.color(.white)], [false, false], reset: [true, false])
+        #expect(rows.map { $0[1] } == [.color(.black), .color(.black)])
+        #expect(rows.map { LayerGradient($0[0])?.firstColor } == [.black, .black])
+    }
+
     @Test func newStopsCopyTheLastDefault() {
         let ports = PatchRegistry.standard.ports(for: PatchNode(kind: LayerGradient.builderKind, inputCount: 3)).inputs
         #expect(ports.map(\.id) == ["type", "start", "end", "ratio", "colorSpace", "stop0", "stop1", "stop2"])
