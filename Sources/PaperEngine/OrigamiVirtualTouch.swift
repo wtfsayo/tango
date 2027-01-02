@@ -162,7 +162,7 @@ struct OrigamiVirtualTouches {
 
 extension StandardPatches {
     static let origamiVirtualTouch = PatchDefinition(kind: "origamiVirtualTouch", name: "Virtual Touch", category: .utility,
-        summary: "Touches the prototype from the patch graph, as a finger would: each row with Down on holds a touch at Position, from the next frame.",
+        summary: "Simulates a touch inside the prototype. Set Position in points from the top left. Turn Down on to press or off to release on the next frame.",
         inputs: [
             PortSpec("down", "Down", .bool, .bool(false)),
             PortSpec("position", "Position", .point, .point(.zero)),

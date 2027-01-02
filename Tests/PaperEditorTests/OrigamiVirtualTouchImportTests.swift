@@ -173,9 +173,88 @@ import PaperEngine
         #expect(old.inputs["down"] == .bool(true) && old.inputs["position"] == .point(Point2(x: 300, y: 600)))
         #expect(document.graph.connection(into: PortRef(node: virtual.id, port: "down"))?.from
             == PortRef(node: button.id, port: "down"))
-        // Hidden in Origami's library, and here.
-        #expect(!PatchRegistry.standard.library.contains { $0.kind == "origamiVirtualTouch" })
-        #expect(PatchGuide.patch("origamiVirtualTouch") != nil)
+    }
+
+    @Test func libraryInsertionStartsWithoutATouch() throws {
+        let store = DocumentStore()
+        let items = LibraryItem.views + store.registry.library.map(LibraryItem.patch)
+        let item = try #require(LibraryItem.search("simulated touch", in: items).first)
+        let kind = try #require(item.kind)
+        #expect(kind == "origamiVirtualTouch")
+        #expect(item.guide != nil)
+        let id = store.addPatch(kind)
+        let touches = store.addPatch("origamiTouches")
+        let document = try PaperModel.Document.decode(from: store.document.encoded())
+        let patch = try #require(document.graph.node(id))
+        #expect(patch.layerID == nil)
+        let runtime = Runtime(document: document)
+        runtime.tick(dt: frame)
+        runtime.tick(dt: frame)
+        #expect(runtime.outputValue(.init(node: touches, port: "touches")) == .array([]))
+        #expect(!runtime.needsAnotherFrame)
+    }
+
+    @Test func agentAuthoredTouchPressesAndReleasesWithoutHostInputAfterReopening() throws {
+        let card = Layer(name: "Card", kind: .view, properties: [
+            .position: .point(Point2(x: 20, y: 30)), .size: .size(Size2(width: 80, height: 80)),
+        ])
+        let screen = Layer(name: "Screen", kind: .screen, children: [card])
+        let store = DocumentStore(package: DocumentPackage(document: PaperModel.Document(screen: screen)))
+        let interaction = store.addInteraction(for: card.id)
+        let touches = store.addPatch("origamiTouches")
+        // A synthetic tap must not count as the Viewer input needed to review a link.
+        store.apply("Connect Tap") { document in
+            let link = document.graph.add(PatchNode(kind: OrigamiOpenURL.kind, inputs: ["url": .text("https://example.org")]))
+            document.graph.connect(from: .init(node: interaction, port: "tap"), to: .init(node: link, port: "open"))
+        }
+        let reference = AssistantPrompt.reference(registry: store.registry, components: [])
+        #expect(reference.contains("`origamiVirtualTouch` Virtual Touch"))
+        let result = AssistantToolbox(store: store).call("edit_document", input: ["operations": [
+            ["op": "add_patch", "kind": "origamiVirtualTouch", "name": "Finger", "ref": "finger"],
+            ["op": "set_inputs", "patch": "finger", "inputs": [
+                "Down": true, "Position": ["x": 50, "y": 60], "Force": 0.75,
+            ]],
+        ]])
+        try #require(!result.isError, "\(result.text)")
+        let document = try PaperModel.Document.decode(from: store.document.encoded())
+        let finger = try node(document, "Finger")
+        #expect(finger.inputs["down"] == .bool(true))
+        #expect(finger.inputs["position"] == .point(Point2(x: 50, y: 60)))
+        #expect(finger.inputs["force"] == .number(0.75))
+        let reader = try #require(document.graph.node(touches))
+        let runtime = Runtime(document: document)
+        var recordedInput = false
+        runtime.interactionRecording = { event, _ in
+            if event != nil { recordedInput = true }
+        }
+        let down = PortRef(node: interaction, port: "down")
+        let tap = PortRef(node: interaction, port: "tap")
+        runtime.tick(dt: frame)
+        #expect(runtime.outputValue(down) == .bool(false))
+        runtime.tick(dt: frame)
+        #expect(runtime.outputValue(down) == .bool(true))
+        let held = listed(runtime, reader)
+        #expect(held.count == 1)
+        #expect(held.first.flatMap(point) == Point2(x: 50, y: 60))
+        #expect(held.first?["force"] == .number(0.75))
+
+        let reopened = DocumentStore(package: DocumentPackage(document: document))
+        let release = AssistantToolbox(store: reopened).call("edit_document", input: ["operations": [
+            ["op": "set_inputs", "patch": "Finger", "inputs": ["down": false]],
+        ]])
+        try #require(!release.isError, "\(release.text)")
+        runtime.update(document: reopened.document)
+        runtime.tick(dt: frame)
+        #expect(runtime.outputValue(down) == .bool(true))
+        runtime.tick(dt: frame)
+        #expect(runtime.outputValue(down) == .bool(false))
+        #expect(runtime.outputValue(tap) == .pulse(true))
+        #expect(listed(runtime, reader).isEmpty)
+        runtime.tick(dt: frame)
+        #expect(runtime.outputValue(tap) == .pulse(false))
+        #expect(runtime.openURLs.review == nil)
+        #expect(runtime.takeEffects().isEmpty)
+        #expect(!recordedInput)
     }
 
     @Test func aFingerOnButtonMakesTheVirtualTouchPressCardAFrameLater() throws {

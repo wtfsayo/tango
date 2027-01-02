@@ -1490,6 +1490,37 @@ def printTraces : IO Unit := do
 
 end GestureRows
 
+namespace ResourceLookup
+
+-- 0 = absent, 1 = ID filename, 2 = original filename. Inputs are exact name hits.
+def lookup (byID byName : Bool) : Nat :=
+  if byID then 1 else if byName then 2 else 0
+
+def selectFile (directID directName anyID anyName script : Bool) : Nat :=
+  let file := lookup directID directName
+  if file != 0 then file else if script then 0 else lookup anyID anyName
+
+theorem directWins (a b c d script : Bool) (h : a || b) :
+    selectFile a b c d script = lookup a b := by
+  cases a <;> cases b <;> simp_all [selectFile, lookup]
+
+theorem noSidecarScript (a b : Bool) : selectFile false false a b true = 0 := by
+  simp [selectFile, lookup]
+
+theorem flattenedLookupWasWrong :
+    lookup true true ≠ selectFile false true true true false := by decide
+
+#print axioms directWins
+#print axioms noSidecarScript
+#print axioms flattenedLookupWasWrong
+
+def printTraces : IO Unit := do
+  for mask in [:32] do
+    IO.println (selectFile (mask.testBit 0) (mask.testBit 1) (mask.testBit 2)
+      (mask.testBit 3) (mask.testBit 4))
+
+end ResourceLookup
+
 def main : IO Unit := do
   for d in [:5] do
     for mask in [:256] do
@@ -1557,3 +1588,4 @@ def main : IO Unit := do
   Settings.printTraces
   ScrollPlacement.printTraces
   GestureRows.printTraces
+  ResourceLookup.printTraces

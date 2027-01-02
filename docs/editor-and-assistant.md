@@ -784,7 +784,7 @@ For horizontal pages, use `{"op":"add_patch","kind":"scroll","view":"Strip","inp
 
 Add **Peek Pop** from the Patch Library. From **Touches**, use **Value at Index** and **Value for Key** to read the first touch’s `force`, then connect it to **Force**. Press past **Peek Force** to preview and past **Pop Force** to open. Use **Peek Progress** and **Popped Progress** to animate the two stages. Releasing ends the preview. **Popped** stays on until **Reset** turns on.
 
-The Inspector and Patch Editor respect an imported number input’s minimum and maximum when you type or scrub. Hover over the input name in the Inspector to see the limits. `get_document` reports them as `min` and `max` in the patch’s `input_metadata`, alongside any menu `options`. These limits don’t change saved numbers, cable values or edits made with `set_inputs`.
+The Inspector and Patch Editor respect an imported number input’s minimum and maximum when you type or scrub, including on JavaScript and Math Expression patches. Hover over the input name in the Inspector to see the limits. `get_document` reports them as `min` and `max` in the patch’s `input_metadata`, alongside any menu `options`. These limits don’t change saved numbers, cable values or edits made with `set_inputs`.
 
 Choose **Touch → Pop Switch** on a view to add a horizontal swipe that springs to one of two stops. Connect **Value** to the property you want to move, or **Progress** to a Transition. The command leaves the view’s existing cables alone. Adding **Pop Switch** from the Patch Library gives you the switch without gesture wiring.
 
@@ -870,7 +870,7 @@ Tango stores the original SKSL with the view and never runs cached Metal from th
 
 **Origami Photo Library**, **Photo Albums** and **Photo Library Media** use two local albums. **Prototype** contains supported pictures and movies in the document. **Selected** contains only photos you confirmed in Tango’s picker during this run. Restarting clears Selected. These patches never request Photos access or read your other albums. Connect Photo Media to the Asset input to get an image, the original movie when available, and its natural size. A movie’s Image output loads a still preview on demand. Tango checks up to 512 names per album and up to 16 local movies (512 MiB in total). It doesn’t read favorites.
 
-**Virtual Touch** presses the prototype from the patch graph. Each loop row with **Down** on holds one touch at **Position**, measured from the screen’s top-left corner. The touch lands on the next frame and lifts the frame after Down turns off. It lands on the frontmost view with a touch patch, as a finger would. Touches lists it after the fingers, with its Position unchanged, its Force as given, and `None` as its button. Virtual touches stay inside the prototype. They never move the pointer, focus a text field or send anything to the Mac or the phone. Restarting the prototype drops them. The patch is hidden from the Patch Library, as in Origami.
+Add **Virtual Touch** from the Patch Library or use `{"op":"add_patch","kind":"origamiVirtualTouch"}`. **Down** starts off. Each loop row with Down on holds one touch at **Position**, measured from the screen’s top-left corner. The touch lands on the next frame and lifts the frame after Down turns off. It lands on the frontmost view with a touch patch, as a finger would. Touches lists it after the fingers, with its Position unchanged, its Force as given, and `None` as its button. Virtual touches stay inside the prototype. They never move the pointer, focus a text field or send anything to the Mac or the phone. Restarting the prototype drops them.
 
 Repeated components keep their own virtual touches. Removing a copy lifts its touches on the next frame without interrupting the others. Each Virtual Touch patch reads up to 1,000 rows across copies, including rows with Down off.
 
@@ -888,7 +888,7 @@ On an imported iOS Push screen, **Present** enables the content’s Interaction.
 
 A nested iOS Push screen can also dismiss this way without taking its parent off the stack. Cable **Edge Swipe** to turn the gesture on or off while the prototype runs. Modal screens ignore it.
 
-Tango reads Origami file versions 125 and later if they require a reader no newer than 132. It looks for each asset by ID and extension, then by its original name. A bookmark or preview won’t replace a missing picture.
+Tango reads Origami file versions 125 and later if they require a reader no newer than 132. It checks the document’s `resources` folder first, by ID and extension and then by original name. A same-name preview elsewhere can’t replace a file in that folder. Two files in `resources` that differ only in case prevent import. Scripts must come directly from `resources`.
 
 Tango uses the saved version of each embedded library component. Each copy gets its own editable layers and patches. If the component has several root views, the first enabled one appears in the Viewer. A component without a layer expands when Tango recognizes the patches on its cables. Editing one copy doesn’t change the others. A published input set to **Pass Inside** sends the whole loop into the component without repeating its root view.
 

@@ -220,9 +220,10 @@ public struct AssistantToolbox {
             if registry.definition(node.kind)?.isGeneric == true { patch["type"] = registry.valueType(for: node).rawValue }
             if !node.inputs.isEmpty { patch["inputs"] = node.inputs.mapValues(Self.plain) }
             if let source = node.origamiTextSource { patch["origami_text"] = source.mapValues(Self.plain) }
-            if node.origamiInputLimits != nil || node.origamiInputOptions != nil {
+            let scriptPorts = node.kind == PatchKind.javascript ? registry.ports(for: node) : nil
+            if node.origamiInputLimits != nil || node.origamiInputOptions != nil || node.origamiScript != nil {
                 var metadata: [String: [String: Any]] = [:]
-                for port in registry.ports(for: node).inputs where port.type == .number {
+                for port in (scriptPorts ?? registry.ports(for: node)).inputs where port.type == .number {
                     var fields: [String: Any] = [:]
                     if let minimum = port.limits?.minimum { fields["min"] = minimum }
                     if let maximum = port.limits?.maximum { fields["max"] = maximum }
@@ -232,8 +233,7 @@ public struct AssistantToolbox {
                 if !metadata.isEmpty { patch["input_metadata"] = metadata }
             }
             if let count = registry.variableInputCount(for: node) { patch["input_count"] = count.count }
-            if node.kind == PatchKind.javascript {
-                let ports = registry.ports(for: node)
+            if let ports = scriptPorts {
                 patch["in"] = ports.inputs.map { "\($0.id) (\($0.name)): \($0.type.rawValue)" }
                 patch["out"] = ports.outputs.map { "\($0.id) (\($0.name)): \($0.type.rawValue)" }
             }

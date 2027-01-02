@@ -756,6 +756,56 @@ import PaperEngine
         }
     }
 
+    @Test func directResourcesWinBeforeFlatteningAndReopenWithTheirOwnBytes() throws {
+        let graph = OrigamiFixture.graph(resource: "Card.png")
+        let files = [
+            ("Example.diamond/graph", graph),
+            ("Example.diamond/42.png", Data([1])),
+            ("Example.diamond/Previews/42.PNG", Data([2])),
+            ("Example.diamond/resources/nested/42.png", Data([3])),
+            ("Example.diamond/resources/42.png", Data([4])),
+            ("Example.diamond/resources/42.BOOKMARK", Data([5])),
+            ("Example.diamond/resources/preview.png", Data([6])),
+            ("Example.diamond/preview.png", Data([7])),
+            ("Elsewhere/42.png", Data([8])),
+        ]
+        for entries in [files, Array(files.reversed())] {
+            let result = try OrigamiImport.load(OrigamiFixture.zip(entries))
+            let reopened = try DocumentPackage(archive: result.package.archived())
+            #expect(reopened.assets == ["42.png": Data([4]), "preview.png": Data([6])])
+            #expect(reopened.document.screen.origamiImageNames?["42.png"] == "Card.png")
+            let omitted = ["42.png", "Previews/42.PNG", "preview.png", "resources/nested/42.png"].map {
+                "Asset Example.diamond/\($0) was omitted because another asset has the same filename."
+            }
+            #expect(result.warnings.filter { $0.hasPrefix("Asset ") } == omitted)
+            #expect(!result.warnings.contains { $0.contains("Resource 42 was not found") })
+        }
+    }
+
+    @Test func originalNameInResourcesPrecedesLegacyIDButLegacyFilesStillWork() throws {
+        let graph = OrigamiFixture.graph(resource: "Card.png")
+        for canonical in [true, false] {
+            var files = [("Example.diamond/graph", graph), ("Example.diamond/legacy/42.png", Data([1]))]
+            if canonical { files.append(("Example.diamond/resources/Card.png", Data([2]))) }
+            var selected: String?
+            let result = try OrigamiImport.load(OrigamiFixture.zip(files), sourceProfile: .sRGB, preview: nil) {
+                selected = $0.resourceNames[42]
+            }
+            let name = try #require(selected)
+            #expect(name == (canonical ? "Card.png" : "42.png"))
+            #expect(result.package.assets[name] == Data([canonical ? 2 : 1]))
+        }
+    }
+
+    @Test func directResourcesMustHaveDistinctPackageNames() throws {
+        let archive = OrigamiFixture.zip([
+            ("Example.diamond/graph", OrigamiFixture.graph(resource: "Card.png")),
+            ("Example.diamond/resources/42.PNG", Data([1])),
+            ("Example.diamond/resources/42.png", Data([2])),
+        ])
+        #expect(throws: OrigamiImport.Error.invalidArchive) { try OrigamiImport.load(archive) }
+    }
+
     @Test func importsStoredZipAssetsAndRejectsBadChecksum() throws {
         let archive = OrigamiFixture.zip([
             ("Example.diamond/graph", OrigamiFixture.graph()),

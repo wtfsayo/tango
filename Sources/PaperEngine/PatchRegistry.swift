@@ -51,8 +51,8 @@ public struct PatchRegistry: Sendable {
                 && $0.kind != "origamiHapticPlayer"
                 // Its sounds come only from the Origami file it was imported from.
                 && $0.kind != "origamiSoundKit"
-                // Origami tags both patches hidden (`kEditorDataLibraryInfoTagHidden`).
-                && $0.kind != StandardPatches.origamiVirtualTouch.kind && $0.kind != OrigamiOpenURL.kind && $0.isAvailable
+                // Unlike Virtual Touch, Open URL can leave the prototype. Keep it import-only.
+                && $0.kind != OrigamiOpenURL.kind && $0.isAvailable
         }
     }
 
@@ -113,10 +113,6 @@ public struct PatchRegistry: Sendable {
             }
             return ports
         }
-        if node.kind == PatchKind.javascript {
-            return node.origamiScript?.ports ?? Script.interface(of: node.script ?? "").ports
-        }
-        guard let definition = definitions[node.kind] else { return NodePorts() }
         // What the imported patch's interface said of its number inputs; the patch's own
         // options and limits come first.
         func applyImportedInputMetadata(to inputs: inout [Port]) {
@@ -132,6 +128,12 @@ public struct PatchRegistry: Sendable {
                                      options: options, limits: limits)
             }
         }
+        if node.kind == PatchKind.javascript {
+            guard var ports = node.origamiScript?.ports else { return Script.interface(of: node.script ?? "").ports }
+            applyImportedInputMetadata(to: &ports.inputs)
+            return ports
+        }
+        guard let definition = definitions[node.kind] else { return NodePorts() }
         if let math = node.origamiArithmetic, OrigamiArithmetic.Operation(rawValue: node.kind) != nil,
            let variable = definition.variableInputs {
             var ports = math.ports(count: inputCount(for: node, variable))

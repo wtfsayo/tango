@@ -259,6 +259,18 @@ import PaperGallery
         }
         printScrollPlacement()
         printGestureRows()
+        for mask in 0..<32 {
+            func files(_ offset: Int) -> [String: Data] {
+                var result: [String: Data] = [:]
+                if mask & (1 << offset) != 0 { result["42.png"] = Data() }
+                if mask & (2 << offset) != 0 { result["Card.png"] = Data() }
+                return result
+            }
+            var graph = OrigamiGraph(data: Data(), assets: files(2))
+            graph.scriptFiles = files(0)
+            let name = graph.resourceFile(main: "42.png", original: "Card.png", script: mask & 16 != 0)
+            print(name == nil ? 0 : name == "42.png" ? 1 : 2)
+        }
     }
 
     @MainActor static func printScrollPlacement() {

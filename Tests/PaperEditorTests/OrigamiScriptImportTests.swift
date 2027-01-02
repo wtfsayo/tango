@@ -32,7 +32,7 @@ import Testing
     /// A saved ORGM graph, including the private SCRIPT value in the port-value map,
     /// the expression's reference in its default and an older name-addressed resource.
     private func archive(bytes: Data? = nil, directory: String = "resources", resourceType: UInt64 = 15,
-                         inputType: UInt64 = 1, component: Bool = false) -> Data {
+                         inputType: UInt64 = 1, component: Bool = false, sidecars: [(String, Data)] = []) -> Data {
         var b = OrigamiFixture.Builder()
         let root = b.file(component ? [4, 11] : [2, 3, 4])
         func entry(_ owner: Int, _ slot: Int) -> Int {
@@ -126,7 +126,9 @@ import Testing
                 b.number(b.slot(port, 1), tag, 8)
                 let label = b.string(name)
                 b.link(b.slot(port, 2), label)
-                let info = OrigamiFixture.typeInfo(&b, type: type, subtype: subtype)
+                let info = Fixture.SourcePort(id: id, tag: tag, type: type, subtype: subtype,
+                                              minimum: id == 22 ? .number(-0.25) : nil,
+                                              maximum: id == 21 || id == 16 ? .number(2) : nil).typeInfo(&b)
                 b.link(b.slot(port, 3), info)
                 if id == 20 {
                     let value = script(42)
@@ -164,7 +166,7 @@ import Testing
             ("Test.diamond/graph", b.data),
             ("Test.diamond/\(directory)/\(resource).js", bytes ?? Data(javascript.utf8)),
             ("Test.diamond/resources/Expression.js", Data(expression.utf8)),
-        ])
+        ] + sidecars)
     }
 
     @Test(arguments: [false, true])
@@ -204,6 +206,37 @@ import Testing
         #expect(runtime.outputValue(.init(node: js.id, port: "1005")) == .number(3))
         #expect(runtime.outputValue(.init(node: math.id, port: "1002")) == .number(3))
         #expect(runtime.outputValue(.init(node: math.id, port: "1003")) == .number(0))
+    }
+
+    @MainActor @Test func scriptMenusAndExpressionLimitsSurviveEditingAndReopening() throws {
+        let store = DocumentStore(package: try OrigamiImport.load(archive()).package)
+        let math = try #require(store.document.graph.nodes.first { $0.origamiScript?.expression == true })
+        let y = PortRef(node: math.id, port: "1001")
+        store.disconnect(input: y)
+        store.setLiteral(.number(-1), node: math.id, port: y.port, limitingEdits: true)
+        let document = try PaperModel.Document.decode(from: store.document.encoded())
+        let reopened = DocumentStore(package: .init(document: document))
+        let patches = try #require(AssistantToolbox(store: reopened).describe()["patches"] as? [[String: Any]])
+        let logic = try #require(patches.first { $0["title"] as? String == "Logic" }?["input_metadata"] as? [String: [String: Any]])
+        #expect(logic["1001"]?["options"] as? [String] == ["A", "B"])
+        #expect(logic["1005"] == nil)
+        let limits = try #require(patches.first { $0["title"] as? String == math.name }?["input_metadata"] as? [String: [String: Double]])
+        #expect(limits == ["1000": ["max": 2], "1001": ["min": -0.25]])
+        #expect(document.graph.node(math.id)?.inputs[y.port] == .number(-0.25))
+        let runtime = Runtime(document: document)
+        runtime.tick(dt: 1 / 60)
+        // The cabled x stays 3, outside its manual editing range.
+        #expect(runtime.outputValue(.init(node: math.id, port: "1002")) == .number(2.75))
+    }
+
+    @Test func scriptAndPackagedSourceAgreeDespiteSameNameSidecars() throws {
+        let sidecar = "Test.diamond/previews/\(resource).js"
+        let result = try OrigamiImport.load(archive(sidecars: [(sidecar, Data(expression.utf8))]))
+        let reopened = try DocumentPackage(archive: result.package.archived())
+        let node = try #require(reopened.document.graph.nodes.first { $0.name == "Logic" })
+        #expect(node.script == javascript)
+        #expect(reopened.assets["\(resource).js"] == Data(javascript.utf8))
+        #expect(result.warnings.contains("Asset \(sidecar) was omitted because another asset has the same filename."))
     }
 
     @Test func invalidSourceKeepsTheLastSavedInterface() throws {

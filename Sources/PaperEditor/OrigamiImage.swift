@@ -22,6 +22,16 @@ nonisolated extension OrigamiGraph {
         "aiff", "wav", "m4a", "json", "js", "kf", "lottie", "jlottie", "arexport", "dae", "usdz",
     ]
 
+    /// Only files directly in resources/ can supply executable source. Prefer that
+    /// directory even when a sidecar elsewhere has the resource's exact ID.
+    func resourceFile(main: String, original: String, script: Bool) -> String? {
+        func match(in files: [String: Data]) -> String? {
+            if files[main] != nil { return main }
+            return !original.isEmpty && files[original] != nil ? original : nil
+        }
+        return match(in: scriptFiles) ?? (script ? nil : match(in: assets))
+    }
+
     mutating func readResources(_ root: Int, definitions: ComponentDefinitions) throws -> [UInt64: OrigamiImageResource] {
         var resources: [UInt64: OrigamiImageResource] = [:]
         func add(_ id: UInt64, _ info: Int) throws {
@@ -41,9 +51,7 @@ nonisolated extension OrigamiGraph {
             guard resources.count < 100_000 else { throw OrigamiImport.Error.invalidGraph }
             let ext = (name as NSString).pathExtension
             let main = Self.resourceExtensions.contains(ext.lowercased()) ? "\(id).\(ext)" : String(id)
-            let files = type == 15 ? scriptFiles : assets
-            if files[main] != nil { resourceNames[id] = main }
-            else if !name.isEmpty, files[name] != nil { resourceNames[id] = name }
+            if let file = resourceFile(main: main, original: name, script: type == 15) { resourceNames[id] = file }
             else { warnings.append("Resource \(id) was not found in the archive.") }
             let width = try buffer.scalar(info, 4, 8), height = try buffer.scalar(info, 5, 8)
             guard width <= 1 << 32, height <= 1 << 32 else { throw OrigamiImport.Error.invalidGraph }

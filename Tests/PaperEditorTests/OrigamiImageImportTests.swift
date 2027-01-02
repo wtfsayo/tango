@@ -498,6 +498,7 @@ import PaperHost
         }
         let archive = OrigamiFixture.zip([
             ("Image.diamond/graph", b.data),
+            ("Image.diamond/previews/40.png", ImageImportTests.png(width: 2, height: 3)),
             ("Image.diamond/resources/40.preview.png", ImageImportTests.png(width: 1, height: 1)),
             ("Image.diamond/resources/40.png", ImageImportTests.png(width: 13, height: 21)),
         ])

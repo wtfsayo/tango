@@ -50,16 +50,32 @@ public nonisolated enum OrigamiImport {
             guard graphs.count == 1 else { throw Error.multipleGraphs }
             graph = entries[graphs[0]]!
             let prefix = String(graphs[0].dropLast("graph".count))
+            let resources = prefix + "resources/"
             var assetNames = Set<String>()
-            for path in entries.keys.sorted() where path.hasPrefix(prefix) && path != graphs[0] && !path.hasSuffix("/") {
-                let name = String(path.split(separator: "/").last ?? "")
-                guard !name.isEmpty else { continue }
+            var fallback: [(path: String, name: String)] = []
+            // Origami looks up an exact relative path. Reserve direct resources before
+            // flattening other files into the package's case-insensitive namespace.
+            for (path, bytes) in entries where path.hasPrefix(prefix) && path != graphs[0] && !path.hasSuffix("/") {
+                guard let leaf = path.lastIndex(of: "/") else { continue }
+                let name = String(path[path.index(after: leaf)...])
                 guard !name.lowercased().hasSuffix(".bookmark") else { continue }
-                if path == prefix + "resources/" + name { scriptFiles[name] = entries[path] }
-                if !assetNames.insert(name.lowercased()).inserted {
-                    warnings.append("Asset \(path) was omitted because another asset has the same filename.")
-                } else {
+                guard path == resources + name else {
+                    fallback.append((path, name))
+                    continue
+                }
+                // As for a component folder, two direct resources cannot share a package name.
+                guard assetNames.insert(name.folding(options: .caseInsensitive, locale: nil)).inserted else {
+                    throw Error.invalidArchive
+                }
+                scriptFiles[name] = bytes
+            }
+            assets = scriptFiles
+            fallback.sort { $0.path < $1.path }
+            for (path, name) in fallback {
+                if assetNames.insert(name.folding(options: .caseInsensitive, locale: nil)).inserted {
                     assets[name] = entries[path]
+                } else {
+                    warnings.append("Asset \(path) was omitted because another asset has the same filename.")
                 }
             }
         }
@@ -151,7 +167,7 @@ nonisolated struct OrigamiGraph {
         var isVariant = false
         /// Decode after component expansion, charging every copy to the same budget.
         var enumPort: Int?
-        /// TypeInfoF with numeric bounds; only read its values for a mapped, non-script input.
+        /// TypeInfoF with numeric bounds; only read its values for a mapped number input.
         var limitInfo: Int?
 
         // LayerPorts::BlendMode. Older layers may only carry the display name.
@@ -601,14 +617,15 @@ nonisolated struct OrigamiGraph {
         var options: [NodeID: [String: [String]]] = [:]
         var limits: [NodeID: [String: PortLimits]] = [:]
         for id in patchOrder {
-            guard let source = patches[id], !source.isScript else { continue }
-            for port in source.inputs where port.enumPort != nil || port.limitInfo != nil {
+            guard let source = patches[id] else { continue }
+            for port in source.inputs where port.limitInfo != nil || (port.enumPort != nil && !source.isScript) {
                 let target = routedInputs[id]?[port.id] ?? nodes[id].flatMap { node in
                     ports[id]?[port.id].map { PortRef(node: node.id, port: $0) }
                 }
                 guard let target, let input = types[target.node]?.input(target.port), input.type == .number else { continue }
                 // A Pop Switch selector starts with stock choices, but the file can name them itself.
-                if let table = port.enumPort, input.options.isEmpty || (source.prototype == "origami.PopSwitch" && port.name == "Gesture") {
+                if let table = port.enumPort, !source.isScript,
+                   input.options.isEmpty || (source.prototype == "origami.PopSwitch" && port.name == "Gesture") {
                     let labels = try buffer.enumOptions(table, budget: &enumBudget)
                     if !labels.isEmpty { options[target.node, default: [:]][target.port] = labels }
                 }
