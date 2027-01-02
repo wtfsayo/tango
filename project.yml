@@ -69,6 +69,12 @@ targets:
             LSTypeIsPackage: true
             LSItemContentTypes:
               - com.tango.extension
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.facebook.diamond.composition
+            UTTypeDescription: Origami Component
+            UTTypeConformsTo: [com.apple.package]
+            UTTypeTagSpecification:
+              public.filename-extension: [diamond]
         UTExportedTypeDeclarations:
           - UTTypeIdentifier: com.tango.library
             UTTypeDescription: tango Design System

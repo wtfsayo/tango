@@ -192,5 +192,25 @@
 			</dict>
 		</dict>
 	</array>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>com.apple.package</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Origami Component</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.facebook.diamond.composition</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>diamond</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
 </dict>
 </plist>

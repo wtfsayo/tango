@@ -59,5 +59,37 @@ import Foundation
                 check("return half4(f());", helpers: "float f() { \(locals) return \(sum); }")
             }
         }
+        for layer in [false, true] {
+            for size in [1, 3, 4, 7, 8, 15, 16, 31, 255] {
+                var file = OrigamiComponentGraph.Prefix()
+                let root = file.table(5, at: 0)
+                file.set(root, 1, 132)
+                let component = file.table(12, at: file.slot(root, 4))
+                file.set(component, 1, layer ? 7000 : 0)
+                file.set(component, 11, 2)
+                let field = file.slot(component, 2)
+                file.data.append(Data(count: size))
+                let target = file.data.count
+                file.link(field, target)
+                file.data.append(contentsOf: [UInt8(size), 0, 0, 0])
+                file.data.append(Data(repeating: 65, count: size))
+                file.data.append(0)
+                let wrapped = try OrigamiComponentGraph.instantiate(file.data)
+                let result = OrigamiFlatbuffer(data: wrapped)
+                let document = try result.reference(0)
+                let graph = try result.table(document, 4)!
+                let instance = try result.vector(graph, 9).first!
+                let definition = try result.vector(document, 14).first!
+                let container = try result.table(definition, 0)!
+                let original = try result.table(container, 0)!
+                let base = wrapped.count - file.data.count
+                precondition(original == base + component.object)
+                let direct = try result.table(instance, 2)!
+                let nested = try result.table(original, 2)!
+                precondition(direct == nested && nested == base + target)
+                print(try result.scalar(instance, 1, 2) == 7000,
+                      direct - base - field, try result.string(original, 2)!.count)
+            }
+        }
     }
 }

@@ -1047,7 +1047,7 @@ public final class AgentServer {
             ],
             forDocument: false
         ),
-        tool("open_document", "Ask the person to choose one local .tango, .tangoz or .origami file. Open an independent untitled copy and return its id and import warning count. Never pass a path.",
+        tool("open_document", "Ask the person to choose a local .tango, .tangoz or .origami prototype or a .diamond component. Open an independent untitled copy and return its id and import warning count. Never pass a path.",
              forDocument: false),
         tool("save_copy", "Ask the person to save the whole open document as a new local .tango package. Never replaces a file or changes the original. No paths or variations.",
              ["document": ["type": "string", "description": "Exact open document ID from list_documents."],

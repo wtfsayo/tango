@@ -9,8 +9,8 @@ struct AgentFilePanels {
     var open: () -> URL? = {
         let panel = NSOpenPanel()
         panel.title = "Open a Copy for an Agent"
-        panel.message = "Choose a local prototype. The agent can read and edit the untitled copy, including its assets."
-        panel.allowedContentTypes = [.tango, .tangoPrototype] + [UTType(filenameExtension: "origami")].compactMap { $0 }
+        panel.message = "Choose a local prototype or Origami component. The agent can read and edit the untitled copy, including its assets."
+        panel.allowedContentTypes = [.tango, .tangoPrototype] + PrototypeImport.origamiTypes
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.prompt = "Open Copy"
@@ -104,7 +104,7 @@ nonisolated struct AgentFileJob: Sendable {
                 package = try DocumentPackage(contentsOf: url)
             case DocumentPackage.archiveFileExtension:
                 package = try DocumentPackage(archiveContentsOf: url)
-            case "origami":
+            case "origami", "diamond":
                 let imported = try PrototypeImport.load(url)
                 package = imported.package
                 warnings = imported.warnings.count

@@ -203,13 +203,22 @@ struct OrigamiStockOutputTests {
     @Test func allStockOutputsSurviveReopeningAndProduceFiniteValues() async throws {
         let folders = try OrigamiFixture.stockFolders()
         try #require(folders.count == 67)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
         var checked = 0
         for (name, folder) in folders.sorted(by: { $0.key < $1.key }) {
             await Task.yield()
-            let (source, imported) = try OrigamiFixture.stock(in: folder)
+            var trace: OrigamiGraph?
+            let imported = try PrototypeImport.load(folder, sourceProfile: .sRGB) { trace = $0 }
+            let source = try #require(trace)
             let instance = try #require(source.rootPatches.first { $0.value.prototype == name }, "\(name)")
-            let document = try PaperModel.Document.decode(from: imported.encoded())
-            #expect(document.graph.connections == imported.graph.connections, "\(name)")
+            let copy = root.appendingPathComponent("\(name).tango")
+            try imported.package.write(to: copy)
+            let reopened = try DocumentPackage(contentsOf: copy)
+            let document = reopened.document
+            #expect(reopened.assets == imported.package.assets, "\(name)")
+            #expect(document.graph.connections == imported.package.document.graph.connections, "\(name)")
             let losses = source.warnings.filter { $0.contains("connection") || $0.contains("no supported target") }
             #expect(losses.isEmpty, "\(name): \(losses)")
             try OrigamiExampleTests.checkRoutes(source, in: document.graph, name: name)

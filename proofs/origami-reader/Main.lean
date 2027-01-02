@@ -114,6 +114,36 @@ def examples : IO Unit := do
 
 end Shader
 
+namespace Component
+
+-- A slot in the new prefix points at a table in the unchanged source payload.
+def offset (base slot target : Nat) := base + target - slot
+
+theorem relocation (base slot target size : Nat) (room : slot + 4 ≤ base)
+    (inside : target < size) (budget : base + size ≤ 256 * 1024 * 1024) :
+    slot + offset base slot target = base + target ∧
+    4 ≤ offset base slot target ∧ offset base slot target < 2^32 := by
+  unfold offset
+  omega
+
+theorem internalLinks (base slot target : Nat) (forward : slot ≤ target) :
+    base + slot + (target - slot) = base + target := by omega
+
+theorem boundary : offset 12 8 0 = 4 := by decide
+
+#print axioms relocation
+#print axioms internalLinks
+#print axioms boundary
+
+def examples : IO Unit := do
+  for layers in [false, true] do
+    for size in [1, 3, 4, 7, 8, 15, 16, 31, 255] do
+      let slot := 8 + 8 * 2
+      let target := 8 + 8 * 12 + size
+      IO.println s!"{layers} {offset 0 slot target} {size}"
+
+end Component
+
 def main : IO Unit := do
   for n in [:65] do
     for off in [:n + 5] do
@@ -123,3 +153,4 @@ def main : IO Unit := do
     for r in [:136] do
       IO.println (match classify v r with | .old => "old" | .newerReader => "new" | .supported => "ok")
   Shader.examples
+  Component.examples

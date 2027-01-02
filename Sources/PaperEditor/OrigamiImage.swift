@@ -17,7 +17,7 @@ nonisolated struct OrigamiImageResource: Equatable {
 nonisolated extension OrigamiGraph {
     /// The main file uses the resource ID and the declared extension, or, in
     /// older archives, the original name. A same-ID preview isn't the main file.
-    private static let resourceExtensions: Set<String> = [
+    static let resourceExtensions: Set<String> = [
         "jpg", "png", "gif", "jpeg", "tiff", "tif", "webp", "hdr", "exr", "mp4", "mov", "m4v", "mp3", "aif",
         "aiff", "wav", "m4a", "json", "js", "kf", "lottie", "jlottie", "arexport", "dae", "usdz",
     ]

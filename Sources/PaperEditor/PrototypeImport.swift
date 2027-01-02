@@ -4,6 +4,11 @@ import PaperModel
 import UniformTypeIdentifiers
 
 package enum PrototypeImport {
+    static let origamiTypes = [
+        UTType(filenameExtension: "origami"),
+        UTType(importedAs: "com.facebook.diamond.composition", conformingTo: .package),
+    ].compactMap { $0 }
+
     package nonisolated static func load(
         _ url: URL, sourceProfile: OrigamiImport.SourceProfile? = nil
     ) throws -> (package: DocumentPackage, warnings: [String]) {
@@ -14,6 +19,12 @@ package enum PrototypeImport {
         _ url: URL, sourceProfile: OrigamiImport.SourceProfile? = nil,
         observer: ((OrigamiGraph) -> Void)?
     ) throws -> (package: DocumentPackage, warnings: [String]) {
+        if url.pathExtension.lowercased() == "diamond" {
+            let folder = try OrigamiComponentFolder.read(url)
+            let graph = try OrigamiComponentGraph.instantiate(folder.graph)
+            return try OrigamiImport.convert(graph, assets: folder.assets, scriptFiles: folder.assets,
+                                             sourceProfile: sourceProfile ?? .displayP3, observer: observer)
+        }
         let info = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard info.isRegularFile == true, let size = info.fileSize, size <= 256 * 1024 * 1024 else {
             throw CocoaError(.fileReadTooLarge, userInfo: [NSURLErrorKey: url])
@@ -76,8 +87,8 @@ package enum PrototypeImport {
     static func chooseFile() {
         let panel = NSOpenPanel()
         panel.title = "Import from Origami or Figma"
-        panel.message = "Choose an Origami prototype or a Figma JSON export. Tango opens an editable copy."
-        panel.allowedContentTypes = [.json, UTType(filenameExtension: "origami") ?? .data]
+        panel.message = "Choose an Origami prototype, an Origami component (.diamond), or a Figma JSON export. Tango opens an editable copy."
+        panel.allowedContentTypes = [.json] + origamiTypes
         panel.prompt = "Import"
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }

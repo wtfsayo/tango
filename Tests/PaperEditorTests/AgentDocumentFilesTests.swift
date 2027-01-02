@@ -101,7 +101,7 @@ import PaperModel
         try #require(!response.failed)
         #expect(windows.opened.first?.fullDocument.screen.children.contains(where: { $0.kind == .text }) == true)
         #expect(try Data(contentsOf: source) == bytes)
-        for ext in ["tangoz", "origami", "tango", "json"] {
+        for ext in ["tangoz", "origami", "diamond", "tango", "json"] {
             let bad = root.appendingPathComponent("private-source-bad.\(ext)")
             try Data([0]).write(to: bad)
             windows.source = bad
@@ -109,6 +109,21 @@ import PaperModel
             #expect(refused.failed && !refused.text.contains(root.lastPathComponent))
         }
         #expect(windows.opened.count == 1)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TANGO_ORIGAMI_SYSTEM_PATCHES"] != nil))
+    func opensTheSelectedComponentWithItsOwnResources() async throws {
+        let folder = try #require(try OrigamiFixture.stockFolders()["origami.SoundKit"])
+        let windows = Windows()
+        windows.source = folder
+        let response = try await windows.call("open_document")
+        try #require(!response.failed, "\(response.text)")
+        #expect(!response.text.contains(folder.path))
+        let store = try #require(windows.opened.first)
+        let kit = try #require(store.fullDocument.graph.nodes.first { $0.kind == "origamiSoundKit" })
+        let sound = try #require(kit.inputs["sounds"]?.arrayValue.first?.textValue)
+        let resources = folder.appendingPathComponent("resources")
+        #expect(try Data(contentsOf: resources.appendingPathComponent(sound)) == store.package.assets[sound])
     }
 
     @Test func refusesUnrequestedFilesAndStaleOrImplicitTargetsBeforePicking() async throws {

@@ -321,7 +321,7 @@ guard let command = arguments.first else {
       papertool examples [<directory>]   (opens and re-saves each gallery file in Sources/PaperGallery/Examples)
       papertool sample-video <out.mov>
       papertool json <document>
-      papertool import <file.origami> <new.tango> [--source-profile display-p3|srgb]  (default: detect from preview, otherwise display-p3)
+      papertool import <file.origami|component.diamond> <new.tango> [--source-profile display-p3|srgb]  (default: detect from prototype preview, otherwise display-p3)
       papertool import <figma.json> <new.tango>
       papertool arrange <document> [<out.tango>] [--layout builtin|elk] [--scope level|cabled|free] [--tidy] [--elk key=value]… [--picture out.png [--level view]]   (lays the patches out again and counts crossings; no --layout counts them as they are)
       papertool link <document> [--port n] [--edit "<text>"] [--design [--rehearse [ask] | --model <model>]]
@@ -642,12 +642,12 @@ case "arrange":
 
 case "import":
     guard arguments.count == 3 || arguments.count == 5, arguments[2].hasSuffix(".tango") else {
-        fail("Use papertool import <file.origami> <new.tango> [--source-profile display-p3|srgb] or papertool import <figma.json> <new.tango>.")
+        fail("Use papertool import <file.origami|component.diamond> <new.tango> [--source-profile display-p3|srgb] or papertool import <figma.json> <new.tango>.")
     }
     let source = URL(fileURLWithPath: arguments[1])
     var profile: OrigamiImport.SourceProfile?
     if arguments.count == 5 {
-        guard source.pathExtension.lowercased() == "origami", arguments[3] == "--source-profile",
+        guard ["origami", "diamond"].contains(source.pathExtension.lowercased()), arguments[3] == "--source-profile",
               let selected = OrigamiImport.SourceProfile(rawValue: arguments[4]) else {
             fail("Only Origami imports accept --source-profile display-p3|srgb.")
         }

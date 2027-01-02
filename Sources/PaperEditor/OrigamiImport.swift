@@ -63,12 +63,20 @@ public nonisolated enum OrigamiImport {
                 }
             }
         }
+        return try convert(graph, assets: assets, scriptFiles: scriptFiles, sourceProfile: sourceProfile,
+                           preview: preview, warnings: warnings, observer: observer)
+    }
+
+    static func convert(
+        _ graph: Data, assets: [String: Data], scriptFiles: [String: Data], sourceProfile: SourceProfile,
+        preview: URL? = nil, warnings: [String] = [], observer: ((OrigamiGraph) -> Void)?
+    ) throws -> (package: DocumentPackage, warnings: [String]) {
         var importer = OrigamiGraph(data: graph, assets: assets, sourceProfile: sourceProfile)
         importer.scriptFiles = scriptFiles
+        importer.warnings = warnings
         let document = try importer.load(preview: preview, retainSource: observer != nil)
         observer?(importer)
-        warnings.append(contentsOf: importer.warnings)
-        return (DocumentPackage(document: document, assets: assets), warnings)
+        return (DocumentPackage(document: document, assets: assets), importer.warnings)
     }
 }
 
