@@ -215,7 +215,8 @@ import PaperModel
     @Test func anAgentsAddPatchBuildsTheSameMapAndKeepsItsPatchEditable() throws {
         let store = DocumentStore()
         let result = AssistantToolbox(store: store).call("edit_document", input: ["operations": [
-            ["op": "add_patch", "kind": OrigamiMapView.kind, "ref": "map"],
+            ["op": "add_patch", "kind": OrigamiMapView.kind, "ref": "map", "view_ref": "surface"],
+            ["op": "set_properties", "view": "surface", "properties": ["opacity": 0.75]],
             ["op": "set_inputs", "patch": "map", "inputs": ["showScale": true]],
             ["op": "add_view", "kind": "ellipse", "ref": "dot"],
             ["op": "connect", "from": "map", "output": "loading", "to": "dot", "input": "visible"],
@@ -227,6 +228,7 @@ import PaperModel
         #expect(patch.kind == OrigamiMapView.kind && patch.inputs["showScale"] == .bool(true))
         #expect(patch.inputs["useDeviceLocation"] == .bool(false))
         let map = try #require(mapLayer(of: patch.id, in: store.document))
+        #expect(map.value(.opacity) == .number(0.75))
         #expect(map.children.map(\.name).contains("Compass"))
         #expect(store.document.graph.connection(into: PortRef(node: patch.id, port: "panning")) != nil)
         let dot = try #require(store.document.screen.children.first { $0.kind == .ellipse })

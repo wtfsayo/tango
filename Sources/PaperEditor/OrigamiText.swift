@@ -23,8 +23,8 @@ nonisolated extension OrigamiGraph {
         }
     }
 
-    /// `connected` holds the ids of the inputs cables arrive at.
-    func applyText(_ source: SourcePatch, to layer: inout Layer, connected: Set<UInt64> = []) throws {
+    /// Return the source references of a uniform run folded into the layer's own controls.
+    func applyText(_ source: SourcePatch, to layer: inout Layer, connected: Set<UInt64> = []) throws -> Value? {
         func input(_ tag: UInt64) -> Value? {
             guard let port = source.inputs.first(where: { $0.tag == tag }) else { return nil }
             return values[port.id] ?? port.defaultValue
@@ -59,7 +59,7 @@ nonisolated extension OrigamiGraph {
                     layer.set(.characterSpacing, spacing)
                 }
             }
-            return
+            return nil
         }
         if input(191)?.numberValue == 1 { layer.set(.singleLine, .bool(true)) }
 
@@ -78,6 +78,7 @@ nonisolated extension OrigamiGraph {
         // Style Override range without a face of its own, is set in the text's face as the
         // cable changes it (`OrigamiTextLayout.inheritedFace`).
         let liveFont = source.inputs.contains { $0.isFontName && connected.contains($0.id) }
+        var uniformSource: Value?
         var styles: [Value] = []
         for tag: UInt64 in [188, 189] {
             guard let port = source.inputs.first(where: { $0.tag == tag }),
@@ -113,6 +114,12 @@ nonisolated extension OrigamiGraph {
                         fields[index] = .color(sourceProfile.sRGBColor(color))
                     }
                 }
+                var references: [String: Value] = [:]
+                if let text = try buffer.string(run, 13), !text.isEmpty { references["textStyle"] = .text(text) }
+                if let color = try buffer.string(run, 14), !color.isEmpty { references["colorStyle"] = .text(color) }
+                if let descriptor = try buffer.table(run, 18), case let .object(font) = try buffer.unstructured(descriptor) {
+                    references["font"] = .object(font)
+                }
                 if tag == 188, runs.count == 1, start == 0, length == (try buffer.scalar(attributes, 0, 8)) {
                     // Some documents only store the formatted run, leaving the
                     // corresponding scalar ports at their prototype defaults. Its Transform
@@ -130,8 +137,10 @@ nonisolated extension OrigamiGraph {
                     if base[2].textValue != fontName { setFace(base[2].textValue, on: &layer) }
                     layer.set(.fontSize, base[3])
                     layer.set(.textColor, base[4])
+                    if !references.isEmpty { uniformSource = .object(references) }
                 } else {
                     if liveFont, tag == 188 || ownFace == nil { fields[2] = OrigamiTextLayout.inheritedFace }
+                    if !references.isEmpty { fields.append(.object(references)) }
                     styles.append(.array(fields))
                 }
             }
@@ -159,5 +168,6 @@ nonisolated extension OrigamiGraph {
         if layer.value(.fontFamily).textValue.isEmpty, !face.isEmpty, OrigamiTextLayout.lineHeightFamily(face) != "SFUI" {
             layer.origamiFallbackFace = face
         }
+        return uniformSource
     }
 }

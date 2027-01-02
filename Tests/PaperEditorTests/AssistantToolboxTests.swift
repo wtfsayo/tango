@@ -98,6 +98,27 @@ import PaperModel
         #expect(!undo.canUndo)
     }
 
+    @Test func failedCreationsDoNotReplaceEarlierRefs() throws {
+        let store = DocumentStore()
+        let result = AssistantToolbox(store: store).call("edit_document", input: ["operations": [
+            ["op": "add_view", "kind": "view", "ref": "card"],
+            ["op": "add_patch", "kind": "spring", "ref": "motion"],
+            ["op": "add_patch", "kind": "spring", "ref": "motion", "inputs": ["unknown": 1]],
+            ["op": "add_design_tool", "ref": "bad", "controls": [
+                ["kind": "slider", "ref": "motion"], ["kind": "slider", "ref": "motion", "inputs": ["min": 5, "max": 1]],
+            ]],
+            ["op": "connect", "from": "motion", "output": "value", "to": "card", "input": "opacity"],
+        ] as [[String: Any]]])
+        let reply = parsed(result)
+        let errors = try #require(reply["errors"] as? [[String: Any]])
+        #expect(errors.compactMap { $0["index"] as? Int } == [2, 3])
+        let made = try #require(reply["created"] as? [String: String])
+        let spring = try #require(store.document.graph.patches.first { $0.kind == "spring" })
+        #expect(made["motion"] == AssistantToolbox.short(spring.id))
+        #expect(made["bad"] == nil)
+        #expect(store.document.graph.connections.first?.from == PortRef(node: spring.id, port: "value"))
+    }
+
     @Test func aFailedStepIsReportedAndTheRestStillRun() throws {
         let store = DocumentStore()
         let result = AssistantToolbox(store: store).call("edit_document", input: ["operations": [

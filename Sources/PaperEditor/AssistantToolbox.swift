@@ -219,6 +219,7 @@ public struct AssistantToolbox {
             if let home = node.home { patch["inside"] = Self.short(home) }
             if registry.definition(node.kind)?.isGeneric == true { patch["type"] = registry.valueType(for: node).rawValue }
             if !node.inputs.isEmpty { patch["inputs"] = node.inputs.mapValues(Self.plain) }
+            if let source = node.origamiTextSource { patch["origami_text"] = source.mapValues(Self.plain) }
             if node.origamiInputLimits != nil || node.origamiInputOptions != nil {
                 var metadata: [String: [String: Any]] = [:]
                 for port in registry.ports(for: node).inputs where port.type == .number {
@@ -289,7 +290,10 @@ public struct AssistantToolbox {
             }
         }
         if !properties.isEmpty { out["properties"] = properties }
-        if let ports = document.graph.viewNode(layer: layer.id)?.shownPorts { out["ports"] = ports }
+        if let view = document.graph.viewNode(layer: layer.id) {
+            if let ports = view.shownPorts { out["ports"] = ports }
+            if let source = view.origamiTextSource { out["origami_text"] = source.mapValues(Self.plain) }
+        }
         if layer.arrangement == .scrollView { out["out"] = PatchRegistry.scrollOutputs.map { "\($0.id): \($0.type.rawValue)" } }
         if let use = layer.component, let definition = store.fullDocument.component(use.id) {
             out["component"] = definition.name
@@ -844,6 +848,26 @@ public struct AssistantToolbox {
         var nodes: [String: NodeID] = [:]
         var tools: [String: UUID] = [:]
         var created: [String: String] = [:]
+        // Later controls in one operation can refer to earlier ones. Roll back only
+        // the names touched by a failed step, including any refs it shadowed.
+        typealias RefTable = ReferenceWritableKeyPath<Batch, [String: UUID]>
+        private var bindings: [(RefTable, String, UUID?, String?)] = []
+
+        func bind(_ ref: String, to id: UUID, in table: RefTable) {
+            let previous = self[keyPath: table].updateValue(id, forKey: ref)
+            bindings.append((table, ref, previous, created.updateValue(AssistantToolbox.short(id), forKey: ref)))
+        }
+
+        func finishBindings(rollback: Bool) {
+            if rollback {
+                for (table, ref, id, name) in bindings.reversed() {
+                    self[keyPath: table][ref] = id
+                    created[ref] = name
+                }
+            }
+            bindings.removeAll(keepingCapacity: true)
+        }
+
         var placed: Set<NodeID> = []
         /// Patches whose level was given with `inside`.
         var homed: Set<NodeID> = []
@@ -903,6 +927,7 @@ public struct AssistantToolbox {
         // components, and one from an extension's shelf copies pictures into the assets.
         let before = store.snapshot
         let screen = live.batch.screen
+        let errorCount = live.errors.count
         live.batch.index = index
         do {
             try perform(operation, live.batch)
@@ -921,6 +946,7 @@ public struct AssistantToolbox {
             live.batch.screen = screen
             live.errors.append(["index": index, "error": "\(error)"])
         }
+        live.batch.finishBindings(rollback: live.errors.count != errorCount)
     }
 
     /// The name a person knows a view or patch by, for a ref or id the model wrote; nil when
@@ -1429,16 +1455,10 @@ public struct AssistantToolbox {
         let ref = operation["ref"] as? String
         func made(layer id: LayerID) {
             batch.newLayers.insert(id)
-            if let ref {
-                batch.layers[ref] = id
-                batch.created[ref] = Self.short(id)
-            }
+            if let ref { batch.bind(ref, to: id, in: \.layers) }
         }
         func made(node id: NodeID) {
-            if let ref {
-                batch.nodes[ref] = id
-                batch.created[ref] = Self.short(id)
-            }
+            if let ref { batch.bind(ref, to: id, in: \.nodes) }
         }
 
         switch name {
@@ -1682,6 +1702,14 @@ public struct AssistantToolbox {
         case "add_patch":
             let kind = try text(operation, "kind")
             let id: NodeID
+            let addsView = kind == OrigamiMapView.kind || kind == OrigamiHitArea.kind
+            let viewRef = operation["view_ref"] == nil ? nil : try text(operation, "view_ref")
+            if let viewRef {
+                guard addsView else { throw Problem("Only Map View and Hit Area create a view with the patch.") }
+                guard viewRef != ref, viewRef != "screen", viewRef != "device", batch.created[viewRef] == nil else {
+                    throw Problem("Choose a separate, unused ref for the new view.")
+                }
+            }
             if kind == PatchKind.view || kind == PatchKind.layerProperty || kind == PatchKind.component {
                 throw Problem("A view is already a patch. Add one with add_view, and connect to it with {to: <view>, input: <property>}.")
             } else if kind == "scroll" {
@@ -1705,18 +1733,21 @@ public struct AssistantToolbox {
                     let name = definition.origin?.name ?? "its extension"
                     throw Problem("\"\(kind)\" cannot be added: the extension \(name) is not installed or is switched off on this Mac.")
                 }
-                if kind == OrigamiMapView.kind {
+                if addsView {
                     var parent = store.openView
                     if let inside = operation["inside"] {
                         let target = try layerID(inside, batch)
                         guard store.document.layer(target)?.kind.canHaveChildren == true else {
-                            throw Problem("Choose a screen, view, stack or grid to hold the map.")
+                            throw Problem("Choose a screen, view, stack or grid to hold the \(definition.name.lowercased()).")
                         }
                         parent = target
                     }
                     let start = store.document.graph.nodes.count
                     id = store.addPatch(kind, home: parent)
-                    // These helpers already belong to the map, not to the level its cables reach.
+                    if let viewRef, let layer = try node(id).layerID {
+                        batch.bind(viewRef, to: layer, in: \.layers)
+                    }
+                    // Map helpers already belong to the map, not to the level its cables reach.
                     for helper in store.document.graph.nodes.dropFirst(start) where helper.home != nil {
                         batch.homed.insert(helper.id)
                     }
@@ -1729,7 +1760,7 @@ public struct AssistantToolbox {
             // script, source) into as few store.apply calls as possible so live streaming does
             // not normalize the document 6 times per patch.
             var resolvedHome: (set: Bool, value: LayerID?) = (false, nil)
-            if kind != OrigamiMapView.kind, let inside = operation["inside"] {
+            if !addsView, let inside = operation["inside"] {
                 let home = try layerID(inside, batch)
                 guard store.document.layer(home)?.kind.canHaveChildren == true, try node(id).layerID == nil else {
                     throw Problem("A patch can be kept inside the screen, a view, a stack or a grid; one attached to a view goes where its view is.")
@@ -1930,10 +1961,7 @@ public struct AssistantToolbox {
 
         case "add_design_tool":
             let tool = store.addTool(named: (operation["name"] as? String) ?? "Tool")
-            if let ref {
-                batch.tools[ref] = tool
-                batch.created[ref] = Self.short(tool)
-            }
+            if let ref { batch.bind(ref, to: tool, in: \.tools) }
             for spec in try controlSpecs(operation["controls"]) { try addControl(spec, to: tool, batch) }
             store.showsTools = true
             store.showsViewer = true
@@ -2248,10 +2276,7 @@ public struct AssistantToolbox {
         guard let id = store.addControl(kind, to: tool, label: spec["label"] as? String, drives: drives) else {
             throw Problem("The control could not be cabled into what \"drives\" names. Call get_document and use the inputs it lists.")
         }
-        if let ref = spec["ref"] as? String {
-            batch.nodes[ref] = id
-            batch.created[ref] = Self.short(id)
-        }
+        if let ref = spec["ref"] as? String { batch.bind(ref, to: id, in: \.nodes) }
         if let feed = source ?? watched {
             guard store.connect(from: feed, to: PortRef(node: id, port: "value")) else {
                 throw Problem("A graph plots a number; that output is not one.")

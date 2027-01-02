@@ -1280,6 +1280,63 @@ def printTraces : IO Unit := do
 
 end InputLimits
 
+namespace Authored
+
+-- Quarter steps, with the interpolated value scaled by four. This models exact
+-- arithmetic, not floating-point overflow or the endpoint tolerance.
+def arc (k a m b : Int) : Int :=
+  let endpoint := if k > 2 then b else a
+  4 * endpoint + (m - endpoint) * (4 - k) * k
+
+theorem knots (a m b : Int) :
+    arc 0 a m b = 4 * a ∧ arc 2 a m b = 4 * m ∧ arc 4 a m b = 4 * b := by
+  simp [arc] <;> omega
+
+theorem flat (k a : Int) : arc k a a a = 4 * a := by simp [arc]
+
+def area (enabled : Bool) (mode : Int) (setup : Bool) : Bool × Bool × Nat :=
+  (enabled, decide (mode ≠ 0), if setup then 1 else 0)
+
+-- Nonnegative, integral inputs with room for the gaps, before float conversion.
+def grid (i columns width height gap : Nat) :=
+  let w := (width - (columns - 1) * gap) / columns
+  (i % columns * (w + gap), i / columns * (height + gap), w)
+
+theorem wraps (i columns width height gap : Nat) (hc : 0 < columns) :
+    (grid (i + columns) columns width height gap).1 = (grid i columns width height gap).1 ∧
+    (grid (i + columns) columns width height gap).2.1 =
+      (grid i columns width height gap).2.1 + (height + gap) := by
+  simp [grid, Nat.add_div_right _ hc, Nat.add_mul]
+
+theorem hiddenStillEnabled (mode : Int) :
+    (area true mode false).1 = true ∧ (area true mode false).2.2 = 0 := by simp [area]
+
+theorem reachable : arc 1 2 10 (-6) = 32 ∧ arc 5 2 10 (-6) = -104 := by decide
+
+#print axioms knots
+#print axioms flat
+#print axioms hiddenStillEnabled
+#print axioms wraps
+#print axioms reachable
+
+def printTraces : IO Unit := do
+  for i in [:17] do
+    for a in [-2, 0, 3] do
+      for m in [-2, 0, 3] do
+        for b in [-2, 0, 3] do
+          IO.println (arc (Int.ofNat i - 6) a m b)
+  for enabled in [false, true] do
+    for absolute in [false, true] do
+      for setup in [false, true] do
+        let (visible, placed, alpha) := area enabled (if absolute then 1 else 0) setup
+        IO.println s!"{visible} {placed} {decide (alpha > 0)}"
+  for columns in [1:9] do
+    for i in [:32] do
+      let (x, y, w) := grid i columns 367 100 2
+      IO.println s!"{x} {y} {w}"
+
+end Authored
+
 def main : IO Unit := do
   for d in [:5] do
     for mask in [:256] do
@@ -1342,3 +1399,4 @@ def main : IO Unit := do
   TouchSlots.printTraces
   PointerButtons.printTraces
   InputLimits.printTraces
+  Authored.printTraces

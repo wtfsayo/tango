@@ -75,7 +75,9 @@ import SwiftUI
             ["op": "add_design_tool", "name": "A", "controls": [["kind": "knob"]]],
             ["op": "add_design_tool", "name": "B", "controls": [["label": "No kind"]]],
             ["op": "add_design_tool", "name": "C", "controls": [["kind": "slider", "drives": [["to": "card", "input": "nope"]]]]],
-            ["op": "add_design_tool", "name": "D", "controls": [["kind": "slider", "inputs": ["min": 5, "max": 1]]]],
+            ["op": "add_design_tool", "name": "D", "ref": "refused", "controls": [
+                ["kind": "slider", "ref": "first"], ["kind": "slider", "ref": "second", "inputs": ["min": 5, "max": 1]],
+            ]],
             ["op": "add_design_tool", "name": "E", "controls": [["kind": "slider", "inputs": ["min": "nan"]]]],
             ["op": "add_design_tool", "name": "F", "controls": [["kind": "picker", "inputs": ["options": " , "]]]],
             ["op": "add_design_tool", "name": "G", "controls": [["kind": "slider", "drives": [["to": "card", "input": "opacity"]]]]],
@@ -83,6 +85,7 @@ import SwiftUI
             ["op": "add_design_tool", "name": "H", "controls": "slider"],
         ])
         #expect(refused.errors.count == 9, "\(refused.errors)")
+        #expect(refused.created.isEmpty)
         #expect(refused.errors[0].contains("slider"))
         #expect(refused.errors[6].contains("cable"))
         #expect(store.document == before)

@@ -113,8 +113,8 @@ private struct MaterialTintAnimation: Sendable {
 extension StandardPatches {
     /// TransitionPatch passes through endpoints before clamping color inputs.
     /// FloatVec operators round the product before adding; scalars and dimensions fuse it.
-    private static func origamiTransition(_ start: Value, _ end: Value, _ progress: Double,
-                                          fourAxes: Bool = false, space: OrigamiColorSpace = .sRGB) -> Value {
+    static func origamiTransition(_ start: Value, _ end: Value, _ progress: Double,
+                                  fourAxes: Bool = false, space: OrigamiColorSpace = .sRGB) -> Value {
         if abs(progress) < Double.ulpOfOne || progress.isNaN { return start }
         if abs(progress - 1) < Double.ulpOfOne * abs(progress + 1) { return end }
 

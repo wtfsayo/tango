@@ -177,6 +177,41 @@ import PaperGallery
                 for x in -4...4 { print(Int(limits?.clamp(Double(x)) ?? Double(x))) }
             }
         }
+        let values = [-2.0, 0, 3]
+        for k in -6...10 {
+            for a in values {
+                for m in values {
+                    for b in values {
+                        var ctx = EvalContext(inputs: [.number(Double(k) / 4), .number(a), .number(m), .number(b)],
+                                              outputs: [.number(0)], state: nil, dt: 0, time: 0, valueType: .number)
+                        StandardPatches.origamiArcTransition.evaluate(&ctx)
+                        print(Int(exactly: ctx.outputs[0].numberValue * 4)!)
+                    }
+                }
+            }
+        }
+        for enabled in [false, true] {
+            for absolute in [false, true] {
+                for setup in [false, true] {
+                    var ctx = EvalContext(inputs: [.bool(enabled), .point(.zero), .number(absolute ? 1 : 0),
+                                                   .size(OrigamiHitArea.size), .point(.zero), .bool(setup)],
+                                          outputs: Array(repeating: .number(0), count: OrigamiHitArea.bindings.count),
+                                          state: nil, dt: 0, time: 0, valueType: .number)
+                    StandardPatches.origamiHitArea.evaluate(&ctx)
+                    print(ctx.outputs[0].boolValue, ctx.outputs[2].boolValue, ctx.outputs[5].colorValue.alpha > 0)
+                }
+            }
+        }
+        for columns in 1...8 {
+            for index in 0..<32 {
+                var ctx = EvalContext(inputs: [.number(Double(index)), .number(Double(columns)), .point(.zero),
+                                               .number(367), .number(100), .number(2)],
+                                      outputs: [.point(.zero), .size(.zero)], state: nil, dt: 0, time: 0, valueType: .number)
+                StandardPatches.origamiGridLayout.evaluate(&ctx)
+                let p = ctx.outputs[0].pointValue
+                print(Int(p.x), Int(p.y), Int(ctx.outputs[1].sizeValue.width))
+            }
+        }
     }
 
     @MainActor static func printPointerTraces() {

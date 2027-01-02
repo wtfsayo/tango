@@ -31,8 +31,9 @@ nonisolated extension OrigamiGraph {
                 let literal: Value?
                 // A variable font's value is measured by its name (`fontNameFromValue`):
                 // its axes never change a measurement.
-                if key == "font", let name = try fontNameLiteral(port) {
-                    literal = .text(name)
+                if key == "font", let font = try fontLiteral(port) {
+                    literal = .text(OrigamiTextFace.name(from: font))
+                    if case .object = font { node.origamiTextSource = ["font": font] }
                 } else {
                     literal = values[port.id] ?? port.defaultValue
                 }

@@ -114,7 +114,7 @@ nonisolated extension OrigamiGraph {
                 var style = port
                 style.tag = 189
                 var text = Layer(name: "", kind: .text)
-                try applyText(.init(builtin: 7002, prototype: "", name: "", inputs: [style], outputs: []), to: &text)
+                _ = try applyText(.init(builtin: 7002, prototype: "", name: "", inputs: [style], outputs: []), to: &text)
                 return text.value(.textStyles)
             case 24:
                 guard let path = try buffer.table(raw, 16) else { return .array([]) }

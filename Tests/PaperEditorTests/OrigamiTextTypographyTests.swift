@@ -174,7 +174,8 @@ import PaperEngine
 
     /// A Text Attributes value (type 18) of `length` characters, each range `(start, length,
     /// spacing)`, where a nil spacing leaves the range without its own.
-    private static func attributes(length: UInt64, _ runs: [(UInt64, UInt64, Double?)]) -> (data: Data, table: Int) {
+    private static func attributes(length: UInt64, _ runs: [(UInt64, UInt64, Double?)],
+                                   styled: Bool = false) -> (data: Data, table: Int) {
         var b = OrigamiFixture.Builder()
         let formatted = b.table(14, [0, 13])
         b.number(b.slot(formatted, 0), 18, 1)
@@ -184,7 +185,25 @@ import PaperEngine
         let vector = b.vector(runs.count)
         b.link(b.slot(attributes, 1), vector)
         for (index, (start, count, spacing)) in runs.enumerated() {
-            let run = b.table(8, spacing == nil ? [0] : [0, 7])
+            let run = b.table(19, (spacing == nil ? [0] : [0, 7]) + (styled ? [13, 14, 18] : []))
+            if styled {
+                let text = b.string("body"), color = b.string("accent")
+                b.link(b.slot(run, 13), text)
+                b.link(b.slot(run, 14), color)
+                let map = b.table(2, [0, 1])
+                b.link(b.slot(run, 18), map)
+                b.number(b.slot(map, 0), 1, 1)
+                let vector = b.vector(1)
+                b.link(b.slot(map, 1), vector)
+                let entry = b.table(2, [0, 1])
+                b.link(vector + 4, entry)
+                let key = b.string("wght")
+                b.link(b.slot(entry, 0), key)
+                let axis = b.table(4, [0, 3])
+                b.link(b.slot(entry, 1), axis)
+                b.number(b.slot(axis, 0), 3, 1)
+                b.number(b.slot(axis, 3), 555.5.bitPattern, 8)
+            }
             b.link(vector + 4 * (index + 1), run)
             let range = b.table(2, [0, 1])
             b.link(b.slot(run, 0), range)
@@ -200,6 +219,32 @@ import PaperEngine
         return (b.data, formatted)
     }
 
+    @Test func originalStylesSurviveReopeningWithoutPinningTheLabelOrDroppingRunSpacing() throws {
+        let references = Value.object(["textStyle": .text("body"), "colorStyle": .text("accent"),
+                                        "font": .object(["wght": .number(555.5)])])
+        for length: UInt64 in [2, 6] {
+            let value = Self.attributes(length: 6, [(0, length, 3)], styled: true)
+            let ranges = Port(id: 17, name: "Text Attributes", defaultTable: value.table, type: 18, tag: 188)
+            let graph = try imported([1: Self.text("abcdef", extra: [ranges])], data: value.data)
+            let label = try #require(graph.layers[1])
+            let node = try #require(graph.nodes[1])
+            let document = Document(screen: Layer(kind: .screen, children: [label]), graph: Graph(nodes: [node]))
+            let saved = try Document.decode(from: document.encoded())
+            let layer = try #require(saved.layer(label.id))
+            let styles = layer.value(.textStyles).arrayValue
+            if length == 6 {
+                #expect(styles.isEmpty)
+                #expect(saved.graph.viewNode(layer: label.id)?.origamiTextSource?["style"] == references)
+                #expect(layer.value(.characterSpacing) == .number(3))
+            } else {
+                let run = try #require(styles.first)
+                #expect(run.arrayValue.last == references)
+                let layout = OrigamiTextLayout("abcdef", styles: styles, font: FontBook.font(family: "", size: 20, weight: 400), family: "")
+                #expect((layout.string.attribute(.kern, at: 0, effectiveRange: nil) as? NSNumber)?.doubleValue == 3)
+                #expect(layout.string.attribute(.kern, at: 2, effectiveRange: nil) == nil)
+            }
+        }
+    }
     /// Saved and reopened: a range's own spacing (auto included) apart from none of its own.
     private func rangeSpacings(cabled: Bool) throws -> (layer: Layer, spacings: [Value]) {
         let value = Self.attributes(length: 6, [(0, 2, 3), (2, 2, nil), (4, 2, Self.auto)])

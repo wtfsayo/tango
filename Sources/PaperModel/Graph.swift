@@ -218,7 +218,7 @@ public struct PatchNode: Codable, Identifiable, Hashable, Sendable {
     public var id: NodeID
     /// Registry key of the patch definition.
     public var kind: String {
-        didSet { if kind != oldValue { origamiInputOptions = nil; origamiInputLimits = nil } }
+        didSet { if kind != oldValue { origamiInputOptions = nil; origamiInputLimits = nil; origamiTextSource = nil } }
     }
     /// Location in the Patch Editor.
     public var position: Point2
@@ -234,6 +234,8 @@ public struct PatchNode: Codable, Identifiable, Hashable, Sendable {
     package var origamiInputOptions: [String: [String]]?
     /// The limits number inputs had on the imported patch's original interface, by port id.
     package var origamiInputLimits: [String: PortLimits]?
+    /// Original font descriptor and whole-label style references, not overrides of the editable face.
+    package var origamiTextSource: [String: Value]?
     /// The layer this patch is bound to: the view it is, or the view it attaches to.
     public var layerID: LayerID?
     /// Origami also delivers a child's touch to interactions on its ancestor path.

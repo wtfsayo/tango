@@ -307,6 +307,8 @@ public enum AssistantPrompt {
         to; `inside` is the view whose level it is kept in (absent means the screen's level).
         Imported patches may include `input_metadata` by input id. `options` lists labels from \
         index 0. `min` and `max` guide manual edits, not cable values or `set_inputs`.
+        - `origami_text` on a view or patch holds the original variable font or style references, \
+        not the current face. A styled range can carry the same references after its 11 values.
         - `cables` are written `from.output -> to.input`, with a view named by its id and a \
         published port by its name.
         - Over 32 objects, scenes show a page instead of every port. Call `get_document` with `scene` (view id) and optional `object` (name or id) for stored values and drivers or `offset` for the next page. Use `full_scenes:true` only for exhaustive reads.
@@ -410,7 +412,9 @@ public enum AssistantPrompt {
         containing view and `port` the published name
         - `open_view` {view} shows the person the inside of that view in the graph ("screen" \
         for the top level). It changes nothing in the document.
-        - `add_patch` {kind, ref?, name?, type?, inputs?, view?, inside?, input_count?, script?}. \
+        - `add_patch` {kind, ref?, name?, type?, inputs?, view?, view_ref?, inside?, input_count?, script?}. \
+        `origamiHitArea` and `origamiMapView` create a view. Give it a separate `view_ref` to \
+        attach an interaction or set properties on that view in the same batch. \
         `view` is required for interaction, tap, longPress, pan, swipe, pinch, rotation, hover, \
         layerSize, scenePick, sceneObject, project3D, unproject3D, surfaceSample, drag3D, videoTime, textInput and navigate (whose view is the screen it shows). \
         `inside` is the view whose level the patch is kept in.

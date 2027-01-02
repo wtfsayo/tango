@@ -21,12 +21,6 @@ nonisolated extension OrigamiGraph {
         return try buffer.table(raw, 10).map { try buffer.unstructured($0) } ?? OrigamiJSON.undefined
     }
 
-    /// A stored font's face name (`fontNameFromValue`), or nil for a port that stores no font
-    /// value (`fontLiteral`).
-    func fontNameLiteral(_ port: SourcePort) throws -> String? {
-        try fontLiteral(port).map(OrigamiTextFace.name(from:))
-    }
-
     /// A cable into an imported text's or field's Font Name carries a face name or a variable
     /// font's value, which Origami reads with `fontNameFromValue` on every frame
     /// (`TextConfiguratorHelper::updateValue`) and Tango keeps as a family, a weight and an

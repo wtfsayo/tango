@@ -16,8 +16,8 @@ public struct OrigamiTextFace {
     /// `fontNameFromValue` (foundation/text_attributes.cpp): a Font Name value is a face
     /// name, or a variable font's map of its "name" and its axes, whose name is the face
     /// (empty without one). Any other value is read as `Unstructured::asString` reads it, so
-    /// a point or a color, which Origami keeps as a map, names no face. Tango sets the face;
-    /// it keeps no axes.
+    /// a point or a color, which Origami keeps as a map, names no face. The face is drawn
+    /// by name; the source axes are metadata, not a replacement for the face's weight.
     public static func name(from value: Value) -> String {
         if case let .object(fields) = OrigamiJSON.stored(value) {
             return OrigamiJSON.field(fields, "name").map(OrigamiJSON.text) ?? ""
@@ -128,6 +128,12 @@ public struct OrigamiTextLayout {
     /// cable changes it, at the range's own size. Any face name is text, so it is not one.
     public static let inheritedFace = Value.bool(true)
 
+    /// Text Style's eleven inputs, optionally followed by the imported run's source references.
+    static func validRun(_ fields: [Value]) -> Bool {
+        if fields.count == 12, case .object = fields[11] { return true }
+        return fields.count == 11
+    }
+
     /// The text's own face at a range's size, for a range whose face is `inheritedFace`.
     static func inherited(_ font: CTFont, size: Double) -> CTFont {
         let size = size.isFinite ? size.clampedFinite(FontBook.sizes) : 17
@@ -159,7 +165,7 @@ public struct OrigamiTextLayout {
         let ownFace = family.isEmpty ? fallbackFace ?? "System" : Self.face(family: family)
         for style in styles {
             let fields = style.arrayValue
-            guard fields.count == 11 else { continue }
+            guard OrigamiTextLayout.validRun(fields) else { continue }
             if fields[2] == Self.inheritedFace {
                 faces.append((ownFace, Self.inherited(font, size: fields[3].numberValue)))
                 continue
@@ -346,7 +352,7 @@ extension TextMeasurer {
         let result = NSMutableAttributedString(string: string, attributes: defaults)
         for style in styles {
             let fields = style.arrayValue
-            guard fields.count == 11 else { continue }
+            guard OrigamiTextLayout.validRun(fields) else { continue }
             let start = max(0, fields[0].numberValue.whole)
             guard start < result.length else { continue }
             let length = min(result.length - start, fields[1].numberValue.whole)

@@ -206,7 +206,7 @@ public struct PatchGuide: Sendable {
                       origamiBase64, origamiNetworkRequest, origamiOpenURL, origamiWebSocket, origamiBluetooth, origamiSpeechSynthesis,
                       origamiQRDetection, origamiFaceDetection, origamiHandDetection, origamiSaliencyDetection, origamiPhotoLibrary,
                       origamiTextCasts, origamiVectors, origamiArithmetic, origamiComparisons, origamiTextInputInfo,
-                      origamiLayerEffects] {
+                      origamiLayerEffects, origamiGridLayout, origamiMaterialEaseCurves, origamiIOSSystemColors] {
             all.merge(group) { first, _ in first }
         }
         all["origamiProgress"] = math["progress"]
@@ -215,6 +215,27 @@ public struct PatchGuide: Sendable {
 
     static let input: [String: PatchGuide] = {
         var guides: [String: PatchGuide] = [
+        "origamiHitArea": PatchGuide(
+            "Adds a rectangle you can attach an Interaction or Hover patch to. Turn off Setup Mode to make the rectangle transparent without disabling touches.",
+            tip: "Place it over a small icon to make the icon easier to tap. Attach Interaction to the Hit Area view and use its Tap output.",
+            inputs: [
+                "enable": "Turn off to remove the area from layout and hit testing.",
+                "position": "Offset from the anchor in points.",
+                "positionType": "Relative follows the parent’s layout. Absolute places the area independently.",
+                "size": "Width and height of the target in points.",
+                "anchor": "Where to align the area in its parent, from (0, 0) at the top left to (1, 1) at the bottom right.",
+                "setupMode": "Show the area in red while positioning it.",
+            ],
+            outputs: [
+                "visible": "Whether the view is present.",
+                "position": "Offset applied to the view.",
+                "absolute": "On when the view sits outside its parent’s layout.",
+                "size": "Size of the view.",
+                "anchor": "Alignment point of the view.",
+                "fill": "Translucent red in Setup Mode, otherwise clear.",
+            ],
+            tags: ["touch target", "tap", "hotspot", "hitbox"]
+        ),
         "interaction": PatchGuide(
             "Attach it to a view to make that view respond to touch. It reports whether a finger is down on the view, pulses on a tap, a double tap and a long press, and follows a drag: how far the finger has moved since it came down, where it is, and how fast it is going. A tap only counts when the finger lifts near where it came down. An imported Interaction can follow a Layer cable instead. Its Force output reports the pressure on each copy of the view. A click or a scripted press without a reading counts as 1. A released finger and a screen that reports no pressure both give 0.",
             tip: "Down into a Spring Animation's Target, and its Value through a Transition (1 to 0.95) into the view's Scale, makes a button that presses in.",
@@ -770,6 +791,18 @@ public struct PatchGuide: Sendable {
     }()
 
     static let animation: [String: PatchGuide] = [
+        "origamiArcTransition": PatchGuide(
+            "The value slows as it approaches Middle, then speeds up toward End. Progress outside 0–1 continues the curve.",
+            tip: "For a jump, set Start and End to the same height and Middle above them. Connect Value to the view’s Y position.",
+            inputs: [
+                "progress": "How far along the arc to go.",
+                "start": "The value at 0.",
+                "middle": "The value at 0.5.",
+                "end": "The value at 1.",
+            ],
+            outputs: ["value": "The number at this point on the arc."],
+            tags: ["parabola", "jump", "peak", "interpolate"]
+        ),
         PatchKind.slider: PatchGuide(
             "A slider in the Tools panel, beside the Viewer. Cable its Value into what it tunes, and dragging it changes the prototype as it runs. Min, Max and Step set the slider's range; the value itself is never changed by them, so removing the slider can keep exactly what it gave.",
             tip: "Ask the agent for a design tool and it makes sliders like this one, already cabled to what you want to tune.",

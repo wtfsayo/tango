@@ -760,6 +760,16 @@ With `add_patch` or `set_inputs`, set these view inputs by name, ID or ref. Use 
 
 **Restart Prototype** lets a button start the prototype over. Connect its Tap output to Restart. A pulse in any loop row finishes the current frame, then resets the clock, gestures and patch state before the next frame. Restart ignores pulses on the first frame so a startup event can’t trap the prototype in a loop.
 
+**Hit Area** adds a rectangle with editable position, anchor and size. Attach **Interaction** or **Hover** to the new view. Turn off **Setup Mode** to hide the red fill without disabling touches. Turn off **Enable** to remove the target from layout and hit testing. With `add_patch`, use `{"kind":"origamiHitArea","ref":"area","view_ref":"target"}` to name the patch and view separately. Use `target` as the interaction’s `view`. **Map View** also accepts `view_ref`.
+
+**Arc Transition** reaches Start at 0, Middle at 0.5 and End at 1. For a jump, connect its Value to the view’s Y position and place Middle above both endpoints. Progress outside 0–1 continues the curve.
+
+**Grid Layout** places repeated views in rows. Connect **Loop**’s Index to Index, then connect Position and Size to the view. Columns sets the row length. Padding sets the gap in both directions.
+
+**Material 2 Ease Curves** takes a duration in seconds. **Material 3 Ease Curves** offers 22 duration presets and a separate Easing menu. Connect a changing Number to either patch and use Progress to drive a Transition. A new target starts from the current value.
+
+**iOS System Colors** gives you 28 colors in light and dark variants. Choose Appearance directly or connect Appearance from **Origami Device Info** to follow the preview device.
+
 Add **Peek Pop** from the Patch Library. From **Touches**, use **Value at Index** and **Value for Key** to read the first touch’s `force`, then connect it to **Force**. Press past **Peek Force** to preview and past **Pop Force** to open. Use **Peek Progress** and **Popped Progress** to animate the two stages. Releasing ends the preview. **Popped** stays on until **Reset** turns on.
 
 The Inspector and Patch Editor respect an imported number input’s minimum and maximum when you type or scrub. Hover over the input name in the Inspector to see the limits. `get_document` reports them as `min` and `max` in the patch’s `input_metadata`, alongside any menu `options`. These limits don’t change saved numbers, cable values or edits made with `set_inputs`.
@@ -888,7 +898,7 @@ The open-source Origami engine doesn’t sample the picture on **Accent Color**.
 
 Select an imported text layer to edit **Character Spacing**, **Line Height**, **Paragraph Spacing** and **Text Transform**, or connect cables to them. Clear Character Spacing or Line Height to return to Auto. Text Transform changes how the text appears, not the words stored in the document.
 
-A **Font Face** patch splits a connected font name into family, weight and italic. For a variable font, Tango reads the face name but not the individual axes.
+A **Font Face** patch splits a connected font name into family, weight and italic. Tango draws and measures variable fonts by face name. It keeps the original axes and text and color style IDs for inspection, not as live style links. In `get_document`, look for `origami_text` on the view or patch. A styled range stores its own references after its 11 style values.
 
 If an imported **Interaction** or **Layer Info** refers to a missing view, Tango keeps the patch and its cables. Select the patch and choose a view in **Layer** to repair it without rewiring. A connected Layer cable overrides that choice.
 

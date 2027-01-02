@@ -1793,7 +1793,7 @@ nonisolated struct OrigamiGraph {
                 default: return nil
                 }
             }
-            let node: PatchNode
+            var node: PatchNode
             if isLayer {
                 let kind: LayerKind
                 switch source.builtin {
@@ -1858,6 +1858,7 @@ nonisolated struct OrigamiGraph {
                     visualEffectParts[id] = (blur.id, fill.id)
                 }
                 var applied = Set<LayerProperty>()
+                var textSource: [String: Value] = [:]
                 layer.smoothCorners = false
                 // Reflective layers always have continuous corners (RenderLayer::hasContinuousCorners).
                 if source.builtin == SourcePatch.reflectiveLayerBuiltin || source.reflectiveRole != nil {
@@ -1974,8 +1975,11 @@ nonisolated struct OrigamiGraph {
                     }
                     // Font Name holds a font value: a face name, or a variable font's map of
                     // its name and axes, of which the text takes the name (`fontNameFromValue`).
-                    if port.isFontName, let font = try fontNameLiteral(port) {
-                        if applied.insert(.fontFamily).inserted { layer.set(.fontFamily, .text(font)) }
+                    if port.isFontName, let font = try fontLiteral(port) {
+                        if applied.insert(.fontFamily).inserted {
+                            layer.set(.fontFamily, .text(OrigamiTextFace.name(from: font)))
+                            if case .object = font { textSource["font"] = font }
+                        }
                         continue
                     }
                     guard let value = values[port.id] ?? port.defaultValue else {
@@ -2187,7 +2191,9 @@ nonisolated struct OrigamiGraph {
                 if source.prototype == "ios.TextField", layer.properties[.clearButton] == nil {
                     layer.set(.clearButton, .text("While Editing"))
                 }
-                if kind == .text || kind == .textField { try applyText(source, to: &layer, connected: connectedInputs) }
+                if kind == .text || kind == .textField {
+                    textSource["style"] = try applyText(source, to: &layer, connected: connectedInputs)
+                }
                 if kind == .text, let symbol = Self.systemSymbols[layer.value(.text).textValue],
                    !FontBook.isAvailable(layer.value(.fontFamily).textValue) {
                     let side = layer.value(.fontSize).numberValue
@@ -2201,6 +2207,7 @@ nonisolated struct OrigamiGraph {
                 }
                 layers[id] = layer
                 node = .view(of: layer.id)
+                if !textSource.isEmpty { node.origamiTextSource = textSource }
                 if let warning = source.reflectiveWarning(name: layer.name) {
                     warnings.append(warning)
                 } else if !clone, ![7000, 7001, 7002, 7004, 7005, 7006, 7007, 7008, 7009, 7010, 7012, 7013,
@@ -2594,6 +2601,7 @@ nonisolated struct OrigamiGraph {
                               let literal = match.type == .json ? font as Value? : Value.text(OrigamiTextFace.name(from: font)).coerced(to: match.type) {
                         // A font value a Value holds whole, and a Text Style takes by its name.
                         mutable.inputs[match.id] = literal
+                        if match.id == "font", case .object = font { mutable.origamiTextSource = ["font": font] }
                     } else if input, !isLayer, match.type == .json,
                        node.kind == "origamiHapticPlayer" || node.kind == "origamiHapticiOS" ||
                        (port.isJSONValue && (node.kind == "origamiJSONValue" || node.kind == "origamiOptionPicker" ||

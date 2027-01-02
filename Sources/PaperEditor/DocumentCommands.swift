@@ -929,6 +929,7 @@ extension DocumentStore {
     public func addPatch(_ kind: String, at position: Point2? = nil, home: LayerID?) -> NodeID {
         let level = home == document.screen.id ? nil : home
         if kind == OrigamiMapView.kind { return addMapView(at: position, level: level) }
+        if kind == OrigamiHitArea.kind { return addHitArea(at: position, level: level) }
         var node = PatchNode(kind: kind, position: PatchGrid.snap(position ?? freeSpot(inLevel: level)))
         node.home = level
         if kind == PatchKind.javascript { node.script = Script.template }
@@ -937,16 +938,39 @@ extension DocumentStore {
         return node.id
     }
 
+    /// These patches bring a view with them. Place it inside the requested level,
+    /// choosing a screen at the top of a document with screens, as `containerForNewViews` does.
+    private func patchContainer(at level: LayerID?) -> Layer {
+        if level == openView { return containerForNewViews }
+        let kept = document.container(level)
+        return scope == nil && kept.id == document.screen.id ? kept.pages.first ?? kept : kept
+    }
+
+    private func addHitArea(at position: Point2?, level: LayerID?) -> NodeID {
+        let container = patchContainer(at: level)
+        var layer = Layer(name: uniqueLayerName("Hit Area"), kind: .view, properties: [
+            .size: .size(OrigamiHitArea.size), .absolute: .bool(true), .fill: .color(OrigamiHitArea.setupColor),
+        ])
+        layer.origamiTransform = true
+        layer.origamiRectangle = true
+        let spot = PatchGrid.snap(position ?? freeSpot(inLevel: level))
+        let patch = PatchNode(kind: OrigamiHitArea.kind, position: spot, layerID: layer.id)
+        let view = PatchNode.view(of: layer.id, position: spot + Point2(x: 300, y: 0))
+        apply("Add Hit Area") { document in
+            document.screen.insert(layer, into: container.id)
+            document.graph.add(view)
+            document.graph.add(patch)
+            for property in OrigamiHitArea.bindings {
+                document.graph.connect(from: .init(node: patch.id, port: property.rawValue),
+                                       to: .init(node: view.id, port: property.rawValue))
+            }
+        }
+        return patch.id
+    }
+
     /// Insert the same editable graph as an imported map, in one undo step.
     private func addMapView(at position: Point2?, level: LayerID?) -> NodeID {
-        let container: Layer
-        if level == openView {
-            container = containerForNewViews
-        } else {
-            let kept = document.container(level)
-            // At the top of a document with screens, in a screen, as `containerForNewViews` has it.
-            container = scope == nil && kept.id == document.screen.id ? kept.pages.first ?? kept : kept
-        }
+        let container = patchContainer(at: level)
         var layer = Layer(name: uniqueLayerName("Map View"), kind: .view)
         let room = container.value(.size).sizeValue
         // The Map View patch's own Width and Height, no larger than what it goes into.

@@ -22,6 +22,17 @@ import PaperEngine
         }
         // A variable font takes its name's face; its wght axis is not a weight.
         #expect(try face("Variable") == [.text("Helvetica Neue"), .number(700), .bool(true)])
+        let store = DocumentStore(package: package)
+        let toolbox = AssistantToolbox(store: store)
+        let variable = try #require(document.screen.flattened.first { $0.name == "Variable" })
+        let source = try #require(toolbox.describe(variable, in: document)["origami_text"] as? [String: Any])
+        let descriptor = try #require(source["font"] as? [String: Any])
+        #expect(descriptor["name"] as? String == "HelveticaNeue-BoldItalic")
+        #expect(descriptor["wght"] as? Int == 700)
+        let patches = try #require(toolbox.describe()["patches"] as? [[String: Any]])
+        let measure = try #require(patches.first { $0["kind"] as? String == "origamiTextSize" })
+        let measuredSource = try #require(measure["origami_text"] as? [String: Any])
+        #expect((measuredSource["font"] as? [String: Any])?["wdth"] as? Int == 95)
         // A face name kept as an UNSTRUCTURED string, and a Text Input's variable font.
         #expect(try face("Plain") == [.text("Georgia"), .number(400), .bool(true)])
         #expect(try face("Field") == [.text("Avenir"), .number(800), .bool(false)])
@@ -250,7 +261,7 @@ import PaperEngine
         patch(8, 7200, "Measure", [
             (81, 3, "Box Size", 1, 2, .vec2(0, 0)),
             (82, 5, "Text", 11, 0, .text("Hello")),
-            (83, 1, "Font Name", 13, 3, .text("System-Regular")),
+            (83, 1, "Font Name", 13, 3, .font([("name", .text("System-Regular")), ("wdth", .float(95))])),
             (84, 2, "Font Size", 0, 0, .float(24)),
         ], [(85, 101, "Size", 1, 2, nil)])
         let cables = b.vector(2)
