@@ -147,6 +147,30 @@ nonisolated struct OrigamiFlatbuffer {
         return try color(offset)
     }
 
+    /// ValueF.gradientColorVal is a GradientColorF. Only gradient-aware destinations need
+    /// more than the first stop returned by `value`; a one-stop COLOR stays a color.
+    func gradient(_ value: Int, space: OrigamiColorSpace) throws -> LayerGradient? {
+        guard try scalar(value, 0, 1) == 30, let gradient = try table(value, 20) else { return nil }
+        let type = try scalar(gradient, 1, 1)
+        guard type == 1 || type == 2 else { return nil }
+        let entries = try vector(gradient, 0)
+        guard entries.count > 1 else { return nil }
+        let stops = try entries.map { entry in
+            let position = try field(entry, 0).map { try double($0) } ?? 0
+            let source = try field(entry, 1).map { try color($0) } ?? .clear
+            return LayerGradient.Stop(position: position, color: space.color(fromSource: source))
+        }
+        func point(_ slot: Int, fallback: Point2) throws -> Point2 {
+            guard let offset = try field(gradient, slot) else { return fallback }
+            return try Point2(x: double(offset), y: double(offset + 8))
+        }
+        // Unlike positions and color channels, ratio is a 32-bit float.
+        let ratio = try field(gradient, 4).map { Double(Float(bitPattern: UInt32(try uint($0, 4)))) } ?? 1
+        guard ratio.isFinite else { throw OrigamiImport.Error.invalidGraph }
+        return try LayerGradient(shape: type == 2 ? .radial : .linear, stops: stops,
+                                 start: point(2, fallback: .zero), end: point(3, fallback: .init(x: 1, y: 1)), ratio: ratio)
+    }
+
     func value(_ table: Int) throws -> Value? {
         let type = try scalar(table, 0, 1)
         switch type {

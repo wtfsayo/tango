@@ -866,7 +866,7 @@ Use `if`, `else if` and `else` to return a color or change a local variable befo
 
 For lighting, `cross` takes two three-component vectors. `reflect`, `refract` and `faceforward` accept matching scalars or vectors. The last argument to `refract` is always a scalar. Convert Index inputs with `float()` before doing math.
 
-Define up to 16 helper functions before `main`. Each takes up to four read-only arguments and returns a boolean, scalar or vector. For example, `float fade(float t) { return clamp(t, 0, 1); }`. Helpers can read uniforms and call earlier helpers. Sample child layers in `main`. Each call counts its helper’s work against the program limits, including calls to other helpers.
+Define up to 16 helper functions before `main`. Each takes up to four read-only arguments and returns a boolean, scalar or vector. Helpers can read uniforms and call earlier helpers. Both `main` and helpers can sample child layers with a two-component coordinate, for example `half4 readChild(float2 p) { return iImage1.eval(p); }`. Each call counts its helper’s work against the program limits, including calls to other helpers.
 
 Tango stores the original SKSL with the view and never runs cached Metal from the import. If translation fails, the import warning explains why and you can write a replacement in the shader editor.
 
@@ -915,6 +915,8 @@ An Origami Point set to Size imports as Make Size. Edit Width and Height separat
 **4D Transition** blends X, Y, Z and W without clipping. **Property Combiner** blends a property toward its target or adds an offset. For colors, the Color Space input sets which channels the patch blends.
 
 Point 4D, Edges and Corner Radius unpack in source order: X/Y/Z/W, top/right/bottom/left and top left/top right/bottom left/bottom right. **Spacing** and **Spacing Unpack** keep each axis’s distance and mode together, including in loops. Use **Spacing Axis** to change either input. **Spacing Layout** reads the stack’s active axis and maps Between to Space Between and Around to Space Evenly.
+
+Tango keeps linear and radial gradients saved directly on a fill or Color Value, including stop order, opacity and radial ratio. A connected color overrides a saved fill.
 
 Origami’s **Gradient Builder** keeps every stop in port order. Each stop is a JSON object with a hex `color` and a `progress`. Add stops from the patch’s menu. A **Gradient Value** passes the stops through a Color Value or published input. Edit the builder to change every connected fill, or disconnect a Gradient Value and edit just that branch.
 

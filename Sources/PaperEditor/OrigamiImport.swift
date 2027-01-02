@@ -2121,6 +2121,12 @@ nonisolated struct OrigamiGraph {
                     }
                     if let property, let converted = value.coerced(to: property.type), applied.insert(property).inserted {
                         layer.set(property, converted)
+                        // A connected solid drives Fill, not Gradient. A stored gradient
+                        // would otherwise paint over the live color.
+                        if property == .fill, !connectedInputs.contains(port.id), let raw,
+                           let gradient = try gradientFillLiteral(raw, kind: kind) {
+                            layer.set(.gradient, gradient.value)
+                        }
                     } else if values[port.id] != nil, !(source.builtin == 7005 && Self.particleInputNames.contains(name)) {
                         warnings.append("Property “\(port.name)” on “\(layer.name)” was not imported.")
                     }
@@ -2694,7 +2700,7 @@ nonisolated struct OrigamiGraph {
     }
 
     private static let screenLayout: Set<LayerProperty> = [
-        .fill, .layout, .axis, .alignment, .distribution, .spacing,
+        .fill, .gradient, .layout, .axis, .alignment, .distribution, .spacing,
         .paddingLeft, .paddingRight, .paddingTop, .paddingBottom, .sublayerStacking, .capBaseline,
     ]
     private static let materialLayout = screenLayout.union([.scale, .scaleY, .scaleZ])

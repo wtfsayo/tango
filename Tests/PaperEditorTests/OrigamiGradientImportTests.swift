@@ -127,15 +127,7 @@ import PaperRender
             renderer.contentsScale = 1
             renderer.render(runtime.resolved)
             let image = try #require(renderer.snapshot(layer: document.screen.id))
-            func pixel(_ x: Int, _ y: Int) -> (red: Int, green: Int, blue: Int) {
-                let context = CGContext(
-                    data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
-                    bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
-                context.translateBy(x: CGFloat(-x), y: CGFloat(-y))
-                context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-                let data = context.data!.bindMemory(to: UInt8.self, capacity: 4)
-                return (Int(data[2]), Int(data[1]), Int(data[0]))
-            }
+            func pixel(_ x: Int, _ y: Int) -> (red: Int, green: Int, blue: Int) { Self.pixel(image, x, y) }
             // The card's three stops across its 100 points.
             let left = pixel(2, 50), middle = pixel(50, 50), right = pixel(97, 50)
             #expect(left.red > 220 && left.green < 40 && left.blue < 40, "\(left)")
@@ -146,6 +138,65 @@ import PaperRender
             #expect(centre.red > 220 && centre.green > 220 && centre.blue < 40, "\(centre)")
             let outside = pixel(Int(document.screen.value(.size).sizeValue.width) - 4, Int(document.screen.value(.size).sizeValue.height) - 4)
             #expect(outside.red > 220 && outside.green < 40 && outside.blue < 40, "\(outside)")
+        }
+    }
+
+    private static func pixel(_ image: CGImage, _ x: Int, _ y: Int) -> (red: Int, green: Int, blue: Int) {
+        let context = CGContext(
+            data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+        context.translateBy(x: CGFloat(-x), y: CGFloat(-y))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let data = context.data!.bindMemory(to: UInt8.self, capacity: 4)
+        return (Int(data[2]), Int(data[1]), Int(data[0]))
+    }
+
+    @Test func linearColorDefaultKeepsStopOrderAlphaAndOmittedGeometry() throws {
+        let (package, _) = try OrigamiImport.load(GradientFixture.literalGraph(.linear), sourceProfile: .sRGB)
+        let card = try #require(package.document.screen.children.first { $0.name == "Card" })
+        let gradient = try #require(LayerGradient(card.value(.gradient)))
+        #expect(gradient.shape == .linear && gradient.ratio == 1)
+        #expect(gradient.start == .zero && gradient.end == Point2(x: 1, y: 1))
+        #expect(gradient.stops.map(\.position) == [0, 1.25, 0.75])
+        #expect(gradient.stops.map(\.color) == [Self.red, ColorValue(red: 0, green: 1, blue: 0, alpha: 0.25), Self.blue])
+    }
+
+    @Test func storedGradientAndColorValueDefaultPaintAfterReopening() throws {
+        for route in [GradientFixture.Route.direct, .relayed, .solid] {
+            let (package, warnings) = try OrigamiImport.load(GradientFixture.literalGraph(route), sourceProfile: .displayP3)
+            #expect(!warnings.contains { $0.contains("first color") || $0.contains("omitted") }, "\(warnings)")
+            let document = try JSONDecoder().decode(PaperModel.Document.self, from: JSONEncoder().encode(package.document))
+            let card = try #require(document.screen.children.first { $0.name == "Card" })
+            let runtime = Runtime(document: document)
+            runtime.tick(dt: 0)
+            let resolved = try #require(runtime.resolvedLayer(card.id))
+            let renderer = LayerRenderer()
+            renderer.contentsScale = 1
+            renderer.render(runtime.resolved)
+            let image = try #require(renderer.snapshot(layer: document.screen.id))
+            let center = Self.pixel(image, 25, 50), along = Self.pixel(image, 50, 50), across = Self.pixel(image, 25, 80)
+            if route == .solid {
+                #expect(LayerGradient(resolved.value(.gradient)) == nil)
+                for sample in [center, along, across] {
+                    #expect(sample.red > 220 && sample.green > 220 && sample.blue < 40, "\(sample)")
+                }
+                continue
+            }
+            let gradient = try #require(LayerGradient(resolved.value(.gradient)))
+            let space = OrigamiColorSpace.displayP3
+            #expect(gradient.shape == .radial && gradient.ratio == 0.5)
+            #expect(gradient.start == .init(x: 0.25, y: 0.5) && gradient.end == .init(x: 0.75, y: 0.5))
+            #expect(gradient.stops.map(\.position) == [0, 0.5, 1])
+            #expect(gradient.stops.map { space.sourceComponents(of: $0.color) } == [Self.red, Self.green, Self.blue])
+            #expect(gradient.stops.map(\.color) == [Self.red, Self.green, Self.blue].map { space.color(fromSource: $0) })
+            #expect(center.red > 220 && center.green < 40 && center.blue < 40, "\(center)")
+            #expect(along.green > 220 && along.red < 40 && along.blue < 40, "\(along)")
+            #expect(across.blue > 220 && across.red < 40 && across.green < 40, "\(across)")
+            if route == .relayed {
+                let backdrop = try #require(document.screen.children.first { $0.name == "Backdrop" })
+                let fill = try #require(runtime.resolvedLayer(backdrop.id).flatMap { LayerGradient($0.value(.gradient)) })
+                #expect(fill.stops.last?.color == gradient.firstColor)
+            }
         }
     }
 
@@ -263,6 +314,7 @@ private enum GradientFixture {
     enum Literal {
         case number(Double), integer(Int64), bool(Bool), point(Double, Double), color(Double, Double, Double, Double)
         case stop(String, Double, integer: Bool)
+        case linear, radial, solid
     }
 
     struct Spec {
@@ -271,11 +323,30 @@ private enum GradientFixture {
         var literal: Literal? = nil
     }
 
+    enum Route { case linear, direct, relayed, solid }
+
     static func graph(relays: Bool = false) -> Data {
+        file(route: nil, relays: relays)
+    }
+
+    static func literalGraph(_ route: Route) -> Data {
+        file(route: route, relays: route == .relayed || route == .solid)
+    }
+
+    private static func file(route: Route?, relays: Bool) -> Data {
         var b = OrigamiFixture.Builder()
-        let root = b.file()
+        let root = b.file(route == .direct || route == .solid ? [3, 4] : [4])
         let graph = b.table(11, [3, 9, 10])
         b.link(b.slot(root, 4), graph)
+        if route == .direct || route == .solid {
+            // A saved fill overrides the white port default, but not a live cable.
+            let map = b.table(1, [0]), entries = b.vector(1), entry = b.table(2, [0, 1])
+            b.link(b.slot(root, 3), map)
+            b.link(b.slot(map, 0), entries)
+            b.link(entries + 4, entry)
+            b.number(b.slot(entry, 0), 21, 8)
+            b.link(b.slot(entry, 1), value(&b, .radial))
+        }
         // The Backdrop is behind the Card.
         let hierarchy = b.table(3, [1])
         b.link(b.slot(graph, 3), hierarchy)
@@ -299,7 +370,7 @@ private enum GradientFixture {
                 Spec(id: 17, tag: 4, name: "", type: 13, literal: .stop("#0000FF", 1, integer: true)),
             ], [Spec(id: 18, tag: 10, name: "Color", type: 30)]),
             (2, 7014, "builtin.layer.rectangle", "Card", [
-                Spec(id: 21, tag: 0, name: "Color", type: 30, literal: .color(1, 1, 1, 1)),
+                Spec(id: 21, tag: 0, name: "Color", type: 30, literal: route == .linear ? .linear : .color(1, 1, 1, 1)),
             ], []),
             (3, 7006, "builtin.layer.gradient", "Backdrop", [
                 Spec(id: 31, tag: 1, name: "Enable", type: 5, literal: .bool(true)),
@@ -311,9 +382,11 @@ private enum GradientFixture {
                 Spec(id: 37, tag: 7, name: "Opacity", type: 0, subtype: 6, literal: .number(1)),
             ], []),
         ]
+        if route != nil { patches.removeFirst() }
         if relays {
+            let tint: Literal = route == .relayed ? .radial : route == .solid ? .solid : .color(1, 1, 0, 1)
             patches.append((4, 4001, "builtin.value", "Tint",
-                            [Spec(id: 41, tag: 1, name: "", type: 30, literal: .color(1, 1, 0, 1))],
+                            [Spec(id: 41, tag: 1, name: "", type: 30, literal: tint)],
                             [Spec(id: 42, tag: 2, name: "", type: 30)]))
             patches.append((5, 4001, "builtin.group.output", "Published",
                             [Spec(id: 51, tag: 1, name: "", type: 30)], [Spec(id: 52, tag: 2, name: "", type: 30)]))
@@ -349,9 +422,13 @@ private enum GradientFixture {
                 }
             }
         }
-        let cables: [((UInt64, UInt64), (UInt64, UInt64))] = relays
-            ? [((5, 52), (2, 21)), ((5, 52), (3, 36)), ((4, 42), (5, 51)), ((1, 18), (4, 41))]
-            : [((1, 18), (2, 21)), ((1, 18), (3, 36))]
+        var cables: [((UInt64, UInt64), (UInt64, UInt64))] = []
+        if relays {
+            cables = [((5, 52), (2, 21)), ((5, 52), (3, 36)), ((4, 42), (5, 51))]
+            if route == nil { cables.append(((1, 18), (4, 41))) }
+        } else if route == nil {
+            cables = [((1, 18), (2, 21)), ((1, 18), (3, 36))]
+        }
         let cableList = b.vector(cables.count)
         b.link(b.slot(graph, 10), cableList)
         for (index, (from, to)) in cables.enumerated() {
@@ -389,6 +466,44 @@ private enum GradientFixture {
             b.number(b.slot(table, 0), 30, 1)
             for (offset, component) in [r, g, bl, a].enumerated() {
                 b.number(b.slot(table, 4) + offset * 8, component.bitPattern, 8)
+            }
+            return table
+        case .linear, .radial, .solid:
+            let table = b.table(21, [0, 20])
+            b.number(b.slot(table, 0), 30, 1)
+            let gradient: Int
+            let colors: [[Double]]
+            let positions: [Double]
+            if case .linear = literal {
+                gradient = b.table(2, [0, 1])
+                b.number(b.slot(gradient, 1), 1, 1)
+                colors = [[1, 0, 0, 1], [0, 1, 0, 0.25], [0, 0, 1, 1]]
+                positions = [0, 1.25, 0.75]
+            } else {
+                gradient = b.table(7, [0, 1, 2, 3, 4])
+                // Two inline FloatVec2F structs each take two of the fixture's 8-byte slots.
+                let vtable = gradient - (4 + 7 * 2)
+                b.number(vtable + 4 + 3 * 2, 40, 2)
+                b.number(vtable + 4 + 4 * 2, 56, 2)
+                b.number(b.slot(gradient, 1), 2, 1)
+                for (index, component) in [0.25, 0.5, 0.75, 0.5].enumerated() {
+                    b.number(b.slot(gradient, 2 + index), component.bitPattern, 8)
+                }
+                b.number(b.slot(gradient, 6), UInt64(Float(0.5).bitPattern), 4)
+                if case .solid = literal { colors = [[1, 1, 0, 1]] }
+                else { colors = [[1, 0, 0, 1], [0, 1, 0, 1], [0, 0, 1, 1]] }
+                positions = [0, 0.5, 1]
+            }
+            b.link(b.slot(table, 20), gradient)
+            let stops = b.vector(colors.count)
+            b.link(b.slot(gradient, 0), stops)
+            for (index, channels) in colors.enumerated() {
+                let stop = b.table(5, index == 0 ? [1] : [0, 1])
+                b.link(stops + 4 + index * 4, stop)
+                b.number(b.slot(stop, 0), positions[index].bitPattern, 8)
+                for (channel, component) in channels.enumerated() {
+                    b.number(b.slot(stop, 1 + channel), component.bitPattern, 8)
+                }
             }
             return table
         case let .stop(hex, progress, integer):

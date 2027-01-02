@@ -1665,6 +1665,65 @@ def printTraces : IO Unit := do
 
 end Movie
 
+namespace ChildSample
+
+-- After parsing iImage1.eval, only the argument widths affect admission.
+def accepts (widths : List Int) : Bool :=
+  !widths.contains (-1) && widths == [2]
+
+theorem onlyCoordinate (widths : List Int) : accepts widths = true ↔ widths = [2] := by
+  constructor
+  · intro h
+    exact of_decide_eq_true (by simpa using (Bool.and_eq_true_iff.mp h).2)
+  · rintro rfl
+    decide
+
+def oldAccepts (widths : List Int) (inHelper : Bool) : Bool := accepts widths && !inHelper
+
+theorem helperPreviouslyRejected : oldAccepts [2] true = false ∧ accepts [2] = true := by
+  decide
+
+#print axioms onlyCoordinate
+#print axioms helperPreviouslyRejected
+
+def printTraces : IO Unit := do
+  let widths : List Int := [-1, 0, 1, 2, 3, 4]
+  for _ in [:2] do
+    for args in [[]] ++ widths.map (fun w => [w]) ++ widths.flatMap (fun a => widths.map (fun b => [a,b])) do
+      IO.println (accepts args)
+
+end ChildSample
+
+namespace StoredGradient
+
+-- The wire decoder has already checked the type byte and read the stop tables.
+def decode (kind : Nat) (stops : List Nat) : Option (Bool × List Nat) :=
+  if kind == 1 || kind == 2 then
+    if stops.length > 1 then some (kind == 2, stops) else none
+  else none
+
+theorem preservesOrder (kind : Nat) (stops : List Nat) (valid : kind = 1 ∨ kind = 2)
+    (multiple : 1 < stops.length) : decode kind stops = some (kind == 2, stops) := by
+  rcases valid with rfl | rfl <;> simp [decode, multiple]
+
+theorem singleIsSolid (kind stop : Nat) : decode kind [stop] = none := by
+  simp [decode]
+
+theorem firstAloneLosesStops : [10, 20, 30].take 1 ≠ [10, 20, 30] := by decide
+
+#print axioms preservesOrder
+#print axioms singleIsSolid
+#print axioms firstAloneLosesStops
+
+def printTraces : IO Unit := do
+  for kind in [:4] do
+    for count in [:9] do
+      match decode kind (List.range count).reverse with
+      | some (radial, stops) => IO.println s!"{radial} {stops}"
+      | none => IO.println "solid"
+
+end StoredGradient
+
 def main : IO Unit := do
   for schedule in [:6] do
     for mask in [:256] do
@@ -1737,3 +1796,5 @@ def main : IO Unit := do
   ControllerPad.printTraces
   TouchPort.printTraces
   Movie.printTraces
+  ChildSample.printTraces
+  StoredGradient.printTraces

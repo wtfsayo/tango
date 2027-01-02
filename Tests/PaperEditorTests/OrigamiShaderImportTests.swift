@@ -274,6 +274,62 @@ import PaperRender
         #expect(ShaderViewTests.near(ShaderViewTests.color(picture, 45, 70), [0, 255, 0]))
     }
 
+    @Test func reopenedHelpersMirrorAndRecolorPremultipliedChildPixels() throws {
+        let source = """
+        uniform float time;
+        layout(color) uniform half4 tint;
+        uniform float opacity;
+        half4 readChild(float2 point) { return iImage1.eval(point); }
+        half4 mirror(float2 point) {
+            half4 c = readChild(float2(iResolution.x - point.x, point.y));
+            return half4(c.b, c.r * opacity, c.g, c.a);
+        }
+        half4 main(float2 p) {
+            half4 c = mirror(p);
+            return half4(c.r, c.g, c.a, 1);
+        }
+        """
+        let (package, _) = try OrigamiImport.load(Self.file(source: source), sourceProfile: .sRGB)
+        let shader = try #require(package.document.screen.children.first?.shader)
+        var square = Layer.new(.view, name: "Square")
+        square.properties[.size] = .size(.init(width: 50, height: 50))
+        square.properties[.fill] = .color(.init(red: 1, green: 0, blue: 0, alpha: 0.5))
+        var view = Layer.new(.shader, name: "Mirror")
+        view.shader = shader
+        view.properties[.position] = .point(.init(x: 20, y: 20))
+        view.properties[.size] = .size(.init(width: 100, height: 100))
+        view.properties[.fill] = .color(.clear)
+        view.children = [square]
+        var screen = Layer.new(.screen)
+        screen.properties[.size] = .size(.init(width: 200, height: 200))
+        screen.children = [view]
+        let document = PaperModel.Document(screen: screen)
+        let reopened = try PaperModel.Document.decode(from: document.encoded())
+        let use = try #require(reopened.screen.children.first?.shader)
+        #expect(use.origamiSource == source)
+        #expect(ShaderSource.interface(of: use.source).readsContent)
+        #expect(ShaderCompiler.error(in: use.source) == nil)
+        let picture = ViewerSnapshot.bitmap(of: reopened)
+        // Half red × 0.75 becomes green; blue reports the sampled alpha.
+        #expect(ShaderViewTests.near(ShaderViewTests.color(picture, 100, 35), [0, 96, 128]))
+        #expect(ShaderViewTests.near(ShaderViewTests.color(picture, 35, 35), [0, 0, 0]))
+        #expect(ShaderViewTests.near(ShaderViewTests.color(picture, 100, 100), [0, 0, 0]))
+    }
+
+    @Test func invalidHelperChildAccessStaysInertAfterReopening() throws {
+        for sample in [
+            "iImage2.eval(p)", "tint.eval(p)", "iImage1.sample(p)", "iImage1(p)", "iImage1",
+            "iImage1.eval()", "iImage1.eval(p.x)", "iImage1.eval(tint)", "iImage1.eval(true)",
+            "iImage1.eval(p, p)", "iImage1.eval(p).eval(p)", "childPixel(p)",
+        ] {
+            try checkInert("return f(p);", helpers: "half4 f(float2 p) { return \(sample); }")
+        }
+        try checkInert("return f(p);", helpers: "half4 f(float2 iImage1) { return iImage1.eval(iImage1); }")
+        try checkInert("return tint;", helpers: "uniform shader other; half4 f(float2 p) { return other.eval(p); }")
+        let fanout = (1...8).map { "half4 f\($0)(float2 p) { return f\($0 - 1)(p) + f\($0 - 1)(p); }" }.joined()
+        try checkInert("return f8(p);", helpers: "half4 f0(float2 p) { return iImage1.eval(p); }" + fanout)
+    }
+
     @Test func invalidHelperDefinitionsStayInertAfterReopening() throws {
         for declaration in [
             "float f(float x) { return f(x); }",
@@ -286,7 +342,7 @@ import PaperRender
             "float f() { time = 2; return time; }", "float f() { return p.x; }",
             "float f() { if (true) return 1; }", "float f() { if (true) return 1; else return tint; }",
             "bool f() { return 1; }", "float f() { return true; }",
-            "float f() { while (true) {} return 1; }", "half4 f() { return iImage1.eval(float2(0)); }",
+            "float f() { while (true) {} return 1; }",
             "float f() { return arbitraryCall(time); }", "float f() { return 1; discard_fragment(); }",
             "#define f() 1", "float f() { return 1; } kernel void injected() {}",
             "float f(float a, float b, float c, float d, float e) { return a; }",

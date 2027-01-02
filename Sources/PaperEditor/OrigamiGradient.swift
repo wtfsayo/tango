@@ -20,6 +20,17 @@ nonisolated extension OrigamiGraph {
     /// Views whose fill Origami draws through a gradient when its color is one.
     private static let gradientKinds: Set<LayerKind> = [.view, .ellipse, .screen]
 
+    func gradientFillLiteral(_ raw: Int, kind: LayerKind) throws -> LayerGradient? {
+        guard Self.gradientKinds.contains(kind) else { return nil }
+        return try buffer.gradient(raw, space: sourceProfile == .displayP3 ? .displayP3 : .sRGB)
+    }
+
+    private func colorRelay(_ id: UInt64, _ source: SourcePatch) -> Bool {
+        source.builtin == 4001 && source.inputs.count == 1 && source.inputs[0].type == 30 &&
+            source.outputs.count == 1 && source.outputs[0].type == 30 &&
+            ports[id]?[source.inputs[0].id] == "value" && ports[id]?[source.outputs[0].id] == "value"
+    }
+
     func isGradientBuilder(_ source: SourcePatch) -> Bool {
         source.builtin == 8015 || source.prototype == "builtin.gradient.builder"
     }
@@ -54,6 +65,13 @@ nonisolated extension OrigamiGraph {
                     startColor: color("startColor", .black), endColor: color("endColor", .white)
                 ).value)
                 layers[id] = layer
+                continue
+            }
+            if colorRelay(id, source), nodes[id]?.kind == "value" {
+                let port = source.inputs[0]
+                if let raw = valueTables[port.id] ?? port.defaultTable, let gradient = try buffer.gradient(raw, space: space) {
+                    nodes[id]?.inputs["value"] = gradient.value
+                }
                 continue
             }
             guard isGradientBuilder(source) else { continue }
@@ -111,23 +129,25 @@ nonisolated extension OrigamiGraph {
     /// only COLOR splitters (not legacy VEC4 or color operations). Promote each reached
     /// relay in place, never short-circuiting its editable input with a builder-to-view wire.
     private mutating func connectGradientRelays(cables: inout [Connection]) {
-        var pending = patchOrder.filter { nodes[$0]?.kind == LayerGradient.builderKind }
+        var pending = patchOrder.filter { id in
+            guard let node = nodes[id] else { return false }
+            if node.kind == LayerGradient.builderKind { return true }
+            guard case .object? = node.inputs["value"], let source = patches[id] else { return false }
+            return colorRelay(id, source)
+        }
         guard !pending.isEmpty else { return }
         var next: [UInt64: [UInt64]] = [:]
         for (from, output, to, input) in connections {
-            guard let source = patches[to], source.builtin == 4001,
-                  source.inputs.count == 1, source.inputs[0].id == input, source.inputs[0].type == 30,
-                  source.outputs.count == 1, source.outputs[0].type == 30,
-                  ports[to]?[input] == "value", ports[to]?[source.outputs[0].id] == "value",
+            guard let source = patches[to], colorRelay(to, source), source.inputs[0].id == input,
                   let name = ports[from]?[output], name == "color" || name == "value" else { continue }
             next[from, default: []].append(to)
         }
 
         var reached = Set<UInt64>()
-        while let from = pending.popLast() {
-            for id in next[from] ?? [] {
-                guard reached.insert(id).inserted, let source = patches[id], var node = nodes[id],
-                      node.kind == "value" || node.kind == PatchKind.componentInput else { continue }
+        while let id = pending.popLast() {
+            guard reached.insert(id).inserted, let source = patches[id], var node = nodes[id] else { continue }
+            if node.kind != LayerGradient.builderKind {
+                guard node.kind == "value" || node.kind == PatchKind.componentInput else { continue }
                 let output = source.outputs[0].id
                 let boundary = node.kind == PatchKind.componentInput
                 if boundary {
@@ -147,8 +167,8 @@ nonisolated extension OrigamiGraph {
                 }
                 if sourceProfile == .displayP3 { node.inputs["colorSpace"] = .text(OrigamiColorSpace.displayP3.rawValue) }
                 if boundary { generated.append(node) } else { nodes[id] = node }
-                pending.append(id)
             }
+            if let downstream = next[id] { pending.append(contentsOf: downstream) }
         }
     }
 

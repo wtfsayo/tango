@@ -310,6 +310,45 @@ import PaperGallery
                 }
             }
         }
+        let terms = ["true", "index", "1", "p", "float3(1)", "half4(1)"]
+        let arguments = [""] + terms + terms.flatMap { a in terms.map { "\(a),\($0)" } }
+        for helper in [false, true] {
+            for args in arguments {
+                let sample = "iImage1.eval(\(args))"
+                let functions = helper ? "half4 f(float2 p) { return \(sample); }" : ""
+                let body = helper ? "f(p)" : sample
+                let source = "uniform int index; \(functions) half4 main(float2 p) { return \(body); }"
+                do {
+                    var program = try OrigamiShaderProgram(source)
+                    print(try program.translate().contains("childPixel(frame, "))
+                } catch { print(false) }
+            }
+        }
+        for kind in 0..<4 {
+            for count in 0...8 { printGradient(kind, count) }
+        }
+    }
+
+    private static func printGradient(_ kind: Int, _ count: Int) {
+        // ValueF → GradientColorF → vector of GradientStopF, with reversed positions.
+        var bytes = Data(count: 92 + 20 * count)
+        func put(_ offset: Int, _ n: Int, _ width: Int) {
+            for i in 0..<width { bytes[offset + i] = UInt8(truncatingIfNeeded: n >> (8 * i)) }
+        }
+        put(0, 46, 2); put(2, 12, 2); put(4, 4, 2); put(44, 8, 2)
+        put(48, 48, 4); put(52, 30, 1); put(56, 12, 4)
+        put(60, 8, 2); put(62, 12, 2); put(64, 4, 2); put(66, 8, 2)
+        put(68, 8, 4); put(72, 8, 4); put(76, kind, 1); put(80, count, 4)
+        let table = 84 + count * 4
+        put(table, 6, 2); put(table + 2, 16, 2); put(table + 4, 8, 2)
+        for i in 0..<count {
+            let entry = table + 8 + 16 * i, slot = 84 + 4 * i
+            put(slot, entry - slot, 4); put(entry, entry - table, 4)
+            put(entry + 8, Int(Double(count - i - 1).bitPattern), 8)
+        }
+        if let gradient = try! OrigamiFlatbuffer(data: bytes).gradient(48, space: .sRGB) {
+            print(gradient.shape == .radial, gradient.stops.map { Int($0.position) })
+        } else { print("solid") }
     }
 
     @MainActor static func printScrollPlacement() {

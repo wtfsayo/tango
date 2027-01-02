@@ -471,7 +471,7 @@ nonisolated struct OrigamiShaderProgram {
             return Expression(call + ")", helper.result)
         }
         guard !widths.contains(Expression.predicate) else { throw Issue.unsupported("Expected numeric arguments.") }
-        if word == "iImage1", widths == [2], defining == nil {
+        if word == "iImage1", widths == [2] {
             samplesChildren = true
             return Expression("childPixel(frame, \(args[0].text))", 4)
         }
