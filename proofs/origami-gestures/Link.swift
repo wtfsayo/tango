@@ -258,6 +258,7 @@ import PaperGallery
             }
         }
         printScrollPlacement()
+        printGestureRows()
     }
 
     @MainActor static func printScrollPlacement() {
@@ -281,6 +282,31 @@ import PaperGallery
                     }
                 }
             }
+        }
+    }
+
+    static func printGestureRows() {
+        let node = NodeID()
+        for used in [0, 1, 998, 999, 1000] {
+            for count in [0, 1, 2, 999, 1000] {
+                var touches = OrigamiVirtualTouches()
+                for (copy, length) in [used, count].enumerated() {
+                    touches.add(node: node, copy: copy + 1, downs: [.bool(copy == 1)],
+                                positions: [.point(.zero)], forces: Array(repeating: .number(1), count: length))
+                }
+                _ = touches.step()
+                print(touches.current.count)
+            }
+        }
+        for mask in 0..<32 {
+            let enabled = (0..<3).map { Value.bool(mask & (1 << $0) != 0) }
+            let reset = (3..<5).map { Value.pulse(mask & (1 << $0) != 0) }
+            var rows: [[Value]] = [], states: [(any Sendable)?] = []
+            for (tick, x) in [-180.0, -170, -90].enumerated() {
+                _ = EdgeSwipe.evaluate([enabled, tick == 2 ? reset : [.pulse(false)]], down: true, x: x,
+                                       width: 375, clock: Double(tick) / 60, rows: &rows, states: &states)
+            }
+            for row in rows { print(row[4].pulseValue) }
         }
     }
 
@@ -382,13 +408,16 @@ import PaperGallery
     }
 
     static func printSensorDemand() {
-        func requests(_ graph: Graph, _ capability: DeviceCapability) -> Bool {
+        func report(_ graph: Graph, _ capability: DeviceCapability) {
             let runtime = Runtime(document: Document(screen: Layer(kind: .screen), graph: graph))
             runtime.tick(dt: 0)
             let requested = runtime.capabilities.contains(capability)
+            let heading = runtime.mapHeadingRequested
             runtime.tick(dt: 0)
             precondition(requested == runtime.capabilities.contains(capability))
-            return requested
+            precondition(heading == runtime.mapHeadingRequested)
+            print(requested)
+            if capability == .location { print(heading) }
         }
         for a in [false, true] {
             for b in [false, true] {
@@ -396,22 +425,26 @@ import PaperGallery
                     let map = PatchNode(kind: OrigamiMapView.kind, inputs: [
                         "enable": .bool(a), "useDeviceLocation": .bool(b), "userLocationMode": .number(Double(mode)),
                     ])
-                    print(requests(Graph(nodes: [map]), .location))
+                    report(Graph(nodes: [map]), .location)
                 }
-                for mask in 0..<8 {
+                for mask in 0..<64 {
                     var graph = Graph()
                     let mic = graph.add(PatchNode(kind: "microphone"))
                     if a { _ = graph.add(PatchNode(kind: "microphone")) }
                     let pack = graph.add(PatchNode(kind: "origamiMicrophone"))
-                    let flags = Dictionary(uniqueKeysWithValues: (0..<3).map { ("value\($0)", Value.bool(mask & (1 << $0) != 0)) })
-                    let loop = graph.add(PatchNode(kind: "loopBuilder", inputs: flags, valueType: .bool, inputCount: 3))
                     graph.connect(from: .init(node: mic, port: "level"), to: .init(node: pack, port: "level"))
-                    graph.connect(from: .init(node: loop, port: "loop"), to: .init(node: pack, port: "enable"))
+                    for (offset, port) in [(0, "enable"), (3, "record")] {
+                        let flags = Dictionary(uniqueKeysWithValues: (0..<3).map {
+                            ("value\($0)", Value.bool(mask & (1 << ($0 + offset)) != 0))
+                        })
+                        let loop = graph.add(PatchNode(kind: "loopBuilder", inputs: flags, valueType: .bool, inputCount: 3))
+                        graph.connect(from: .init(node: loop, port: "loop"), to: .init(node: pack, port: port))
+                    }
                     if !b {
                         let empty = graph.add(PatchNode(kind: "loop", inputs: ["count": .number(0)]))
                         graph.connect(from: .init(node: empty, port: "index"), to: .init(node: pack, port: "peak"))
                     }
-                    print(requests(graph, .microphone))
+                    report(graph, .microphone)
                 }
             }
         }

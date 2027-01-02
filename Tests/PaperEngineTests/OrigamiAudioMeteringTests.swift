@@ -35,6 +35,7 @@ import PaperModel
         #expect(runtime.soundMeteringRequests == [row])
         #expect(runtime.needsAnotherFrame)
         #expect(runtime.outputValue(volume) == .number(0))
+        #expect(runtime.outputValue(bands) == .array(Array(repeating: .number(0), count: 5)))
 
         runtime.setSoundStatus([row: SoundStatus(currentTime: 0.1, duration: 3, playing: true,
                                                  metering: AudioMeteringInfo(peakPowerLevel: -6, averagePowerLevel: -12, fft: Self.ramp))])
@@ -115,6 +116,37 @@ import PaperModel
         #expect(text.requests.isEmpty && !text.wantsNextFrame)
         #expect(text.rows == [[.number(0), .number(0), .array([.number(0), .number(0), .number(0)]),
                                .array([.number(0), .number(0), .number(0)])]])
+    }
+
+    @Test func missingMicrophoneReadingsHoldOnlyTheirOwnRowsAndExpireWithoutPlayerRequests() {
+        let reading = Value.array([.number(1), .number(1), .number(1), .number(1)])
+        let missing = OrigamiMicrophone.missingReading
+        func next(_ sources: [Value], after previous: OrigamiAudioMetering.Frame? = nil) -> OrigamiAudioMetering.Frame {
+            OrigamiAudioMetering.evaluate([sources, [.number(3)], [.number(0)]],
+                                          previous: previous?.rows ?? [], dropped: previous?.dropped ?? []) { _ in nil }
+        }
+        let initial = next([missing])
+        let silent = Value.array([.number(0), .number(0), .number(0)])
+        #expect(initial.rows == [[.number(0), .number(0), silent, silent]])
+        let live = next([reading, reading], after: initial)
+        let interrupted = next([missing, missing], after: live)
+        var frame = next([missing, reading], after: interrupted)
+        #expect(frame.dropped == [2, 0])
+        frame = next([missing, missing], after: frame)
+        #expect(frame.rows == live.rows)
+        #expect(frame.wantsNextFrame && frame.requests.isEmpty)
+        frame = next([missing, missing], after: frame)
+        #expect(frame.rows.map { $0[0] } == [.number(0), .number(1)])
+        #expect(frame.rows.map { $0[1] } == [.number(0), .number(1)])
+        #expect(frame.wantsNextFrame)
+        frame = next([missing, missing], after: frame)
+        frame = next([missing, missing], after: frame)
+        let zeros = Value.array([.number(0), .number(0), .number(0)])
+        #expect(frame.rows.allSatisfy { $0 == [.number(0), .number(0), zeros, zeros] })
+        #expect(!frame.wantsNextFrame && frame.requests.isEmpty)
+        let native = next([.array([])], after: live)
+        #expect(native.rows == [[.number(0), .number(0), zeros, zeros]])
+        #expect(!native.wantsNextFrame)
     }
 
     @Test func eachLoopRowHoldsOnItsOwnButTheBandsAreTheLastRows() {

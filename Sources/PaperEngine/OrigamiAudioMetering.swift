@@ -121,7 +121,7 @@ public enum OrigamiAudioMetering {
         var dropped: [Int]
         /// The Sound Player rows whose readings were asked for (`setAudioMeteringRequest`).
         var requests: [OrigamiSoundPlayer]
-        /// On while a Sound Player is tracked (`scheduleOnRunLoopNextFrame`).
+        /// Track a Sound Player continuously, or finish an imported microphone’s hold.
         var wantsNextFrame: Bool
     }
 
@@ -153,6 +153,19 @@ public enum OrigamiAudioMetering {
                 bands = zeros
                 indices = zeros
             }
+            func missingReading() {
+                // Before the first sample there is no spectrum to hold. Downstream
+                // loops still need one zero for each band, just as after expiry.
+                if row == 0 && dropped.isEmpty { zeroBands() }
+                if frame.dropped[row] < maximumDroppedFrames {
+                    frame.dropped[row] += 1
+                    frame.wantsNextFrame = true
+                } else {
+                    volume = .number(0)
+                    peak = .number(0)
+                    zeroBands()
+                }
+            }
             func output(fromDecibels decibels: Float) -> Value {
                 let level = zeroIfNonsensical(decibels)
                 return .number(Double(outputAsPercent ? linearGain(decibels: level) : level))
@@ -179,15 +192,14 @@ public enum OrigamiAudioMetering {
                     peak = info.peakPowerLevel.map(output(fromDecibels:)) ?? .number(0)
                     write(spectrum: info.fft)
                 } else {
-                    // A missed sample or two keeps the last outputs; the fourth frame clears them.
-                    if frame.dropped[row] >= maximumDroppedFrames {
-                        volume = .number(0)
-                        peak = .number(0)
-                        zeroBands()
-                    }
-                    frame.dropped[row] += 1
+                    missingReading()
                 }
+            } else if source == OrigamiMicrophone.missingReading {
+                // Origami keeps the Metering path even when recording stops. The host
+                // can stop immediately; the meter alone advances the dropped frames.
+                missingReading()
             } else if case let .array(data) = source, data.count >= 2 {
+                frame.dropped[row] = 0
                 // An imported Microphone's readings: level and peak normalized 0...1 for
                 // -50...0 dB, then linear spectrum bins.
                 volume = output(fromDecibels: Float((data[0].numberValue - 1) * 50))

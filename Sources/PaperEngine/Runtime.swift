@@ -207,6 +207,7 @@ public final class Runtime {
     /// compile, with imported location and microphone demand resolved each frame.
     public private(set) var capabilities: Set<DeviceCapability> = []
     private var hasNativeLocation = false
+    package private(set) var mapHeadingRequested = false
     /// Location patches that only feed Location Overrides' Device Latitude and Longitude,
     /// as imports made before the override read the device itself: they ask for nothing of
     /// their own, so presets alone never start location services.
@@ -747,6 +748,7 @@ public final class Runtime {
         let origamiArithmetic: OrigamiArithmetic?
         let origamiLogType: OrigamiLogType?
         let jsonVectorSpace: OrigamiColorSpace?
+        let importedMicrophone: Bool
         let role: Role
         let ports: NodePorts
         let sources: [Source]
@@ -776,7 +778,7 @@ public final class Runtime {
 
         init(
             id: NodeID, kind: String, valueType: PortType, origamiArithmetic: OrigamiArithmetic?, origamiLogType: OrigamiLogType?,
-            jsonVectorSpace: OrigamiColorSpace?,
+            jsonVectorSpace: OrigamiColorSpace?, importedMicrophone: Bool,
             role: Role, ports: NodePorts, sources: [Source],
             pulseOutputs: [Int], script: String?, origamiScript: OrigamiScript?, repeatsLayer: LayerID?, frameSlot: Int?
         ) {
@@ -786,6 +788,7 @@ public final class Runtime {
             self.origamiArithmetic = origamiArithmetic
             self.origamiLogType = origamiLogType
             self.jsonVectorSpace = jsonVectorSpace
+            self.importedMicrophone = importedMicrophone
             self.role = role
             self.ports = ports
             self.sources = sources
@@ -1331,6 +1334,7 @@ public final class Runtime {
             nodes[place.compiled] = CompiledNode(
                 id: old.id, kind: old.kind, valueType: old.valueType, origamiArithmetic: old.origamiArithmetic,
                 origamiLogType: old.origamiLogType, jsonVectorSpace: old.jsonVectorSpace,
+                importedMicrophone: old.importedMicrophone,
                 role: old.role, ports: old.ports, sources: sources,
                 pulseOutputs: old.pulseOutputs, script: old.script, origamiScript: old.origamiScript,
                 repeatsLayer: old.repeatsLayer, frameSlot: old.frameSlot
@@ -1414,6 +1418,7 @@ public final class Runtime {
         soundStatus = [:]
         speechSynthesis.reset()
         origamiMotionSources.removeAll(keepingCapacity: true)
+        mapHeadingRequested = false
         if !hasNativeLocation { capabilities.remove(.location) }
         if !hasNativeMicrophone { capabilities.remove(.microphone) }
         browserChrome = nil
@@ -1777,6 +1782,7 @@ public final class Runtime {
                 origamiArithmetic: node.origamiArithmetic,
                 origamiLogType: node.origamiLogType,
                 jsonVectorSpace: node.origamiJSONVectorSpace.map { $0 == .displayP3 ? .displayP3 : .sRGB },
+                importedMicrophone: node.kind == "origamiMicrophone" && node.origamiOrigin != nil,
                 role: role,
                 ports: ports,
                 sources: sources,
@@ -1969,6 +1975,7 @@ public final class Runtime {
                 ? nil : registry.definition(nodes[$0].kind)?.capability
         })
         hasNativeLocation = capabilities.contains(.location)
+        mapHeadingRequested = false
         microphoneReaders.removeAll(keepingCapacity: true)
         if capabilities.contains(.microphone), nodes.contains(where: { $0.kind == "origamiMicrophone" }) {
             // Only a microphone used exclusively for imported metering can be gated.
@@ -1978,7 +1985,7 @@ public final class Runtime {
             for (index, node) in nodes.enumerated() {
                 for (slot, source) in node.sources.enumerated() {
                     guard case let .cable(feeder, _) = source, nodes[feeder].kind == "microphone" else { continue }
-                    if node.kind == "origamiMicrophone", slot != 0 {
+                    if node.kind == "origamiMicrophone", (1...3).contains(slot) {
                         feeders.insert(feeder)
                         microphoneReaders.insert(index)
                     } else {
@@ -2856,6 +2863,7 @@ public final class Runtime {
         soundMeteringRequests.removeAll(keepingCapacity: true)
         origamiMotionSources.removeAll(keepingCapacity: true)
         var locationRequested = hasNativeLocation
+        mapHeadingRequested = false
         var microphoneRequested = hasNativeMicrophone
         // The player switched or let go of its camera: each Camera Stream item looks again
         // at whether the frames are of the camera it names.
@@ -3316,22 +3324,17 @@ public final class Runtime {
                 outputs[index][0][0] = .bool(touch != nil)
                 outputs[index][0][1] = .point(touch.map { $0.current - origamiPointerOrigin } ?? .zero)
             case .origamiVirtualTouch:
-                virtualTouches.add(node: node.id, downs: inputs[0], positions: inputs[1], forces: inputs[2])
+                virtualTouches.add(node: node.id, copy: copyContext?.id, downs: inputs[0],
+                                   positions: inputs[1], forces: inputs[2])
             case .edgeSwipe:
                 // The pointer as imported screens' edge swipes read it: the first finger, else
                 // the left button, from the screen's centre. It takes no touch.
                 let finger = arena.fingersDown.first?.current
                 let point = finger ?? mousePoint ?? hoverPoint
-                var swipe = states[index][0] as? EdgeSwipe ?? EdgeSwipe()
-                let before = swipe
-                let frame = swipe.step(
-                    enabled: inputs[0].first?.boolValue ?? false, reset: inputs[1].contains(where: \.pulseValue),
-                    down: finger != nil || mouseButtons.first == .left,
-                    x: point.map { $0.x - origamiPointerOrigin.x } ?? 0, width: resolved.size.width, clock: time)
-                states[index][0] = swipe
-                outputs[index] = [frame.row]
-                // A glide moves on its own, and a pulse needs the frame that clears it.
-                if swipe != before || frame.completed || frame.cancelled { stillActive = true }
+                if EdgeSwipe.evaluate(inputs, down: finger != nil || mouseButtons.first == .left,
+                                      x: point.map { $0.x - origamiPointerOrigin.x } ?? 0,
+                                      width: resolved.size.width, clock: time,
+                                      rows: &outputs[index], states: &states[index]) { stillActive = true }
             case .origamiTwoFinger:
                 outputs[index] = [[
                     .bool(twoFinger.active),
@@ -3651,13 +3654,9 @@ public final class Runtime {
                 if isMapView {
                     // A map row that shows the user location is handed the device's fix, or
                     // none while location is not allowed or read, and runs when it changes.
-                    let reading = OrigamiMapView.reading(device)
-                    let failed = device["location.failed"]?.boolValue == true
                     for row in states[index].indices {
                         guard var map = states[index][row] as? OrigamiMapView.State, map.locates,
-                              map.reading != reading || map.locationFailed != failed else { continue }
-                        map.reading = reading
-                        map.locationFailed = failed
+                              map.updateLocation(from: device) else { continue }
                         states[index][row] = map
                         wantsFrame[index] = true
                     }
@@ -3671,13 +3670,18 @@ public final class Runtime {
                 // Count actual rows even on a cache hit. Any empty input empties the patch;
                 // an enabled row with no reading yet still needs the first sample.
                 if !microphoneRequested, !microphoneReaders.isEmpty, microphoneReaders.contains(index),
-                   !outputs[index].isEmpty, inputs[0].contains(where: \.boolValue) {
+                   OrigamiMicrophone.requestsDevice(inputs, rows: outputs[index].indices) {
                     microphoneRequested = true
                 }
                 // Location runs while any row of a map asks for it, as Location Override's do.
-                if isMapView, !locationRequested,
-                   states[index].contains(where: { ($0 as? OrigamiMapView.State)?.locates == true }) {
-                    locationRequested = true
+                if isMapView, !mapHeadingRequested {
+                    for case let map as OrigamiMapView.State in states[index] where map.locates {
+                        locationRequested = true
+                        if map.tracksHeading {
+                            mapHeadingRequested = true
+                            break
+                        }
+                    }
                 }
                 if node.kind == PatchKind.button, pressedControls.remove(node.id) != nil {
                     for row in outputs[index].indices where !outputs[index][row].isEmpty { outputs[index][row][0] = .pulse(true) }
@@ -4479,7 +4483,7 @@ public final class Runtime {
         func perCopy(_ node: Int) -> Bool {
             guard !chains[node].isEmpty else { return false }
             switch nodes[node].role {
-            case .patch, .imageDetection, .origamiPhoto: return true
+            case .patch, .imageDetection, .origamiPhoto, .origamiVirtualTouch, .edgeSwipe: return true
             default: return false
             }
         }
@@ -4871,7 +4875,11 @@ public final class Runtime {
                 context.snapshotResult = (pending.id, succeeded)
             }
             context.replies = arrived.filter { $0.row == row }.map(\.reply)
-            definition.evaluate(&context)
+            if nodes[index].importedMicrophone {
+                OrigamiMicrophone.evaluate(&context, imported: true)
+            } else {
+                definition.evaluate(&context)
+            }
             if context.tookSnapshotResult, let taken = context.snapshotResult { snapshotResults[taken.request] = nil }
             effects.append(contentsOf: context.effects)
             for asked in context.requests { send(asked, for: definition, node: node, row: row) }

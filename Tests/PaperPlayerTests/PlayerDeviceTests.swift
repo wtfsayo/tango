@@ -433,6 +433,7 @@ import simd
         var receivers: [@MainActor (PlayerDevice.Location.Event) -> Void] = []
         var requests = 0
         var updates = 0
+        var headingUpdates: [Bool] = []
         var closes = 0
         var opens: Int { receivers.count }
 
@@ -445,7 +446,8 @@ import simd
                 open: { [self] in receivers.append($0); return authorization },
                 requestAuthorization: { [self] in requests += 1 },
                 startUpdating: { [self] in updates += 1 },
-                close: { [self] in closes += 1 }
+                close: { [self] in closes += 1 },
+                setHeadingUpdates: { [self] in headingUpdates.append($0) }
             )
         }
 
@@ -543,6 +545,80 @@ import simd
         unasked.sync([.location])
         #expect(other.opens == 0 && other.updates == 0)
         expectNoLocation(unaskedHeard)
+    }
+
+    @Test func mapHeadingSharesConsentAndStopsIndependentlyOfLocation() {
+        let fake = FakeLocation(.notDetermined)
+        let (device, heard, person, clock) = locationDevice(fake)
+        device.sync([.location])
+        device.syncMapHeading(true)
+        #expect(person.asks == [[.location]] && fake.opens == 0)
+        person.answer(true)
+        #expect(fake.requests == 1 && fake.headingUpdates.isEmpty)
+        fake.send(.authorization(.allowed))
+        device.syncMapHeading(true)
+        #expect(fake.headingUpdates == [true] && fake.updates == 1)
+        fake.send(fix(48, 2, at: clock.now))
+        fake.send(.heading(trueNorth: 80, magnetic: 76, accuracy: 2, timestamp: clock.now))
+        #expect(heard.values["location.heading"] == .number(80))
+
+        device.syncMapHeading(false)
+        fake.send(.heading(trueNorth: 45, magnetic: 43, accuracy: 2, timestamp: clock.now))
+        #expect(fake.headingUpdates == [true, false] && fake.closes == 0)
+        #expect(heard.values["location.heading"] == .number(-1))
+        #expect(heard.values["location.available"] == .bool(true))
+
+        clock.now += 2
+        device.syncMapHeading(true)
+        fake.send(.heading(trueNorth: 40, magnetic: 39, accuracy: 3, timestamp: clock.now - 1))
+        #expect(heard.values["location.heading"] == .number(-1))
+        fake.send(.heading(trueNorth: -1, magnetic: 39, accuracy: 3, timestamp: clock.now))
+        #expect(heard.values["location.heading"] == .number(39))
+        #expect(person.asks.count == 1 && fake.requests == 1 && fake.opens == 1)
+        fake.send(.authorization(.denied))
+        fake.send(.heading(trueNorth: 5, magnetic: 4, accuracy: 1, timestamp: clock.now))
+        #expect(fake.headingUpdates == [true, false, true, false] && fake.closes == 1)
+        #expect(heard.values["location.heading"] == .number(-1))
+        expectNoLocation(heard)
+    }
+
+    @Test func badHeadingsNeverReplaceCoordinatesOrSurviveAStoppedRun() {
+        let fake = FakeLocation(.allowed)
+        let (device, heard, person, clock) = locationDevice(fake)
+        device.sync([.location])
+        person.answer(true)
+        #expect(fake.headingUpdates.isEmpty)
+        device.syncMapHeading(true)
+        let start = clock.now
+        clock.now += PlayerDevice.locationMaxAge + 1
+        fake.send(fix(0, -120, at: clock.now))
+        let bad: [PlayerDevice.Location.Event] = [
+            .heading(trueNorth: 1, magnetic: 2, accuracy: -1, timestamp: clock.now),
+            .heading(trueNorth: .nan, magnetic: 360, accuracy: 2, timestamp: clock.now),
+            .heading(trueNorth: 360, magnetic: -1, accuracy: 2, timestamp: clock.now),
+            .heading(trueNorth: 2, magnetic: 4, accuracy: .infinity, timestamp: clock.now),
+            .heading(trueNorth: 1, magnetic: 2, accuracy: 1, timestamp: clock.now + 1),
+            .headingFailed,
+        ]
+        fake.send(.heading(trueNorth: 3, magnetic: 5, accuracy: 1, timestamp: start))
+        #expect(heard.values["location.heading"] != .number(3))
+        for event in bad {
+            fake.send(.heading(trueNorth: 0, magnetic: 5, accuracy: 1, timestamp: clock.now))
+            #expect(heard.values["location.heading"] == .number(0))
+            fake.send(event)
+            #expect(heard.values["location.heading"] == .number(-1))
+            #expect(heard.values["location.available"] == .bool(true))
+            #expect(heard.values["location.longitude"] == .number(-120))
+        }
+        fake.send(.heading(trueNorth: 20, magnetic: 21, accuracy: 2, timestamp: clock.now))
+        device.stop()
+        #expect(fake.headingUpdates == [true, false])
+        device.sync([.location])
+        device.syncMapHeading(true)
+        person.answer(true)
+        fake.send(.heading(trueNorth: 89, magnetic: 87, accuracy: 2, timestamp: clock.now), run: 0)
+        #expect(heard.values["location.heading"] == .number(-1))
+        device.stop()
     }
 
     @Test func cachedStaleOrInvalidFixesClearTheLocationInsteadOfShowingAnOlderOne() {

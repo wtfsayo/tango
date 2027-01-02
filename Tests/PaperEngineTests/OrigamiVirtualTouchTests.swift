@@ -46,6 +46,11 @@ import Testing
             runtime = Runtime(document: document)
         }
 
+        init(reopening graph: Graph) throws {
+            document = try PaperModel.Document.decode(from: PaperModel.Document(graph: graph).encoded())
+            runtime = Runtime(document: document)
+        }
+
         mutating func set(_ node: PatchNode, _ port: String, _ value: Value) {
             let index = document.graph.nodes.firstIndex { $0.id == node.id }!
             document.graph.nodes[index].inputs[port] = value
@@ -169,6 +174,104 @@ import Testing
         prototype.tick()
         #expect(prototype.listed(touches).map { Self.entry($0).id } == [both[1].id])
         #expect(prototype.out(interaction, "down") == .bool(false))
+    }
+
+    private func repeatedBody(_ members: [PatchNode], driver: PatchNode, touches: PatchNode) -> Graph {
+        let body = UUID()
+        var input = PatchNode(kind: PatchKind.componentInput, inputs: ["loops": .text(PatchKind.repeatComponent)],
+                              valueType: .number)
+        input.origamiBodies = [body]
+        var graph = Graph(nodes: [driver, input, touches])
+        graph.connect(from: .init(node: driver.id, port: "index"), to: .init(node: input.id, port: "value"))
+        for var member in members {
+            member.origamiBodies = [body]
+            graph.add(member)
+        }
+        return graph
+    }
+
+    @Test func literalTouchesBelongToTheirCopiesUntilTheCopyOrPatchLeaves() throws {
+        let driver = PatchNode(kind: "origamiLoop", inputs: ["count": .number(2)])
+        let touches = PatchNode(kind: "origamiTouches")
+        let point = Point2(x: 30, y: 40)
+        let virtual = Self.virtualTouch(down: true, at: point)
+        var prototype = try Prototype(reopening: repeatedBody([virtual], driver: driver, touches: touches))
+        func ids() -> [Double] { prototype.listed(touches).map { Self.entry($0).id } }
+
+        prototype.tick()
+        #expect(ids().isEmpty && prototype.runtime.needsAnotherFrame)
+        prototype.runtime.send(.touchBegan(id: 7, .zero))
+        prototype.tick()
+        let original = ids()
+        try #require(original.count == 3 && Set(original).count == 3)
+        #expect(original[0] == 7)
+        #expect(prototype.listed(touches).dropFirst().map { Self.entry($0).point } == [point, point])
+
+        prototype.set(driver, "count", .number(1))
+        prototype.tick()
+        #expect(ids() == original)
+        prototype.set(driver, "count", .number(2))
+        prototype.tick()
+        #expect(ids() == [7, original[1]])
+        prototype.tick()
+        let regrown = ids()
+        try #require(regrown.count == 3)
+        #expect(regrown[1] == original[1] && !original.contains(regrown[2]))
+
+        prototype.document.graph.nodes.removeAll { $0.id == virtual.id }
+        prototype.runtime.update(document: prototype.document)
+        prototype.tick()
+        #expect(ids() == regrown && prototype.runtime.needsAnotherFrame)
+        prototype.tick()
+        #expect(ids() == [7])
+        prototype.runtime.send(.touchEnded(id: 7, .zero))
+        prototype.tick()
+        prototype.runtime.settle(within: 1)
+        #expect(ids().isEmpty)
+        #expect(!prototype.runtime.needsAnotherFrame)
+    }
+
+    @Test func shorteningAnInnerLoopDoesNotRenumberLaterCopies() throws {
+        let driver = PatchNode(kind: "origamiLoop", inputs: ["count": .number(2)])
+        let loop = PatchNode(kind: "origamiLoop", inputs: ["count": .number(3)])
+        let touches = PatchNode(kind: "origamiTouches")
+        let virtual = Self.virtualTouch(down: true, at: .zero)
+        var graph = repeatedBody([loop, virtual], driver: driver, touches: touches)
+        graph.connect(from: .init(node: loop.id, port: "index"), to: .init(node: virtual.id, port: "force"))
+        var prototype = try Prototype(reopening: graph)
+        prototype.tick()
+        prototype.tick()
+        let original = prototype.listed(touches).map(Self.entry)
+        try #require(original.count == 6)
+        #expect(original.compactMap { $0.force } == [0, 1, 2, 0, 1, 2].map(Value.number))
+        let ids = original.map { $0.id }
+        #expect(Set(ids).count == 6)
+
+        prototype.set(loop, "count", .number(1))
+        prototype.tick()
+        prototype.tick()
+        #expect(prototype.listed(touches).map { Self.entry($0).id } == [ids[0], ids[3]])
+        prototype.set(loop, "count", .number(0))
+        prototype.tick()
+        prototype.tick()
+        #expect(prototype.listed(touches).isEmpty)
+    }
+
+    @Test func copiesShareARowBudgetButSeparatePatchesDoNot() {
+        var touches = OrigamiVirtualTouches()
+        let node = NodeID(), other = NodeID()
+        let limit = StandardPatches.origamiLoopLimit
+        let forces = (0..<limit).map { Value.number(Double($0)) }
+        for _ in 0..<2 {
+            touches.add(node: node, copy: 1, downs: [.bool(false)], positions: [.point(.zero)], forces: [.number(0)])
+            for copy in 2...3 {
+                touches.add(node: node, copy: copy, downs: [.bool(true)], positions: [.point(.zero)], forces: forces)
+            }
+            touches.add(node: other, copy: 1, downs: [.bool(true)], positions: [.point(.zero)], forces: [.number(-1)])
+            _ = touches.step()
+            #expect(touches.current.map(\.force) == (0..<(limit - 1)).map(Double.init) + [-1])
+            #expect(Set(touches.current.map(\.id)).count == limit)
+        }
     }
 
     @Test func twoPatchesPressTogetherAndLiftApart() throws {

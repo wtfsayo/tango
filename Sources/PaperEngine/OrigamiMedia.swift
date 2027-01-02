@@ -17,6 +17,43 @@ package enum CameraPhoto: Sendable, Equatable {
     }
 }
 
+/// MicrophonePatch::evaluateType in media_capture_patches.cpp reads both switches at
+/// the same loop index. Tango uses the capture request only to gate live metering.
+enum OrigamiMicrophone {
+    static let enable = 0
+    static let record = 4
+
+    // Origami’s Metering output always names a source. A packed reading has at least
+    // two numbers; this one-item marker distinguishes a missing sample from no cable.
+    static let missingReading = Value.array([.text("origami-microphone")])
+
+    static func evaluate(_ ctx: inout EvalContext, imported: Bool) {
+        guard ctx.bool(enable), ctx.bool(record) else {
+            ctx.outputs[0] = imported ? missingReading : .array([])
+            return
+        }
+        let spectrum = ctx.inputs[1].arrayValue
+        let level = ctx.number(2)
+        let peak = ctx.number(3)
+        // A microphone that has not produced samples yet is absent, not silent.
+        guard level != 0 || peak != 0 || !spectrum.isEmpty else {
+            ctx.outputs[0] = imported ? missingReading : .array([])
+            return
+        }
+        ctx.outputs[0] = .array([.number(level), .number(peak)] + spectrum)
+    }
+
+    /// Use the evaluated rows, including on cache hits. An empty input leaves no rows;
+    /// an active row needs the device even before its first reading arrives.
+    static func requestsDevice(_ inputs: [[Value]], rows: Range<Int>) -> Bool {
+        let enabled = inputs[enable]
+        let recording = inputs[record]
+        return rows.contains { row in
+            enabled[row % enabled.count].boolValue && recording[row % recording.count].boolValue
+        }
+    }
+}
+
 /// An imported Origami Camera patch's Stream. Origami's Stream is never empty: it names the
 /// live feed while Enable is on and Camera is 0 or 1, and otherwise a placeholder stream
 /// (`CameraPatch::evaluate` in xplat/diamond/Engine/Engine/builtins/media_capture_patches.cpp;
@@ -427,18 +464,15 @@ extension StandardPatches {
         ),
         PatchDefinition(
             kind: "origamiMicrophone", name: "Microphone Metering", category: .media,
-            summary: "Packages the live microphone spectrum and levels for an audio meter.",
+            summary: "Passes live microphone readings to Audio Metering while Enable and Record are on. No audio is saved.",
+            // Standalone Tango patches and older documents meter on Enable alone.
+            // The Origami importer writes the source’s Record default explicitly.
             inputs: [PortSpec("enable", "Enable", .bool), PortSpec("spectrum", "Spectrum", .array),
-                     PortSpec("level", "Level", .number), PortSpec("peak", "Peak", .number)],
+                     PortSpec("level", "Level", .number), PortSpec("peak", "Peak", .number),
+                     PortSpec("record", "Record", .bool, .bool(true))],
             outputs: [PortSpec("metering", "Metering", .array)]
         ) { ctx in
-            let spectrum = ctx.inputs[1].arrayValue
-            let level = ctx.number(2)
-            let peak = ctx.number(3)
-            // A microphone that has not produced samples yet is absent, not silent.
-            let hasSamples = level != 0 || peak != 0 || !spectrum.isEmpty
-            guard ctx.bool(0), hasSamples else { ctx.outputs[0] = .array([]); return }
-            ctx.outputs[0] = .array([.number(level), .number(peak)] + spectrum)
+            OrigamiMicrophone.evaluate(&ctx, imported: false)
         },
         OrigamiAudioMetering.definition,
         PatchDefinition(

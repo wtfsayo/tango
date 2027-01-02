@@ -14,17 +14,17 @@ import PaperModel
 ///   stops making therefore lifts one frame after Down turns off.
 /// - Several patches, and several rows of one patch, add touches side by side
 ///   (`addVirtualTouchesForNextFrame` appends).
-/// - A touch keeps its identity while it is held: it comes from the patch and the row, as
-///   `legacyPatchID() + loopIndex` does in Origami.
+/// - A touch keeps its identity while it is held: Origami uses the patch index path
+///   and loop index. Here that is the patch, its enclosing copy and the local row.
 ///
 /// The runtime turns each step into its own touch lifecycle (began, moved, pressed,
 /// ended), run through the same hit testing and gesture arena as the host's fingers. No
 /// host event is made: nothing leaves the prototype, and a recording of the host's input
 /// never contains them, since the graph makes them again on replay.
 struct OrigamiVirtualTouches {
-    /// Which patch and which of its rows made a touch.
     struct Key: Hashable {
         var node: NodeID
+        var copy: Int?
         var row: Int
     }
 
@@ -48,9 +48,14 @@ struct OrigamiVirtualTouches {
 
     /// The touches on the screen this frame (`virtualClientState_`).
     private(set) var current: [Touch] = []
-    /// The touches made so far this frame, for the next one (`nextVirtualClientState_`);
-    /// nil while no patch made one.
-    private var next: [Touch]?
+    /// The touches made so far this frame, for the next one (`nextVirtualClientState_`).
+    private var next: [Touch] = []
+    // Arrays preserve evaluation order; indexes avoid scanning every other finger per row.
+    private var currentIndex: [Key: Int] = [:]
+    private var nextIndex: [Key: Int] = [:]
+    private var reserved: Set<Int> = []
+    private var collisionID = Self.idBase
+    private var rowsByNode: [NodeID: Int] = [:]
 
     /// Virtual touches' ids lie in [2⁴⁸, 2⁴⁹): above any finger a host numbers, and whole
     /// in a `Double`, so Touches lists the exact id the arena uses.
@@ -62,55 +67,66 @@ struct OrigamiVirtualTouches {
 
     /// Whether a frame must run: to hand over touches made this frame, or to lift the ones
     /// still down when nothing makes them again.
-    var needsFrame: Bool { next != nil || !current.isEmpty }
+    var needsFrame: Bool { !next.isEmpty || !current.isEmpty }
 
     /// Runs one Virtual Touch patch for this frame (`VirtualTouchPatch::evaluate`): a touch
     /// for each row whose Down is on, for the next frame.
-    mutating func add(node: NodeID, downs: [Value], positions: [Value], forces: [Value]) {
+    mutating func add(node: NodeID, copy: Int? = nil, downs: [Value], positions: [Value], forces: [Value]) {
         guard !downs.isEmpty, !positions.isEmpty, !forces.isEmpty else { return }
-        let count = max(downs.count, positions.count, forces.count)
+        // As for joined outputs, count rows in copy order, including those with Down off.
+        var count = min(max(downs.count, positions.count, forces.count), StandardPatches.origamiLoopLimit)
+        if copy != nil {
+            let used = rowsByNode[node] ?? 0
+            guard used < StandardPatches.origamiLoopLimit else { return }
+            count = min(count, StandardPatches.origamiLoopLimit - used)
+            rowsByNode[node] = used + count
+        }
         for row in 0..<count where downs[row % downs.count].boolValue {
-            let key = Key(node: node, row: row)
+            let key = Key(node: node, copy: copy, row: row)
             let position = positions[row % positions.count].pointValue
             let touch = Touch(
                 key: key, id: identifier(for: key),
                 point: Point2(x: position.x.clampedFinite, y: position.y.clampedFinite),
                 force: forces[row % forces.count].numberValue.clampedFinite
             )
-            if next == nil { next = [] }
-            next?.append(touch)
+            nextIndex[key] = next.count
+            next.append(touch)
         }
     }
 
     /// A row's id: the one it is held with, or else one made from the patch and the row
     /// that no other touch on the screen or to come has.
-    private func identifier(for key: Key) -> Int {
-        if let held = current.first(where: { $0.key == key }) { return held.id }
+    private mutating func identifier(for key: Key) -> Int {
+        if let index = currentIndex[key] { return current[index].id }
         let node = withUnsafeBytes(of: key.node.uuid) { bytes in
             bytes.prefix(6).reduce(0) { $0 << 8 | Int($1) }
         }
-        var id = Self.idBase + (node + key.row) % Self.idSpan
-        func taken(_ id: Int) -> Bool {
-            current.contains { $0.id == id && $0.key != key } || (next ?? []).contains { $0.id == id }
+        // Give each copy a full loop's worth of ids. Keep the original numbering outside
+        // repeated bodies, and use one advancing cursor if patch UUID prefixes collide.
+        let offset = (key.copy ?? 0) &* StandardPatches.origamiLoopLimit
+        let id = Self.idBase + ((node &+ offset &+ key.row) & (Self.idSpan - 1))
+        if reserved.insert(id).inserted { return id }
+        while !reserved.insert(collisionID).inserted {
+            collisionID = Self.idBase + (collisionID - Self.idBase + 1) % Self.idSpan
         }
-        while taken(id) { id = Self.idBase + (id - Self.idBase + 1) % Self.idSpan }
-        return id
+        return collisionID
     }
 
     /// Starts a frame (`EvalClientState::step`): the touches made during the last frame
     /// replace those on the screen. Returns what that does to each touch: lifts first, then
     /// moves and presses of touches still held, then new touches with their force.
     mutating func step() -> [Change] {
-        let incoming = next ?? []
-        next = nil
-        guard !current.isEmpty || !incoming.isEmpty else { return [] }
+        if !rowsByNode.isEmpty { rowsByNode.removeAll(keepingCapacity: true) }
+        guard needsFrame else { return [] }
         var changes: [Change] = []
-        for touch in current where !incoming.contains(where: { $0.id == touch.id }) {
+        for touch in current where nextIndex[touch.key] == nil {
+            reserved.remove(touch.id)
             changes.append(.ended(id: touch.id, touch.point))
         }
         var began: [Change] = []
-        for touch in incoming {
-            if let held = current.first(where: { $0.id == touch.id }) {
+        for touch in next {
+            if let index = currentIndex[touch.key] {
+                let held = current[index]
                 if held.point != touch.point { changes.append(.moved(id: touch.id, touch.point)) }
                 if held.force != touch.force { changes.append(.pressed(id: touch.id, touch.force)) }
             } else {
@@ -118,8 +134,12 @@ struct OrigamiVirtualTouches {
                 began.append(.pressed(id: touch.id, touch.force))
             }
         }
-        current = incoming
-        return changes + began
+        swap(&current, &next)
+        swap(&currentIndex, &nextIndex)
+        next.removeAll(keepingCapacity: true)
+        nextIndex.removeAll(keepingCapacity: true)
+        changes.append(contentsOf: began)
+        return changes
     }
 
     /// Touches' entries for these touches, after the host's (`ClientState::addOtherClientState`

@@ -118,6 +118,83 @@ import PaperEngine
         #expect(graph.routedOutputs[videoID]?[82]?.port == "duration")
     }
 
+    @Test func microphoneRecordCableControlsMeteringAfterReopening() throws {
+        typealias Patch = OrigamiSoundPlayerImportTests.Patch
+        let data = OrigamiSoundPlayerImportTests.file([
+            Patch(id: 1, builtin: 4001, name: "Listen", inputs: [.init(id: 11, tag: 1, type: 5, literal: .bool(false))],
+                  outputs: [.init(id: 12, tag: 2, type: 5)]),
+            Patch(id: 2, builtin: 7104, name: "Mic", inputs: [
+                .init(id: 21, tag: 1, type: 5, literal: .bool(true)),
+                .init(id: 22, tag: 3, type: 5, literal: .bool(true)),
+            ], outputs: [.init(id: 23, tag: 20, type: 24, subtype: 1)]),
+            Patch(id: 3, builtin: 7111, name: "Meter", inputs: [.init(id: 31, tag: 1, type: 24, subtype: 1)],
+                  outputs: [.init(id: 32, tag: 11, type: 0)]),
+        ], cables: [((1, 12), (2, 22)), ((2, 23), (3, 31))])
+        let imported = try OrigamiImport.load(data)
+        var document = try DocumentPackage(fileWrapper: imported.package.fileWrapper()).document
+        let control = try #require(document.graph.nodes.first { $0.name == "Listen" })
+        let meter = try #require(document.graph.nodes.first { $0.kind == OrigamiAudioMetering.kind })
+        let volume = PortRef(node: meter.id, port: "volume")
+        let runtime = Runtime(document: document)
+        runtime.setDevice("microphone.level", .number(1))
+        runtime.tick(dt: 0)
+        #expect(runtime.capabilities.isEmpty)
+        #expect(runtime.outputValue(volume) == .number(0))
+
+        document.graph.update(control.id) { $0.inputs["value"] = .bool(true) }
+        runtime.update(document: document)
+        runtime.tick(dt: 0)
+        #expect(runtime.capabilities == [.microphone])
+        #expect(runtime.outputValue(volume) == .number(1))
+
+        document.graph.update(control.id) { $0.inputs["value"] = .bool(false) }
+        runtime.update(document: document)
+        for _ in 0..<3 {
+            runtime.tick(dt: 1 / 60)
+            #expect(runtime.capabilities.isEmpty)
+            #expect(runtime.outputValue(volume) == .number(1))
+            #expect(runtime.needsAnotherFrame)
+        }
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.capabilities.isEmpty)
+        #expect(runtime.outputValue(volume) == .number(0))
+
+        // A fresh reading resets the hold, but removing the path clears it immediately.
+        document.graph.update(control.id) { $0.inputs["value"] = .bool(true) }
+        runtime.update(document: document)
+        runtime.tick(dt: 0)
+        #expect(runtime.outputValue(volume) == .number(1))
+        document.graph.disconnect(input: .init(node: meter.id, port: "metering"))
+        runtime.update(document: document)
+        runtime.tick(dt: 0)
+        #expect(runtime.outputValue(volume) == .number(0))
+    }
+
+    @Test func importedMicrophoneDefaultsRecordOffEvenWithoutAStoredValue() throws {
+        for inputs in [[Port](), [Port(id: 12, name: "Record", type: 5, tag: 3)]] {
+            var graph = OrigamiGraph(data: Data(), assets: [:])
+            graph.patches[1] = .init(
+                builtin: 7104, prototype: "", name: "Mic",
+                inputs: [Port(id: 11, name: "Enable", defaultValue: .bool(true), type: 5)] + inputs,
+                outputs: [Port(id: 13, name: "Metering", type: 24, tag: 20)]
+            )
+            graph.patchOrder = [1]
+            try graph.prepareMedia()
+            var cables: [Connection] = []
+            try graph.connectMedia(screen: Layer(kind: .screen), cables: &cables)
+            let mic = try #require(graph.nodes[1])
+            let meter = PatchNode(kind: OrigamiAudioMetering.kind)
+            cables.append(Connection(from: .init(node: mic.id, port: "metering"), to: .init(node: meter.id, port: "metering")))
+            let document = Document(graph: Graph(nodes: [mic, meter] + graph.generated, connections: cables))
+            let reopened = try JSONDecoder().decode(Document.self, from: JSONEncoder().encode(document))
+            let runtime = Runtime(document: reopened)
+            runtime.setDevice("microphone.level", .number(1))
+            runtime.tick(dt: 0)
+            #expect(runtime.capabilities.isEmpty)
+            #expect(runtime.outputValue(.init(node: meter.id, port: "volume")) == .number(0))
+        }
+    }
+
     @Test func microphoneUsesTaggedEnableAndMeteringRatherThanMisleadingNames() throws {
         var graph = OrigamiGraph(data: Data(), assets: [:])
         graph.patches[1] = .init(
@@ -132,7 +209,7 @@ import PaperEngine
         try graph.prepareMedia()
         var cables: [Connection] = []
         try graph.connectMedia(screen: Layer(kind: .screen), cables: &cables)
-        #expect(graph.ports[1] == [11: "enable", 13: "metering"])
+        #expect(graph.ports[1] == [11: "enable", 12: "record", 13: "metering"])
         let pack = try #require(graph.nodes[1])
         var document = Document(graph: Graph(nodes: [pack] + graph.generated, connections: cables))
         let runtime = Runtime(document: document)
@@ -170,10 +247,11 @@ import PaperEngine
         ]
         graph.patchOrder = [micID, meterID]
         graph.connections = [(micID, 13, meterID, 21)]
+        graph.values[12] = .bool(true)
         try graph.prepareMedia()
 
         let micNode = try #require(graph.nodes[micID])
-        #expect(graph.ports[micID] == [11: "enable", 13: "metering"])
+        #expect(graph.ports[micID] == [11: "enable", 12: "record", 13: "metering"])
         let meterNode = try #require(graph.nodes[meterID])
         var cables: [Connection] = []
         try graph.connectMedia(screen: Layer(kind: .screen), cables: &cables)

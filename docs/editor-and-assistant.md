@@ -734,13 +734,13 @@ Add **Map View** from the Patch Library or use `add_patch` with `kind: "origamiM
 
 Drag or scroll to pan, pinch to zoom, turn two fingers to rotate, or double-tap to center there and zoom in 2×. Pins and the location marker turn with the map. Reimport older maps to connect **Pinch Rotation** and **Pan Translation**. **Region Changed** pulses as gestures or a resize move the map, not when a cable changes its region. **Visible Map Span** can be wider than the requested span because MapKit fits it to the view. The last picture moves with the map until the region settles and MapKit draws a new one. Snapshots and offline viewers don’t fetch map pictures.
 
-**Use Device Location** starts off on every import. Turn it on and set **User Location** to **Show** for a dot or **Follow** to center the map on new readings. A gesture or a change to the center or span stops following. Switch modes to resume. **Follow with Heading** follows without rotating. The map doesn’t tilt.
+**Use Device Location** starts off on every import. Turn it on and set **User Location** to **Show** for a dot or **Follow** to center the map on new readings. A gesture or a change to the center or span stops following. Switch modes to resume. **Follow with Heading** also turns the map on iPhone when a heading is available. Tap the compass to face north and keep following. On Mac this mode works like **Follow**. The map doesn’t tilt.
 
 Turn on **Show Scale** to see the distance across the bar at the map’s center latitude. **Scale Units** switches between metric and imperial. With **Show Compass** on, turning the map reveals a compass in the top right. Tap it to turn north without changing the center or zoom. Each map in a loop has its own scale and compass. Reimport older maps to add these layers and keep the map’s patches together when copying it.
 
 **Location Override** simulates 13 cities without asking for your location. Choose **None** to use the Mac’s or iPhone’s location, or wire both **Device Latitude** and **Device Longitude** to supply your own coordinates. A loop requests the device only while a row needs it. Unavailable device coordinates read as zero. On iPhone, the player asks before sharing coordinates with a prototype and stops when it leaves the screen.
 
-**Microphone** supplies live readings to **Audio Metering** on Mac and iPhone. Turn off **Enable** on every imported row to stop listening. A separate native Microphone patch or another cable reading the same microphone can keep it active. Tango doesn’t import audio recording.
+An imported **Microphone** supplies live readings to **Audio Metering** on Mac and iPhone while **Enable** and **Record** are on in the same row. Turn either off in every row to stop listening. The meter holds its last reading for three frames. A separate native Microphone patch or another cable reading the same microphone can keep it active. **Record** doesn’t save audio in Tango.
 
 **Camera Stream** selects the front (0) or rear (1) camera on iPhone. If enabled rows request both, only the front camera runs. The Mac uses its single camera for both. Disable every row to release the camera unless another patch or view still needs it.
 
@@ -871,6 +871,10 @@ Tango stores the original SKSL with the view and never runs cached Metal from th
 **Origami Photo Library**, **Photo Albums** and **Photo Library Media** use two local albums. **Prototype** contains supported pictures and movies in the document. **Selected** contains only photos you confirmed in Tango’s picker during this run. Restarting clears Selected. These patches never request Photos access or read your other albums. Connect Photo Media to the Asset input to get an image, the original movie when available, and its natural size. A movie’s Image output loads a still preview on demand. Tango checks up to 512 names per album and up to 16 local movies (512 MiB in total). It doesn’t read favorites.
 
 **Virtual Touch** presses the prototype from the patch graph. Each loop row with **Down** on holds one touch at **Position**, measured from the screen’s top-left corner. The touch lands on the next frame and lifts the frame after Down turns off. It lands on the frontmost view with a touch patch, as a finger would. Touches lists it after the fingers, with its Position unchanged, its Force as given, and `None` as its button. Virtual touches stay inside the prototype. They never move the pointer, focus a text field or send anything to the Mac or the phone. Restarting the prototype drops them. The patch is hidden from the Patch Library, as in Origami.
+
+Repeated components keep their own virtual touches. Removing a copy lifts its touches on the next frame without interrupting the others. Each Virtual Touch patch reads up to 1,000 rows across copies, including rows with Down off.
+
+The standalone **Edge Swipe** patch watches the same pointer in every row. Each row has its own **Enable** and **Reset**. Resetting one swipe leaves the others dragging or gliding.
 
 In an imported iOS Text Field, **Clear Button** can show the button always, never, while editing text, or otherwise. A tap focuses the field and clears its text on the next frame. Dragging more than 4 pt cancels the tap.
 

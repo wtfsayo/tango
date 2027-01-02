@@ -4,6 +4,43 @@ import PaperModel
 @testable import PaperEngine
 
 @Suite struct OrigamiMediaTests {
+    @Test func microphoneDemandRequiresBothSwitchesOnTheSameLoopRow() throws {
+        var graph = Graph()
+        let mic = graph.add(PatchNode(kind: "microphone"))
+        let pack = graph.add(PatchNode(kind: "origamiMicrophone"))
+        let enable = graph.add(PatchNode(kind: "loopBuilder", inputs: ["value0": .bool(true), "value1": .bool(false)],
+                                         valueType: .bool, inputCount: 2))
+        let record = graph.add(PatchNode(kind: "loopBuilder", inputs: ["value0": .bool(false), "value1": .bool(true),
+                                                                     "value2": .bool(false)], valueType: .bool, inputCount: 3))
+        graph.connect(from: .init(node: mic, port: "level"), to: .init(node: pack, port: "level"))
+        graph.connect(from: .init(node: enable, port: "loop"), to: .init(node: pack, port: "enable"))
+        graph.connect(from: .init(node: record, port: "loop"), to: .init(node: pack, port: "record"))
+        let output = PortRef(node: pack, port: "metering")
+        var document = try JSONDecoder().decode(Document.self, from: JSONEncoder().encode(Document(graph: graph)))
+        let runtime = Runtime(document: document)
+        runtime.tick(dt: 0)
+        #expect(runtime.capabilities.isEmpty)
+        #expect(runtime.outputValues(output) == [.array([]), .array([]), .array([])])
+
+        // Only the third row is active, wrapping Enable to its first value.
+        document.graph.update(record) { $0.inputs["value2"] = .bool(true) }
+        runtime.update(document: document)
+        runtime.tick(dt: 0)
+        #expect(runtime.capabilities == [.microphone])
+        runtime.tick(dt: 0)
+        #expect(runtime.capabilities == [.microphone])
+        runtime.setDevice("microphone.level", .number(1))
+        runtime.tick(dt: 0)
+        #expect(runtime.outputValues(output) == [.array([]), .array([]), .array([.number(1), .number(0)])])
+
+        let empty = document.graph.add(PatchNode(kind: "loop", inputs: ["count": .number(0)]))
+        document.graph.connect(from: .init(node: empty, port: "index"), to: .init(node: pack, port: "record"))
+        runtime.update(document: document)
+        runtime.tick(dt: 0)
+        #expect(runtime.capabilities.isEmpty)
+        #expect(runtime.outputValues(output).isEmpty)
+    }
+
     @Test func meterReceivesActualSpectrumAndResolution() {
         var graph = Graph()
         let microphone = graph.add(PatchNode(kind: "microphone"))

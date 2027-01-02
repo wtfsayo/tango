@@ -252,6 +252,108 @@ import PaperModel
         #expect(sample(runtime, made.swipe).progress == 0)
     }
 
+    @Test func aShorterResetLoopWrapsWithoutCancellingOtherDrags() {
+        var graph = Graph()
+        let enabled = graph.add(PatchNode(kind: "loopOverArray", inputs: [
+            "array": .array([true, true, false, true, true].map(Value.bool))
+        ], valueType: .bool))
+        let key = graph.add(PatchNode(kind: "keyboard", inputs: ["key": .text("r")]))
+        let resets = graph.add(PatchNode(kind: "loopBuilder", valueType: .pulse, inputCount: 2))
+        let edge = graph.add(PatchNode(kind: "edgeSwipe"))
+        graph.connect(from: .init(node: key, port: "pressed"), to: .init(node: resets, port: "value0"))
+        graph.connect(from: .init(node: resets, port: "loop"), to: .init(node: edge, port: "reset"))
+        graph.connect(from: .init(node: enabled, port: "value"), to: .init(node: edge, port: "enabled"))
+        let runtime = start(Document(screen: Layer(kind: .screen, properties: [.size: .size(size)]), graph: graph))
+        func values(_ port: String) -> [Value] { runtime.outputValues(.init(node: edge, port: port)) }
+        func send(_ event: InputEvent) {
+            runtime.send(event)
+            runtime.tick(dt: frame)
+        }
+
+        send(.touchBegan(id: 1, .init(x: 6, y: 335)))
+        send(.touchChanged(id: 1, .init(x: 10, y: 335)))
+        send(.touchChanged(id: 1, .init(x: 250, y: 335)))
+        #expect(values("dragging") == [true, true, false, true, true].map(Value.bool))
+        send(.keyDown("r"))
+        #expect(values("cancelled") == [true, false, false, false, true].map(Value.pulse))
+        #expect(values("offset") == [0, 240, 0, 240, 0].map(Value.number))
+        send(.keyUp("r"))
+        #expect(values("cancelled") == Array(repeating: .pulse(false), count: 5))
+        send(.touchEnded(id: 1, .init(x: 250, y: 335)))
+        #expect(values("completed") == [false, true, false, true, false].map(Value.pulse))
+        rest(runtime)
+        #expect(!runtime.needsAnotherFrame)
+        #expect(values("completed") == Array(repeating: .pulse(false), count: 5))
+        #expect(values("progress") == [0, 1, 0, 1, 0].map(Value.number))
+    }
+
+    @Test func shrinkingAndEmptyingDiscardOnlyDepartedSwipes() {
+        var graph = Graph()
+        let enabled = graph.add(PatchNode(kind: "loopOverArray", inputs: [
+            "array": .array([.bool(true), .bool(true)])
+        ], valueType: .bool))
+        let edge = graph.add(PatchNode(kind: "edgeSwipe"))
+        graph.connect(from: .init(node: enabled, port: "value"), to: .init(node: edge, port: "enabled"))
+        var document = Document(screen: Layer(kind: .screen, properties: [.size: .size(size)]), graph: graph)
+        let runtime = start(document)
+        func progress() -> [Value] { runtime.outputValues(.init(node: edge, port: "progress")) }
+        func resize(_ count: Int) {
+            document.graph.update(enabled) { $0.inputs["array"] = .array(Array(repeating: .bool(true), count: count)) }
+            runtime.update(document: document)
+            runtime.tick(dt: frame)
+        }
+        for (index, x) in pastHalfWayXs.enumerated() {
+            let point = Point2(x: x, y: 335)
+            runtime.send(index == 0 ? .touchBegan(id: 1, point) : .touchChanged(id: 1, point))
+            runtime.tick(dt: frame)
+        }
+        runtime.send(.touchEnded(id: 1, .init(x: 222, y: 335)))
+        runtime.tick(dt: frame)
+        rest(runtime)
+        #expect(progress() == [.number(1), .number(1)])
+        resize(1)
+        #expect(progress() == [.number(1)])
+        resize(2)
+        #expect(progress() == [.number(1), .number(0)])
+        resize(0)
+        #expect(progress().isEmpty)
+        resize(2)
+        #expect(progress() == [.number(0), .number(0)])
+    }
+
+    @Test func reopenedCopiesEachRunTheirOwnInnerResetLoop() throws {
+        let body = UUID()
+        var graph = Graph()
+        let enabled = graph.add(PatchNode(kind: "loopBuilder", inputs: ["value0": .bool(false), "value1": .bool(true)],
+                                          valueType: .bool, inputCount: 2))
+        let input = graph.add(PatchNode(kind: PatchKind.componentInput, inputs: ["loops": .text(PatchKind.repeatComponent)],
+                                        valueType: .bool))
+        let key = graph.add(PatchNode(kind: "keyboard", inputs: ["key": .text("r")]))
+        let resets = graph.add(PatchNode(kind: "loopBuilder", valueType: .pulse, inputCount: 2))
+        let edge = graph.add(PatchNode(kind: "edgeSwipe"))
+        for id in [input, resets, edge] { graph.update(id) { $0.origamiBodies = [body] } }
+        graph.connect(from: .init(node: enabled, port: "loop"), to: .init(node: input, port: "value"))
+        graph.connect(from: .init(node: input, port: "value"), to: .init(node: edge, port: "enabled"))
+        graph.connect(from: .init(node: key, port: "pressed"), to: .init(node: resets, port: "value1"))
+        graph.connect(from: .init(node: resets, port: "loop"), to: .init(node: edge, port: "reset"))
+        let document = Document(screen: Layer(kind: .screen, properties: [.size: .size(size)]), graph: graph)
+        let runtime = start(try Document.decode(from: document.encoded()))
+        func values(_ port: String) -> [Value] { runtime.outputValues(.init(node: edge, port: port)) }
+        runtime.send(.touchBegan(id: 1, .init(x: 6, y: 335)))
+        runtime.tick(dt: frame)
+        runtime.send(.touchChanged(id: 1, .init(x: 10, y: 335)))
+        runtime.tick(dt: frame)
+        #expect(values("dragging") == [false, false, true, true].map(Value.bool))
+        runtime.send(.touchChanged(id: 1, .init(x: 250, y: 335)))
+        runtime.tick(dt: frame)
+        runtime.send(.touchEnded(id: 1, .init(x: 250, y: 335)))
+        runtime.tick(dt: frame)
+        #expect(values("completed") == [false, false, true, true].map(Value.pulse))
+        press(runtime, "r")
+        rest(runtime)
+        #expect(values("progress") == [0, 0, 1, 0].map(Value.number))
+    }
+
     @Test func restartStartsItOverMidDragAndAfterCompleting() {
         let made = make()
         let runtime = made.runtime

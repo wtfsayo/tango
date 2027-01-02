@@ -69,6 +69,7 @@ nonisolated extension OrigamiGraph {
     private func microphonePort(_ port: SourcePort, input: Bool) -> String? {
         switch (input, port.tag, port.name) {
         case (true, 1, _), (true, 0, "Enable"): "enable"
+        case (true, 3, _), (true, 0, "Record"): "record"
         case (false, 20, _), (false, 0, "Metering"): "metering"
         default: nil
         }
@@ -246,6 +247,8 @@ nonisolated extension OrigamiGraph {
             var node = PatchNode(kind: kind, position: source.position ?? .zero, name: source.name.isEmpty ? nil : source.name)
             var mapped: [UInt64: String] = [:]
             if snapshot { node.inputs["identity"] = .text(node.id.uuidString) }
+            // Both Sound and Raw Data default Record to off, unlike Tango’s direct meter.
+            if microphone { node.inputs["record"] = .bool(false) }
             func mappedPort(_ port: SourcePort, input: Bool) -> String? {
                 if microphone { return microphonePort(port, input: input) }
                 if meters { return audioMeteringPort(port, input: input) }

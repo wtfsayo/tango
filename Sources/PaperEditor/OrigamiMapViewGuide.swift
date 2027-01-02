@@ -24,7 +24,7 @@ extension PatchGuide {
                 "unitY": "Screen (0, 1) in the view’s points.",
                 "loaded": "The size of the picture being drawn, zero until it arrives.",
                 "identity": "Names the map’s pictures.",
-                "userLocationMode": "0 Off, 1 Show, 2 Follow, 3 Follow with Heading. Show puts a dot at the device’s location; Follow also glides the map to each new fix, keeping its zoom, until you pan, scroll, pinch or double-tap, or Map Center or Map Span changes. Follow with Heading follows without turning the map. Each map in a loop locates by itself.",
+                "userLocationMode": "0 Off, 1 Show, 2 Follow, 3 Follow with Heading. Show marks your location. Follow centers the map on you until a gesture or a change to Map Center or Map Span. Follow with Heading also turns the map on iPhone. Tap the compass to face north and keep following.",
                 "useDeviceLocation": "Off, the map never asks for the device’s location. On, a map whose User Location isn’t Off asks for it, and the system may ask the person for permission first. A new or imported map starts off.",
                 "showCompass": "Shows a compass in the map’s top right corner while the map is turned, its needle pointing north. Off, or while the map points north, it is hidden and takes no touches. Each map in a loop shows its own.",
                 "compassTap": "The compass’s Tap: turns the map back to north the short way about its middle, unless a pan or pinch takes over.",

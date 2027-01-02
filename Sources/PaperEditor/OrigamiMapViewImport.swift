@@ -124,7 +124,7 @@ nonisolated extension OrigamiGraph {
                 warnings.append("“\(layer.name)” uses Tango’s scale in the top left corner instead of MapKit’s scale. Change Scale Units or turn off Show Scale on the Map View patch.")
             }
             if showsUser {
-                warnings.append("Map View “\(layer.name)” shows the device’s location (User Location) only after you turn on Use Device Location on its Map View patch. Until then, Locating User and User Location Available stay off and User Location stays (0, 0). Tango draws its own location dot, and Follow with Heading follows without turning the map.")
+                warnings.append("Map View “\(layer.name)” shows the device’s location (User Location) only after you turn on Use Device Location on its Map View patch. Until then, Locating User and User Location Available stay off and User Location stays (0, 0). Follow with Heading turns the map on iPhone and works like Follow on Mac.")
             }
         }
     }

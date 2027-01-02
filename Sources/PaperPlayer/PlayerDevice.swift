@@ -88,6 +88,8 @@ public final class PlayerDevice {
         enum Event: Equatable {
             case authorization(Authorization)
             case reading(Reading)
+            case heading(trueNorth: Double, magnetic: Double, accuracy: Double, timestamp: Date)
+            case headingFailed
             case failed
         }
 
@@ -96,6 +98,7 @@ public final class PlayerDevice {
         var requestAuthorization: () -> Void
         var startUpdating: () -> Void
         var close: () -> Void
+        var setHeadingUpdates: ((Bool) -> Void)? = nil
     }
 
     /// The source opened for the prototype's current request: which request it was, so an
@@ -107,6 +110,9 @@ public final class PlayerDevice {
         var opened: Date
         var updating = false
         var requested = false
+        /// Earliest acceptable sample, advanced past cached headings on loss or restart.
+        var headingSince: Date?
+        var lastHeading: Date?
     }
 
     /// The microphone, for the Microphone patch and imported Origami Microphones (which read
@@ -193,6 +199,7 @@ public final class PlayerDevice {
     /// Each location request's number: bumped when it starts, ends or is refused.
     private var locationRuns = 0
     private var locationRun: LocationRun?
+    private var wantsHeading = false
     /// Each microphone request's number: bumped when it starts, ends, fails or is refused.
     private var microphoneRuns = 0
     private var microphoneRun: MicrophoneRun?
@@ -241,6 +248,7 @@ public final class PlayerDevice {
 
     isolated deinit {
         clock?.invalidate()
+        closeLocation()
         #if canImport(UIKit)
         stopOrientation()
         #endif
@@ -470,12 +478,32 @@ public final class PlayerDevice {
             current.updating = true
             locationRun = current
             location?.startUpdating()
+            syncMapHeading(wantsHeading)
         case .denied:
             // Not asked again, nor opened again, until the prototype asks anew.
             locationRuns += 1
             closeLocation()
             clearLocation(failed: true)
         }
+    }
+
+    /// A subset of an already consented location request, never a separate permission.
+    /// Switching modes can start or stop the compass without changing capabilities.
+    func syncMapHeading(_ wanted: Bool) {
+        wantsHeading = wanted && active.contains(.location)
+        guard let update = location?.setHeadingUpdates, let run = locationRun, run.updating,
+              wantsHeading != (run.headingSince != nil) else { return }
+        locationRun?.headingSince = wantsHeading ? now() : nil
+        update(wantsHeading)
+        if !wantsHeading { clearHeading() }
+    }
+
+    private func clearHeading() {
+        if locationRun?.headingSince != nil { locationRun?.headingSince = now() }
+        guard locationRun?.lastHeading != nil else { return }
+        locationRun?.lastHeading = nil
+        set("location.heading", .number(-1))
+        onChange?()
     }
 
     /// One event from the open source, taken only from the request that opened it.
@@ -489,11 +517,26 @@ public final class PlayerDevice {
             // One the system kept from before, or no good: no location for now, rather
             // than an older fix shown as if it were current.
             guard Self.isFresh(reading, openedAt: current.opened, now: now()) else { return clearLocation() }
+            if let last = current.lastHeading, now().timeIntervalSince(last) > Self.locationMaxAge {
+                clearHeading()
+            }
             set("location.latitude", .number(reading.latitude + 0))
             set("location.longitude", .number(reading.longitude + 0))
             set("location.failed", .bool(false))
             set("location.available", .bool(true))
             onChange?()
+        case let .heading(trueNorth, magnetic, accuracy, timestamp):
+            guard let since = current.headingSince, timestamp >= (current.lastHeading ?? since) else { return }
+            let bearing = (0..<360).contains(trueNorth) ? trueNorth : magnetic
+            guard accuracy.isFinite, accuracy >= 0, (0..<360).contains(bearing),
+                  (0...Self.locationMaxAge).contains(now().timeIntervalSince(timestamp)) else {
+                return clearHeading()
+            }
+            locationRun?.lastHeading = timestamp
+            set("location.heading", .number(bearing))
+            onChange?()
+        case .headingFailed:
+            clearHeading()
         case .failed:
             // No fix for now: the last one is not kept. The source keeps trying.
             clearLocation(failed: true)
@@ -512,18 +555,25 @@ public final class PlayerDevice {
     /// coordinates clear, and an answer or a fix still on its way is dropped.
     private func stopLocation() {
         locationRuns += 1
+        wantsHeading = false
         closeLocation()
         clearLocation()
     }
 
     private func closeLocation() {
         guard locationRun != nil else { return }
+        if locationRun?.headingSince != nil {
+            locationRun?.headingSince = nil
+            location?.setHeadingUpdates?(false)
+            clearHeading()
+        }
         locationRun = nil
         location?.close()
     }
 
     /// No location: unavailable, and no coordinate left from before.
     private func clearLocation(failed: Bool = false) {
+        clearHeading()
         set("location.failed", .bool(failed))
         set("location.latitude", .number(0))
         set("location.longitude", .number(0))
@@ -865,7 +915,14 @@ extension PlayerDevice {
             open: { watcher.open($0) },
             requestAuthorization: { watcher.manager?.requestWhenInUseAuthorization() },
             startUpdating: { watcher.manager?.startUpdatingLocation() },
-            close: { watcher.close() }
+            close: { watcher.close() },
+            setHeadingUpdates: { wanted in
+                if wanted {
+                    if CLLocationManager.headingAvailable() { watcher.manager?.startUpdatingHeading() }
+                } else {
+                    watcher.manager?.stopUpdatingHeading()
+                }
+            }
         )
     }
 
@@ -912,9 +969,21 @@ extension PlayerDevice {
                                     accuracy: fix.horizontalAccuracy, timestamp: fix.timestamp)))
         }
 
+        func locationManagerShouldDisplayHeadingCalibration(_ manager: CLLocationManager) -> Bool { false }
+
+        func locationManager(_ manager: CLLocationManager, didUpdateHeading heading: CLHeading) {
+            guard manager === self.manager else { return }
+            receive?(.heading(trueNorth: heading.trueHeading, magnetic: heading.magneticHeading,
+                              accuracy: heading.headingAccuracy, timestamp: heading.timestamp))
+        }
+
         func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
             guard manager === self.manager else { return }
-            receive?((error as? CLError)?.code == .denied ? .authorization(.denied) : .failed)
+            switch (error as? CLError)?.code {
+            case .denied: receive?(.authorization(.denied))
+            case .headingFailure: receive?(.headingFailed)
+            default: receive?(.failed)
+            }
         }
     }
 

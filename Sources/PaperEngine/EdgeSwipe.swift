@@ -47,6 +47,33 @@ struct EdgeSwipe: Sendable, Equatable {
         }
     }
 
+    /// All rows watch the same pointer, but each has its own drag, glide and Reset latch.
+    static func evaluate(_ inputs: [[Value]], down: Bool, x: Double, width: Double, clock: Double,
+                         rows: inout [[Value]], states: inout [(any Sendable)?]) -> Bool {
+        let enabled = inputs[0], reset = inputs[1]
+        let count = enabled.isEmpty || reset.isEmpty ? 0 : max(enabled.count, reset.count)
+        if rows.count > count { rows.removeLast(rows.count - count) }
+        if states.count > count { states.removeLast(states.count - count) }
+        var active = false
+        for row in 0..<count {
+            if row == states.count { states.append(nil) }
+            var swipe = states[row] as? EdgeSwipe ?? EdgeSwipe()
+            let before = swipe
+            let frame = swipe.step(enabled: enabled[row % enabled.count].boolValue,
+                                   reset: reset[row % reset.count].pulseValue,
+                                   down: down, x: x, width: width, clock: clock)
+            if row == rows.count { rows.append(frame.row) } else { rows[row] = frame.row }
+            // A glide moves on its own, and a pulse needs the frame that clears it.
+            if swipe != before {
+                states[row] = swipe
+                active = true
+            } else if frame.completed || frame.cancelled {
+                active = true
+            }
+        }
+        return active
+    }
+
     /// One frame: Enable, a Reset pulse, whether a finger (or the left button) is down and its
     /// X from the screen's centre, and the screen's width.
     mutating func step(enabled: Bool, reset: Bool, down: Bool, x: Double, width: Double, clock: Double) -> Frame {

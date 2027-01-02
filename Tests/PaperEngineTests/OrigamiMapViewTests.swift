@@ -1128,6 +1128,101 @@ import Testing
         #expect(Self.near(map.out("visibleCenter").pointValue, Point2(x: 35, y: -90)))
     }
 
+    @Test func headingTurnsThePictureAndCompassTogetherWithoutChangingTheFix() throws {
+        let map = make(["userLocationMode": .number(3), "useDeviceLocation": .bool(true)])
+        let runtime = map.runtime
+        let fix = Point2(x: 48, y: 2)
+        Self.locate(runtime, fix)
+        for _ in 0..<40 { runtime.tick(dt: frame) }
+        #expect(Self.near(map.out("visibleCenter").pointValue, fix))
+        #expect(map.out("rotation") == .number(0), "a host without a compass just follows")
+        #expect(runtime.mapHeadingRequested)
+        let span = map.out("visibleSpan").pointValue
+        _ = map.requests()
+        runtime.setDevice("location.heading", .number(90))
+        runtime.tick(dt: frame)
+        #expect(map.out("regionChanged") == .pulse(true))
+        #expect(map.out("rotation") == .number(270))
+        #expect(map.out("userLocation") == .point(fix))
+        #expect(Self.near(map.out("visibleCenter").pointValue, fix))
+        #expect(abs(map.out("visibleSpan").pointValue.y - span.y * 2 / 3) < 1e-8)
+        runtime.tick(dt: frame)
+        #expect(map.out("regionChanged") == .pulse(false))
+        let request = try #require(map.requests().last)
+        #expect(abs(request.size.width - 200) < 1e-6 && abs(request.size.height - 300) < 1e-6)
+        runtime.pictureMetadata = { $0 == request.name ? PictureMetadata(size: request.size, scale: 1) : nil }
+        runtime.setNeedsFrame()
+        for _ in 0..<3 { runtime.tick(dt: frame) }
+        let layers = try #require(runtime.resolved.find(map.layer)?.children)
+        #expect(layers.first { $0.name == "Map" }?.rotation == 270)
+        #expect(layers.flatMap(\.children).first { $0.name == "Needle" }?.rotation == 270)
+        let dot = try #require(layers.first { $0.name == "User Location" })
+        #expect(Self.near(dot.origin, Point2(x: 139, y: 89), 1e-6))
+        for invalid in [-1, 360, Double.infinity, Double.nan] {
+            runtime.setDevice("location.heading", .number(invalid))
+            runtime.tick(dt: frame)
+            #expect(map.out("rotation") == .number(270))
+        }
+        runtime.setDevice("location.heading", .number(0))
+        runtime.tick(dt: frame)
+        #expect(map.out("rotation") == .number(0) && map.out("showsCompass") == .bool(false))
+        #expect(runtime.mapHeadingRequested)
+    }
+
+    @Test func compassReturnsToPlainFollowAndPinchTakesOverFromHeading() {
+        var map = make(["userLocationMode": .number(3), "useDeviceLocation": .bool(true)])
+        let runtime = map.runtime
+        runtime.setDevice("location.heading", .number(45))
+        Self.locate(runtime, Self.corner)
+        for _ in 0..<40 { runtime.tick(dt: frame) }
+        #expect(map.out("rotation") == .number(315))
+        tap(runtime, at: Self.corner + Self.compassSpot, rest: true)
+        for _ in 0..<40 { runtime.tick(dt: frame) }
+        #expect(!runtime.mapHeadingRequested && runtime.capabilities.contains(.location))
+        let next = Point2(x: 40, y: -74)
+        Self.locate(runtime, next)
+        runtime.setDevice("location.heading", .number(90))
+        for _ in 0..<40 { runtime.tick(dt: frame) }
+        #expect(map.out("rotation") == .number(0))
+        #expect(Self.near(map.out("visibleCenter").pointValue, next))
+
+        map = map.edit("userLocationMode", .number(2))
+        runtime.tick(dt: frame)
+        map = map.edit("userLocationMode", .number(3))
+        for _ in 0..<40 { runtime.tick(dt: frame) }
+        #expect(runtime.mapHeadingRequested && map.out("rotation") == .number(270))
+        turn(runtime, at: Self.corner, by: 30)
+        #expect(!runtime.mapHeadingRequested)
+        runtime.setDevice("location.heading", .number(180))
+        Self.locate(runtime, Self.corner)
+        for _ in 0..<40 { runtime.tick(dt: frame) }
+        #expect(abs(map.out("rotation").numberValue - 300) < 1e-8)
+        #expect(Self.near(map.out("visibleCenter").pointValue, next))
+    }
+
+    @Test func headingDemandRequiresOptInAndEndsEvenWhenLocationStaysActive() {
+        var map = make(["userLocationMode": .number(3)])
+        let runtime = map.runtime
+        #expect(!runtime.mapHeadingRequested && !runtime.capabilities.contains(.location))
+        map = map.edit("useDeviceLocation", .bool(true))
+        Self.locate(runtime, Self.corner)
+        runtime.setDevice("location.heading", .number(35))
+        for _ in 0..<40 { runtime.tick(dt: frame) }
+        runtime.tick(dt: frame) // Unchanged inputs and sleeping map.
+        #expect(runtime.mapHeadingRequested && map.out("rotation") == .number(325))
+        map = map.edit("userLocationMode", .number(2))
+        runtime.tick(dt: frame)
+        #expect(!runtime.mapHeadingRequested && runtime.capabilities.contains(.location))
+        for _ in 0..<40 { runtime.tick(dt: frame) }
+        #expect(map.out("rotation") == .number(0))
+        map = map.edit("userLocationMode", .number(3))
+        runtime.tick(dt: frame)
+        #expect(runtime.mapHeadingRequested)
+        map = map.edit("enable", .bool(false))
+        runtime.tick(dt: frame)
+        #expect(!runtime.mapHeadingRequested && !runtime.capabilities.contains(.location))
+    }
+
     @Test func eachRowOfARepeatedMapLocatesByItselfFromAnEditableCableAfterReopening() throws {
         let map = make(["useDeviceLocation": .bool(true)])
         var document = map.document
@@ -1150,8 +1245,23 @@ import Testing
         #expect(Self.copies(of: map.layer, in: runtime.resolved).map { $0.children.contains { $0.name == "User Location" } }
                 == [false, true])
 
-        // No row asks any more: location stops on that frame.
+        // Only the following row turns; its demand survives unchanged frames even
+        // when another row already requested location.
         let index = try #require(reopened.graph.nodes.firstIndex { $0.id == modes })
+        reopened.graph.nodes[index].inputs["value0"] = .number(1)
+        reopened.graph.nodes[index].inputs["value1"] = .number(3)
+        runtime.update(document: reopened)
+        runtime.setDevice("location.heading", .number(30))
+        for _ in 0..<40 { runtime.tick(dt: frame) }
+        #expect(runtime.mapHeadingRequested)
+        #expect(values("rotation") == [.number(0), .number(330)])
+        reopened.graph.nodes[index].inputs["value1"] = .number(2)
+        runtime.update(document: reopened)
+        runtime.tick(dt: frame)
+        #expect(!runtime.mapHeadingRequested && runtime.capabilities.contains(.location))
+
+        // No row asks any more: location stops on that frame.
+        reopened.graph.nodes[index].inputs["value0"] = .number(0)
         reopened.graph.nodes[index].inputs["value1"] = .number(0)
         runtime.update(document: reopened)
         runtime.tick(dt: frame)

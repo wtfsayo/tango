@@ -1082,6 +1082,17 @@ theorem independentReader (rows : Bool) (flags : List Bool) :
 
 theorem formerlyAlwaysActive : true ≠ microphone false true [false] := by decide
 
+def paired (independent rows : Bool) (switches : List (Bool × Bool)) : Bool :=
+  microphone independent rows (switches.map fun p => p.1 && p.2)
+
+theorem sameRow (rows : Bool) (switches : List (Bool × Bool)) :
+    paired false rows switches = true ↔ rows = true ∧ (true, true) ∈ switches := by
+  rw [paired, gated]
+  simp [List.mem_map]
+
+theorem enableAloneWasWrong :
+    microphone false true [true, false] ≠ paired false true [(true, false), (false, true)] := by decide
+
 def mapRequest (enabled allowed : Bool) (mode : Nat) : Bool :=
   enabled && allowed && decide (1 ≤ mode ∧ mode ≤ 3)
 
@@ -1095,6 +1106,8 @@ theorem reachable : mapRequest true true 2 = true ∧ microphone false true [fal
 #print axioms gated
 #print axioms independentReader
 #print axioms formerlyAlwaysActive
+#print axioms sameRow
+#print axioms enableAloneWasWrong
 #print axioms optIn
 #print axioms reachable
 
@@ -1103,8 +1116,9 @@ def printTraces : IO Unit := do
     for b in [false, true] do
       for mode in [:5] do
         IO.println (mapRequest a b mode)
-      for mask in [:8] do
-        IO.println (microphone a b ((List.range 3).map fun i => mask.testBit i))
+        IO.println (a && b && mode == 3)
+      for mask in [:64] do
+        IO.println (paired a b ((List.range 3).map fun i => (mask.testBit i, mask.testBit (i + 3))))
 
 end SensorDemand
 
@@ -1436,6 +1450,46 @@ def printTraces : IO Unit := do
 
 end ScrollPlacement
 
+namespace GestureRows
+
+-- One producer's rows are visited in copy order, counting disabled rows too.
+def visit (used rows : Nat) := min rows (1000 - used)
+
+theorem bounded (used rows : Nat) (h : used ≤ 1000) : used + visit used rows ≤ 1000 := by
+  unfold visit
+  omega
+
+theorem fits (used rows : Nat) (h : used + rows ≤ 1000) : visit used rows = rows := by
+  unfold visit
+  omega
+
+-- After an edge drag starts, each row reads its own Reset pulse.
+def cancels (enabled reset : List Bool) (i : Nat) : Bool :=
+  enabled[i % enabled.length]?.getD false && reset[i % reset.length]?.getD false
+
+theorem independent (enabled a b : List Bool) (i : Nat)
+    (same : a[i % a.length]? = b[i % b.length]?) :
+    cancels enabled a i = cancels enabled b i := by simp [cancels, same]
+
+theorem anyResetWasWrong :
+    [false, true].contains true ≠ cancels [true] [false, true] 0 := by decide
+
+#print axioms bounded
+#print axioms fits
+#print axioms independent
+#print axioms anyResetWasWrong
+
+def printTraces : IO Unit := do
+  for used in [0, 1, 998, 999, 1000] do
+    for rows in [0, 1, 2, 999, 1000] do
+      IO.println (visit used rows)
+  for mask in [:32] do
+    let enabled := (List.range 3).map fun i => mask.testBit i
+    let reset := (List.range 2).map fun i => mask.testBit (3 + i)
+    for i in [:3] do IO.println (cancels enabled reset i)
+
+end GestureRows
+
 def main : IO Unit := do
   for d in [:5] do
     for mask in [:256] do
@@ -1502,3 +1556,4 @@ def main : IO Unit := do
   Sizing.printTraces
   Settings.printTraces
   ScrollPlacement.printTraces
+  GestureRows.printTraces

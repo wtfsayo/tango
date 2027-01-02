@@ -336,6 +336,26 @@ public enum OrigamiMapView {
         /// the fix it last moved the map to.
         var follows = false
         var followed: Point2?
+        /// The compass downgrades Follow with Heading to Follow until the mode changes.
+        var northUp = false
+        var tracksHeading: Bool { follows && mode == 3 && !northUp }
+        var heading: Double?
+        var turnedByHeading = false
+
+        mutating func updateLocation(from device: [String: Value]) -> Bool {
+            let failed = device["location.failed"]?.boolValue == true
+            let fix = failed ? nil : OrigamiMapView.reading(device)
+            var bearing: Double?
+            if tracksHeading, fix != nil, case let .number(value)? = device["location.heading"],
+               (0..<360).contains(value) {
+                bearing = value
+            }
+            guard reading != fix || locationFailed != failed || heading != bearing else { return false }
+            reading = fix
+            locationFailed = failed
+            heading = bearing
+            return true
+        }
     }
 
     /// The view's coordinates from screen points, measured by converting three points
@@ -487,7 +507,7 @@ public enum OrigamiMapView {
         let rotationBefore = state.rotation
 
         // User Location (MapViewLayerPatch's 12008): 0 Off, 1 Show, 2 Follow, 3 Follow with
-        // Heading, which follows without turning, as on Mac. Only a map opted in with Use
+        // Heading (plain Follow on hosts without a heading). Only a map opted in with Use
         // Device Location asks for the device, and the runtime hands it the fix from the
         // next frame on; one that stops keeps no reading.
         let mode = ctx.number(23).whole
@@ -500,11 +520,17 @@ public enum OrigamiMapView {
             state.lost = false
         }
         // MapKit's tracking ends when the region is set. Setting the mode starts it again.
+        let trackedHeading = state.tracksHeading
+        if state.followed != nil, !locates || mode < 2 || state.reading == nil {
+            state.zoom = nil
+            state.followed = nil
+        }
         if applied, !created { state.follows = false }
         if locates, mode >= 2 {
             if mode != state.mode || !state.locates {
                 state.follows = true
                 state.followed = nil
+                state.northUp = false
             }
         } else {
             state.follows = false
@@ -516,7 +542,22 @@ public enum OrigamiMapView {
         let affine = Affine(ctx.inputs[18], ctx.inputs[19], ctx.inputs[20])
         let panning = ctx.bool(10), pinching = ctx.bool(13)
         // A pan, pinch, scroll or double tap ends Follow, as it does MapKit's tracking.
-        if panning || pinching || state.wheel != .zero || ctx.pulse(16) { state.follows = false }
+        if panning || pinching || state.wheel != .zero || ctx.pulse(16) {
+            state.follows = false
+        }
+        if !state.follows { state.followed = nil }
+        if !state.tracksHeading {
+            // A gesture takes over the current camera. Switching tracking modes instead
+            // restores north, but only if a heading (not the user) turned the map.
+            if state.turnedByHeading, mode != 3 || !locates, state.rotation != 0 {
+                state.unturn = Unturn(from: state.rotation, elapsed: 0)
+            }
+            state.turnedByHeading = false
+            state.heading = nil
+        } else if !trackedHeading {
+            // Another row may already be receiving headings.
+            ctx.wantsNextFrame = true
+        }
         // A move across the view is a move across the map turned back.
         func move(by delta: Point2) {
             let along = OrigamiMapProjection.turn(delta, by: -state.rotation)
@@ -601,6 +642,9 @@ public enum OrigamiMapView {
             }
             // MKMapView's compass: a tap on it while the map is turned turns it to north.
             if ctx.pulse(28), ctx.bool(27), state.rotation != 0 {
+                state.northUp = true
+                state.heading = nil
+                state.turnedByHeading = false
                 state.unturn = Unturn(from: state.rotation, elapsed: 0)
             }
             // DRMapView's double click: the region centers on the point and its span halves.
@@ -613,6 +657,13 @@ public enum OrigamiMapView {
                                   elapsed: 0)
                 state.coast = nil
             }
+        }
+        // Core Location measures the phone clockwise from north. To point the phone's
+        // bearing up, turn north the opposite way, using the same camera as a pinch.
+        if state.tracksHeading, let heading = state.heading {
+            state.unturn = nil
+            state.rotation = OrigamiMapProjection.normalized(-heading)
+            state.turnedByHeading = true
         }
         // Follow glides the map's middle to each new fix, keeping its zoom.
         if state.follows, let fix = state.reading, fix != state.followed {
