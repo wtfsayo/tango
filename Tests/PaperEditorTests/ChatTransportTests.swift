@@ -95,10 +95,19 @@ import PaperModel
             let properties = (function["parameters"] as? [String: Any])?["properties"] as? [String: Any]
             #expect(properties?["document"] == nil)
         }
-        // Gemini refuses a list of choices on a number.
-        let text = String(data: request.httpBody ?? Data(), encoding: .utf8) ?? ""
-        #expect(!text.contains("\"enum\":[1,2]"))
-        #expect(text.contains("\"enum\":[\"delete\",\"return\"]") || text.contains("\"enum\":[\"return\",\"delete\"]"))
+        let interaction = try #require(functions.first { $0["name"] as? String == "interact_prototype" })
+        let schema = try #require(interaction["parameters"] as? [String: Any])
+        let properties = try #require(schema["properties"] as? [String: Any])
+        let steps = try #require(properties["steps"] as? [String: Any])
+        let items = try #require(steps["items"] as? [String: Any])
+        let fields = try #require(items["properties"] as? [String: [String: Any]])
+        // Gemini refuses choices on a number. Raw key events accept more than Delete and Return.
+        #expect(fields["finger"]?["type"] as? String == "integer")
+        #expect(fields["finger"]?["enum"] == nil)
+        #expect(fields["key"]?["type"] as? String == "string")
+        #expect(fields["key"]?["enum"] == nil)
+        let actions = try #require(fields["do"]?["enum"] as? [String])
+        #expect(actions.contains("keyDown") && actions.contains("keyUp"))
     }
 
     @Test func aLocalServerGetsNoThinkingLevelAndCannotBeTheAppsOwnPort() throws {
@@ -685,7 +694,7 @@ import PaperModel
         let outsideOnly = Set(AgentServer.tools.compactMap { $0["name"] as? String }).subtracting(tools.compactMap { $0["name"] as? String })
         #expect(outsideOnly == [
             "get_reference", "list_documents", "new_document", "open_document", "save_copy", "create_variation", "apply_variation",
-            "clear_variations", "set_window", "mark_baseline", "get_changes", "compare_prototype",
+            "clear_variations", "set_window", "set_paused", "mark_baseline", "get_changes", "compare_prototype",
             "edit_transaction", "changes_since", "search_document", "asset_usage",
             "runtime_values", "render_tree", "runtime_diagnostics", "logs", "record_interaction",
             "replay_interaction", "watch_values", "gesture_trace", "motion_trace", "compare_motion",

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 import PaperEngine
 import PaperGallery
@@ -107,7 +107,7 @@ import PaperModel
             "view_prototype", "interact_prototype",
             "profile_scene", "capture_debug_view", "inspect_material", "compare_render_quality",
             "create_variation", "apply_variation", "clear_variations",
-            "set_window", "undo", "redo",
+            "set_window", "set_paused", "undo", "redo",
             "mark_baseline", "get_changes", "compare_prototype",
             "edit_transaction", "changes_since", "search_document", "asset_usage",
             "runtime_values", "render_tree", "runtime_diagnostics", "logs", "record_interaction",
@@ -122,7 +122,167 @@ import PaperModel
             return (name, (tool["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool ?? false)
         })
         #expect(readOnly["runtime_diagnostics"] == true && readOnly["edit_transaction"] == false)
+        let pause = try #require(tools.first { $0["name"] as? String == "set_paused" })
+        let schema = try #require(pause["inputSchema"] as? [String: Any])
+        let properties = try #require(schema["properties"] as? [String: [String: Any]])
+        #expect(readOnly["set_paused"] == false)
+        #expect(schema["required"] as? [String] == ["document", "paused"])
+        #expect(properties["paused"]?["type"] as? String == "boolean")
         #expect(readOnly["search_document"] == true && readOnly["asset_usage"] == true)
+    }
+
+    /// An actual window gives the Viewer its display link, without bringing a window
+    /// on screen, asking for device access or waiting for the run loop in a test.
+    private func withLiveViewer(_ body: (DocumentStore, ViewerView, NSWindow, AgentServer, String) throws -> Void) throws {
+        let store = DocumentStore()
+        let server = server(("Live", store))
+        let id = try #require(server.documents.front?.entry.id)
+        let viewer = ViewerView(store: store, sendsRequests: false, usesMicrophone: false)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = viewer
+        defer {
+            window.contentView = nil
+            viewer.stop()
+        }
+        try body(store, viewer, window, server, id)
+    }
+
+    @Test func setPausedHoldsTheLiveFrameAndResumesWithoutCatchingUp() throws {
+        try withLiveViewer { store, viewer, _, server, id in
+            let revision = store.documentRevision
+            let interval = 1.0 / 60
+            viewer.displayFrame(at: 1, duration: interval)
+            let frame = viewer.runtime.frameCount
+            let time = viewer.runtime.time
+            @MainActor func state(_ paused: Bool) throws -> [String: Any] {
+                let reply = try call(server, "set_paused", ["document": id, "paused": paused])
+                #expect(!reply.isError, "\(reply.text)")
+                return try #require(JSONSerialization.jsonObject(with: Data(reply.text.utf8)) as? [String: Any])
+            }
+            @MainActor func diagnostics() throws -> [String: Any] {
+                let reply = try call(server, "runtime_diagnostics", ["document": id])
+                let report = try #require(JSONSerialization.jsonObject(with: Data(reply.text.utf8)) as? [String: Any])
+                return try #require(report["viewer"] as? [String: Any])
+            }
+            for _ in 0..<2 {
+                let result = try state(true)
+                #expect(result["document"] as? String == id)
+                #expect(result["paused"] as? Bool == true && result["pausedBy"] as? String == "agent")
+            }
+            let paused = try diagnostics()
+            #expect(paused["paused"] as? Bool == true && paused["pausedBy"] as? String == "agent")
+            #expect(paused["playing"] as? Int == 0 && !viewer.inspectionFrozen)
+            viewer.update(document: store.runtimeDocument, restartToken: store.restartToken)
+            viewer.host.onWake?()
+            viewer.displayFrame(at: 10, duration: interval)
+            viewer.advance(by: 1)
+            viewer.resolveNow()
+            viewer.replay([.tap(.zero)])
+            #expect(!viewer.isPlaying && !viewer.hasDisplayLink)
+            #expect(viewer.runtime.frameCount == frame && viewer.runtime.time == time)
+            #expect(try !call(server, "render_tree", ["document": id]).isError)
+            #expect(try call(server, "record_interaction", ["document": id, "action": "start"]).isError)
+            for _ in 0..<2 {
+                let result = try state(false)
+                #expect(result["paused"] as? Bool == false && result["pausedBy"] == nil)
+            }
+            let running = try diagnostics()
+            #expect(running["paused"] as? Bool == false && running["pausedBy"] == nil)
+            #expect(running["playing"] as? Int == 1 && viewer.hasDisplayLink)
+            viewer.displayFrame(at: 61, duration: interval)
+            #expect(viewer.runtime.frameCount == frame + 1)
+            #expect(abs(viewer.runtime.time - time - interval) < 1e-9)
+            #expect(store.documentRevision == revision)
+        }
+    }
+
+    @Test func setPausedRejectsUnsafeTargetsAndNonBooleans() throws {
+        try withLiveViewer { store, viewer, window, server, id in
+            for value in [0, 1, -1, "true", "false", NSNull()] as [Any] {
+                let reply = try call(server, "set_paused", ["document": id, "paused": value])
+                #expect(reply.isError && reply.text.contains("true or false"))
+            }
+            let invalid: [[String: Any]] = [
+                ["document": id], ["paused": true], ["document": "Live", "paused": true],
+                ["document": "missing", "paused": false], ["document": id, "paused": true, "variation": "v1"],
+                ["document": id, "paused": true, "other": 0],
+            ]
+            for args in invalid {
+                #expect(try call(server, "set_paused", args).isError)
+            }
+            #expect(viewer.isPlaying)
+            let args: [String: Any] = ["document": id, "paused": true]
+            viewer.setActive(false)
+            #expect(try call(server, "set_paused", args).isError)
+            viewer.setActive(true)
+            window.contentView = nil
+            #expect(try call(server, "set_paused", args).isError)
+            viewer.stop()
+            #expect(store.runtime == nil)
+            #expect(try call(server, "set_paused", args).isError)
+        }
+    }
+
+    @Test func setPausedDoesNotOverrideRecordingOrDebugger() throws {
+        try withLiveViewer { store, viewer, _, server, id in
+            let args: [String: Any] = ["document": id, "paused": true]
+            store.isRecording = true
+            #expect(try call(server, "set_paused", args).isError)
+            store.isRecording = false
+            let start = try call(server, "record_interaction", ["document": id, "action": "start"])
+            #expect(!start.isError)
+            #expect(try call(server, "set_paused", args).isError)
+            let stop = try call(server, "record_interaction", ["document": id, "action": "stop"])
+            #expect(!stop.isError)
+            viewer.freezeInspection(true)
+            #expect(try call(server, "set_paused", args).isError)
+            #expect(try call(server, "set_paused", ["document": id, "paused": false]).isError)
+            #expect(viewer.inspectionFrozen && !viewer.pausedByAgent)
+            viewer.freezeInspection(false)
+            #expect(viewer.isPlaying)
+
+            let pause = try call(server, "set_paused", args)
+            #expect(!pause.isError && viewer.pausedByAgent)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("pause-\(UUID()).mov")
+            // User-initiated recording takes precedence. Viewer.stop() discards the movie.
+            viewer.layoutSubtreeIfNeeded()
+            try viewer.startRecording(to: url, wallClock: false)
+            #expect(viewer.isPlaying && viewer.isRecording)
+            #expect(try call(server, "set_paused", args).isError)
+        }
+    }
+
+    @Test func setPausedYieldsToUserInputEditsRestartAndDetachment() throws {
+        try withLiveViewer { store, viewer, window, server, id in
+            @MainActor func pause() throws {
+                let reply = try call(server, "set_paused", ["document": id, "paused": true])
+                #expect(!reply.isError && viewer.pausedByAgent)
+            }
+            try pause()
+            let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: "a", charactersIgnoringModifiers: "a",
+                isARepeat: false, keyCode: 0))
+            viewer.keyDown(with: key)
+            #expect(viewer.isPlaying)
+            try pause()
+            store.addView(.view, name: "After pause")
+            viewer.update(document: store.runtimeDocument, restartToken: store.restartToken)
+            viewer.advance(by: 0.2)
+            #expect(viewer.isPlaying && viewer.runtime.time > 0)
+            try pause()
+            store.restartPrototype()
+            viewer.update(document: store.runtimeDocument, restartToken: store.restartToken)
+            #expect(viewer.isPlaying && viewer.runtime.time == 0)
+            try pause()
+            viewer.setActive(false)
+            viewer.setActive(true)
+            #expect(viewer.isPlaying)
+            try pause()
+            window.contentView = nil
+            window.contentView = viewer
+            #expect(viewer.isPlaying && viewer.hasDisplayLink)
+        }
     }
 
     /// What the app knows of the running prototype, as states and counts: never an

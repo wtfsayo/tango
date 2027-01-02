@@ -1,6 +1,6 @@
 extension PatchGuide {
     static let origamiScroll: [String: PatchGuide] = [
-        "origamiScrollSettings": PatchGuide("Configures an imported scroll: paging, content size, direction locking, deceleration and programmatic jumps.", inputs: [
+        "origamiScrollSettings": PatchGuide("Controls paging, content size, direction locking, deceleration and jumps for a Scroll patch.", inputs: [
             "contentSize": "Override the measured content size.", "directionLocking": "Constrain motion to the active axis.",
             "pageSize": "Width and height of a page.", "pagePadding": "Gap between pages on each axis.",
             "jumpStyleX": "How to reach the horizontal destination.", "jumpX": "Trigger the horizontal jump.", "jumpPositionX": "Horizontal destination.",

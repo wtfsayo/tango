@@ -285,7 +285,7 @@ struct LayerRow: View {
     @State private var draftName = ""
     @State private var isHovered = false
     @FocusState private var nameFocused: Bool
-    @State private var dragWarning: String?
+    @State private var touchNotice: (title: String, message: String)?
 
     /// Whether this row is a view with views in it, which one steps into to see.
     private var holdsViews: Bool { !layer.children.isEmpty && layer.id != store.openContainer.id }
@@ -318,6 +318,35 @@ struct LayerRow: View {
 
     private var hasInteraction: Bool {
         store.layersWithTouchPatches.contains(layer.id)
+    }
+
+    private func addDrag() {
+        if let warning = store.addDrag(for: layer.id)?.warning {
+            touchNotice = ("Drag won’t move this view", warning)
+        }
+    }
+
+    private var scrollMenu: some View {
+        Menu("Scroll", systemImage: "scroll") {
+            Button("Vertical") { addScroll(.off, .free) }
+            Button("Horizontal") { addScroll(.free, .off) }
+            Button("Both Axes") { addScroll(.free, .free) }
+            Divider()
+            Button("Vertical Paging") { addScroll(.off, .paging) }
+            Button("Horizontal Paging") { addScroll(.paging, .off) }
+        }
+    }
+
+    private func addScroll(_ horizontal: OrigamiScrollMode, _ vertical: OrigamiScrollMode) {
+        do {
+            let added = try store.makeOrigamiScroll(content: layer.id, horizontal: horizontal, vertical: vertical)
+            store.revealInGraph(added.scroll)
+            if !added.warnings.isEmpty {
+                touchNotice = ("Scroll added", added.warnings.joined(separator: "\n"))
+            }
+        } catch {
+            touchNotice = ("Can’t add Scroll", error.localizedDescription)
+        }
     }
 
     var body: some View {
@@ -401,7 +430,8 @@ struct LayerRow: View {
                     Button("Tap", systemImage: "hand.point.up.left") { store.addTouchPatch(PatchKind.tap, for: layer.id) }
                     Button("Long Press", systemImage: "hand.raised") { store.addTouchPatch(PatchKind.longPress, for: layer.id) }
                     Button("Pan", systemImage: "arrow.up.and.down.and.arrow.left.and.right") { store.addTouchPatch(PatchKind.pan, for: layer.id) }
-                    Button("Drag", systemImage: "hand.draw.fill") { dragWarning = store.addDrag(for: layer.id)?.warning }
+                    Button("Drag", systemImage: "hand.draw.fill", action: addDrag)
+                    scrollMenu
                     Button("Pop Switch", systemImage: "switch.2") { store.addPopSwitch(for: layer.id) }
                     Button("Swipe", systemImage: "hand.draw") { store.addTouchPatch(PatchKind.swipe, for: layer.id) }
                     Button("Pinch", systemImage: "arrow.up.left.and.arrow.down.right") { store.addTouchPatch(PatchKind.pinch, for: layer.id) }
@@ -490,7 +520,8 @@ struct LayerRow: View {
                     Button("Tap") { store.addTouchPatch(PatchKind.tap, for: layer.id) }
                     Button("Long Press") { store.addTouchPatch(PatchKind.longPress, for: layer.id) }
                     Button("Pan") { store.addTouchPatch(PatchKind.pan, for: layer.id) }
-                    Button("Drag") { dragWarning = store.addDrag(for: layer.id)?.warning }
+                    Button("Drag", action: addDrag)
+                    scrollMenu
                     Button("Pop Switch") { store.addPopSwitch(for: layer.id) }
                     Button("Swipe") { store.addTouchPatch(PatchKind.swipe, for: layer.id) }
                     Button("Pinch") { store.addTouchPatch(PatchKind.pinch, for: layer.id) }
@@ -531,12 +562,12 @@ struct LayerRow: View {
                 }
             }
         }
-        .alert("Drag won’t move this view", isPresented: Binding(
-            get: { dragWarning != nil }, set: { if !$0 { dragWarning = nil } }
+        .alert(touchNotice?.title ?? "", isPresented: Binding(
+            get: { touchNotice != nil }, set: { if !$0 { touchNotice = nil } }
         )) {
-            Button("OK") { dragWarning = nil }
+            Button("Dismiss", role: .cancel) { touchNotice = nil }
         } message: {
-            Text(dragWarning ?? "")
+            Text(touchNotice?.message ?? "")
         }
     }
 

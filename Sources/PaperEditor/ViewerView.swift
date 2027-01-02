@@ -62,6 +62,22 @@ public final class ViewerView: NSView {
     private var timingLabel: CATextLayer?
     private(set) var debuggerPanel: RendererDebugger?
     private(set) var inspectionFrozen = false
+    private(set) var pausedByAgent = false
+
+    /// Separate from visibility and the renderer debugger. Invalidate the clock so the
+    /// first frame back uses a single display interval, not the time spent paused.
+    func setAgentPaused(_ paused: Bool) {
+        guard paused != pausedByAgent else { return }
+        pausedByAgent = paused
+        if paused { stopDisplayLink() }
+        syncVisibility()
+        // A covered window still runs, without hardware, even when not visible on screen.
+        if !paused { wake() }
+    }
+
+    @objc private func viewerBecameKey(_ notification: Notification) {
+        setAgentPaused(false)
+    }
 
     /// Live assistant snapshots always show the prototype at its current pose.
     func normalPicture(scale: CGFloat) -> CGImage? {
@@ -86,6 +102,7 @@ public final class ViewerView: NSView {
 
     func openRendererDebugger() {
         guard !isRecording else { return }
+        setAgentPaused(false)
         if debuggerPanel == nil {
             debuggerPanel = RendererDebugger(viewer: self)
             updateDiagnostics()
@@ -339,6 +356,7 @@ public final class ViewerView: NSView {
     func pressBrowserButton(back: Bool) {
         guard isActive, let chrome = runtime.browserChrome,
               (back ? chrome.enableBack : chrome.enableForward) else { return }
+        setAgentPaused(false)
         runtime.deviceEvent(back ? "browser.back" : "browser.forward")
         wake()
     }
@@ -408,9 +426,9 @@ public final class ViewerView: NSView {
     var hasOcclusionObserver: Bool { occlusionObserver != nil }
     var hasArrivalObserver: Bool { host.listensForWebAssets }
     var activeDeviceCapabilities: Set<DeviceCapability> { services?.activeCapabilities ?? [] }
-    /// Whether the prototype is running here: shown, in a window. A paused one plays no
-    /// input from a paired phone.
-    var isPlaying: Bool { isActive && window != nil }
+    /// A covered window still runs. Hiding the Viewer or detaching it ends playback.
+    var hasActiveWindow: Bool { isActive && window != nil }
+    var isPlaying: Bool { hasActiveWindow && !pausedByAgent && !inspectionFrozen }
     /// How the 3D iPhone around this Viewer is turned: what its Device Motion patches
     /// report, while the setting lets them (`DeviceServices.orbit`).
     var orbitTilt: DeviceOrientation3D = .identity {
@@ -446,7 +464,7 @@ public final class ViewerView: NSView {
     static let noMicrophoneBeside = "The microphone is used by the document's own prototype only. Apply this one to record with it."
 
     private var isVisibleOnScreen: Bool {
-        guard isActive, let window else { return false }
+        guard isActive, !pausedByAgent, let window else { return false }
         return window.occlusionState.contains(.visible)
     }
 
@@ -464,6 +482,7 @@ public final class ViewerView: NSView {
     /// An extension was installed, updated or switched off: what patches do changed.
     func registryChanged() {
         urlReview.cancel(in: self)
+        setAgentPaused(false)
         host.update(registry: store.runtimeRegistry)
         syncDevice()
         wake()
@@ -475,6 +494,7 @@ public final class ViewerView: NSView {
         guard isActive != active else { return }
         isActive = active
         if !active {
+            pausedByAgent = false
             urlReview.cancel(in: self)
             syncTrackpad(active: false)
             debuggerPanel?.close()
@@ -510,6 +530,7 @@ public final class ViewerView: NSView {
         removeKeyWindowObserver()
         mirror?.leave(self)
         isActive = false
+        pausedByAgent = false
         syncTrackpad(active: false)
         releasePressedKeys()
         services?.stop()
@@ -578,12 +599,14 @@ public final class ViewerView: NSView {
     // MARK: Document updates
 
     public func update(document: PaperModel.Document, restartToken: Int) {
-        if self.restartToken != restartToken || lastDocumentRevision != store.documentRevision {
+        let changed = self.restartToken != restartToken || lastDocumentRevision != store.documentRevision
+        if changed {
             urlReview.cancel(in: self)
+            if inspectionFrozen { debuggerPanel?.resume() }
         }
-        if inspectionFrozen && (self.restartToken != restartToken || lastDocumentRevision != store.documentRevision) {
-            debuggerPanel?.resume()
-        }
+        // Component previews can rebuild their graph without an edit. Their screen ID
+        // is stable until the person changes the component being previewed.
+        if pausedByAgent && (changed || runtime.document.screen.id != document.screen.id) { setAgentPaused(false) }
         if restartToken != self.restartToken {
             self.restartToken = restartToken
             // Starting over is the person's call: what the assistant was showing ends, and
@@ -725,7 +748,7 @@ public final class ViewerView: NSView {
     /// (`frameWidth` into `width`) takes the new size only in the second. Not during a replay,
     /// whose frames are counted.
     func resolveNow() {
-        guard !isReplaying else { return }
+        guard !pausedByAgent, !isReplaying else { return }
         store.runningPrototype(runtime) { host.tick(frames: 2, of: 0) }
         syncBrowserChrome()
     }
@@ -769,7 +792,10 @@ public final class ViewerView: NSView {
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         syncTrackpad(active: false)
-        if window == nil { cancelTouches() }
+        if window == nil {
+            pausedByAgent = false
+            cancelTouches()
+        }
         removeModifierMonitor()
         removeKeyWindowObserver()
         if let occlusionObserver {
@@ -778,6 +804,8 @@ public final class ViewerView: NSView {
         }
         if let window {
             store.openPendingDebugger(in: self)
+            NotificationCenter.default.addObserver(self, selector: #selector(viewerBecameKey(_:)),
+                name: NSWindow.didBecomeKeyNotification, object: window)
             // Resting fingers are lifted with Escape or their shortcut, which reach this
             // Viewer only while its window is key: they go when the keys go elsewhere.
             keyWindowObserver = NotificationCenter.default.addObserver(
@@ -823,6 +851,7 @@ public final class ViewerView: NSView {
     private var keyWindowObserver: NSObjectProtocol?
 
     private func removeKeyWindowObserver() {
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
         if let keyWindowObserver {
             NotificationCenter.default.removeObserver(keyWindowObserver)
             self.keyWindowObserver = nil
@@ -866,8 +895,11 @@ public final class ViewerView: NSView {
         if shown {
             installModifierMonitorIfNeeded()
         } else {
-            releasePressedKeys()
-            cancelPins()
+            // Pausing a visible frame must not synthesize key-ups or lift resting fingers.
+            if !pausedByAgent || window?.occlusionState.contains(.visible) != true {
+                releasePressedKeys()
+                cancelPins()
+            }
             removeModifierMonitor()
         }
         if host.playsVideo != shown {
@@ -909,7 +941,7 @@ public final class ViewerView: NSView {
     }
 
     private func wake() {
-        guard !inspectionFrozen, isActive, window != nil else { return }
+        guard isPlaying else { return }
         if link == nil {
             let created = displayLink(target: DisplayLinkProxy(self), selector: #selector(DisplayLinkProxy.step(_:)))
             created.add(to: .main, forMode: .common)
@@ -920,21 +952,26 @@ public final class ViewerView: NSView {
     }
 
     private func step(_ link: CADisplayLink) {
-        guard !inspectionFrozen else { link.isPaused = true; return }
+        guard link === self.link else { return }
+        displayFrame(at: link.targetTimestamp, duration: link.duration)
+    }
+
+    func displayFrame(at timestamp: CFTimeInterval, duration: CFTimeInterval) {
+        guard isPlaying else { return }
         host.displayCallback()
         let dt: Double
         if let last = lastTimestamp {
-            dt = min(max(link.targetTimestamp - last, 0), 1.0 / 20.0)
+            dt = min(max(timestamp - last, 0), 1.0 / 20.0)
         } else {
-            dt = min(max(link.duration, 1.0 / 240.0), 1.0 / 30.0)
+            dt = min(max(duration, 1.0 / 240.0), 1.0 / 30.0)
         }
-        lastTimestamp = link.targetTimestamp
+        lastTimestamp = timestamp
         // A frame the display link draws is only shown: the main thread does not wait for
         // the GPU to finish it, unless it is being recorded, which reads it back at once.
         advance(by: dt, recordingAt: CACurrentMediaTime() - recordingStart, waits: recorder != nil)
         // A touch that just lifted is still fading out of the recording.
         if !host.needsAnotherFrame, lifted == nil, !isReplaying, agentFade == nil, ghostFade == nil, queuedTouches.isEmpty {
-            link.isPaused = true
+            link?.isPaused = true
         }
     }
 
@@ -943,6 +980,7 @@ public final class ViewerView: NSView {
     /// pauses in the movie. Without `recordingAt` it runs on the prototype's own time
     /// instead. A screen whose size changed (an edit, a patch) is fitted again.
     public func advance(by dt: Double, recordingAt: Double? = nil, waits: Bool = true) {
+        guard !pausedByAgent else { return }
         // A replay runs the prototype on its own clock, a sixtieth at a time, exactly as the
         // run it shows did. Otherwise time is what has passed on the display.
         store.runningPrototype(runtime) {
@@ -1106,6 +1144,7 @@ public final class ViewerView: NSView {
     /// like any other. The finger is down for one frame and lifts on the next, as in
     /// `ViewerSnapshot`, so a tap here does what the assistant's tap did there.
     public func tap(at point: Point2) {
+        guard !pausedByAgent else { return }
         if queuedTouches.isEmpty {
             sendInput(.touchDown(point))
         } else {
@@ -1238,7 +1277,7 @@ public final class ViewerView: NSView {
         // The prototype is the person's first, here as in the one they are touching:
         // nothing new starts under their own fingers. What ends does end, or a finger or
         // key held from before would stay held for good.
-        if isTouching || isMagnifying || isRotating {
+        if pausedByAgent || isTouching || isMagnifying || isRotating {
             switch event {
             case .touchEnded, .touchUp, .touchCancelled, .pinchEnded, .keyUp, .hover(.none): break
             case let .mouseButtons(buttons, _) where buttons.isSubset(of: ghostButtons): break
@@ -1546,6 +1585,7 @@ public final class ViewerView: NSView {
     /// hidden copy (`ViewerSnapshot`), not that run itself. A replay asked for while one is
     /// playing waits for it.
     public func replay(_ steps: [ViewerSnapshot.Step], from start: LayerID? = nil) {
+        guard !pausedByAgent else { return }
         urlReview.cancel(in: self)
         debuggerPanel?.close()
         // The prototype is the person's first: not while they are touching it, and not in
@@ -1781,6 +1821,7 @@ public final class ViewerView: NSView {
         recordsTouches = touches ?? Self.recordsTouchesByDefault
         lifted = nil
         let created = try PrototypeRecorder(size: bounds.size, url: url)
+        setAgentPaused(false)
         urlReview.cancel(in: self)
         recorder = created
         recordingStart = CACurrentMediaTime()
@@ -1958,7 +1999,7 @@ public final class ViewerView: NSView {
         // prototype uses: another may have a Hover patch when this one has none.
         mirror?.broadcast(.hover(point), from: self)
         guard !isReplaying else { return }
-        guard runtime.usesHover else { return }
+        guard !pausedByAgent, runtime.usesHover else { return }
         runtime.send(.hover(point))
         wake()
     }
@@ -2062,6 +2103,7 @@ public final class ViewerView: NSView {
     private func pinch(_ event: NSEvent, active: ReferenceWritableKeyPath<ViewerView, Bool>, change: () -> Void) {
         let wasPinching = isMagnifying || isRotating
         if event.phase.contains(.began) {
+            setAgentPaused(false)
             cancelReplay()
             self[keyPath: active] = true
         }
@@ -2215,6 +2257,7 @@ public final class ViewerView: NSView {
     }
 
     public override func rightMouseDown(with event: NSEvent) {
+        setAgentPaused(false)
         let location = viewLocation(for: event)
         holdButtons(heldMouseButtons.union(.right), at: location)
         pressedButton(event)
@@ -2238,6 +2281,7 @@ public final class ViewerView: NSView {
     /// Any button past the right counts as the middle, and any of them lifting lets it go,
     /// as in Origami's Viewer.
     public override func otherMouseDown(with event: NSEvent) {
+        setAgentPaused(false)
         let location = viewLocation(for: event)
         holdButtons(heldMouseButtons.union(.middle), at: location)
         pressedButton(event)
@@ -2295,6 +2339,7 @@ public final class ViewerView: NSView {
 
     /// Mouse observes the unscaled delta. Only a map under the pointer consumes it.
     public override func scrollWheel(with event: NSEvent) {
+        setAgentPaused(false)
         let point = artboardPoint(event)
         let scroll = InputEvent.scrollWheel(dx: event.scrollingDeltaX, dy: event.scrollingDeltaY, at: point)
         mirror?.broadcast(scroll, from: self)
@@ -2332,6 +2377,7 @@ public final class ViewerView: NSView {
                 return
             }
         }
+        setAgentPaused(false)
         cancelReplay()
         window?.makeFirstResponder(self)
         isTouching = true
@@ -2439,6 +2485,7 @@ public final class ViewerView: NSView {
 
     /// Edit > Paste while a text field has focus types what is on the pasteboard.
     @objc func paste(_ sender: Any?) {
+        setAgentPaused(false)
         cancelReplay()
         guard runtime.isEditingText, let text = NSPasteboard.general.string(forType: .string) else { return }
         // A field is one line of printable text, and not a whole book.
@@ -2492,6 +2539,7 @@ public final class ViewerView: NSView {
     }
 
     public override func keyDown(with event: NSEvent) {
+        setAgentPaused(false)
         cancelReplay()
         // While a text field has focus every key is its own, these shortcuts too.
         if type(event) { return }

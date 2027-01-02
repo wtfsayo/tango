@@ -42,7 +42,7 @@ public struct PatchRegistry: Sendable {
     public func definition(_ kind: String) -> PatchDefinition? { definitions[kind] }
 
     /// Definitions a person can insert from the Patch Library.
-    /// The Scroll patch still runs in documents that have one, but a Scroll View replaced it.
+    /// Touch → Scroll needs a content view and its parent, not an empty patch.
     /// Nor is a patch whose extension is missing or switched off offered.
     public var library: [PatchDefinition] {
         ordered.filter {

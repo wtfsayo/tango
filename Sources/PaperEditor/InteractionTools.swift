@@ -40,6 +40,39 @@ struct EditorIDs {
 }
 
 extension AgentServer {
+    /// DEMCPSetPausedTool and DEMCPPauseState (Origami, Apache 2.0; see LICENSE-Origami).
+    /// A stopped display link alone can just mean an idle frame. Report only explicit holds.
+    private static func pauseState(_ viewer: ViewerView?) -> [String: Any] {
+        if viewer?.pausedByAgent == true { return ["paused": true, "pausedBy": "agent"] }
+        if viewer?.inspectionFrozen == true { return ["paused": true, "pausedBy": "debugger"] }
+        return ["paused": false]
+    }
+
+    func setPaused(_ arguments: [String: Any]) throws -> [String: Any] {
+        let id = arguments["document"] as? String
+        guard let id, let store = documents.all.first(where: { $0.entry.id == id })?.store else {
+            throw AssistantToolbox.Problem("Unknown document: \(id ?? "(missing)"). Call list_documents for the open documents.")
+        }
+        guard let paused = arguments["paused"] as? NSNumber, CFGetTypeID(paused) == CFBooleanGetTypeID() else {
+            throw AssistantToolbox.Problem("`paused` must be true or false.")
+        }
+        // Use the same Viewer as live snapshots and port reads, never a detached runtime,
+        // a different window's prototype or a hidden panel that the person put away.
+        guard let viewer = store.runningViewers.last, viewer.runtime === store.runtime, viewer.hasActiveWindow else {
+            throw AssistantToolbox.Problem("Open the Viewer for document \(id) before calling set_paused.")
+        }
+        guard viewer.debuggerPanel == nil, !viewer.inspectionFrozen else {
+            throw AssistantToolbox.Problem("Close the 3D Renderer Debugger before calling set_paused.")
+        }
+        guard !store.isRecording, !viewer.isRecording, !InteractionReplay.isRecording(store) else {
+            throw AssistantToolbox.Problem("Stop recording before calling set_paused.")
+        }
+        viewer.setAgentPaused(paused.boolValue)
+        var result = Self.pauseState(viewer)
+        result["document"] = id
+        return result
+    }
+
     /// The most extensions, and items of each, `runtime_diagnostics` lists.
     static let diagnosticExtensions = 32, diagnosticItems = 16
 
@@ -57,6 +90,7 @@ extension AgentServer {
             "recordingInteraction": InteractionReplay.isRecording(store),
             "recordingMovie": store.isRecording,
         ]
+        viewer.merge(pauseState(viewers.last)) { _, state in state }
         if let runtime = store.runtime {
             var running: [String: Any] = [
                 "frame": runtime.frameCount, "time": AssistantToolbox.coordinate(runtime.time),

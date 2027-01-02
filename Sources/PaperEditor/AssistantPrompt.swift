@@ -194,8 +194,8 @@ public enum AssistantPrompt {
         - A `scrollView` is a stack that scrolls when its content is longer than it is. Size it \
         to the space it has, never a number: Grow inside a stack, or its parent's `frameWidth` and \
         `frameHeight` by cable when it covers the screen. Put the rows in it. Its patch has the outputs \
-        `offset`, `velocity` and `dragging`; `pageSize` makes it stop on pages. There is no \
-        separate scroll patch.
+        `offset`, `velocity` and `dragging`; `pageSize` makes it stop on pages. For independently \
+        positioned content inside a plain viewport, use the `scroll` patch instead.
         - A `shader` is a view drawn by Metal code you write: backgrounds, glows, noise, and \
         effects over the views inside it. It holds views like any view. See "Shaders" below.
         - A `scene` is a view that shows things in three dimensions, drawn by Metal with real \
@@ -412,7 +412,7 @@ public enum AssistantPrompt {
         containing view and `port` the published name
         - `open_view` {view} shows the person the inside of that view in the graph ("screen" \
         for the top level). It changes nothing in the document.
-        - `add_patch` {kind, ref?, name?, type?, inputs?, view?, view_ref?, gesture_ref?, interaction_ref?, inside?, input_count?, script?}. \
+        - `add_patch` {kind, ref?, name?, type?, inputs?, view?, view_ref?, gesture_ref?, interaction_ref?, settings_ref?, inside?, input_count?, script?}. \
         `origamiHitArea` and `origamiMapView` create a view. Give it a separate `view_ref` to \
         attach an interaction or set properties on that view in the same batch. \
         Use `origamiDragPosition` with `view` and no `inside` to wire a drag from the view’s current position. \
@@ -420,6 +420,9 @@ public enum AssistantPrompt {
         Use `origamiPopSwitch` with `view` and no `inside` for a wired Swipe X; connect its Value to the property to move. \
         Give its Gesture selector a `gesture_ref`, then use `set_inputs` on that ref with `{"value":"Swipe Y"}` to change direction. \
         With either wired gesture, `interaction_ref` names the generated Interaction. \
+        Use `scroll` with `view` naming the content, not its parent, and no `inside`. Give `inputs` \
+        `modeX` (default Off), `modeY` (default Free) and `enabled` as needed. Off, Free and Paging \
+        choose which axes to wire at creation. Use `settings_ref` to edit the attached Scroll Settings. \
         `view` is required for interaction, tap, longPress, pan, swipe, pinch, rotation, hover, \
         layerSize, scenePick, sceneObject, project3D, unproject3D, surfaceSample, drag3D, videoTime, textInput and navigate (whose view is the screen it shows). \
         `inside` is the view whose level the patch is kept in.

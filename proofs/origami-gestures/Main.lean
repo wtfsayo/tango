@@ -1413,6 +1413,29 @@ def printTraces : IO Unit := do
 
 end Settings
 
+namespace ScrollPlacement
+
+-- On a free, clipped viewport, reject an occupied Position or any requested axis.
+def accepts (x y position dx dy : Bool) : Bool :=
+  (x || y) && !(position || (x && dx) || (y && dy))
+
+theorem preservesOwners (x y p dx dy : Bool) (ok : accepts x y p dx dy = true) :
+    p = false ∧ (x = true → dx = false) ∧ (y = true → dy = false) := by
+  cases x <;> cases y <;> cases p <;> cases dx <;> cases dy <;> simp_all [accepts]
+
+theorem independentAxis : accepts true false false false true = true := by decide
+
+#print axioms preservesOwners
+#print axioms independentAxis
+
+def printTraces : IO Unit := do
+  for x in [:3] do
+    for y in [:3] do
+      for mask in [:8] do
+        IO.println (accepts (x != 0) (y != 0) (mask.testBit 0) (mask.testBit 1) (mask.testBit 2))
+
+end ScrollPlacement
+
 def main : IO Unit := do
   for d in [:5] do
     for mask in [:256] do
@@ -1478,3 +1501,4 @@ def main : IO Unit := do
   Authored.printTraces
   Sizing.printTraces
   Settings.printTraces
+  ScrollPlacement.printTraces

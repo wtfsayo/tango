@@ -288,7 +288,7 @@ public struct PatchGuide: Sendable {
             tags: ["video", "playhead", "current time", "duration", "progress", "position", "movie", "ended", "finished", "avplayer", "seek", "size", "dimensions", "resolution", "natural size"]
         ),
         "scroll": PatchGuide(
-            "The imported Scroll patch: moves the content layer inside its parent viewport with Origami’s physics. Each axis can be Off, Free or Paging, and a Settings object adds paging, content size, deceleration and jumps. Offset reports the legacy axis (vertical when both are on); Offset X and Offset Y report both axes.",
+            "Moves content inside its parent with Origami’s scrolling physics. Choose Touch → Scroll on the content view to wire the axes and Scroll Settings. Each axis can be Off, Free or Paging. Offset X and Offset Y report both positions.",
             tip: "Wire Offset Y into the content layer’s Y and Offset X into its X for two-axis scrolling. Content Padding and Content Anchor keep per-layer geometry local when several scrolls share one Settings patch.",
             inputs: [
                 "axis": "The axis the legacy Offset reports: Vertical or Horizontal.",

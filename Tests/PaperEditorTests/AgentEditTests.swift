@@ -191,7 +191,7 @@ import PaperRender
             ["op": "add_patch", "kind": "interaction", "view": "r"],
             ["op": "rename_view", "view": "r", "name": "Ghost"],
             ["op": "add_patch", "kind": "layer.property", "view": "o"],
-            ["op": "add_patch", "kind": "scroll", "view": "o"],
+            ["op": "add_patch", "kind": "scroll"],
             ["op": "set_inputs", "patch": "o", "inputs": ["opacity": 0.2]],
         ])
         #expect(result.errors.count == 5)
@@ -200,6 +200,58 @@ import PaperRender
         #expect(result.errors[3].contains("scrollView"))
         #expect(result.errors[4].contains("set_properties"))
         #expect(store.document.graph.patches.isEmpty)
+    }
+
+    @Test func scrollWiresOnlyRequestedAxesAndKeepsItsSettingsEditable() throws {
+        let store = DocumentStore()
+        let viewport = store.addView(.view, name: "Viewport")
+        store.setProperty(.clips, of: viewport, to: .bool(true))
+        let content = try #require(store.addView(.view, name: "Strip", into: viewport))
+        store.setProperty(.size, of: content, to: .size(.init(width: 940, height: 100)))
+        let result = edit(store, [
+            ["op": "add_patch", "kind": "scroll", "view": "Strip", "ref": "pages", "settings_ref": "options",
+             "inputs": ["Scroll X": "Paging", "modeY": 0, "enabled": false] as [String: Any]],
+            ["op": "set_inputs", "patch": "options", "inputs": ["pageSize": ["width": 160, "height": 0]]],
+            ["op": "set_inputs", "patch": "pages", "inputs": ["enabled": true]],
+        ])
+        #expect(result.errors.isEmpty)
+        let document = try PaperModel.Document.decode(from: store.document.encoded())
+        let graph = document.graph
+        let view = try #require(graph.viewNode(layer: content))
+        let scroll = try #require(graph.nodes.first { $0.kind == "scroll" })
+        let settings = try #require(graph.nodes.first { $0.kind == "origamiScrollSettings" })
+        #expect(scroll.inputs["modeX"] == .number(2))
+        #expect(scroll.inputs["modeY"] == .number(0))
+        #expect(scroll.inputs["enabled"] == .bool(true))
+        #expect(settings.inputs["pageSize"] == .size(.init(width: 160, height: 0)))
+        #expect(graph.connection(into: .init(node: scroll.id, port: "settings"))?.from.node == settings.id)
+        #expect(graph.connection(into: .init(node: view.id, port: "x"))?.from.node == scroll.id)
+        #expect(graph.connection(into: .init(node: view.id, port: "y")) == nil)
+    }
+
+    @Test func refusedScrollDoesNotClaimPlacementOrPublishRefs() throws {
+        let store = DocumentStore()
+        let parent = store.addView(.view)
+        let content = try #require(store.addView(.view, name: "Rows", into: parent))
+        let before = store.fullDocument
+        for fields: [String: Any] in [
+            ["modeY": true], ["modeX": 1.5], ["modeX": 3], ["modeY": "Off"],
+            ["modeY": "Free", "Scroll Y": "Off"], ["layer": "screen"], ["settings": ["bad": 1]],
+        ] {
+            let result = edit(store, [
+                ["op": "add_patch", "kind": "scroll", "view": content.uuidString, "ref": "rows",
+                 "settings_ref": "options", "inputs": fields],
+            ])
+            #expect(result.errors.count == 1 && result.created.isEmpty)
+            #expect(store.fullDocument == before)
+        }
+        let refused = edit(store, [
+            ["op": "add_patch", "kind": "scroll", "view": "Rows", "settings_ref": "rows", "ref": "rows"],
+            ["op": "add_patch", "kind": "scroll", "view": "Rows", "inside": "screen"],
+            ["op": "add_patch", "kind": "value", "settings_ref": "options"],
+        ])
+        #expect(refused.errors.count == 3 && refused.created.isEmpty)
+        #expect(store.fullDocument == before)
     }
 
     @Test func patchesGoOnTheGridAndALoopOfCablesDoesNotScatterThem() {
@@ -371,7 +423,7 @@ import PaperRender
         for word in ["add_view", "change_view", "scrollView", "paddingHorizontal", "distribution", "\"to\":\"card\",\"input\":\"height\""] {
             #expect(reference.contains(word), "\(word)")
         }
-        for word in ["add_layer", "layer.property", "artboard", "`scroll`"] {
+        for word in ["add_layer", "layer.property", "artboard"] {
             #expect(!reference.contains(word), "\(word)")
         }
     }

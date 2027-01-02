@@ -257,6 +257,31 @@ import PaperGallery
                 print(Int(exactly: ctx.outputs[0].numberValue)!)
             }
         }
+        printScrollPlacement()
+    }
+
+    @MainActor static func printScrollPlacement() {
+        for x in OrigamiScrollMode.allCases {
+            for y in OrigamiScrollMode.allCases {
+                for mask in 0..<8 {
+                    let store = DocumentStore()
+                    let viewport = store.addView(.view)
+                    let content = store.addView(.view, into: viewport)!
+                    let view = store.document.graph.viewNode(layer: content)!
+                    for (bit, port) in ["position", "x", "y"].enumerated() where mask & (1 << bit) != 0 {
+                        precondition(store.publish(.init(node: view.id, port: port), output: false) != nil)
+                    }
+                    let before = store.document
+                    do {
+                        try store.makeOrigamiScroll(content: content, horizontal: x, vertical: y)
+                        print(true)
+                    } catch {
+                        precondition(store.document == before)
+                        print(false)
+                    }
+                }
+            }
+        }
     }
 
     @MainActor static func printPointerTraces() {

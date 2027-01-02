@@ -325,6 +325,9 @@ public final class AgentServer {
             let result = Self.setWindow(store, arguments)
             return reply(result.text, isError: result.isError)
 
+        case "set_paused":
+            return reply(AssistantToolbox.json(try setPaused(arguments)))
+
         case "edit_transaction", "changes_since":
             let store = try target(arguments)
             let toolbox = AssistantToolbox(store: store, editName: Self.editName)
@@ -343,6 +346,10 @@ public final class AgentServer {
              "record_interaction", "replay_interaction", "compare_motion":
             let store = try target(arguments)
             if name == "runtime_diagnostics" { return reply(AssistantToolbox.json(Self.runtimeDiagnostics(store: store))) }
+            if name == "record_interaction", arguments["action"] as? String == "start",
+               store.runningViewers.last?.pausedByAgent == true {
+                throw AssistantToolbox.Problem("Resume the Viewer with set_paused before recording input.")
+            }
             if name == "logs" { return reply(AssistantToolbox.json(try Self.logs(store: store, input: arguments))) }
             if name == "render_tree" { return reply(AssistantToolbox.json(try Self.renderTree(store: store, input: arguments))) }
             if name == "runtime_values" {
@@ -673,8 +680,8 @@ public final class AgentServer {
     Use `asset_usage` to find references to a package file by its exact name. \
     Read the running Viewer with `runtime_values` and `render_tree`; a port's `instance` (instance view IDs, outermost \
     first) reads a patch in one use of a nested component without entering it, and `row` one repetition of a loop. \
-    `runtime_diagnostics` says whether it runs and \
-    which of the document's extensions report errors; `logs` reads what its scripts logged and where they failed, \
+    `set_paused` pauses or resumes the live Viewer by document ID. `runtime_diagnostics` says whether it is paused \
+    and which of the document's extensions report errors; `logs` reads what its scripts logged and where they failed, \
     after a `cursor`. Replay the same \
     input with `motion_trace`, `gesture_trace` or `compare_motion` before choosing a variation. \
     The person sees the graph one view at a time, so build with containers that hold their own \
@@ -1178,6 +1185,10 @@ public final class AgentServer {
             ],
             forVariation: false
         ),
+        tool("set_paused", "Pause or resume the document’s live Viewer without restarting it. Read paused and pausedBy in runtime_diagnostics.viewer. Recording and renderer inspection must be stopped first.",
+             ["document": ["type": "string", "description": "Exact open document ID from list_documents."],
+              "paused": ["type": "boolean", "description": "true pauses until resumed, the person returns to the Viewer, or the prototype is edited, restarted or hidden. false resumes."]],
+             required: ["document", "paused"], forDocument: false),
         tool("undo", "Undo the last change to the document, yours or the person's."),
         tool("redo", "Redo the change that was just undone."),
         tool(
@@ -1224,7 +1235,7 @@ public final class AgentServer {
              ["ports": portSelection], required: ["ports"], readOnly: true),
         tool("render_tree", "Read the live Viewer layout in screen points. Parent indices refer to preorder rows. Visibility accounts for clipping and opacity, not occlusion. Use next as offset.",
              ["offset": ["type": "integer", "minimum": 0] as [String: Any]], readOnly: true),
-        tool("runtime_diagnostics", "Read what the app knows about the running prototype without changing it: whether a Viewer runs it, plays or is frozen for inspection, its frame, time, current screen and device capabilities, whether input or a movie is being recorded, and for each extension the document uses how many errors and log lines it reported (app-wide counts) and which of its patches or views failed. Holds no message text: read what this document's prototype said with logs.",
+        tool("runtime_diagnostics", "Read what the app knows about the running prototype without changing it: whether a Viewer runs it, plays or is paused (pausedBy: agent or debugger), its frame, time, current screen and device capabilities, whether input or a movie is being recorded, and for each extension the document uses how many errors and log lines it reported (app-wide counts) and which of its patches or views failed. Holds no message text: read what this document's prototype said with logs.",
              readOnly: true),
         tool(
             "logs",

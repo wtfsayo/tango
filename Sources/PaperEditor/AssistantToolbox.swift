@@ -1452,6 +1452,43 @@ public struct AssistantToolbox {
 
     // MARK: Operations
 
+    /// Scroll needs its axes before insertion: each active axis gets its own position cable.
+    private func addScroll(to content: LayerID, inputs: Any?) throws -> OrigamiScrollAuthoring {
+        var x: OrigamiScrollMode = .off, y: OrigamiScrollMode = .free
+        var enabled: Value?
+        if let inputs {
+            guard let fields = inputs as? [String: Any] else { throw Problem("Give Scroll inputs as an object.") }
+            var seen = Set<String>()
+            let patch = PatchNode(kind: "scroll")
+            let ports = store.registry.ports(for: patch).inputs
+            for (key, raw) in fields {
+                let input = try port(key, in: ports, of: patch, "input")
+                guard seen.insert(input.id).inserted else { throw Problem("Give \(input.name) only once.") }
+                switch input.id {
+                case "modeX", "modeY":
+                    let label = (raw as? String).flatMap { text in
+                        OrigamiScrollMode.labels.firstIndex { $0.caseInsensitiveCompare(text) == .orderedSame }
+                    }
+                    guard let index = label ?? Self.number(raw).flatMap(Int.init(exactly:)),
+                          let mode = OrigamiScrollMode(rawValue: index) else {
+                        throw Problem("For \(input.name), use Off, Free or Paging.")
+                    }
+                    if input.id == "modeX" { x = mode } else { y = mode }
+                case "enabled": enabled = try Self.value(raw, as: .bool)
+                default: throw Problem("Scroll wires its own settings and geometry. Set only modeX, modeY and enabled when adding it.")
+                }
+            }
+        }
+        let added: OrigamiScrollAuthoring
+        do {
+            added = try store.makeOrigamiScroll(content: content, horizontal: x, vertical: y)
+        } catch {
+            throw Problem(error.localizedDescription)
+        }
+        if let enabled { store.setLiteral(enabled, node: added.scroll, port: "enabled") }
+        return added
+    }
+
     private func perform(_ operation: [String: Any], _ batch: Batch) throws {
         let name = try text(operation, "op")
         let ref = operation["ref"] as? String
@@ -1718,11 +1755,23 @@ public struct AssistantToolbox {
             let pop = kind == "origamiPopSwitch" && operation["view"] != nil
             let viewRef = try helperRef("view_ref", allowed: addsView)
             let gestureRef = try helperRef("gesture_ref", allowed: pop)
+            let settingsRef = try helperRef("settings_ref", allowed: kind == "scroll")
             let interactionRef = try helperRef("interaction_ref", allowed: pop || (kind == "origamiDragPosition" && operation["view"] != nil), other: gestureRef)
             if kind == PatchKind.view || kind == PatchKind.layerProperty || kind == PatchKind.component {
                 throw Problem("A view is already a patch. Add one with add_view, and connect to it with {to: <view>, input: <property>}.")
             } else if kind == "scroll" {
-                throw Problem("Scrolling belongs to a scroll view: add_view with kind scrollView, and use its offset output.")
+                guard operation["inside"] == nil else { throw Problem("Scroll goes with its content view. Omit inside.") }
+                guard let target = operation["view"] else {
+                    throw Problem("Give Scroll a content view, or use add_view with kind scrollView for a scrolling stack.")
+                }
+                let content = try layerID(target, batch)
+                let start = store.document.graph.nodes.count
+                let added = try addScroll(to: content, inputs: operation["inputs"])
+                id = added.scroll
+                if let settingsRef { batch.bind(settingsRef, to: added.settings, in: \.nodes) }
+                for helper in store.document.graph.nodes.dropFirst(start) { batch.homed.insert(helper.id) }
+                batch.placementWarnings.append(contentsOf: added.warnings)
+                focus(on: content, batch)
             } else if pop {
                 let layer = try layerID(operation["view"], batch)
                 guard operation["inside"] == nil else { throw Problem("Pop Switch goes with its view. Omit inside.") }
@@ -1825,7 +1874,7 @@ public struct AssistantToolbox {
                 guard kind == PatchKind.javascript else { throw Problem("Only a javascript patch has a script.") }
                 try setScript(script, of: id)
             }
-            try setInputs(operation["inputs"], of: id, batch)
+            if kind != "scroll" { try setInputs(operation["inputs"], of: id, batch) }
             if let drag {
                 // A stored Enable on origami.Drag initializes both halves of the gesture.
                 if let enabled = try node(id).inputs["enabled"] {
