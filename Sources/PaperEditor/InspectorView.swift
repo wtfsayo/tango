@@ -883,6 +883,10 @@ struct PropertyEditor: View {
         store.setProperty(property, of: layer.id, to: value)
     }
 
+    var gradientEditor: OrigamiJSONEditor {
+        OrigamiJSONEditor(value: value, gradient: .view, commit: set)
+    }
+
     var body: some View {
         switch property.type {
         case .number where property == .textTransform:
@@ -1005,6 +1009,8 @@ struct PropertyEditor: View {
             LayerEffectsEditor(store: store, layer: layer)
         case .array where property == .cameraOrigin || property == .cameraRotation:
             ValueEditor(value: value, type: .array, options: [], name: property.displayName) { next, _ in set(next) }
+        case .json where property == .gradient:
+            gradientEditor
         case .json where property == .reflectiveProps:
             OrigamiJSONEditor(value: value, commit: set)
         case .pulse, .array, .json:
@@ -1433,6 +1439,38 @@ struct PatchInputRow: View {
     let node: PatchNode
     let port: PaperEngine.Port
 
+    var gradientEditor: OrigamiJSONEditor? {
+        guard port.type == .json else { return nil }
+        let target = store.document.graph.resolved(PortRef(node: node.id, port: port.id), output: false)
+        guard let inner = store.document.graph.node(target.node),
+              let mode = OrigamiJSONEditor.Gradient(kind: inner.kind, input: target.port),
+              store.cableSource(into: target) == nil else { return nil }
+        return OrigamiJSONEditor(value: store.literal(for: port, of: node), gradient: mode) {
+            store.setLiteral($0, node: node.id, port: port.id)
+        }
+    }
+
+    func gradientColor(_ color: ColorValue) -> Binding<Color> {
+        let current = color.color
+        return Binding(get: { current }, set: { selection in
+            // Compare at picker precision so changing opacity keeps the original P3 channels.
+            guard selection != current,
+                  let shown = NSColor(current).usingColorSpace(.extendedSRGB),
+                  let picked = NSColor(selection).usingColorSpace(.extendedSRGB) else { return }
+            var next = color
+            if shown.alphaComponent != picked.alphaComponent { next.alpha = picked.alphaComponent }
+            if shown.redComponent != picked.redComponent || shown.greenComponent != picked.greenComponent ||
+               shown.blueComponent != picked.blueComponent {
+                next.red = picked.redComponent
+                next.green = picked.greenComponent
+                next.blue = picked.blueComponent
+            }
+            guard next != color else { return }
+            store.setLiteral(.color(next), node: node.id, port: port.id, interactive: true)
+            store.endInteractiveSoon("Change \(port.name)")
+        })
+    }
+
     private func layerPicker(_ target: OrigamiLayerTarget) -> some View {
         let screen = store.document.screen
         let layers = screen.flattened.filter { $0.id != screen.id && target.accepts($0) }
@@ -1473,6 +1511,22 @@ struct PatchInputRow: View {
                 }
             } else if let target = node.editableLayerTarget(port.id) {
                 layerPicker(target)
+            } else if node.kind == "textStyle", port.id == "font" {
+                let font = store.literal(for: port, of: node)
+                HStack {
+                    TextValueField(text: OrigamiTextFace.name(from: font)) { name in
+                        store.setLiteral(OrigamiTextFace.replacingName(in: font, with: name), node: node.id, port: port.id)
+                    }
+                    .accessibilityLabel(port.name)
+                    OrigamiJSONEditor(value: font) { store.setLiteral($0, node: node.id, port: port.id) }
+                }
+            } else if let editor = gradientEditor {
+                HStack(spacing: 6) {
+                    if editor.gradient == .input, case let .color(color) = editor.value {
+                        ColorPicker(port.name, selection: gradientColor(color)).labelsHidden()
+                    }
+                    editor
+                }
             } else if port.type == .json && (node.kind == "origamiJSONValue" || node.kind == "origamiOptionPicker"
                         || node.kind == "origamiKeyframes1" || curve
                         || (node.kind == OrigamiMapPins.kind && port.id == "annotations")

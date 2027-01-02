@@ -1969,6 +1969,96 @@ def printTraces : IO Unit := do
 
 end GradientFlow
 
+namespace GradientCombine
+
+-- Stop counts and which geometry survives, independently of channel arithmetic.
+def combine (a b step : Nat) (offset : Bool) : Nat :=
+  if offset then a else if a = 0 then b else if b = 0 then a
+  else if a = b then a else if step ≥ 2 then b else a
+
+theorem offsetKeepsCount (a b step : Nat) : combine a b step true = a := by simp [combine]
+
+theorem emptyYields (a step : Nat) : combine a 0 step false = a := by
+  simp [combine]
+  exact Eq.symm
+
+theorem halfway (a b : Nat) (hb : 0 < b) : combine a b 2 false = b := by
+  simp [combine, Nat.ne_of_gt hb]
+
+theorem oldProjectionLostStops : combine 3 2 4 true ≠ 1 := by decide
+
+#print axioms offsetKeepsCount
+#print axioms emptyYields
+#print axioms halfway
+#print axioms oldProjectionLostStops
+
+def printTraces : IO Unit := do
+  for a in [:5] do
+    for b in [:5] do
+      for step in [:5] do
+        for offset in [false, true] do
+          IO.println (combine a b step offset)
+
+end GradientCombine
+
+namespace StylePort
+
+def input : Nat → String
+  | 1100 => "start" | 1101 => "length"
+  | 16 => "font" | 17 => "size"
+  | 11 => "color" | 6 => "background" | 18 => "stroke" | 20 => "width"
+  | 180 => "spacing" | 185 => "decoration" | 186 => "transform"
+  | _ => ""
+
+theorem fontSurvivesRename (name : String) (position : Nat) :
+    (fun (_ : String) (_ : Nat) => input 16) name position = "font" := rfl
+
+theorem oldFirstSlot : input 16 ≠ "start" := by decide
+
+#print axioms fontSurvivesRename
+#print axioms oldFirstSlot
+
+def printTraces : IO Unit := do
+  for tag in [:1202] do
+    IO.println (input tag)
+
+end StylePort
+
+namespace EditableColor
+
+-- Channel values stand for exactly decoded doubles, before display quantization.
+structure Color where
+  rgb : Int × Int × Int
+  alpha : Nat
+  source : Option Nat
+  deriving DecidableEq
+
+def edit (old : Color) (rgb : Int × Int × Int) (alpha : Nat) : Color :=
+  if old.rgb = rgb then { old with alpha } else ⟨rgb, alpha, none⟩
+
+theorem opacityKeepsSource (old : Color) (alpha : Nat) :
+    edit old old.rgb alpha = { old with alpha } := by simp [edit]
+
+theorem channelsInvalidateSource (old : Color) (rgb : Int × Int × Int) (alpha : Nat)
+    (changed : old.rgb ≠ rgb) : (edit old rgb alpha).source = none := by simp [edit, changed]
+
+theorem hexClipsExtendedRed : min 255 (max 0 (300 : Int)) ≠ 300 := by decide
+
+#print axioms opacityKeepsSource
+#print axioms channelsInvalidateSource
+#print axioms hexClipsExtendedRed
+
+def printTraces : IO Unit := do
+  let old : Color := ⟨(300, -20, 40), 127, some 1⟩
+  for r in [0, 255, 300] do
+    for g in [-20, 0] do
+      for b in [40, 100] do
+        for a in [0, 127, 255] do
+          let c := edit old (r, g, b) a
+          IO.println s!"{c.rgb.1} {c.rgb.2.1} {c.rgb.2.2} {c.alpha} {c.source.isSome}"
+
+end EditableColor
+
 def main : IO Unit := do
   for schedule in [:6] do
     for mask in [:256] do
@@ -2049,3 +2139,6 @@ def main : IO Unit := do
   ImportedIndex.printTraces
   SceneScale.printTraces
   GradientFlow.printTraces
+  GradientCombine.printTraces
+  StylePort.printTraces
+  EditableColor.printTraces

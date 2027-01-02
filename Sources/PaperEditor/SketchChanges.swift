@@ -257,7 +257,9 @@ struct SketchChanges {
                 note("height", from.sizeValue.height, to.sizeValue.height)
             case .contentOffset, .scrolls: break
             case .layout where after.kind != .screen: break
-            default: note(property.rawValue, AssistantToolbox.plain(from), AssistantToolbox.plain(to))
+            default:
+                note(property.rawValue, AssistantToolbox.editable(from, gradient: property == .gradient),
+                     AssistantToolbox.editable(to, gradient: property == .gradient))
             }
         }
         return out
@@ -278,7 +280,7 @@ struct SketchChanges {
         for node in new.graph.patches where !PatchKind.controls.contains(node.kind) {
             guard let before = old.nodes[node.id] else {
                 var entry = basics(node, in: new)
-                if !node.inputs.isEmpty { entry["inputs"] = node.inputs.mapValues(AssistantToolbox.plain) }
+                if !node.inputs.isEmpty { entry["inputs"] = AssistantToolbox.editableInputs(node) }
                 if let script = node.script { entry["script"] = script }
                 added.append(entry)
                 continue
@@ -291,7 +293,12 @@ struct SketchChanges {
             for port in ports {
                 let from = before.inputs[port.id] ?? port.defaultValue
                 let to = node.inputs[port.id] ?? port.defaultValue
-                if from != to { inputs[port.id] = ["from": AssistantToolbox.plain(from), "to": AssistantToolbox.plain(to)] }
+                if from != to {
+                    inputs[port.id] = [
+                        "from": AssistantToolbox.editable(from, gradient: LayerGradient.acceptsGradientInput(kind: before.kind)),
+                        "to": AssistantToolbox.editable(to, gradient: LayerGradient.acceptsGradientInput(kind: node.kind)),
+                    ]
+                }
             }
             if !inputs.isEmpty { entry["inputs"] = inputs }
             if before.valueType != node.valueType, let type = node.valueType { entry["type"] = type.rawValue }

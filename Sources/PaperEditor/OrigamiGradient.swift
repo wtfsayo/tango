@@ -154,7 +154,7 @@ nonisolated extension OrigamiGraph {
             guard let node = nodes[id], let source = patches[id] else { continue }
             if node.kind == LayerGradient.builderKind {
                 pending.append(id)
-            } else if colorRelay(id, source) || colorPicker(id, source) || colorTransition(source)
+            } else if colorRelay(id, source) || colorPicker(id, source) || gradientBlendKind(source) != nil
                         || gradientStateKind(id, source) != nil {
                 relays.insert(id)
                 if node.inputs.values.contains(where: { $0.type == .json }) { pending.append(id) }
@@ -174,7 +174,7 @@ nonisolated extension OrigamiGraph {
             guard reached.insert(id).inserted, let source = patches[id], var node = nodes[id] else { continue }
             let promoted: String? = switch node.kind {
             case "origamiOptionPicker": LayerGradient.pickerKind
-            case "origamiTransition": LayerGradient.transitionKind
+            case "origamiTransition", "origamiCombiner": gradientBlendKind(source)
             default: gradientStateKind(id, source)
             }
             if let promoted {
@@ -217,7 +217,7 @@ nonisolated extension OrigamiGraph {
         guard ports[patch]?[port] == "color" else { return nil }
         switch node.kind {
         case LayerGradient.builderKind, LayerGradient.relayKind, LayerGradient.pickerKind,
-             LayerGradient.delayKind, LayerGradient.sampleKind, LayerGradient.transitionKind:
+             LayerGradient.delayKind, LayerGradient.sampleKind, LayerGradient.transitionKind, LayerGradient.combinerKind:
             return .init(node: node.id, port: "gradient")
         default: return nil
         }
@@ -227,6 +227,9 @@ nonisolated extension OrigamiGraph {
     func gradientCable(_ fromPatch: UInt64, _ fromPort: UInt64, _ toPatch: UInt64, _ toPort: UInt64) -> (output: PortRef, target: PortRef)? {
         guard let output = gradientOutput(fromPatch, fromPort) else { return nil }
         if let node = nodes[toPatch], let input = ports[toPatch]?[toPort] {
+            if node.kind == LayerGradient.combinerKind, input == "start" || input == "value" {
+                return (output, PortRef(node: node.id, port: input))
+            }
             if node.kind == LayerGradient.transitionKind, input == "start" || input == "end" {
                 return (output, PortRef(node: node.id, port: input))
             }
@@ -284,6 +287,7 @@ nonisolated extension OrigamiGraph {
             case 4000: "Option Picker"
             case 4002: "Delay 1"
             case 4006: "Sample and Hold"
+            case 4018: "Layer Property Combiner"
             default: isGradientBuilder(source) ? "Gradient Builder" : "Gradient Value"
             }
             warnings.append("“\(source.name.isEmpty ? fallback : source.name)” gives “\(target)” only its first color in Tango.")

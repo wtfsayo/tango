@@ -273,6 +273,19 @@ import PaperModel
         #expect(copies.map { LayerGradient($0.value(.gradient))?.stops.map(\.color) } == expected)
     }
 
+    @Test func editableGradientsKeepExtendedColorsAndReadEarlierPointObjects() throws {
+        let color = ColorValue(red: -0.125, green: 1.07, blue: 0.1234567890123456, alpha: 0.375)
+        let gradient = LayerGradient(shape: .radial, stops: [.init(position: 0.8, color: color), .init(position: 0.1, color: .white)],
+                                     start: .init(x: -0.5, y: 0.125), end: .init(x: 1.25, y: 0.875), ratio: 0.75)
+        #expect(LayerGradient(gradient.editableValue) == gradient)
+        #expect(LayerGradient.storedInput(LayerGradient.editableInput(.color(color))) == .color(color))
+        let old = try #require(Value.parseJSON(##"{"start":{"x":-1,"y":0.25},"end":[1,2],"stops":[{"color":"#00FF0080"}]}"##))
+        let decoded = try #require(LayerGradient(old))
+        #expect(decoded.start == Point2(x: -1, y: 0.25))
+        #expect(decoded.end == Point2(x: 1, y: 2))
+        #expect(decoded.firstColor == ColorValue(red: 0, green: 1, blue: 0, alpha: 128.0 / 255))
+    }
+
     /// The stored form reads back exactly, and hex text and [x, y] pairs are read too.
     @Test func theStoredFormRoundTrips() throws {
         let gradient = LayerGradient(shape: .radial, stops: [.init(position: 0.2, color: ColorValue(red: 0.1, green: 0.2, blue: 0.3, alpha: 0.4))],

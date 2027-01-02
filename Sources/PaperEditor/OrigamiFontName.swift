@@ -2,10 +2,37 @@ import Foundation
 import PaperEngine
 import PaperModel
 
+nonisolated extension OrigamiTextFace {
+    static func replacingName(in font: Value, with name: String) -> Value {
+        guard case var .object(fields) = font else { return .text(name) }
+        fields["name"] = .text(name)
+        return .object(fields)
+    }
+}
+
 nonisolated extension OrigamiGraph.SourcePort {
     /// UNSTRUCTURED with `SubtypeUnstructured::Font` (layer_ports.cpp, LayerPorts::FontName):
     /// a face name, or a variable font's map of its "name" and its axes.
     var isFontValue: Bool { type == 13 && subtype == 3 }
+
+    /// Text Style shares its typography tags with text layers. Only the two range
+    /// controls have their own tags (TextStyleInputPortTags).
+    var textStyleInput: String? {
+        switch tag {
+        case 1100: "start"
+        case 1101: "length"
+        case 16: "font"
+        case 17: "size"
+        case 11: "color"
+        case 6: "background"
+        case 18: "stroke"
+        case 20: "width"
+        case 180: "spacing"
+        case 185: "decoration"
+        case 186: "transform"
+        default: nil
+        }
+    }
 
     /// A Text Layer's or Text Input's Font Name (LayerPorts::FontName), as the layer's
     /// properties take it by name.
@@ -25,8 +52,8 @@ nonisolated extension OrigamiGraph {
     /// font's value, which Origami reads with `fontNameFromValue` on every frame
     /// (`TextConfiguratorHelper::updateValue`) and Tango keeps as a family, a weight and an
     /// italic (`applyText`): a Font Face patch on the cable splits it and drives all three, on
-    /// the view and on every view that follows the same layer. A Text Size's or a Text Style's
-    /// Font Name takes the name, which only a JSON cable needs read out of its map.
+    /// the view and on every view that follows the same layer. Text Size measures by name;
+    /// Text Style takes the entire value directly so the range retains its descriptor.
     /// Returns the output to cable into `target`, or nil when the cable is not a font's.
     mutating func fontFaceCable(_ output: PortRef, left: PortType, target: PortRef, toPatch: UInt64, at origin: Point2,
                                 faces: inout [PortRef: NodeID], cables: inout [Connection]) -> PortRef? {
@@ -34,7 +61,7 @@ nonisolated extension OrigamiGraph {
         let kind = layers[toPatch]?.kind
         let view = node.kind == PatchKind.view && target.port == LayerProperty.fontFamily.rawValue
             && (kind == .text || kind == .textField)
-        let named = left == .json && target.port == "font" && (node.kind == "origamiTextSize" || node.kind == "textStyle")
+        let named = left == .json && target.port == "font" && node.kind == "origamiTextSize"
         guard view || named else { return nil }
         let face: NodeID
         if let existing = faces[output] {

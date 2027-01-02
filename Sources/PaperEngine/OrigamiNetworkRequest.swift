@@ -48,13 +48,14 @@ public enum OrigamiNetworkRequest {
     /// `HTTPRequestContentTypeNames()`, in `HTTPRequestContentType` order.
     public static let contentTypes = ["Auto", "application/json", "multipart/form-data"]
     /// How Result is read from the response: the patch's type in Origami.
-    public static let resultTypes = ["JSON", "Text", "Image", "Sound", "Video", "Raw Data"]
+    public static let resultTypes = ["JSON", "Text", "Image", "Sound", "Video", "Raw Data", "3D Model"]
 
     /// `kMultiTypeFormDataBoundary`.
     static let boundary = "tueinrvdujbirienegrlcirunudivekbfclnrtkgvigldgl"
     /// Disable Timeout's wait: NetworkRequestManager sets every timeout to 10 minutes.
     static let longTimeout = 600.0
 
+    enum Media { case base64(OrigamiBase64Type), model }
     private enum Input {
         static let url = 0, parameters = 1, body = 2, headers = 3, method = 4, contentType = 5
         static let disableTimeout = 6, request = 7, resultType = 8, allow = 9
@@ -110,7 +111,10 @@ public enum OrigamiNetworkRequest {
         for reply in ctx.replies where reply.token == state.pending {
             state.pending = nil
             let answer = read(reply, method: state.method, resultType: state.resultType) { bytes, type in
-                state.media = ctx.base64Resources?.keep(bytes, as: type)
+                switch type {
+                case let .base64(media): state.media = ctx.base64Resources?.keep(bytes, as: media)
+                case .model: state.media = ctx.base64Resources?.keepModel(bytes)
+                }
                 return state.media?.name
             }
             ctx.outputs[Output.loading] = .bool(false)
@@ -300,7 +304,7 @@ public enum OrigamiNetworkRequest {
     /// outside 200–299 is an error, but the body is still read. HEAD and OPTIONS with an
     /// empty body have no Result. An answer that never came has the host's reason.
     static func read(_ reply: ScriptReply, method: String, resultType: String,
-                     keep: (Data, OrigamiBase64Type) -> String? = { _, _ in nil }) -> Answer {
+                     keep: (Data, Media) -> String? = { _, _ in nil }) -> Answer {
         let response = reply.response
         var error = response.error
         if error == nil, !(200..<300).contains(response.status) { error = "HTTP status code \(response.status)" }
@@ -322,10 +326,16 @@ public enum OrigamiNetworkRequest {
         case "Raw Data":
             result = .text(response.body.base64EncodedString())
         case "Sound", "Video":
-            if let name = keep(response.body, resultType == "Sound" ? .sound : .video) {
+            if let name = keep(response.body, .base64(resultType == "Sound" ? .sound : .video)) {
                 result = .text(name)
             } else if error == nil {
                 error = "Unsupported \(resultType.lowercased()) format."
+            }
+        case "3D Model":
+            if let name = keep(response.body, .model) {
+                result = .text(name)
+            } else if error == nil {
+                error = "Tango couldn’t load the 3D model. Use an ASCII OBJ up to 4 MiB with only vertices and triangular faces."
             }
         case "Image":
             // The host keeps a picture under the request's name, and labels an answer that

@@ -213,6 +213,7 @@ public final class PrototypeHost {
             self.silenceSounds()
             self.hardware.sync([:])
             self.cameraClips.reset()
+            self.runtime.base64Resources.closeModelFiles()
             self.hardware.syncOrigamiBluetooth(.init(), allowsWrites: false)
             self.refreshPhotos()
             self.renderer.restartAnimatedImages()
@@ -279,7 +280,11 @@ public final class PrototypeHost {
                 return self.videoStreams.url(for: source, playingVideo: self.playsVideo)
             }
             let generated = self.runtime.base64Resources.decoded
-            if generated[source] != nil { return VideoFiles.assetURL(for: source, assets: generated) }
+            if generated[source] != nil {
+                // A network mesh only lives in its lease’s private folder, never in the video cache.
+                guard !source.hasSuffix(".obj") else { return nil }
+                return VideoFiles.assetURL(for: source, assets: generated)
+            }
             if source.hasPrefix("capture:video:") { return self.cameraClips.url(named: source) }
             if let url = self.photoSource.movieURL(named: source) { return url }
             let url = VideoFiles.url(for: source, assets: self.assets)
@@ -299,7 +304,13 @@ public final class PrototypeHost {
             self?.runtime.setNeedsFrame()
             self?.onWake?()
         }
-        SceneAssetClient(assets: { [weak self] in self?.assets ?? [:] }, fetches: sendsRequests).attach(to: renderer)
+        var sceneAssets = SceneAssetClient(assets: { [weak self] in self?.assets ?? [:] }, fetches: sendsRequests)
+        sceneAssets.networkModel = { [weak self] name in
+            guard let self, !self.isStopped, let model = self.runtime.base64Resources.model(named: name) else { return nil }
+            if model.lease.modelFile == nil { model.lease.modelFile = NetworkModelFile(model.bytes) }
+            return model.lease.modelFile?.url
+        }
+        sceneAssets.attach(to: renderer)
         // Fonts and Material glyphs come with the document; one a cable names that it does
         // not carry is fetched, as on the Mac.
         FontBook.register(assets: assets)
@@ -528,6 +539,7 @@ public final class PrototypeHost {
     /// icons. For a host whose view closed for good.
     public func stop() {
         isStopped = true
+        runtime.base64Resources.closeModelFiles()
         imageScanner.stop(runtime: runtime)
         silenceSounds()
         if let arrivalObserver {

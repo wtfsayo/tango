@@ -176,6 +176,15 @@ public struct AssistantToolbox {
         }
     }
 
+    static func editable(_ value: Value, gradient: Bool) -> Any {
+        plain(gradient ? LayerGradient.editableInput(value) : value)
+    }
+
+    static func editableInputs(_ node: PatchNode) -> [String: Any] {
+        let gradient = LayerGradient.acceptsGradientInput(kind: node.kind)
+        return node.inputs.mapValues { editable($0, gradient: gradient) }
+    }
+
     /// A position or size number as JSON can write it: null when it is not finite.
     static func coordinate(_ n: Double) -> Any { n.isFinite ? n : NSNull() }
 
@@ -218,7 +227,7 @@ public struct AssistantToolbox {
             if let layer = node.layerID { patch["view"] = Self.short(layer) }
             if let home = node.home { patch["inside"] = Self.short(home) }
             if registry.definition(node.kind)?.isGeneric == true { patch["type"] = registry.valueType(for: node).rawValue }
-            if !node.inputs.isEmpty { patch["inputs"] = node.inputs.mapValues(Self.plain) }
+            if !node.inputs.isEmpty { patch["inputs"] = Self.editableInputs(node) }
             if let source = node.origamiTextSource { patch["origami_text"] = source.mapValues(Self.plain) }
             let scriptPorts = node.kind == PatchKind.javascript ? registry.ports(for: node) : nil
             if node.origamiInputLimits != nil || node.origamiInputOptions != nil || node.origamiScript != nil {
@@ -286,7 +295,7 @@ public struct AssistantToolbox {
                 properties["height"] = Self.coordinate(value.sizeValue.height)
             case .layout where layer.kind != .screen: break
             case .scrolls, .contentOffset: break
-            default: properties[property.rawValue] = Self.plain(value)
+            default: properties[property.rawValue] = Self.editable(value, gradient: property == .gradient)
             }
         }
         if !properties.isEmpty { out["properties"] = properties }
@@ -1381,15 +1390,15 @@ public struct AssistantToolbox {
 
     /// Reads a loosely written JSON value as `type`. However it was written, a number that
     /// is not finite or is beyond `limit` is refused.
-    static func value(_ any: Any?, as type: PortType, options: [String] = []) throws -> Value {
-        let value = try parsed(any, as: type, options: options)
+    static func value(_ any: Any?, as type: PortType, options: [String] = [], gradient: Bool = false) throws -> Value {
+        let value = try parsed(any, as: type, options: options, gradient: gradient)
         guard isUsable(value) else {
             throw Problem("That number is too large or not a number. Use values between -\(Value.format(limit)) and \(Value.format(limit)).")
         }
         return value
     }
 
-    private static func parsed(_ any: Any?, as type: PortType, options: [String]) throws -> Value {
+    private static func parsed(_ any: Any?, as type: PortType, options: [String], gradient: Bool) throws -> Value {
         func fail() -> Problem {
             let shown = JSONSerialization.isValidJSONObject(["value": any ?? NSNull()]) ? json(["value": any ?? NSNull()]) : "that value"
             return Problem("Cannot use \(shown) as \(type.rawValue).")
@@ -1413,7 +1422,7 @@ public struct AssistantToolbox {
             // A lone string or number is fine as a fragment; a collection must be writable.
             let writable = any is String || (any as? NSNumber).map { $0.doubleValue.isFinite } ?? JSONSerialization.isValidJSONObject(any)
             guard writable, let data = try? JSONSerialization.data(withJSONObject: any, options: [.fragmentsAllowed]),
-                  let value = Value.parseJSON(data)?.coerced(to: type)
+                  let value = (gradient ? Value.parsePreciseJSON(data) : Value.parseJSON(data))?.coerced(to: type)
             else { throw fail() }
             return value
         }
@@ -2431,7 +2440,9 @@ public struct AssistantToolbox {
         guard let properties = any as? [String: Any] else { return }
         for (key, raw) in properties.sorted(by: { $0.key < $1.key }) {
             let input = try input(key, for: layer)
-            input.set(try Self.value(raw, as: input.type, options: input.options), on: &layer)
+            let gradient = input.property == .gradient
+            let value = try Self.value(raw, as: input.type, options: input.options, gradient: gradient)
+            input.set(gradient ? LayerGradient.storedInput(value, preserving: layer.properties[.gradient]) : value, on: &layer)
         }
     }
 
@@ -2682,7 +2693,11 @@ public struct AssistantToolbox {
     private func literal(_ raw: Any, for key: String, of patch: PatchNode) throws -> (port: PaperEngine.Port, value: Value) {
         let input = try port(key, in: store.registry.ports(for: patch).inputs, of: patch, "input")
         let options = input.id == LayerProperty.contentMode.rawValue ? store.options(for: input, of: patch) : input.options
-        var value = try Self.value(raw, as: input.type, options: options)
+        let gradient = input.type == .json && LayerGradient.acceptsGradientInput(kind: patch.kind)
+        var value = try Self.value(raw, as: input.type, options: options, gradient: gradient)
+        if gradient {
+            value = LayerGradient.storedInput(value, preserving: patch.inputs[input.id])
+        }
         if case .pulse = value { value = .pulse(false) }
         return (input, value)
     }

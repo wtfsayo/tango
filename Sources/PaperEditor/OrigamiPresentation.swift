@@ -678,7 +678,13 @@ extension PatchGuide {
         "shimmerProgress": PatchGuide("Dims a black layer and sweeps a soft band across it, finishing the current sweep before stopping.", inputs: ["trigger": "Turns the shimmer on; turning it off lets the current sweep finish.", "speed": "Sets the sweep duration as width ÷ speed.", "width": "Width of the shimmer layer.", "length": "Width of each half of the band as a fraction of the width."], outputs: ["progress": "Sweep progress; 0 puts the band just off the left edge.", "active": "On until the current sweep finishes.", "base": "Black fill at the base opacity the fade springs to.", "slope": "Width of each half of the band."], tags: ["shimmer", "highlight", "skeleton", "loading"]),
         "elapsedTime": PatchGuide("Shows elapsed minutes and seconds.", inputs: ["time": "Seconds since the start."], outputs: ["text": "Time in MM:SS format."], tags: ["video", "duration"]),
         "origamiDateTimeFormatter": PatchGuide("Formats a date, clock time or video position in UTC.", inputs: ["time": "Seconds since January 1, 1970. Fractions are discarded.", "format": "0–3: 12- or 24-hour time, with or without seconds. 4–10: short, medium or long date. 11: 03:20. 12: 3:20. 13: custom.", "customFormat": "A strftime pattern such as %H:%M:%S for format 13."], outputs: ["text": "The formatted time."], tags: ["video", "duration", "date", "clock"]),
-        "textStyle": PatchGuide("Applies a style to a range of text.", inputs: ["start": "First UTF-16 index.", "length": "Length of the range.", "font": "Font name.", "size": "Size in points.", "color": "Text color.", "background": "Color behind the text.", "stroke": "Outline color.", "width": "Outline thickness.", "spacing": "Space between letters.", "decoration": "Underline or strike through.", "transform": "Uppercase or lowercase."], outputs: ["style": "Range and attributes for the style builder."], tags: ["text", "range"]),
+        "textStyle": PatchGuide("Applies a style to a range of text. Changing the face name keeps the font’s axes. Tango draws the face by name.",
+            inputs: ["start": "First UTF-16 index, counting from 0.", "length": "Number of UTF-16 units.",
+                     "font": "A face name or a font object. Use Edit JSON to change the axes.",
+                     "size": "Size in points.", "color": "Text color.", "background": "Color behind the text.",
+                     "stroke": "Outline color.", "width": "Outline thickness.", "spacing": "Space between letters.",
+                     "decoration": "Underline or strike through.", "transform": "Uppercase or lowercase."],
+            outputs: ["style": "Range and attributes for Text Style Builder."], tags: ["text", "range", "variable font"]),
         "textStyles": PatchGuide("Layers text styles in input order.", inputs: ["style": "Style ranges to apply."], outputs: ["styles": "Combined ranges for a text view."], tags: ["text", "style"]),
     ]
 }

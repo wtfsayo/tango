@@ -36,7 +36,7 @@ nonisolated extension OrigamiGraph {
         case 28?: ("Raw Data", .text, nil)
         case 9?: ("Sound", .text, nil)
         case 8?: ("Video", .text, nil)
-        case 29?: ("Text", .text, "3D Model")
+        case 29?: ("3D Model", .text, nil)
         default: ("JSON", .json, "an unsupported type")
         }
     }

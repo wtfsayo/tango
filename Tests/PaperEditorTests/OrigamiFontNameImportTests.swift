@@ -101,6 +101,46 @@ import PaperEngine
         try check(document, name: "", family: "", weight: 400, italic: false)
     }
 
+    @Test func styleBuilderKeepsStoredAndLiveDescriptorsOnTheDrawnRangesAfterReopening() throws {
+        let imported = try OrigamiImport.load(Self.fixture(), sourceProfile: .sRGB)
+        let package = try DocumentPackage(fileWrapper: imported.package.fileWrapper())
+        var document = try PaperModel.Document.decode(from: package.document.encoded())
+        let label = try #require(document.screen.flattened.first { $0.name == "Plain" })
+        let holder = try #require(document.graph.nodes.first { $0.kind == "origamiJSONValue" })
+        let stored = Value.object(["name": .text("Georgia-Italic"), "wdth": .number(85)])
+
+        func check(_ font: Value, name: String, family: String, weight: Double) throws {
+            document.graph.update(holder.id) { $0.inputs["value"] = font }
+            let runtime = Runtime(document: document)
+            runtime.tick(dt: 0)
+            let live = try #require(Self.find(label.id, in: runtime.resolved))
+            let styles = live.value(.textStyles).arrayValue
+            try #require(styles.count == 2)
+            let first = styles[0].arrayValue, second = styles[1].arrayValue
+            try #require(first.count == 12 && second.count >= 11)
+            #expect(first[2] == .text("Georgia-Italic"))
+            #expect(first[11] == .object(["font": stored]))
+            #expect(second[2] == .text(name))
+            if case .object = font {
+                #expect(second.last == .object(["font": font]))
+            } else {
+                #expect(second.count == 11)
+            }
+            let base = FontBook.font(family: "", size: 20, weight: 400)
+            let layout = OrigamiTextLayout("Plain", styles: styles, font: base, family: "")
+            let key = NSAttributedString.Key(kCTFontAttributeName as String)
+            let drawn = layout.string.attribute(key, at: 2, effectiveRange: nil) as! CTFont
+            let expected = FontBook.font(family: family, size: 20, weight: weight)
+            #expect(CTFontCopyPostScriptName(drawn) as String == CTFontCopyPostScriptName(expected) as String)
+        }
+
+        for axis in [250.0, 850.0] {
+            try check(.object(["name": .text("HelveticaNeue-Bold"), "axes": .object(["wght": .number(axis)])]),
+                      name: "HelveticaNeue-Bold", family: "Helvetica Neue", weight: 700)
+        }
+        try check(.text("Avenir-Light"), name: "Avenir-Light", family: "Avenir", weight: 300)
+    }
+
     @Test func fontValuesReadAsOrigamiReadsThem() {
         #expect(OrigamiTextFace.name(from: .object(["name": .text("Nunito"), "wght": .number(700)])) == "Nunito")
         #expect(OrigamiTextFace.name(from: .text("HelveticaNeue-Light")) == "HelveticaNeue-Light")
@@ -145,7 +185,7 @@ import PaperEngine
             b.link(children + 4 + index * 4, entry)
             b.number(b.slot(entry, 0), id, 8)
         }
-        let patches = b.vector(8)
+        let patches = b.vector(11)
         b.link(b.slot(graph, 9), patches)
 
         func literal(_ value: Literal) -> Int {
@@ -250,7 +290,7 @@ import PaperEngine
             patch(id, builtin, name, ports + extra, [])
         }
         text(1, 7002, "Variable", font: .font([("name", .text("HelveticaNeue-BoldItalic")), ("wght", .float(700))]))
-        text(2, 7002, "Plain", font: .face("Georgia-Italic"))
+        text(2, 7002, "Plain", font: .face("Georgia-Italic"), extra: [(24, 189, "Style Override", 18, 0, nil)])
         text(3, 7010, "Field", font: .font([("wdth", .float(90)), ("name", .text("Avenir-Heavy"))]))
         text(4, 7002, "Unnamed", font: .font([("wght", .float(300))]))
         text(5, 7002, "Undefined", font: .undefined)
@@ -264,10 +304,26 @@ import PaperEngine
             (83, 1, "Font Name", 13, 3, .font([("name", .text("System-Regular")), ("wdth", .float(95))])),
             (84, 2, "Font Size", 0, 0, .float(24)),
         ], [(85, 101, "Size", 1, 2, nil)])
-        let cables = b.vector(2)
+        func style(_ id: UInt64, start: Double, font: Literal) {
+            patch(id, 7206, "Text Style", [
+                (id * 10 + 3, 16, "Face", 13, 3, font),
+                (id * 10 + 1, 1100, "Offset", 6, 0, .float(start)),
+                (id * 10 + 4, 17, "Points", 0, 0, .float(20)),
+                (id * 10 + 2, 1101, "Count", 6, 0, .float(2)),
+            ], [(id * 10 + 5, 1200, "Style", 18, 0, nil)])
+        }
+        style(9, start: 0, font: .font([("name", .text("Georgia-Italic")), ("wdth", .float(85))]))
+        style(10, start: 2, font: .face("System-Regular"))
+        patch(11, 7207, "Text Style Builder", [(111, 0, "", 18, 0, nil), (112, 0, "", 18, 0, nil)],
+              [(113, 1200, "Style", 18, 0, nil)])
+        let cables = b.vector(6)
         b.link(b.slot(graph, 10), cables)
         OrigamiFixture.cable(&b, vector: cables, index: 0, from: (7, 72), to: (6, 62))
         OrigamiFixture.cable(&b, vector: cables, index: 1, from: (7, 72), to: (8, 83))
+        OrigamiFixture.cable(&b, vector: cables, index: 2, from: (7, 72), to: (10, 103))
+        OrigamiFixture.cable(&b, vector: cables, index: 3, from: (9, 95), to: (11, 111))
+        OrigamiFixture.cable(&b, vector: cables, index: 4, from: (10, 105), to: (11, 112))
+        OrigamiFixture.cable(&b, vector: cables, index: 5, from: (11, 113), to: (2, 24))
         return b.data
     }
 }

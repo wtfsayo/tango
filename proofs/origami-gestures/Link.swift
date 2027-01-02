@@ -342,6 +342,45 @@ import PaperGallery
         printImportedIndices()
         printSceneAxes()
         printGradientFlow()
+        printGradientCombinations()
+        for tag in UInt64(0)...1201 {
+            let port = OrigamiGraph.SourcePort(id: 1, name: "Renamed", tag: tag)
+            print(port.textStyleInput ?? "")
+        }
+        let original = Value.color(ColorValue(red: 300, green: -20, blue: 40, fromDisplayP3: .init(red: 1, green: 0, blue: 0, alpha: 127)))
+        for r in [0, 255, 300] {
+            for g in [-20, 0] {
+                for b in [40, 100] {
+                    for a in [0, 127, 255] {
+                        let draft = Value.parsePreciseJSON("[\(r),\(g),\(b),\(a)]")!
+                        let c = LayerGradient.storedInput(draft, preserving: original).colorValue
+                        print(Int(c.red), Int(c.green), Int(c.blue), Int(c.alpha), c.displayP3Components != nil)
+                    }
+                }
+            }
+        }
+    }
+
+    private static func printGradientCombinations() {
+        let combine = PatchRegistry.standard.definition(LayerGradient.combinerKind)!
+        let choices = (0...4).map { count in
+            LayerGradient(shape: .linear, stops: (0..<count).map { .init(position: Double($0), color: .white) },
+                          start: .zero, end: .init(x: 1, y: 1)).value
+        }
+        for a in choices {
+            for b in choices {
+                for step in 0...4 {
+                    for mode in [0.0, 1.0] {
+                        var c = EvalContext(inputs: [.number(Double(step) / 4), b, .number(mode), a, .text("sRGB")],
+                                            outputs: [.object([:]), .color(.clear)], state: nil, dt: 0, time: 0, valueType: .json)
+                        combine.evaluate(&c)
+                        let result = LayerGradient(c.outputs[0])!
+                        precondition(c.outputs[1] == .color(result.firstColor))
+                        print(result.stops.count)
+                    }
+                }
+            }
+        }
     }
 
     private static func printGradientFlow() {

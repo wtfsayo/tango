@@ -154,6 +154,48 @@ import PaperModel
         }
     }
 
+    @Test func modelAnswersRejectExternalReferencesAndMalformedGeometry() throws {
+        let vertices = "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+        let mesh = vertices + "f 1 2 3\n"
+        let resources = OrigamiBase64Resources()
+        let unsafe = [
+            mesh + "mtllib ../../other.mtl", "mtllib https://example.invalid/x\n" + mesh,
+            mesh + "call /tmp/other.obj", mesh + "usemtl foo", mesh + "# comment\rmtllib sidecar.mtl",
+            mesh + "\0mtllib file.mtl", mesh + "\\\nmtllib other.mtl", "file:///tmp/model.obj",
+            "#usda 1.0\n( subLayers = [@external.usd@] )", "PK\u{3}\u{4}" + mesh,
+            vertices, vertices + "f 1 2 4", vertices + "f 1 1 2", vertices + "f 0 1 2",
+            vertices + "f 1 2 99999999999999999999999", mesh + "v nan 0 0", mesh + "v 1e100 0 0"
+        ]
+        for text in unsafe {
+            let reply = ScriptReply(token: 1, response: NetworkResponse(status: 200, body: Data(text.utf8),
+                                                                       headers: ["content-type": "model/obj"]))
+            let answer = OrigamiNetworkRequest.read(reply, method: "GET", resultType: "3D Model") { bytes, _ in
+                resources.keepModel(bytes)?.name
+            }
+            #expect(answer.result == nil && answer.error != nil)
+        }
+        var tooLarge = Data(mesh.utf8)
+        tooLarge.append(Data(repeating: 10, count: OrigamiBase64Type.byteLimit))
+        #expect(resources.keepModel(tooLarge) == nil)
+        #expect(resources.decoded.isEmpty)
+    }
+
+    @Test func sharedModelsStayAvailableOnlyWhileLeased() throws {
+        let resources = OrigamiBase64Resources()
+        let mesh = Data("# triangle\r\nv 0 0 0\r\nv 1 0 0\r\nv 0 1 0\r\nf 1 2 3\r\n".utf8)
+        var lease = resources.keepModel(mesh)
+        let name = try #require(lease?.name)
+        withExtendedLifetime(resources.keepModel(mesh)) { other in
+            #expect(other?.name == name)
+            lease = nil
+            for index in 0..<140 {
+                _ = resources.keepModel(Data("# \(index)\n".utf8) + mesh)
+            }
+            #expect(resources.model(named: name)?.bytes == mesh)
+        }
+        #expect(resources.model(named: name) == nil)
+    }
+
     @Test func repeatedComponentRequestsDoNotStealEachOthersAnswers() throws {
         let body = UUID()
         var graph = Graph()

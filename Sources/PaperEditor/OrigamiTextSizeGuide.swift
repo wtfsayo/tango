@@ -22,7 +22,7 @@ extension PatchGuide {
                 "font": "A face name, or an object such as {\"name\": \"HelveticaNeue-Bold\", \"wght\": 700}.",
             ],
             outputs: [
-                "name": "The face name on its own, as a Text Size or Text Style takes it.",
+                "name": "The face name for Text Size. Cable the original font to Text Style to keep its axes.",
                 "family": "The family Tango sets: empty for the system's, or the whole name for a family it doesn't know.",
                 "weight": "100 to 900, 400 when the name gives no weight.",
                 "italic": "On when the face name ends in Italic or Oblique.",

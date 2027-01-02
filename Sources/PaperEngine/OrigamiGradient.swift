@@ -8,7 +8,8 @@ import PaperModel
 ///
 /// Stored as a JSON object so it travels on cables and is saved as it is:
 /// `{"type": "linear"|"radial", "stops": [{"position": n, "color": c}], "start": p, "end": p, "ratio": n}`.
-/// A stop's color may be a color or `#RRGGBB[AA]` text, a point a point or `[x, y]`.
+/// A stop's color may be a color, `#RRGGBB[AA]` text or `[r, g, b, a]` in extended sRGB.
+/// Points may also be `[x, y]` or `{"x": x, "y": y}`.
 public struct LayerGradient: Sendable, Hashable {
     public enum Shape: String, Sendable {
         case linear, radial
@@ -55,6 +56,9 @@ public struct LayerGradient: Sendable, Hashable {
         func point(_ value: Value?) -> Point2? {
             switch value {
             case let .point(given)?: return given
+            case let .object(fields)?:
+                guard case let .number(x)? = fields["x"], case let .number(y)? = fields["y"] else { return nil }
+                return Point2(x: x, y: y)
             case let .array(pair)? where pair.count == 2:
                 guard case let .number(x) = pair[0], case let .number(y) = pair[1] else { return nil }
                 return Point2(x: x, y: y)
@@ -68,26 +72,79 @@ public struct LayerGradient: Sendable, Hashable {
         if case let .number(ratio)? = fields["ratio"] { self.ratio = ratio } else { ratio = 1 }
     }
 
+    private static func readColor(_ value: Value) -> ColorValue? {
+        switch value {
+        case let .color(color): return color
+        case let .text(hex): return ColorValue(hex: hex.trimmingCharacters(in: .whitespacesAndNewlines))
+        case let .array(rgba) where rgba.count == 4:
+            guard case let .number(r) = rgba[0], case let .number(g) = rgba[1],
+                  case let .number(b) = rgba[2], case let .number(a) = rgba[3] else { return nil }
+            return ColorValue(red: r, green: g, blue: b, alpha: a)
+        default: return nil
+        }
+    }
+
     fileprivate static func readStop(_ item: Value) -> Stop? {
         guard case let .object(stop) = item else { return nil }
-        let color: ColorValue
-        switch stop["color"] {
-        case let .color(value)?: color = value
-        case let .text(hex)?: color = ColorValue(hex: hex) ?? .black
-        default: color = .black
-        }
+        let color = stop["color"].flatMap(readColor) ?? .black
         guard case let .number(position)? = stop["position"] else { return Stop(position: 0, color: color) }
         return Stop(position: position, color: color)
     }
 
-    public var value: Value {
+    private func encoded(point: (Point2) -> Value, color: (ColorValue) -> Value) -> Value {
         .object([
             "type": .text(shape.rawValue),
-            "stops": .array(stops.map { .object(["position": .number($0.position), "color": .color($0.color)]) }),
-            "start": .point(start),
-            "end": .point(end),
+            "stops": .array(stops.map { .object(["position": .number($0.position), "color": color($0.color)]) }),
+            "start": point(start),
+            "end": point(end),
             "ratio": .number(ratio),
         ])
+    }
+
+    public var value: Value { encoded(point: Value.point, color: Value.color) }
+
+    private static func rgba(_ color: ColorValue) -> Value {
+        .array([.number(color.red), .number(color.green), .number(color.blue), .number(color.alpha)])
+    }
+
+    /// Plain JSON for editing, without clipping or rounding extended sRGB to hex.
+    public var editableValue: Value {
+        encoded(point: { .array([.number($0.x), .number($0.y)]) }, color: Self.rgba)
+    }
+
+    /// Only these patches take whole gradients or solid colors on their JSON ports.
+    /// Gradient Builder takes individual hex/progress stops instead.
+    public static func acceptsGradientInput(kind: String) -> Bool {
+        switch kind {
+        case relayKind, pickerKind, delayKind, sampleKind, transitionKind, combinerKind: true
+        default: false
+        }
+    }
+
+    public static func editableInput(_ value: Value) -> Value {
+        if case let .color(color) = value { return rgba(color) }
+        return LayerGradient(value)?.editableValue ?? value
+    }
+
+    /// Keep the original Display P3 channels when only geometry or opacity changed.
+    public static func storedInput(_ value: Value, preserving original: Value? = nil) -> Value {
+        func preservingRGB(_ color: ColorValue, from old: ColorValue) -> ColorValue {
+            guard color.red == old.red, color.green == old.green, color.blue == old.blue else { return color }
+            var result = old
+            result.alpha = color.alpha
+            return result
+        }
+        if let color = readColor(value) {
+            guard case let .color(old)? = original else { return .color(color) }
+            return .color(preservingRGB(color, from: old))
+        }
+        guard var gradient = LayerGradient(value) else { return value }
+        if let previous = original.flatMap(LayerGradient.init) {
+            for index in gradient.stops.indices where previous.stops.indices.contains(index) {
+                gradient.stops[index].color = preservingRGB(gradient.stops[index].color, from: previous.stops[index].color)
+            }
+        }
+        return gradient.value
     }
 
     /// Whether it draws as a gradient: Origami's renderer needs two stops or more
@@ -202,7 +259,7 @@ extension StandardPatches {
     ]
 
     static let origamiGradient: [PatchDefinition] = [
-        gradientTransition,
+        gradientTransition, gradientCombiner,
         PatchDefinition(kind: LayerGradient.builderKind, name: "Gradient Builder", category: .utility,
             summary: "Builds a linear or radial gradient from color stops, each a JSON object of a hex color and a progress.",
             inputs: [PortSpec("type", "Type", .number, .number(0)),

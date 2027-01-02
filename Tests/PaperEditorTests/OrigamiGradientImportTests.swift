@@ -445,6 +445,59 @@ import PaperRender
         }
     }
 
+    @Test func reopenedCombinersLoopSetAndOffsetIntoBothFillsInDisplayP3() throws {
+        let (package, warnings) = try OrigamiImport.load(GradientFixture.literalGraph(.combiner), sourceProfile: .displayP3)
+        #expect(!warnings.contains { $0.contains("omitted") || $0.contains("first color") }, "\(warnings)")
+        var document = package.document
+        let card = try #require(document.screen.children.first { $0.name == "Card" })
+        let backdrop = try #require(document.screen.children.first { $0.name == "Backdrop" })
+        let sky = try #require(document.graph.nodes.first { $0.name == "Sky" })
+        let blend = try #require(document.graph.nodes.first { $0.name == "Blend" })
+        document.graph.update(sky.id) { $0.inputs["stop0"] = .object(["color": .text("#0000FF")]) }
+        let modes = document.graph.add(PatchNode(kind: "loopBuilder", inputs: ["value0": .number(0), "value1": .number(1)],
+                                                 valueType: .number, inputCount: 2))
+        document.graph.connect(from: .init(node: modes, port: "loop"), to: .init(node: blend.id, port: "type"))
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: document.encoded()))
+        runtime.tick(dt: 0)
+        let space = OrigamiColorSpace.displayP3
+        let cards = runtime.resolved.children.filter { $0.id == card.id }
+        let fills = runtime.resolved.children.filter { $0.id == backdrop.id }
+        #expect(cards.map(\.instance) == [0, 1])
+        #expect(fills.map(\.instance) == [0, 1])
+        for (index, pair) in zip(cards, fills).enumerated() {
+            let gradient = try #require(LayerGradient(pair.0.value(.gradient)))
+            let scalar = try #require(LayerGradient(pair.1.value(.gradient)))
+            let offset = index == 1
+            #expect(gradient.start == Point2(x: 0, y: offset ? 0 : 0.25))
+            #expect(gradient.end == Point2(x: 1, y: offset ? 1 : 0.75))
+            #expect(gradient.stops.map(\.position) == (offset ? [0, 1.25, 0.75] : [0, 0.875, 0.875]))
+            let first = ColorValue(red: offset ? 1 : 0.5, green: 0, blue: 0.5, alpha: offset ? 1.5 : 1)
+            let second = ColorValue(red: 0, green: offset ? 1.5 : 1, blue: 0, alpha: offset ? 0.75 : 0.625)
+            let last = ColorValue(red: 0, green: 0, blue: offset ? 1.5 : 1, alpha: offset ? 1.5 : 1)
+            #expect(gradient.stops.map { space.sourceComponents(of: $0.color) } == [first, second, last])
+            #expect(scalar.stops.last?.color == space.color(fromSource: first))
+        }
+    }
+
+    @Test func reopenedCombinerUsesSavedTargetWithoutPromotingSolidOnlyBlends() throws {
+        for route in [GradientFixture.Route.savedCombiner, .solidCombiner] {
+            let (package, _) = try OrigamiImport.load(GradientFixture.literalGraph(route), sourceProfile: .sRGB)
+            let document = try PaperModel.Document.decode(from: package.document.encoded())
+            let card = try #require(document.screen.children.first { $0.name == "Card" })
+            let runtime = Runtime(document: document)
+            runtime.tick(dt: 0)
+            let layer = try #require(runtime.resolvedLayer(card.id))
+            if route == .solidCombiner {
+                #expect(layer.value(.fill) == .color(.init(red: 0.5, green: 0.5, blue: 0.5)))
+                #expect(LayerGradient(layer.value(.gradient)) == nil)
+            } else {
+                let gradient = try #require(LayerGradient(layer.value(.gradient)))
+                #expect(gradient.shape == .radial && gradient.ratio == 0.5)
+                #expect(gradient.stops.map(\.color) == [Self.red, Self.green, Self.blue])
+            }
+        }
+    }
+
     @Test func publishedInputSelectsTheGradientBeforeSplittingItsOutputs() throws {
         var graph = OrigamiGraph(data: Data(), assets: [:], sourceProfile: .sRGB)
         graph.patches = [
@@ -533,6 +586,7 @@ private enum GradientFixture {
     enum Route {
         case linear, direct, relayed, solid, picker, literalPicker, solidPicker
         case feedback, savedState, solidState, transition, literalTransition, solidTransition
+        case combiner, savedCombiner, solidCombiner
     }
 
     static func graph(relays: Bool = false) -> Data {
@@ -547,16 +601,17 @@ private enum GradientFixture {
         var b = OrigamiFixture.Builder()
         let savedState = route == .savedState
         let state = savedState || route == .solidState || route == .feedback
-        let root = b.file(route == .direct || route == .solid || savedState ? [3, 4] : [4])
+        let savedColor = route == .direct || route == .solid || savedState || route == .savedCombiner
+        let root = b.file(savedColor ? [3, 4] : [4])
         let graph = b.table(11, [3, 9, 10])
         b.link(b.slot(root, 4), graph)
-        if route == .direct || route == .solid || savedState {
+        if savedColor {
             // A saved color overrides the port default, but not a live cable.
             let map = b.table(1, [0]), entries = b.vector(1), entry = b.table(2, [0, 1])
             b.link(b.slot(root, 3), map)
             b.link(b.slot(map, 0), entries)
             b.link(entries + 4, entry)
-            b.number(b.slot(entry, 0), savedState ? 81 : 21, 8)
+            b.number(b.slot(entry, 0), savedState ? 81 : route == .savedCombiner ? 83 : 21, 8)
             b.link(b.slot(entry, 1), value(&b, .radial))
         }
         // The Backdrop is behind the Card.
@@ -594,7 +649,7 @@ private enum GradientFixture {
                 Spec(id: 37, tag: 7, name: "Opacity", type: 0, subtype: 6, literal: .number(1)),
             ], []),
         ]
-        if route != nil && route != .picker && route != .feedback && route != .transition { patches.removeFirst() }
+        if route != nil && route != .picker && route != .feedback && route != .transition && route != .combiner { patches.removeFirst() }
         if state {
             patches.append((8, 4002, "builtin.delay1", "Previous", [
                 Spec(id: 81, tag: 1, name: "", type: 30, literal: .solid),
@@ -611,6 +666,19 @@ private enum GradientFixture {
                     Spec(id: 63, tag: 2, name: "", type: 30, literal: .solid),
                 ], [Spec(id: 65, tag: 2, name: "", type: 30)]))
             }
+        }
+        let combiner = route == .combiner || route == .savedCombiner || route == .solidCombiner
+        if combiner {
+            func combine(_ id: UInt64, _ name: String, _ progress: Double, _ start: Literal) {
+                patches.append((id, 4018, "builtin.combiner", name, [
+                    Spec(id: id * 10 + 1, tag: 1, name: "Progress", type: 0, subtype: 6, literal: .number(progress)),
+                    Spec(id: id * 10 + 3, tag: 3, name: "Background", type: 30, literal: .color(1, 1, 0, 1)),
+                    Spec(id: id * 10 + 4, tag: 4, name: "Type", type: 6, subtype: 2, literal: .integer(0)),
+                    Spec(id: id * 10 + 2, tag: 2, name: "Start Value", type: 30, literal: start),
+                ], [Spec(id: id * 10 + 5, tag: 100, name: "", type: 30)]))
+            }
+            combine(8, "Blend", 0.5, route == .combiner ? .linear : .color(0, 0, 1, 1))
+            if route == .combiner { combine(9, "Source", 0, .color(0, 0, 0, 1)) }
         }
         let transition = route == .transition || route == .literalTransition || route == .solidTransition
         if transition {
@@ -688,6 +756,9 @@ private enum GradientFixture {
             if route == .feedback {
                 cables += [((9, 94), (6, 62)), ((1, 18), (6, 63)), ((6, 65), (8, 81))]
             }
+        } else if combiner {
+            cables = [((8, 85), (2, 21)), ((8, 85), (3, 36))]
+            if route == .combiner { cables += [((9, 95), (8, 83)), ((1, 18), (9, 92))] }
         } else if transition {
             cables = [((8, 84), (2, 21)), ((8, 84), (3, 36))]
             if route == .transition { cables += [((9, 94), (8, 82)), ((1, 18), (9, 93))] }

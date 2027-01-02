@@ -53,6 +53,17 @@ extension PatchGuide {
             ],
             outputs: ["gradient": "The blended gradient.", "color": "The first stop’s color."],
             tags: ["gradient", "transition", "blend", "interpolate", "origami"]),
+        LayerGradient.combinerKind: PatchGuide(
+            "Set To blends matching stops and switches between different shapes or stop counts halfway through. Offset changes only the colors, and only when the stop counts match.",
+            inputs: [
+                "progress": "How much of Value to apply. Values beyond 1 extend the change.",
+                "value": "The target gradient or the colors to add.",
+                "type": "0 for Set To, 1 for Offset.",
+                "start": "The gradient or solid color to change.",
+                "colorSpace": "Combine color channels in sRGB or Display P3.",
+            ],
+            outputs: ["gradient": "The combined gradient.", "color": "The first stop’s color."],
+            tags: ["gradient", "color", "blend", "offset", "origami"]),
         LayerGradient.relayKind: PatchGuide(
             "Shares a gradient like Origami’s Color Value. Each stop’s color channels stay between 0 and 1 in the chosen color space. Its position and the gradient’s shape stay unchanged.",
             tip: "Cable a Gradient Builder into Value, or enter a hex color for a solid fill.",

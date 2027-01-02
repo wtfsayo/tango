@@ -339,17 +339,31 @@ extension StandardPatches {
         PatchDefinition(kind: "textStyle", name: "Text Style", category: .data,
             summary: "Styles a range of characters in a text view.",
             inputs: [PortSpec("start", "Range Start", .number), PortSpec("length", "Range Length", .number, .number(1)),
-                     PortSpec("font", "Font Name", .text), PortSpec("size", "Font Size", .number, .number(17)),
+                     PortSpec("font", "Font Name", .json, .text("")), PortSpec("size", "Font Size", .number, .number(17)),
                      PortSpec("color", "Text Color", .color), PortSpec("background", "Background Color", .color, .color(.clear)),
                      PortSpec("stroke", "Stroke Color", .color), PortSpec("width", "Stroke Width", .number),
                      PortSpec("spacing", "Character Spacing", .number), PortSpec("decoration", "Decoration", .number),
                      PortSpec("transform", "Transform", .number)], outputs: [PortSpec("style", "Style", .array)]) { ctx in
-            ctx.outputs[0] = .array([.array(ctx.inputs)])
+            // TextStylePatch::evaluate keeps both the face and its descriptor. Use the
+            // same trailing references as a saved Text Attributes run (applyText).
+            var fields = ctx.inputs
+            fields[0] = .number(Double(max(0, OrigamiAnimation.integer(ctx.number(0)))))
+            fields[1] = .number(Double(max(0, OrigamiAnimation.integer(ctx.number(1)))))
+            fields[9] = .number(Double(OrigamiAnimation.integer(ctx.number(9))))
+            fields[10] = .number(Double(OrigamiAnimation.integer(ctx.number(10))))
+            if fields[2].type != .text {
+                let font = OrigamiJSON.stored(fields[2])
+                fields[2] = .text(OrigamiTextFace.name(from: font))
+                if case let .object(map) = font, !map.isEmpty {
+                    fields.append(.object(["font": font]))
+                }
+            }
+            ctx.outputs[0] = .array([.array(fields)])
         },
         PatchDefinition(kind: "textStyles", name: "Text Style Builder", category: .data,
             summary: "Combines range styles in order. Later styles take precedence.",
             inputs: [PortSpec("style", "Style", .array)], outputs: [PortSpec("styles", "Styles", .array)],
-            variableInputs: VariableInputs(standard: 3, range: 1...24)) { ctx in
+            variableInputs: VariableInputs(standard: 3, range: 1...100)) { ctx in
             ctx.outputs[0] = .array(ctx.inputs.flatMap(\.arrayValue))
         },
     ]

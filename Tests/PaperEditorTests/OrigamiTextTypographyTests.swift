@@ -245,6 +245,49 @@ import PaperEngine
             }
         }
     }
+
+    @Test func builderKeepsLiteralRangeReferencesAndSpacingAfterReopening() throws {
+        let value = Self.attributes(length: 6, [(1, 3, 4)], styled: true)
+        let builder = OrigamiGraph.SourcePatch(builtin: 7207, prototype: "builtin.textStyleBuilder", name: "Builder",
+            inputs: (1...100).map { Port(id: UInt64($0), name: "", defaultTable: $0 == 100 ? value.table : nil, type: 18) },
+            outputs: [Port(id: 101, name: "Style", type: 18, tag: 1200)])
+        let graph = try imported([1: builder], data: value.data)
+        let node = try #require(graph.nodes[1])
+        let document = PaperModel.Document(screen: Layer(kind: .screen), graph: Graph(nodes: [node]))
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: document.encoded()))
+        runtime.tick(dt: 0)
+        let styles = try #require(runtime.outputValue(.init(node: node.id, port: "styles"))).arrayValue
+        let run = try #require(styles.first)
+        #expect(run.arrayValue.last == .object(["textStyle": .text("body"), "colorStyle": .text("accent"),
+                                                "font": .object(["wght": .number(555.5)])]))
+        let font = FontBook.font(family: "", size: 20, weight: 400)
+        let layout = OrigamiTextLayout("abcdef", styles: styles, font: font, family: "")
+        #expect(layout.string.attribute(.kern, at: 0, effectiveRange: nil) == nil)
+        #expect((layout.string.attribute(.kern, at: 1, effectiveRange: nil) as? NSNumber)?.doubleValue == 4)
+        #expect(layout.string.attribute(.kern, at: 4, effectiveRange: nil) == nil)
+    }
+
+    @Test func fractionalStyleControlsAndRenamedFaceSurviveReopening() throws {
+        let source = Value.object(["name": .text("Georgia"), "wght": .number(450)])
+        let style = PatchNode(kind: "textStyle", inputs: [
+            "font": OrigamiTextFace.replacingName(in: source, with: "Georgia-Italic"),
+            "start": .number(0.9), "length": .number(1.9), "spacing": .number(3),
+            "transform": .number(1.9), "decoration": .number(2.9),
+        ])
+        let document = PaperModel.Document(screen: Layer(kind: .screen), graph: Graph(nodes: [style]))
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: document.encoded()))
+        runtime.tick(dt: 0)
+        let styles = try #require(runtime.outputValue(.init(node: style.id, port: "style"))).arrayValue
+        let run = try #require(styles.first).arrayValue
+        #expect(run.last == .object(["font": .object(["name": .text("Georgia-Italic"), "wght": .number(450)])]))
+        #expect(run[9] == .number(2))
+        let font = FontBook.font(family: "", size: 20, weight: 400)
+        let result = TextMeasurer.styledText("abc", styles: styles, font: font)
+        #expect(result.string == "Abc")
+        #expect((result.attribute(.kern, at: 0, effectiveRange: nil) as? NSNumber)?.doubleValue == 3)
+        #expect(result.attribute(.kern, at: 1, effectiveRange: nil) == nil)
+    }
+
     /// Saved and reopened: a range's own spacing (auto included) apart from none of its own.
     private func rangeSpacings(cabled: Bool) throws -> (layer: Layer, spacings: [Value]) {
         let value = Self.attributes(length: 6, [(0, 2, 3), (2, 2, nil), (4, 2, Self.auto)])

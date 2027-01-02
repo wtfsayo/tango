@@ -177,7 +177,7 @@ extension StandardPatches {
     /// `fontNameFromValue`), split the way an imported text keeps its face
     /// (`OrigamiTextFace`): the import puts it on a cable into a text's or a field's Font Name,
     /// whose Family, Weight and Italic it drives, and on one carrying a variable font's value
-    /// into a Text Size or a Text Style, which take Font Name.
+    /// into a Text Size, which measures by name.
     static let origamiFontFace = PatchDefinition(
         kind: "origamiFontFace", name: "Font Face", category: .data,
         summary: "Reads an Origami font name, or a variable font's value, as a text view's family, weight and italic.",

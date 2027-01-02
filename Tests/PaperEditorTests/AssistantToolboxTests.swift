@@ -30,6 +30,71 @@ import PaperModel
         (try? JSONSerialization.jsonObject(with: Data(result.text.utf8))) as? [String: Any] ?? [:]
     }
 
+    @Test func getDocumentGradientsRemainEditableAcrossSaving() throws {
+        let wide = OrigamiColorSpace.displayP3.color(fromSource: .init(red: 1, green: 0.2, blue: 0, alpha: 0.6))
+        let exact = ColorValue(red: -0.125, green: 1.0625, blue: 0.12345678901234567, alpha: 0.375)
+        var gradient = LayerGradient(shape: .radial, stops: [.init(position: 0.85, color: wide), .init(position: 0.15, color: exact)],
+                                     start: .init(x: 0.12345678901234567, y: -0.125), end: .init(x: 1.25, y: 0.625), ratio: 1.5)
+        let card = Layer(name: "Card", kind: .view, properties: [.gradient: gradient.value])
+        let transition = PatchNode(kind: LayerGradient.transitionKind, inputs: ["start": gradient.value, "end": .color(wide)])
+        let builder = PatchNode(kind: LayerGradient.builderKind, inputs: ["stop0": LayerGradient.stopDefault(0)])
+        let document = PaperModel.Document(screen: Layer(kind: .screen, children: [card]), graph: Graph(nodes: [transition, builder]))
+        let store = DocumentStore(package: DocumentPackage(document: document))
+        let tools = AssistantToolbox(store: store)
+        _ = tools.call("mark_baseline", input: ["source": "Gradient.swift"])
+        let read = parsed(tools.call("get_document", input: [:]))
+        let root = try #require(read["views"] as? [String: Any])
+        let views = try #require(root["children"] as? [[String: Any]])
+        let properties = try #require(views.first?["properties"] as? [String: Any])
+        var paint = try #require(properties["gradient"] as? [String: Any])
+        let patches = try #require(read["patches"] as? [[String: Any]])
+        func inputs(_ kind: String) throws -> [String: Any] {
+            try #require(patches.first { $0["kind"] as? String == kind }?["inputs"] as? [String: Any])
+        }
+        let values = try inputs(transition.kind)
+        var start = try #require(values["start"] as? [String: Any])
+        var end = try #require(values["end"] as? [NSNumber])
+        paint["ratio"] = 0.75
+        start["end"] = [0.375, 1.125]
+        end[3] = 0.25
+        let result = tools.call("edit_document", input: ["operations": [
+            ["op": "set_properties", "view": "Card", "properties": ["gradient": paint]],
+            ["op": "set_inputs", "patch": AssistantToolbox.short(transition.id), "inputs": ["start": start, "end": end]],
+            ["op": "set_inputs", "patch": AssistantToolbox.short(builder.id), "inputs": try inputs(builder.kind)],
+        ] as [[String: Any]]])
+        #expect(!result.isError && parsed(result)["errors"] == nil, "\(result.text)")
+
+        let changes = parsed(tools.call("get_changes", input: [:]))
+        func reported(_ group: String, _ field: String, _ key: String) throws -> Any {
+            let section = try #require(changes[group] as? [String: Any])
+            let changed = try #require(section["changed"] as? [[String: Any]])
+            let fields = try #require(changed.first?[field] as? [String: Any])
+            let delta = try #require(fields[key] as? [String: Any])
+            return try #require(delta["to"])
+        }
+        #expect(try reported("views", "properties", "gradient") as? NSDictionary == paint as NSDictionary)
+        #expect(try reported("patches", "inputs", "start") as? NSDictionary == start as NSDictionary)
+        #expect(try reported("patches", "inputs", "end") as? [NSNumber] == end)
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).tango")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try store.package.write(to: url)
+        let reopened = try DocumentPackage(contentsOf: url).document
+        var viewGradient = gradient
+        viewGradient.ratio = 0.75
+        #expect(reopened.layer(card.id)?.value(.gradient) == viewGradient.value)
+        gradient.end = .init(x: 0.375, y: 1.125)
+        let edited = try #require(reopened.graph.node(transition.id))
+        #expect(edited.inputs["start"] == gradient.value)
+        var solid = wide
+        solid.alpha = 0.25
+        #expect(edited.inputs["end"] == .color(solid))
+        #expect(reopened.graph.node(builder.id)?.inputs["stop0"] == LayerGradient.stopDefault(0))
+        let runtime = Runtime(document: reopened)
+        runtime.tick(dt: 0)
+        #expect(runtime.outputValue(.init(node: transition.id, port: "gradient")) == gradient.value)
+    }
+
     @Test func wiredGesturesPublishEditableHelpersAndRollBackFailedRefs() throws {
         let store = DocumentStore()
         let result = AssistantToolbox(store: store).call("edit_document", input: ["operations": [

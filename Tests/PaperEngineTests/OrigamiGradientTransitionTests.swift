@@ -28,6 +28,37 @@ import PaperModel
                                  .init(position: -0.5, color: .init(red: 1, green: -0.5, blue: 0.25, alpha: -0.5))])
     }
 
+    @Test func combinerDoesNotClampOrBypassEmptyEndpointsAndOffsetsOnlyMatchingCounts() throws {
+        let definition = try #require(PatchRegistry.standard.definition(LayerGradient.combinerKind))
+        func combine(_ start: LayerGradient, _ value: LayerGradient, _ progress: Double, offset: Bool = false) throws -> LayerGradient {
+            var context = EvalContext(inputs: [.number(progress), value.value, .number(offset ? 1 : 0), start.value, .text("sRGB")],
+                                      outputs: [.object([:]), .color(.clear)], state: nil, dt: 0, time: 0, valueType: .json)
+            definition.evaluate(&context)
+            let result = try #require(LayerGradient(context.outputs[0]))
+            #expect(context.outputs[1] == .color(result.firstColor))
+            return result
+        }
+        let extended = ColorValue(red: 2, green: -1, blue: 0.5, alpha: -1)
+        var start = LayerGradient.origamiFill(type: 1, start: .zero, end: .init(x: 1, y: 1), startColor: extended, endColor: .white)
+        start.ratio = 0.25
+        var target = LayerGradient.origamiFill(type: 1, start: .init(x: 1, y: 1), end: .zero, startColor: .white, endColor: .clear)
+        let mixed = try combine(start, target, 1.5)
+        #expect(mixed.firstColor == .init(red: 0.5, green: 2, blue: 1.25, alpha: 2))
+        #expect(mixed.ratio == 1.375)
+        target.shape = .linear
+        target.stops[0].position = 0.5
+        #expect(try combine(start, target, 0.5.nextDown) == start)
+        #expect(try combine(start, target, 0.5) == target)
+        var expected = start
+        expected.stops[0].color = .init(red: 3, green: 0, blue: 1.5, alpha: 0)
+        #expect(try combine(start, target, 1, offset: true) == expected)
+        target.stops.removeLast()
+        #expect(try combine(start, target, 1, offset: true) == start)
+        target.stops = []
+        #expect(try combine(start, target, 1) == start)
+        #expect(try combine(target, start, 0) == start)
+    }
+
     @Test func mismatchesSwitchAtHalfAndEmptyInputsYieldToNonemptyOnes() throws {
         let a = LayerGradient.origamiFill(type: 0, start: .zero, end: .init(x: 1, y: 0), startColor: .white, endColor: .black)
         var radial = a

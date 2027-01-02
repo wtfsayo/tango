@@ -371,6 +371,28 @@ extension Double {
 }
 
 extension Value {
+    /// Untagged values used in manifest defaults and editable JSON.
+    struct Plain: Decodable {
+        let value: Value
+        init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            if let flag = try? container.decode(Bool.self) { value = .bool(flag) }
+            else if let number = try? container.decode(Double.self) { value = .number(number) }
+            else if let text = try? container.decode(String.self) { value = .text(text) }
+            else if let items = try? container.decode([Plain].self) { value = .array(items.map(\.value)) }
+            else if let fields = try? container.decode([String: Plain].self) { value = .object(fields.mapValues(\.value)) }
+            else { throw DecodingError.dataCorruptedError(in: container, debugDescription: "not a value") }
+        }
+    }
+
+    /// Decode finite numbers directly as Double, without rounding through NSNumber.
+    /// Unlike parseJSON, reject null and overflowing numbers rather than replacing them.
+    package static func parsePreciseJSON(_ data: Data) -> Value? {
+        try? JSONDecoder().decode(Plain.self, from: data).value
+    }
+
+    package static func parsePreciseJSON(_ text: String) -> Value? { parsePreciseJSON(Data(text.utf8)) }
+
     /// Reads JSON text into values: objects, arrays, text, numbers and booleans. nil when
     /// the text is not JSON.
     public static func parseJSON(_ data: Data) -> Value? {

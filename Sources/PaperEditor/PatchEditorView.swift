@@ -84,6 +84,7 @@ public final class PatchEditorView: NSView, NSTextFieldDelegate {
     private var liveDrawScheduled = false
 
     private var fieldEditor: NSTextField?
+    private var gradientSheet: (window: NSWindow, revision: Int)?
     private var commitEdit: ((String) -> Void)?
     private var colorTarget: (node: NodeID, port: String)?
     private var popover: NSPopover?
@@ -132,6 +133,7 @@ public final class PatchEditorView: NSView, NSTextFieldDelegate {
         } else {
             store.removeFrameObserver(self)
             releaseColorPanel()
+            closeGradientSheet()
             letGoOfSpace()
         }
     }
@@ -204,6 +206,9 @@ public final class PatchEditorView: NSView, NSTextFieldDelegate {
             zoom = 1
         }
         let graphChanged = graph != self.graph
+        if let gradientSheet, navigating || graphChanged || gradientSheet.revision != store.documentRevision {
+            closeGradientSheet()
+        }
         let selectionChanged = selection != self.selection
         let highlightChanged = highlight != self.highlight
         self.highlight = highlight
@@ -1409,12 +1414,14 @@ public final class PatchEditorView: NSView, NSTextFieldDelegate {
                         alignment: dualSided ? .left : .right
                     )
                 } else if let value = runtime?.inputValue(ref) {
-                    drawValue(value, in: valueRect, editable: false, type: port.type, onColoredCard: onColored, leading: dualSided)
+                    let shown = node.kind == "textStyle" && port.id == "font" ? .text(OrigamiTextFace.name(from: value)) : value
+                    drawValue(shown, in: valueRect, editable: false, type: port.type, onColoredCard: onColored, leading: dualSided)
                 }
             } else if port.type != .pulse {
                 // On a view's patch this is the view's own value: editing it here is the
                 // same as editing it in the Inspector.
                 var literal = node.kind == PatchKind.view && port.id == ShaderUse.codePort ? Value.text("Edit…") : store.literal(for: port, of: node)
+                if node.kind == "textStyle", port.id == "font" { literal = .text(OrigamiTextFace.name(from: literal)) }
                 if port.type == .number, !port.options.isEmpty, let index = Int(exactly: literal.numberValue), port.options.indices.contains(index) {
                     literal = .text(port.options[index])
                 }
@@ -2176,19 +2183,66 @@ public final class PatchEditorView: NSView, NSTextFieldDelegate {
 
     // MARK: Editing values and names
 
+    func gradientEditor(for input: PortRef) -> OrigamiJSONEditor? {
+        guard location == store.patchLocation, let port = port(input, output: false), port.type == .json,
+              let node = store.document.graph.node(input.node), !isConnected(input: input) else { return nil }
+        guard let editor = PatchInputRow(store: store, node: node, port: port).gradientEditor else { return nil }
+        return OrigamiJSONEditor(value: editor.value, gradient: editor.gradient) { [store, location, revision = store.documentRevision] value in
+            // A document edit or navigation can precede the representable's next update.
+            guard store.patchLocation == location, store.documentRevision == revision else { return }
+            editor.commit(value)
+        }
+    }
+
+    private func showGradientSheet(_ editor: OrigamiJSONEditor) {
+        guard let window, window.attachedSheet == nil else { return }
+        guard let draft = try? OrigamiJSONEditor.text(editor.editableValue) else {
+            let alert = NSAlert()
+            alert.messageText = "Couldn’t open this value as JSON."
+            alert.beginSheetModal(for: window)
+            return
+        }
+        let content = OrigamiJSONEditor.Sheet(editor: editor, draft: draft) { [weak self] in
+            self?.closeGradientSheet()
+        }
+        let sheet = NSWindow(contentViewController: NSHostingController(rootView: content))
+        sheet.styleMask = [.titled]
+        sheet.title = "Edit JSON"
+        gradientSheet = (sheet, store.documentRevision)
+        window.beginSheet(sheet)
+    }
+
+    private func closeGradientSheet() {
+        guard let sheet = gradientSheet?.window else { return }
+        gradientSheet = nil
+        sheet.sheetParent?.endSheet(sheet)
+    }
+
     private func beginValueEdit(node nodeID: NodeID, port: PaperEngine.Port) {
         guard let node = graph.node(nodeID), let layout = layouts[nodeID],
               let index = layout.ports.inputs.firstIndex(of: port)
         else { return }
+        let styleFont = node.kind == "textStyle" && port.id == "font"
+        if port.type == .json, let editor = gradientEditor(for: PortRef(node: nodeID, port: port.id)) {
+            showGradientSheet(editor)
+            return
+        }
         let literal = store.literal(for: port, of: node)
         let initial: String
         switch literal {
+        case _ where styleFont: initial = OrigamiTextFace.name(from: literal)
         case let .point(point): initial = "\(Value.format(point.x)), \(Value.format(point.y))"
         case let .size(size): initial = "\(Value.format(size.width)), \(Value.format(size.height))"
         default: initial = literal.summary
         }
         // A patch with outputs draws its values from the left of their column.
         beginEditing(in: layout.inputValueRect(index), text: initial, alignment: layout.hasOutputs ? .left : .right) { [store] text in
+            if styleFont {
+                if text != initial {
+                    store.setLiteral(OrigamiTextFace.replacingName(in: literal, with: text), node: nodeID, port: port.id)
+                }
+                return
+            }
             // Focusing an imported number without changing it must not replace its saved value.
             if port.type == .number, text == initial { return }
             guard let value = PatchEditorView.parse(text, as: port.type) else {

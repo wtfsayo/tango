@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import simd
 
 /// Temporary assets belong to one run of a prototype, never to the document on disk.
 /// The host can supply the original bytes of a named document asset. A graph cannot
@@ -7,10 +8,16 @@ import ImageIO
 package final class OrigamiBase64Resources {
     package var asset: ((String) -> Data?)?
     package private(set) var decoded: [String: Data] = [:]
+    /// File I/O stays in the host. The output owns the staged file, not a global cache.
+    package protocol ModelFile: Sendable {
+        var url: URL { get }
+    }
+
     // An output owns its lease. Never evict a picture still shown by a decoder
     // just because a different loop row is receiving a stream of new pictures.
-    final class Lease: Sendable {
+    package final class Lease: Sendable {
         let name: String
+        @MainActor package var modelFile: (any ModelFile)?
         init(_ name: String) { self.name = name }
     }
     private struct Entry {
@@ -39,6 +46,26 @@ package final class OrigamiBase64Resources {
 
     func keep(_ data: Data, as type: OrigamiBase64Type) -> Lease? {
         guard data.count <= OrigamiBase64Type.byteLimit, let suffix = Self.suffix(data, type: type) else { return nil }
+        return keep(data, suffix: suffix)
+    }
+
+    func keepModel(_ data: Data) -> Lease? {
+        guard data.count <= OrigamiBase64Type.byteLimit, Self.isTriangleMesh(data) else { return nil }
+        return keep(data, suffix: "obj")
+    }
+
+    /// Never resolve a document path, a different kind of media, or an expired response.
+    package func model(named name: String) -> (bytes: Data, lease: Lease)? {
+        guard name.hasSuffix(".obj"), let bytes = decoded[name],
+              let lease = order.first(where: { $0.name == name })?.lease else { return nil }
+        return (bytes, lease)
+    }
+
+    @MainActor package func closeModelFiles() {
+        for entry in order { entry.lease?.modelFile = nil }
+    }
+
+    private func keep(_ data: Data, suffix: String) -> Lease? {
         let ending = "." + suffix
         if let index = order.firstIndex(where: { $0.name.hasSuffix(ending) && decoded[$0.name] == data }) {
             let lease = order[index].lease ?? Lease(order[index].name)
@@ -81,6 +108,51 @@ package final class OrigamiBase64Resources {
         case .video: return selfContainedMovie(data) ? "mp4" : nil
         default: return nil
         }
+    }
+
+    // Model I/O loads dependencies automatically. Accept only an ASCII OBJ subset
+    // with no materials, sidecars, continuations or other directives. USD and USDZ
+    // may reference files outside the response even when the archive itself is valid.
+    private static func isTriangleMesh(_ data: Data) -> Bool {
+        var vertices: [SIMD3<Float>] = []
+        var hasFace = false
+        var start = data.startIndex
+        // Bound time spent on many tiny lines as well as bytes and line length.
+        var linesLeft = 200_000
+        while start < data.endIndex {
+            guard linesLeft > 0 else { return false }
+            linesLeft -= 1
+            let end = data[start...].prefix(513).firstIndex(of: 10) ?? data.endIndex
+            guard end - start <= 512 else { return false }
+            var line = data[start..<end]
+            start = end + 1
+            if line.last == 13 { line = line.dropLast() }
+            guard line.allSatisfy({ $0 == 9 || ((32...126).contains($0) && $0 != 92) }) else { return false }
+            let fields = String(decoding: line, as: UTF8.self).split(maxSplits: 4, whereSeparator: { $0 == " " || $0 == "\t" })
+            guard let command = fields.first, !command.hasPrefix("#") else { continue }
+            guard fields.count == 4 else { return false }
+            switch command {
+            case "v":
+                func coordinate(_ field: Substring) -> Float? {
+                    guard field.utf8.count <= 32, field.utf8.allSatisfy({ "0123456789+-.Ee".utf8.contains($0) }),
+                          let value = Float(field), abs(value) <= 1_000_000 else { return nil }
+                    return value
+                }
+                guard let x = coordinate(fields[1]), let y = coordinate(fields[2]), let z = coordinate(fields[3]) else { return false }
+                vertices.append(SIMD3(x, y, z))
+            case "f":
+                func vertex(_ field: Substring) -> SIMD3<Float>? {
+                    guard field.first != "0", field.utf8.allSatisfy({ (48...57).contains($0) }),
+                          let index = Int(field), index > 0, index <= vertices.count else { return nil }
+                    return vertices[index - 1]
+                }
+                guard let a = vertex(fields[1]), let b = vertex(fields[2]), let c = vertex(fields[3]),
+                      simd_length_squared(simd_cross(b - a, c - a)) > 0 else { return false }
+                hasFace = true
+            default: return false
+            }
+        }
+        return hasFace
     }
 
     private static func selfContainedMovie(_ data: Data) -> Bool {

@@ -830,7 +830,9 @@ An imported **Gesture** follows one finger from press to release, even after it 
 
 **Bluetooth Manager** scans after you allow device input in the visible Viewer or phone player. Pass a device identifier to **Bluetooth Device**, then wire its **Connection** to **Bluetooth Receive** or **Bluetooth Send**. Sending needs separate permission for each device and characteristic. Hiding or restarting the prototype clears those permissions. A replay can’t send. Check **Error** on Bluetooth Device if a write is refused.
 
-**Origami Network Request** starts with **Allow Requests** off, even if a startup pulse is connected. Check the address, headers and body before enabling it. Saving also saves that choice, so a startup pulse can send again when you reopen the document. Results can be JSON, text, an image, sound, video or raw bytes as Base64. Sound and video use the same limits as Base64 Decode. Tango waits for the whole response; it doesn’t stream GraphQL updates or import file uploads.
+**Origami Network Request** starts with **Allow Requests** off, even if a startup pulse is connected. Check the address, headers and body before enabling it. Saving also saves that choice, so a startup pulse can send again when you reopen the document. Results can be JSON, text, an image, sound, video, raw bytes as Base64 or a 3D model. Sound and video use the same limits as Base64 Decode. Tango waits for the whole response; it doesn’t stream GraphQL updates or import file uploads.
+
+For **3D Model**, connect **Result** to a scene object’s **Model** input. The response must be an ASCII OBJ up to 4 MiB with only vertices and triangular faces. Materials, external files and USD archives aren’t supported in network responses. The model lasts for the current run and isn’t saved in the document.
 
 **WebSocket Connection** imports with **Allow Connections** off. Check the URL and headers before enabling it. The choice is saved with the document. Connect its Connection output to **WebSocket Send** and **WebSocket Receive**. Each Receive gets all matching messages that arrived since the last frame, one row per message. Raw Data uses Base64 on cables and binary on the wire. Unlike Origami’s open-source player, Tango also receives binary frames. Headers have a 64 KiB budget. Each Send accepts up to 256 messages or 4 MB per frame, with a 1 MB limit per message.
 
@@ -925,8 +927,11 @@ Point 4D, Edges and Corner Radius unpack in source order: X/Y/Z/W, top/right/bot
 Tango keeps linear and radial gradients saved directly on a fill or Color Value, including stop order, opacity and radial ratio. A connected color overrides a saved fill. Use **Gradient Option Picker** to switch between gradients and solid colors. Connect **Gradient** to a view’s Gradient and **First Color** to inputs that take a single color.
 
 **Gradient Delay 1** returns the previous frame’s gradient. **Gradient Sample While On** holds the last gradient when Sample turns off. Reset returns it to black while Sample is off. **Gradient Transition** blends corresponding stops and moves their positions. Different shapes or stop counts switch at 50% progress.
+**Gradient Property Combiner** can blend toward another gradient (Set To) or add its colors to the original stops (Offset). Offset keeps the original shape and positions. If the stop counts differ, Offset leaves the gradient unchanged.
 
-Origami’s **Gradient Builder** keeps every stop in port order. Each stop is a JSON object with a hex `color` and a `progress`. Add stops from the patch’s menu. A **Gradient Value** passes the stops through a Color Value or published input. Edit the builder to change every connected fill, or disconnect a Gradient Value and edit just that branch.
+Origami’s **Gradient Builder** keeps every stop in port order. Each stop is a JSON object with a hex `color` and a `progress`. Add stops from the patch’s menu. A **Gradient Value** passes the stops through a Color Value or published input. Edit the builder to change every connected fill, or disconnect a Gradient Value and edit just that branch. Select the disconnected value on the patch or choose **Edit JSON** in the Inspector. **Apply** saves the edit in one undo step.
+
+For a whole gradient, **Edit JSON**, `get_document` and `get_changes` use `start` and `end` pairs `[x, y]` and stops with `position` and `color`. Each color is `[red, green, blue, alpha]` in extended sRGB. Values outside 0–1 can represent Display P3 colors. Keep those numbers when changing just the geometry. A solid color on a gradient patch can also be a hex string.
 
 The **Gradient** output paints a view, rectangle, ellipse or screen in place of its fill. Single-color inputs such as text color take **First Color**. A **Gradient Fill** layer becomes a view that fills its parent, with a patch for its type, positions and colors. Tango reads stop colors in the import’s color space and draws them in sRGB.
 
@@ -943,6 +948,7 @@ The open-source Origami engine doesn’t sample the picture on **Accent Color**.
 Select an imported text layer to edit **Character Spacing**, **Line Height**, **Paragraph Spacing** and **Text Transform**, or connect cables to them. Clear Character Spacing or Line Height to return to Auto. Text Transform changes how the text appears, not the words stored in the document.
 
 A **Font Face** patch splits a connected font name into family, weight and italic. Tango draws and measures variable fonts by face name. It keeps the original axes and text and color style IDs for inspection, not as live style links. In `get_document`, look for `origami_text` on the view or patch. A styled range stores its own references after its 11 style values.
+Connect the original font object to **Text Style** to keep its axes on the range. Edit the face name directly or choose **Edit JSON** in the Inspector to change the descriptor. **Text Style Builder** combines up to 100 ranges in input order.
 
 If an imported **Interaction** or **Layer Info** refers to a missing view, Tango keeps the patch and its cables. Select the patch and choose a view in **Layer** to repair it without rewiring. A connected Layer cable overrides that choice.
 

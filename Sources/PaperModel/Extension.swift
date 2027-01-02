@@ -353,7 +353,7 @@ extension ExtensionManifest {
             var id: String
             var name: String?
             var type: PortType
-            var `default`: Plain?
+            var `default`: Value.Plain?
             var options: [String]?
         }
         struct Patch: Decodable {
@@ -392,20 +392,6 @@ extension ExtensionManifest {
         var patches: [Patch]?
         var views: [View]?
         var components: [String]?
-    }
-
-    /// Any JSON, read as values: what a default is written as in a manifest.
-    private struct Plain: Decodable {
-        let value: Value
-        init(from decoder: Decoder) throws {
-            let container = try decoder.singleValueContainer()
-            if let flag = try? container.decode(Bool.self) { value = .bool(flag) }
-            else if let number = try? container.decode(Double.self) { value = .number(number) }
-            else if let text = try? container.decode(String.self) { value = .text(text) }
-            else if let items = try? container.decode([Plain].self) { value = .array(items.map(\.value)) }
-            else if let fields = try? container.decode([String: Plain].self) { value = .object(fields.mapValues(\.value)) }
-            else { throw DecodingError.dataCorruptedError(in: container, debugDescription: "not a value") }
-        }
     }
 
     private static func describe(_ error: DecodingError) -> String {

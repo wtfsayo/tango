@@ -2522,6 +2522,9 @@ nonisolated struct OrigamiGraph {
                         guard let slot = source.vectorIndex(tag: port.tag, input: input, index: index),
                               nativePorts.indices.contains(slot) else { continue }
                         alias = nativePorts[slot].id
+                    case ("textStyle", _) where input && port.tag != 0:
+                        guard let key = port.textStyleInput else { continue }
+                        alias = key
                     case ("textStyle", _), ("textStyles", _):
                         alias = index < nativePorts.count ? nativePorts[index].id : nil
                     case (PatchKind.view, "width"): alias = "strokeWidth"
@@ -2645,7 +2648,7 @@ nonisolated struct OrigamiGraph {
                     } else if input, !isLayer, port.isFontValue || (node.kind == "textStyle" && match.id == "font"),
                               let font = try fontLiteral(port),
                               let literal = match.type == .json ? font as Value? : Value.text(OrigamiTextFace.name(from: font)).coerced(to: match.type) {
-                        // A font value a Value holds whole, and a Text Style takes by its name.
+                        // Value and Text Style keep the whole font, including any axes.
                         mutable.inputs[match.id] = literal
                         if match.id == "font", case .object = font { mutable.origamiTextSource = ["font": font] }
                     } else if input, !isLayer, match.type == .json,
@@ -2657,8 +2660,8 @@ nonisolated struct OrigamiGraph {
                        let raw = valueTables[port.id] ?? port.defaultTable, let value = try buffer.value(raw) {
                         // Legacy color is a Float4 here. Only COLOR clamps before interpolation.
                         mutable.inputs[match.id] = OrigamiVec4.read(value)
-                    } else if input, match.type == .color, node.kind == "origamiTransition",
-                              let gradient = try transitionGradient(source, port: port) {
+                    } else if input, match.type == .color, node.kind == "origamiTransition" || node.kind == "origamiCombiner",
+                              let gradient = try blendGradientLiteral(source, port: port) {
                         mutable.inputs[match.id] = gradient.value
                     } else if input, match.type == .color,
                               node.kind == "origamiCombiner" || node.kind == "origamiTransition" ||
@@ -2675,6 +2678,9 @@ nonisolated struct OrigamiGraph {
                               let value = values[port.id] ?? port.defaultValue {
                         let pair = OrigamiSpacing.pair(value)
                         mutable.inputs[match.id] = port.type == 19 ? pair.arrayValue[0] : pair
+                    } else if input, !isLayer, match.type == .array, port.type == 18 {
+                        // A builder or a relay can hold Text Attributes without a cable.
+                        mutable.inputs[match.id] = try scalarLiteral(port, builtin: source.builtin)
                     } else if input, match.type == .array, let value = try arrayLiteral(port) {
                         mutable.inputs[match.id] = value
                     } else if input, node.kind == "value", match.type == .number, case let .color(radii)? = values[port.id] ?? port.defaultValue {

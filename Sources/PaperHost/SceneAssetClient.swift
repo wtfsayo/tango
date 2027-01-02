@@ -10,6 +10,7 @@ import PaperRender
 public struct SceneAssetClient {
     public var assets: () -> [String: Data]
     public var fetches: () -> Bool
+    var networkModel: ((String) -> URL?)?
 
     public init(assets: @escaping () -> [String: Data], fetches: @escaping () -> Bool) {
         self.assets = assets
@@ -21,6 +22,7 @@ public struct SceneAssetClient {
     }
 
     public func model(_ name: String) -> URL? {
+        if let file = networkModel?(name) { return file }
         if let poly = PolyHaven.Name(name) { return PolyHavenFiles.shared.model(poly, assets: assets(), fetches: fetches()) }
         return VideoFiles.assetURL(for: name, assets: assets())
     }
@@ -50,4 +52,26 @@ public struct SceneAssetClient {
         renderer.textureFiles = { client.texture($0) }
         renderer.modelMaps = { client.modelMaps($0) }
     }
+}
+
+/// A response never chooses the file name or shares a directory with other assets.
+/// Model I/O can read the file until the last output releases it or the host closes.
+nonisolated final class NetworkModelFile: OrigamiBase64Resources.ModelFile {
+    let url: URL
+
+    init?(_ bytes: Data) {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        url = folder.appendingPathComponent("mesh.obj")
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        } catch { return nil }
+        do {
+            try bytes.write(to: url, options: .withoutOverwriting)
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            return nil
+        }
+    }
+
+    deinit { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 }

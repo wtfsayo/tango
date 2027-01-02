@@ -3,6 +3,7 @@ import Testing
 import PaperModel
 import PaperEngine
 import PaperHost
+import PaperRender
 @testable import PaperEditor
 
 /// Origami's Network Request (builtin 11000, `builtin.network.request`) imports as the
@@ -95,7 +96,61 @@ import PaperHost
         return try PaperModel.Document.decode(from: package.document.encoded())
     }
 
-    private static func fixture() -> Data {
+    @Test @MainActor func modelResponseReopensOffAndDrivesTheSceneOnlyForThisRun() throws {
+        try #require(LayerRenderer.drawsScenes)
+        let imported = try OrigamiImport.load(Self.fixture(resultType: 29))
+        let graph = imported.package.document.graph
+        let request = try #require(graph.nodes.first { $0.name == "Fetch People" })
+        #expect(request.valueType == .text)
+        #expect(request.inputs["resultType"] == .text("3D Model"))
+        #expect(!imported.warnings.contains { $0.contains("reads the response as") })
+
+        let object = SceneObject(id: "mesh", shape: .model)
+        var document = SceneViewTests.document([object])
+        let view = try #require(document.screen.children.first)
+        let node = try #require(document.graph.viewNode(layer: view.id))
+        let pulse = try #require(graph.connection(into: .init(node: request.id, port: "request"))?.from)
+        let start = try #require(graph.nodes.first { $0.id == pulse.node })
+        _ = document.graph.add(start)
+        _ = document.graph.add(request)
+        document.graph.connect(from: pulse, to: .init(node: request.id, port: "request"))
+        let result = PortRef(node: request.id, port: "result")
+        document.graph.connect(from: result, to: .init(node: node.id, port: SceneUse.portID(object: object.id, "model")))
+        let refused = Runtime(document: try Self.reopen(document))
+        var sent: [NetworkRequest] = []
+        refused.requestHandler = { sent.append($0) }
+        refused.tick(dt: 0)
+        #expect(sent.isEmpty)
+        #expect(refused.outputValue(.init(node: request.id, port: "error")) == .text(OrigamiNetworkRequest.consentRefusal))
+
+        #expect(document.graph.update(request.id) { $0.inputs[OrigamiNetworkRequest.consentPort] = .bool(true) })
+        let package = DocumentPackage(document: try Self.reopen(document), assets: [:])
+        let host = PrototypeHost(package: package, sendsRequests: false, startsAtOnce: false)
+        defer { if !host.isStopped { host.stop() } }
+        host.runtime.requestHandler = { sent.append($0) }
+        let mesh = Data("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".utf8)
+        for run in 1...2 {
+            host.runtime.tick(dt: 0)
+            #expect(sent.count == run)
+            host.runtime.complete(try #require(sent.last).id, with: NetworkResponse(status: 200, body: mesh))
+            host.runtime.tick(dt: 0)
+            let name = try #require(host.runtime.outputValue(result)?.textValue)
+            #expect(host.assets[name] == nil)
+            #expect(host.renderer.videoURL?(name) == nil)
+            let url = try #require(host.renderer.modelURL?(name))
+            #expect(url.isFileURL && url.pathExtension == "obj")
+            #expect(try Data(contentsOf: url) == mesh)
+            host.renderCurrent()
+            let loaded = try #require(host.renderer.sceneModels[name])
+            #expect(loaded !== SceneSpace.Model.empty)
+            #expect(host.renderer.modelURL?(name) == url)
+            if run == 1 { host.runtime.restart() } else { host.stop() }
+            #expect(host.renderer.modelURL?(name) == nil)
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+        }
+    }
+
+    private static func fixture(resultType: UInt64 = 13) -> Data {
         var b = OrigamiFixture.Builder()
         let root = b.file()
         let graph = b.table(11, [9, 10])
@@ -198,9 +253,9 @@ import PaperHost
             (27, 1007, "Disable Timeout", 5, 0, .bool(true)),
             (28, 1009, "Expect GraphQL Stream", 5, 0, .bool(false)),
             (29, 1002, "Request", 5, 1, nil),
-            (30, UInt64.max, "", 13, 0, nil),
+            (30, UInt64.max, "", resultType, 0, nil),
         ], [
-            (31, 1011, "Loading", 5, 0, nil), (32, 1012, "Result", 13, 0, nil), (33, 1013, "Error", 5, 0, nil),
+            (31, 1011, "Loading", 5, 0, nil), (32, 1012, "Result", resultType, 0, nil), (33, 1013, "Error", 5, 0, nil),
             (34, 1014, "Error", 13, 0, nil), (35, 1015, "Headers", 13, 0, nil),
         ])
         // Saved by prototype, without tags or names: the prototype's order, typed Image.
