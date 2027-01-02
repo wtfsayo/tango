@@ -4,14 +4,14 @@ extension PatchGuide {
             "Plays feedback on a phone. A Mac trackpad uses alignment for selections and notifications, and level change for impacts.",
             inputs: [
                 "play": "A pulse plays the current type once.",
-                "type": "0 selects, 1–3 give light, medium and heavy impacts, 4–6 signal success, warning and error, and 7 plays File.",
-                "file": "An Apple haptic pattern (AHAP) as JSON. Use haptic events only.",
+                "type": "Choose Selection (0), an impact (1–3), a notification (4–6) or Custom Pattern (7).",
+                "file": "For Custom Pattern, choose Edit JSON and paste an Apple haptic pattern (AHAP) or cable in a JSON object. Use haptic events only, not audio or file paths.",
             ],
             tags: ["phone", "impact", "notification", "ahap"]
         ),
         "origamiHapticmacOS": PatchGuide(
             "Plays feedback on a Mac trackpad that supports it. A phone ignores this patch.",
-            inputs: ["play": "A pulse plays the current type once.", "type": "0 for alignment, 1 for level change."],
+            inputs: ["play": "A pulse plays the current type once.", "type": "Choose Alignment (0) or Level Change (1)."],
             tags: ["trackpad", "alignment", "level change"]
         ),
         "origamiVibrate": PatchGuide(
@@ -22,8 +22,8 @@ extension PatchGuide {
             "Requests the selected feedback from the player. Played Frame records the request even without hardware.",
             inputs: [
                 "play": "A pulse requests feedback once.",
-                "type": "0 vibrates, 1 selects, 2–4 give light through heavy impacts, 5–7 signal success, warning and error, 8–9 give alignment and level change, and 10 plays AHAP.",
-                "ahap": "An Apple haptic pattern as JSON. Use haptic events only.",
+                "type": "Choose Vibrate (0), Selection (1), an impact (2–4), a notification (5–7), Alignment (8), Level Change (9) or Custom Pattern (iOS) (10).",
+                "ahap": "For Custom Pattern (iOS), choose Edit JSON and paste an Apple haptic pattern or cable in a JSON object. Use haptic events only, not audio or file paths.",
             ],
             outputs: ["playedFrame": "The frame number on a Play pulse, otherwise 0."],
             tags: ["feedback", "impact", "ahap"]

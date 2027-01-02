@@ -65,7 +65,8 @@ import PaperEngine
         ])
         let layer = try #require(graph.layers[1])
         #expect(layer.kind == .view && layer.value(.clips) == .bool(true))
-        #expect(layer.children.map(\.name) == ["Map", "Map (Loading)", "Pin", "User Location", "Scale"])
+        #expect(layer.children.map(\.name) == ["Map", "Map (Loading)", "Pin", "User Location", "Scale", "Compass"])
+        #expect(layer.children[5].value(.visible) == .bool(false) && layer.children[5].children.map(\.name) == ["Needle"])
         #expect(layer.children[3].value(.visible) == .bool(false) && layer.children[3].children.map(\.name) == ["User Dot"])
         #expect(layer.children.prefix(2).allSatisfy { $0.kind == .image && $0.value(.contentMode) == .text("Stretch") })
         #expect(layer.children[2].children.map(\.name) == ["Marker", "Pin Image", "Callout"])
@@ -74,10 +75,10 @@ import PaperEngine
         let patch = try #require(graph.generated.first { $0.kind == OrigamiMapView.kind })
         #expect(patch.inputs["center"] == .point(.init(x: 37.7749, y: -122.4194)))
         #expect(patch.inputs["style"] == .number(1) && patch.inputs["showPOI"] == .bool(false) && patch.inputs["appearance"] == .number(2))
-        #expect(patch.inputs["showScale"] == .bool(false))
+        #expect(patch.inputs["showScale"] == .bool(false) && patch.inputs["showCompass"] == .bool(false))
         #expect(patch.inputs["userLocationMode"] == .number(0) && patch.inputs["useDeviceLocation"] == .bool(false))
         for (port, name) in [(11 as UInt64, "enable"), (14, "center"), (15, "span"), (17, "style"), (18, "showPOI"),
-                             (19, "showScale"), (21, "userLocationMode"), (22, "appearance")] {
+                             (19, "showScale"), (20, "showCompass"), (21, "userLocationMode"), (22, "appearance")] {
             #expect(graph.routedInputs[1]?[port] == PortRef(node: patch.id, port: name))
         }
         for (port, name) in [(31 as UInt64, "loading"), (32, "regionChanged"), (33, "visibleCenter"), (34, "visibleSpan"),
@@ -126,6 +127,80 @@ import PaperEngine
         #expect(pulses > 0 && panned.x > scrolled.x && abs(panned.y - center.y) < 1e-9)
     }
 
+    @Test func anAgentMapStaysTogetherThroughPlacementDuplicationAndDeletion() throws {
+        let store = DocumentStore()
+        let card = store.addView(.view)
+        let result = AssistantToolbox(store: store).call("edit_document", input: ["operations": [
+            ["op": "add_patch", "kind": OrigamiMapView.kind, "inside": card.uuidString],
+        ]])
+        #expect(!result.isError, "\(result.text)")
+        let map = try #require(store.document.layer(card)?.children.first)
+        let original = try #require(store.document.graph.nodes.first { $0.kind == OrigamiMapView.kind })
+        let copy = try #require(store.duplicateView(map.id))
+        store.deleteViews([map.id])
+        let document = try DocumentPackage(archive: store.package.archived()).document
+        let nodes = document.graph.nodes
+        #expect(document.graph.node(original.id) == nil)
+        let region = try #require(nodes.first { $0.kind == OrigamiMapView.kind })
+        #expect(region.layerID == copy && region.inputs["identity"] == .text(region.id.uuidString))
+        #expect(nodes.filter { $0.kind == "origamiConvertPosition" }.map { $0.inputs["to"] } ==
+                Array(repeating: .text(copy.uuidString), count: 3))
+        let pins = try #require(nodes.first { $0.kind == OrigamiMapPins.kind })
+        #expect(document.graph.connection(into: .init(node: pins.id, port: "center"))?.from ==
+                PortRef(node: region.id, port: "visibleCenter"))
+        let runtime = Runtime(document: document)
+        for _ in 0..<4 { runtime.tick(dt: 1 / 60) }
+        #expect((runtime.outputValue(.init(node: region.id, port: "visibleSpan"))?.pointValue.x ?? 0) > 0)
+    }
+
+    @Test func copyingAMapKeepsItsOwnGesturesAndPinPictures() throws {
+        let center = OrigamiMapView.defaultCenter
+        let file = "42.png"
+        let pins = Value.array([.object(["id": .text(file), "title": .text(file), "image": .text(file),
+                                         "latitude": .number(center.x), "longitude": .number(center.y)])])
+        let (graph, document) = try imported(values: [16: pins], prepare: { $0.resourceNames[42] = file },
+            pictures: [42: .init(type: 7, size: .init(width: 48, height: 24), scale: 2, name: "Shop.png")])
+        let image = ImageImportTests.png(width: 48, height: 24)
+        let source = DocumentStore(package: .init(document: document, assets: [file: image]))
+        let original = try #require(graph.layers[1])
+        source.selectedLayers = [original.id]
+        let target = DocumentStore()
+        target.addAsset(ImageImportTests.png(width: 8, height: 4), named: file)
+        target.addAsset(Data([0]), named: "tone.wav")
+        #expect(target.insert(source.fragmentOfSelectedLayers()))
+        let saved = try DocumentPackage(archive: target.package.archived())
+        let map = try #require(saved.document.screen.children.first)
+        let nodes = saved.document.graph.nodes
+        let region = try #require(nodes.first { $0.kind == OrigamiMapView.kind })
+        let reader = try #require(nodes.first { $0.kind == OrigamiMapPins.kind })
+        #expect(region.inputs["identity"] == .text(region.id.uuidString))
+        #expect(map.id != original.id)
+        #expect(nodes.filter { $0.kind == "origamiConvertPosition" }.map { $0.inputs["to"] } ==
+                Array(repeating: .text(map.id.uuidString), count: 3))
+        #expect(saved.assets["42 2.png"] == image)
+        let runtime = Runtime(document: saved.document)
+        for _ in 0..<4 { runtime.tick(dt: 1 / 60) }
+        func pin(_ port: String) -> Value? { runtime.outputValue(.init(node: reader.id, port: port)) }
+        #expect(pin("image") == .text("42 2.png"))
+        #expect(pin("pinWidth") == .number(24))
+        #expect(pin("title") == .text(file))
+        let draw = try #require(runtime.resolved.find(map.id))
+        let before = runtime.outputValue(.init(node: region.id, port: "visibleCenter"))
+        runtime.send(.touchDown(draw.origin + Point2(x: 50, y: 80)))
+        runtime.tick(dt: 1 / 60)
+        for x in stride(from: 60, through: 110, by: 10) {
+            runtime.send(.touchMoved(draw.origin + Point2(x: Double(x), y: 80)))
+            runtime.tick(dt: 1 / 60)
+        }
+        #expect(runtime.outputValue(.init(node: region.id, port: "visibleCenter")) != before)
+        let toolbox = AssistantToolbox(store: target)
+        #expect(throws: AssistantToolbox.Problem.self) { try toolbox.replaceAsset("42 2.png", with: "tone.wav") }
+        try toolbox.replaceAsset("42 2.png", with: file)
+        let updated = try #require(target.document.graph.node(reader.id)?.inputs["annotations"])
+        #expect(updated == pins)
+        #expect(AssetUsage(of: file, in: target.document, registry: target.registry).references.count == 1)
+    }
+
     @Test func viewerScrollReachesAReopenedMapWithoutAMousePatch() throws {
         let (graph, document) = try imported(values: [:])
         let map = try #require(graph.generated.first { $0.kind == OrigamiMapView.kind })
@@ -159,7 +234,8 @@ import PaperEngine
         let scale = try #require(graph.warnings.first { $0.contains("Show Scale") })
         #expect(scale.contains("top left corner") && scale.contains("Scale Units"))
         let compass = try #require(graph.warnings.first { $0.contains("(Show Compass)") })
-        #expect(compass.contains("draws no compass") && compass.contains("Map Rotation"))
+        #expect(compass.contains("top right corner") && compass.contains("back to north"))
+        #expect(graph.generated.first { $0.kind == OrigamiMapView.kind }?.inputs["showCompass"] == .bool(true))
         let pinWarning = try #require(graph.warnings.first { $0.contains("draws its pins (Annotations) itself") })
         #expect(pinWarning.contains("at most 100 pins") && pinWarning.contains("Tapping a pin selects it"))
         #expect(!pinWarning.contains("selecting a pin"), "selection is shown now")

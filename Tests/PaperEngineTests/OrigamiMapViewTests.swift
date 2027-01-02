@@ -810,6 +810,193 @@ import Testing
         _ = try expectScale(copy, row: 1)
     }
 
+    /// Where the middle of a map's compass is, from the map's top left corner.
+    static let compassSpot = Point2(x: size.width - OrigamiMapView.compassInset - OrigamiMapView.compassSize / 2,
+                                    y: OrigamiMapView.compassInset + OrigamiMapView.compassSize / 2)
+
+    /// A trackpad pinch about the middle of the map at `corner` that turns it `degrees`.
+    func turn(_ runtime: Runtime, at corner: Point2, by degrees: Double) {
+        runtime.send(.pinchBegan(corner + Point2(x: Self.size.width / 2, y: Self.size.height / 2)))
+        runtime.tick(dt: frame)
+        runtime.send(.pinchChanged(scale: 1, rotation: degrees))
+        runtime.tick(dt: frame)
+        runtime.send(.pinchEnded)
+        _ = runtime.settle(within: 2)
+    }
+
+    /// `taps` taps at `point`, then, with `rest`, time for them to be no double tap's first.
+    func tap(_ runtime: Runtime, at point: Point2, taps: Int = 1, rest: Bool = false) {
+        for _ in 0..<taps {
+            runtime.send(.touchBegan(id: 0, point))
+            runtime.tick(dt: frame)
+            runtime.send(.touchEnded(id: 0, point))
+            runtime.tick(dt: frame)
+        }
+        guard rest else { return }
+        for _ in 0..<Int((GestureMetrics.doubleTapInterval / frame).rounded(.up)) + 2 { runtime.tick(dt: frame) }
+    }
+
+    @Test(arguments: [false, true])
+    func theCompassShowsOnlyWhileTheMapIsTurnedAndATapTurnsItBackToNorth(repeated: Bool) throws {
+        var map = make()
+        var corner = Self.corner
+        if repeated {
+            var document = map.document
+            let view = try #require(document.graph.viewNode(layer: map.layer))
+            corner.y = 350
+            let positions = document.graph.add(PatchNode(kind: "loopBuilder",
+                inputs: ["value0": .number(Self.corner.y), "value1": .number(corner.y)], valueType: .number, inputCount: 2))
+            document.graph.connect(from: .init(node: positions, port: "loop"), to: .init(node: view.id, port: "y"))
+            let reopened = try Document.decode(from: document.encoded())
+            map = Map(document: reopened, runtime: Runtime(document: reopened), patch: map.patch, layer: map.layer)
+            for _ in 0..<4 { map.runtime.tick(dt: frame) }
+        }
+        let row = repeated ? 1 : 0
+        let runtime = map.runtime
+        func values(_ port: String) -> [Value] { runtime.outputValues(.init(node: map.patch, port: port)) }
+        func value(_ port: String) -> Value { values(port)[row] }
+        func rotation() -> Double { value("rotation").numberValue }
+        func compass() -> ResolvedLayer? {
+            Self.copies(of: map.layer, in: runtime.resolved)[row].children.first { $0.name == "Compass" }
+        }
+        let spot = corner + Self.compassSpot
+        try #require(values("showsCompass").count == row + 1)
+        #expect(values("showsCompass").allSatisfy { $0 == .bool(false) } && compass() == nil)
+
+        // North up, the compass is hidden and its corner is the map's: a double tap there zooms.
+        let span = value("visibleSpan").pointValue
+        tap(runtime, at: spot, taps: 2)
+        #expect(runtime.settle(within: 2))
+        #expect(abs(value("visibleSpan").pointValue.y - span.y / 2) < 1e-9 && rotation() == 0)
+
+        // Turned, it shows in the top right corner, its needle pointing north.
+        turn(runtime, at: corner, by: 30)
+        #expect(abs(rotation() - 30) < 1e-9 && value("showsCompass") == .bool(true))
+        if repeated { #expect(values("showsCompass")[0] == .bool(false) && values("rotation")[0] == .number(0)) }
+        let dial = try #require(compass())
+        #expect(dial.origin == Point2(x: 252, y: OrigamiMapView.compassInset) && dial.size == Size2(width: 40, height: 40))
+        #expect(dial.isEnabled)
+        let needle = try #require(dial.children.first { $0.name == "Needle" })
+        #expect(abs(needle.rotation - 30) < 1e-9 && needle.children.map(\.name) == ["North", "N"])
+        let letter = try #require(needle.children.first { $0.name == "N" })
+        #expect(abs(letter.origin.x + letter.size.width / 2 - dial.size.width / 2) < 1e-6)
+        #expect(letter.origin.y > 0 && letter.origin.y + letter.size.height < dial.size.height)
+
+        // A drag from the compass still pans the map and leaves it turned.
+        let center = value("visibleCenter")
+        runtime.send(.touchBegan(id: 0, spot))
+        runtime.tick(dt: frame)
+        for step in 1...10 {
+            runtime.send(.touchChanged(id: 0, spot + Point2(x: -4 * Double(step), y: 3 * Double(step))))
+            runtime.tick(dt: frame)
+        }
+        runtime.send(.touchEnded(id: 0, spot + Point2(x: -40, y: 30)))
+        #expect(runtime.settle(within: 5))
+        #expect(value("visibleCenter") != center && abs(rotation() - 30) < 1e-9 && compass() != nil)
+
+        // Show Compass off hides it, and its corner takes no tap for it.
+        map = map.edit("showCompass", .bool(false))
+        runtime.tick(dt: frame)
+        #expect(values("showsCompass").allSatisfy { $0 == .bool(false) } && compass() == nil)
+        tap(runtime, at: spot, rest: true)
+        #expect(runtime.settle(within: 2))
+        #expect(abs(rotation() - 30) < 1e-9)
+        map = map.edit("showCompass", .bool(true))
+        runtime.tick(dt: frame)
+        #expect(value("showsCompass") == .bool(true) && compass() != nil)
+
+        /// Taps the compass and reads the turn every frame until the map settles.
+        func unturn() -> (turns: [Double], pulses: Int) {
+            tap(runtime, at: spot)
+            var turns: [Double] = [], pulses = 0
+            for _ in 0..<120 {
+                runtime.tick(dt: frame)
+                turns.append(rotation())
+                if value("regionChanged").pulseValue { pulses += 1 }
+                if repeated { #expect(values("rotation")[0] == .number(0)) }
+            }
+            return (turns, pulses)
+        }
+
+        // A tap on it turns the map back to north about its middle, over a few frames, keeping the zoom.
+        let held = value("visibleCenter").pointValue
+        let perPoint = Self.turn(30, span: value("visibleSpan").pointValue).perPoint
+        _ = map.requests()
+        let back = unturn()
+        #expect(back.turns.last == 0 && back.pulses > 0)
+        #expect(back.turns.contains { $0 > 0 && $0 < 30 }, "it turns back, not at once")
+        #expect(zip(back.turns, back.turns.dropFirst()).allSatisfy { $1 <= $0 }, "counterclockwise, the short way")
+        #expect(Self.same(value("visibleCenter").pointValue, held))
+        #expect(abs(Self.turn(0, span: value("visibleSpan").pointValue).perPoint - perPoint) < 1e-9 * perPoint)
+        #expect(value("showsCompass") == .bool(false) && compass() == nil)
+        #expect(runtime.settle(within: 2))
+        let requests = map.requests()
+        #expect(requests.count == 1 && requests.first?.size == Self.size, "one north-up picture once it stops")
+
+        // From 300° the short way is clockwise, through 360.
+        turn(runtime, at: corner, by: -60)
+        #expect(abs(rotation() - 300) < 1e-9 && abs((compass()?.children.first?.rotation ?? 0) - 300) < 1e-9)
+        let forward = unturn()
+        #expect(forward.turns.last == 0 && forward.turns.contains { $0 > 300 && $0 < 360 })
+        #expect(forward.turns.allSatisfy { $0 == 0 || $0 >= 300 })
+
+        // A pinch takes over from the compass and leaves the map where it was turned to.
+        turn(runtime, at: corner, by: 90)
+        tap(runtime, at: spot)
+        for _ in 0..<120 where rotation() == 90 { runtime.tick(dt: frame) }
+        runtime.send(.pinchBegan(corner + Point2(x: 150, y: 100)))
+        runtime.tick(dt: frame)
+        runtime.send(.pinchChanged(scale: 1, rotation: 10))
+        runtime.tick(dt: frame)
+        let stopped = rotation()
+        runtime.send(.pinchEnded)
+        #expect(runtime.settle(within: 2))
+        #expect(stopped > 10 && stopped < 100 && rotation() == stopped && compass() != nil)
+    }
+
+    @Test func eachRepeatedMapShowsItsOwnCompassFromAnEditableCableAfterReopening() throws {
+        let map = make()
+        var document = map.document
+        let view = try #require(document.graph.viewNode(layer: map.layer))
+        let positions = document.graph.add(PatchNode(kind: "loopBuilder",
+            inputs: ["value0": .number(Self.corner.y), "value1": .number(350)], valueType: .number, inputCount: 2))
+        document.graph.connect(from: .init(node: positions, port: "loop"), to: .init(node: view.id, port: "y"))
+        let shows = document.graph.add(PatchNode(kind: "loopBuilder",
+            inputs: ["value0": .bool(false), "value1": .bool(true)], valueType: .bool, inputCount: 2))
+        document.graph.connect(from: .init(node: shows, port: "loop"), to: .init(node: map.patch, port: "showCompass"))
+        var reopened = try Document.decode(from: document.encoded())
+        let runtime = Runtime(document: reopened)
+        for _ in 0..<4 { runtime.tick(dt: frame) }
+        func values(_ port: String) -> [Value] { runtime.outputValues(.init(node: map.patch, port: port)) }
+        func compasses() -> [Bool] {
+            Self.copies(of: map.layer, in: runtime.resolved).map { $0.children.contains { $0.name == "Compass" } }
+        }
+        let corners = [Self.corner, Point2(x: Self.corner.x, y: 350)]
+        for corner in corners { turn(runtime, at: corner, by: 30) }
+        try #require(values("rotation").count == 2)
+        #expect(values("rotation").allSatisfy { abs($0.numberValue - 30) < 1e-9 })
+        #expect(values("showsCompass") == [.bool(false), .bool(true)] && compasses() == [false, true])
+
+        // Only the map that shows its compass turns back when its corner is tapped.
+        tap(runtime, at: corners[0] + Self.compassSpot, rest: true)
+        #expect(runtime.settle(within: 2))
+        #expect(abs(values("rotation")[0].numberValue - 30) < 1e-9)
+        tap(runtime, at: corners[1] + Self.compassSpot)
+        #expect(runtime.settle(within: 2))
+        #expect(abs(values("rotation")[0].numberValue - 30) < 1e-9 && values("rotation")[1] == .number(0))
+        #expect(compasses() == [false, false])
+
+        // The cabled loop stays editable: the first map's compass shows too.
+        let index = try #require(reopened.graph.nodes.firstIndex { $0.id == shows })
+        reopened.graph.nodes[index].inputs["value0"] = .bool(true)
+        runtime.update(document: reopened)
+        for _ in 0..<2 { runtime.tick(dt: frame) }
+        #expect(values("showsCompass") == [.bool(true), .bool(false)] && compasses() == [true, false])
+        tap(runtime, at: corners[0] + Self.compassSpot)
+        #expect(runtime.settle(within: 2))
+        #expect(values("rotation") == [.number(0), .number(0)] && compasses() == [false, false])
+    }
+
     /// Sets the device's fix as Tango's location service publishes it.
     static func locate(_ runtime: Runtime, _ fix: Point2?) {
         if let fix {

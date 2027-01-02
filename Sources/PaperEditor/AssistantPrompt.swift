@@ -335,7 +335,15 @@ public enum AssistantPrompt {
         to `view_prototype` to see the exact frame currently showing in the designer's live Viewer \
         (including scroll position, open sheets, and tuned design tools).
         \(recording ? recordingAdvice + "\n" : "")- For something that is held or dragged, `interact_prototype` runs several touches \
-        and takes a picture at each `look`: `down`, `look`, `move`, `look`, `up`.
+        and takes a picture at each `look`: `down`, `look`, `move`, `look`, `up`. \
+        For overlapping touches, give each `down` a distinct `finger` from 1 through 10 \
+        (default 1). Use that number on `move` and `up` to move or lift just that finger. \
+        A tap or drag needs one free finger and a pinch needs two; the others stay down. \
+        To change a held finger’s simulated pressure without moving it, use \
+        `{"do":"force","finger":3,"value":1.5}` with a finite value from 0 to 10.
+        - For Keyboard and Origami Keyboard, use `{"do":"keyDown","key":"A"}`, `look`, then \
+        `{"do":"keyUp","key":"A"}`. Keys can overlap. Match the exact characters, including case \
+        and a literal space for Origami’s space bar. `type` and `press` (return or delete) edit focused text instead.
         - Look at a layout at another size too: `view_prototype` with `size` {width, height} \
         draws it there without changing the document. Try one narrower and shorter and one wider \
         and taller than the screen; nothing should be cut off, overlap or float in the wrong place.

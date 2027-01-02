@@ -193,8 +193,10 @@ public enum OrigamiMapProjection {
 /// visible region, moves it with the view's Pan, Pinch and double Tap, turns it with the
 /// Pinch's Rotation as MKMapView's rotate gesture does, and shows north-up pictures of it
 /// that the host draws once the region settles (`OrigamiMapViewRequest`), turned with the
-/// map. Its first seven outputs are MapViewLayerPatch's, which Origami reads back from a
-/// live MKMapView (MapViewLayerPatch.cpp, DRMapView.mm).
+/// map. Show Compass (MapViewLayerPatch's 12007) shows a compass while the map is turned,
+/// as MapKit's does, whose tap turns it back to north. Its first seven outputs are
+/// MapViewLayerPatch's, which Origami reads back from a live MKMapView
+/// (MapViewLayerPatch.cpp, DRMapView.mm).
 public enum OrigamiMapView {
     public static let kind = "origamiMapView"
     /// MapViewLayerPatch's prototype defaults for Map Center and Map Span.
@@ -214,6 +216,10 @@ public enum OrigamiMapView {
     public static let scaleMostWidth = 100.0
     /// A map with less room than this for the bar shows no scale.
     public static let scaleLeastRoom = 24.0
+    /// Show Compass's dial: this many points across, this far in from the map's top right
+    /// corner, as `scaleInset` is from its top left.
+    public static let compassSize = 40.0
+    public static let compassInset = 8.0
     /// MapKit's Earth radius (WGS 84's semi-major axis), as `MKMetersPerMapPointAtLatitude`
     /// measures a map point.
     static let earthRadius = 6_378_137.0
@@ -287,6 +293,12 @@ public enum OrigamiMapView {
         var elapsed: Double
     }
 
+    /// A tap on the compass turning the map back to north from `from` degrees.
+    struct Unturn: Sendable {
+        var from: Double
+        var elapsed: Double
+    }
+
     /// One map: MapViewLayerPatch's state and the MKMapView's, per loop row.
     struct State: Sendable {
         var token = UUID().uuidString
@@ -305,6 +317,7 @@ public enum OrigamiMapView {
         var pinch: Double?
         var coast: Point2?
         var zoom: Zoom?
+        var unturn: Unturn?
         var shown: Picture?
         var pending: Picture?
         var failed: Picture?
@@ -354,7 +367,7 @@ public enum OrigamiMapView {
 
     public static let definition = PatchDefinition(
         kind: kind, name: "Map View", category: .media,
-        summary: "An imported Origami Map View: keeps the region a map shows, pans, zooms and turns it with the view's gestures, and reports it back, with the device's location once allowed.",
+        summary: "A map in a view, as Origami's Map View: keeps the region it shows, pans, zooms and turns it with the view's gestures, and reports it back, with the device's location once allowed.",
         inputs: [
             PortSpec("enable", "Enable", .bool, .bool(true)),
             PortSpec("center", "Map Center", .point, .point(defaultCenter)),
@@ -384,6 +397,8 @@ public enum OrigamiMapView {
             PortSpec("useDeviceLocation", "Use Device Location", .bool, .bool(false)),
             PortSpec("pinchRotation", "Pinch Rotation", .number),
             PortSpec("panTranslation", "Pan Translation", .point),
+            PortSpec("showCompass", "Show Compass", .bool, .bool(true)),
+            PortSpec("compassTap", "Compass Tap", .pulse),
         ],
         outputs: [
             PortSpec("loading", "Loading", .bool),
@@ -413,6 +428,8 @@ public enum OrigamiMapView {
             PortSpec("userX", "User Location X", .number),
             PortSpec("userY", "User Location Y", .number),
             PortSpec("rotation", "Map Rotation", .number),
+            PortSpec("showsCompass", "Shows Compass", .bool),
+            PortSpec("compassX", "Compass X", .number),
         ]
     ) { ctx in OrigamiMapView.evaluate(&ctx) }
 
@@ -514,6 +531,7 @@ public enum OrigamiMapView {
             state.pan = here
             state.coast = nil
             state.zoom = nil
+            state.unturn = nil
         } else if state.pan != nil {
             state.pan = nil
             if let affine {
@@ -523,6 +541,8 @@ public enum OrigamiMapView {
             }
         }
         if pinching, let affine {
+            // A pinch takes the turn over from the compass.
+            state.unturn = nil
             let scale = ctx.number(14)
             var factor = 1.0
             if let last = state.pinch, last > 0, scale > 0, scale.isFinite, scale != last { factor = scale / last }
@@ -571,6 +591,18 @@ public enum OrigamiMapView {
                 state.rect = interpolate(zooming.from, zooming.to, t * t * (3 - 2 * t), size: size)
                 state.zoom = t >= 1 ? nil : zooming
             }
+            // The compass turns the map back the short way about its middle, as long as a zoom.
+            if var unturning = state.unturn {
+                unturning.elapsed += ctx.dt
+                let t = Swift.min(Swift.max(unturning.elapsed / zoomDuration, 0), 1)
+                let back = unturning.from > 180 ? 360 - unturning.from : -unturning.from
+                state.rotation = t >= 1 ? 0 : OrigamiMapProjection.normalized(unturning.from + back * t * t * (3 - 2 * t))
+                state.unturn = t >= 1 ? nil : unturning
+            }
+            // MKMapView's compass: a tap on it while the map is turned turns it to north.
+            if ctx.pulse(28), ctx.bool(27), state.rotation != 0 {
+                state.unturn = Unturn(from: state.rotation, elapsed: 0)
+            }
             // DRMapView's double click: the region centers on the point and its span halves.
             if ctx.pulse(16), let affine {
                 let point = OrigamiMapProjection.mapPoint(affine.point(ctx.point(17)), in: state.rect, size: size,
@@ -618,7 +650,7 @@ public enum OrigamiMapView {
                 state.pending = nil
             }
         }
-        let interacting = panning || pinching || state.coast != nil || state.zoom != nil
+        let interacting = panning || pinching || state.coast != nil || state.zoom != nil || state.unturn != nil
         // Only a region that held still for a frame is drawn: the host is never asked per frame.
         if !interacting, !moved {
             func matches(_ picture: Picture?) -> Bool { picture.map { $0.rect == drawn && $0.look == look } ?? false }
@@ -671,6 +703,9 @@ public enum OrigamiMapView {
         write(state.shown, at: 8, visible: state.rect, rotation: state.rotation, size: size, into: &ctx)
         write(state.pending, at: 13, visible: state.rect, rotation: state.rotation, size: size, into: &ctx)
         ctx.outputs[26] = .number(state.rotation)
+        // MapKit's compass shows only on a turned map, in the top right corner.
+        ctx.outputs[27] = .bool(ctx.bool(27) && state.rotation != 0)
+        ctx.outputs[28] = .number((size.width - compassInset - compassSize).clampedFinite)
         // The scale follows the region every frame, as MapKit's does while the map moves.
         let bar = ctx.bool(6) ? scaleBar(of: state.rect, size: size, imperial: ctx.number(7).whole == 1) : nil
         ctx.outputs[18] = .bool(bar != nil)
@@ -689,8 +724,9 @@ public enum OrigamiMapView {
         ctx.outputs[5] = .bool(false)
         ctx.outputs[18] = .bool(false)
         ctx.outputs[23] = .bool(false)
+        ctx.outputs[27] = .bool(false)
         for index in [8, 13, 19] { ctx.outputs[index] = .text("") }
-        for index in [9, 10, 11, 12, 14, 15, 16, 17, 20, 21, 22, 24, 25, 26] { ctx.outputs[index] = .number(0) }
+        for index in [9, 10, 11, 12, 14, 15, 16, 17, 20, 21, 22, 24, 25, 26, 28] { ctx.outputs[index] = .number(0) }
     }
 
     private static func write(_ picture: Picture?, at index: Int, visible: OrigamiMapRect, rotation: Double, size: Size2,
@@ -734,10 +770,11 @@ public enum OrigamiMapView {
     /// The parts an imported Map View adds to its view: the two pictures it shows (the one
     /// drawn last, and over it the next one while it loads), the pins over them (a view
     /// repeated once per row of a Map Pins patch, holding a marker, a picture and the
-    /// callout a selected pin shows), the user location dot, the gestures that move it and
-    /// select its pins, the conversions that find where touches land in it and the Image
-    /// Info that says when a picture arrived. `patch` is returned with no literals set, for
-    /// the importer; the Map Pins patch is among `nodes`, with no Annotations.
+    /// callout a selected pin shows), the user location dot, the scale, the compass, the
+    /// gestures that move it, select its pins and tap its compass, the conversions that find
+    /// where touches land in it and the Image Info that says when a picture arrived. `patch`
+    /// is returned with no literals set, for the importer; the Map Pins patch is among
+    /// `nodes`, with no Annotations.
     public static func attach(to map: inout Layer, view: PatchNode) -> (patch: PatchNode, nodes: [PatchNode], cables: [Connection]) {
         func picture(_ name: String) -> Layer {
             var layer = Layer(name: name, kind: .image)
@@ -759,7 +796,8 @@ public enum OrigamiMapView {
         pin.children = [marker, pinImage, parts.callout]
         let scale = scaleLayers()
         let user = userLocationLayer()
-        map.children.insert(contentsOf: [shown, next, pin, user, scale.plate], at: 0)
+        let compass = compassLayers()
+        map.children.insert(contentsOf: [shown, next, pin, user, scale.plate, compass.dial], at: 0)
         // MKMapView clips its tiles and is opaque before they arrive.
         map.set(.clips, .bool(true))
         if map.properties[.fill] == nil { map.set(.fill, .color(ColorValue(white: 0.93))) }
@@ -767,7 +805,7 @@ public enum OrigamiMapView {
         func at(_ column: Double, _ row: Double) -> Point2 {
             Point2(x: view.position.x + column * 300, y: view.position.y + row * 200)
         }
-        var patch = PatchNode(kind: kind, position: at(-1, 0), name: map.name)
+        var patch = PatchNode(kind: kind, position: at(-1, 0), name: map.name, layerID: map.id)
         patch.inputs["identity"] = .text(patch.id.uuidString)
         let shownView = PatchNode.view(of: shown.id, position: at(1, 0))
         let nextView = PatchNode.view(of: next.id, position: at(1, 1))
@@ -793,6 +831,12 @@ public enum OrigamiMapView {
         let scaleTextView = PatchNode.view(of: scale.text.id, position: at(1, 9))
         let scaleBarView = PatchNode.view(of: scale.bar.id, position: at(1, 10))
         let scaleSegmentView = PatchNode.view(of: scale.segment.id, position: at(1, 11))
+        let compassView = PatchNode.view(of: compass.dial.id, position: at(1, 13))
+        let needleView = PatchNode.view(of: compass.needle.id, position: at(1, 14))
+        // The compass's Tap is deeper than the map's, so it wins a tap on the compass from
+        // the map's taps and the pins under it; a drag from it still pans the map.
+        let compassTap = PatchNode(kind: PatchKind.tap, position: at(-1, 5), name: "\(map.name) Compass Tap",
+                                   layerID: compass.dial.id)
         func probe(_ x: Double, _ y: Double, row: Double) -> PatchNode {
             PatchNode(kind: "origamiConvertPosition", position: at(-2, row), name: "\(map.name) Touch Point",
                       inputs: ["position": .array([.number(x), .number(y), .number(0)]), "to": .text(map.id.uuidString)])
@@ -858,9 +902,56 @@ public enum OrigamiMapView {
         wire(patch, "showsUserLocation", userView, LayerProperty.visible.rawValue)
         wire(patch, "userX", userView, ViewInput.Part.x.rawValue)
         wire(patch, "userY", userView, ViewInput.Part.y.rawValue)
-        return (patch, [shownView, nextView, pinView, markerView, pinImageView, calloutView, titleView, subtitleView,
-                        scaleView, scaleTextView, scaleBarView, scaleSegmentView, userView, pins,
-                        pan, pinch, tap, mapTap, pinTap, calloutTap, origin, unitX, unitY, info], cables)
+        wire(patch, "showsCompass", compassView, LayerProperty.visible.rawValue)
+        wire(patch, "compassX", compassView, ViewInput.Part.x.rawValue)
+        wire(patch, "rotation", needleView, LayerProperty.rotation.rawValue)
+        wire(compassTap, "tapped", patch, "compassTap")
+        var helpers = [shownView, nextView, pinView, markerView, pinImageView, calloutView, titleView, subtitleView,
+                       scaleView, scaleTextView, scaleBarView, scaleSegmentView, userView, compassView, needleView, pins,
+                       pan, pinch, tap, mapTap, pinTap, calloutTap, compassTap, origin, unitX, unitY, info]
+        // The region lives beside the view. Free helpers belong inside it so a copy owns its whole graph.
+        for index in helpers.indices where helpers[index].layerID == nil { helpers[index].home = map.id }
+        return (patch, helpers, cables)
+    }
+
+    /// Show Compass's dial, over everything else on the map in its top right corner: a
+    /// light disc holding a needle that turns with the map, its red point and N toward
+    /// north. Hidden while the map points north or Show Compass is off, so it takes no
+    /// touches then.
+    static func compassLayers() -> (dial: Layer, needle: Layer) {
+        var point = Layer(name: "North", kind: .symbol)
+        point.set(.absolute, .bool(true))
+        point.set(.position, .point(Point2(x: compassSize / 2 - 6, y: 3)))
+        point.set(.size, .size(Size2(width: 12, height: 10)))
+        point.set(.symbol, .text("arrowtriangle.up.fill"))
+        point.set(.fill, .color(OrigamiMapPins.markerColor))
+        var letter = Layer(name: "N", kind: .text)
+        letter.set(.absolute, .bool(true))
+        letter.set(.anchor, .point(Point2(x: 0.5, y: 0.5)))
+        letter.set(.position, .point(Point2(x: 0, y: 2)))
+        letter.set(.fontSize, .number(13))
+        letter.set(.fontWeight, .number(700))
+        letter.set(.textColor, .color(ColorValue(white: 0, alpha: 0.85)))
+        letter.set(.singleLine, .bool(true))
+        letter.set(.widthMode, .text("Auto"))
+        letter.set(.heightMode, .text("Auto"))
+        letter.set(.text, .text("N"))
+        var needle = Layer(name: "Needle", kind: .view)
+        needle.set(.absolute, .bool(true))
+        needle.set(.size, .size(Size2(width: compassSize, height: compassSize)))
+        needle.children = [point, letter]
+        var dial = Layer(name: "Compass", kind: .view)
+        dial.set(.absolute, .bool(true))
+        dial.set(.position, .point(Point2(x: 0, y: compassInset)))
+        dial.set(.size, .size(Size2(width: compassSize, height: compassSize)))
+        dial.set(.fill, .color(ColorValue(white: 1, alpha: 0.85)))
+        dial.set(.cornerRadius, .number(compassSize / 2))
+        dial.set(.shadowColor, .color(.black))
+        dial.set(.shadowOpacity, .number(0.2))
+        dial.set(.shadowRadius, .number(3))
+        dial.set(.visible, .bool(false))
+        dial.children = [needle]
+        return (dial, needle)
     }
 
     /// The user location dot, over the map and its pins and under the scale: a blue dot in

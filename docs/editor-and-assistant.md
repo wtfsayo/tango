@@ -448,7 +448,9 @@ OpenAI, Gemini and OpenCode Go on an account answer through a program the person
 - **Layouts that follow the screen.** The reference asks for them on every device, not only Resizable: content in stacks and grids with Grow, a view that covers its parent sized by cable from the parent's `frameWidth`/`frameHeight` (Grow works only inside a stack or grid), and floating views pinned by `anchor`. `AssistantPrompt.layoutExample` shows it, and `theLayoutExampleFollowsTheScreensSize` runs it at two sizes. `get_document` gives `device` (the template, Resizable or Custom, with the size) so an agent knows when the person drags the screen.
   - Its first two frames are one of no time and one of a sixtieth, from the start or from `startScreen` alike, as a replay's are. A `.look` after a touch first runs the two frames the prototype needs to see it.
   - Its pictures are `PrototypeHost.picture`, in sRGB; read their pixels in tests with `sRGBColorAt` (`Tests/PaperEditorTests/Pixels.swift`), since AppKit's `colorAt` reports an sRGB picture's values as Generic RGB.
-- **Steps.** `ViewerSnapshot.bitmaps(of:steps:)` and `ViewerSnapshot.runDynamic(of:steps:)` run steps on a fresh prototype and draw it at each `.look`; `view_prototype` and `interact_prototype` both use them. Steps are taps, drags, held fingers (`down`, `move`, `up`, each for finger 1 unless `finger: 2` names a second one beside it), typing, key presses (`return`, `delete`), pinches (two real fingers 88 points apart that spread, turn and travel by `pan`), hovers and waits.
+- **Steps.** `ViewerSnapshot.bitmaps(of:steps:)` and `ViewerSnapshot.runDynamic(of:steps:)` run steps on a fresh prototype and draw it at each `.look`; `view_prototype` and `interact_prototype` both use them. Steps include taps, drags, held fingers, typing, key presses, pinches (two fingers 88 points apart that spread, turn and travel by `pan`), hovers and waits.
+  - `down`, `move`, `force` and `up` take a `finger` from 1 to 10, defaulting to 1. For example, `{"do":"force","finger":3,"value":1.5}` changes the pressure of finger 3 without moving it. Pressure ranges from 0 to 10 and lasts until that finger lifts. Taps and drags need one free finger, pinches two.
+  - `keyDown` and `keyUp` drive keyboard patches. Hold several keys at once, then release each with exactly the same `key` (1–64 UTF-8 bytes, including case and spaces). For focused text fields use `type` or `press` with `return` or `delete` instead.
   - Steps also accept view targets (`view`, `from_view`, `to_view`, `by`), resolved against live layout frames before firing.
   - `frames: true` returns the resolved views' bounding boxes alongside the screenshot.
 
@@ -664,7 +666,7 @@ For patches imported from Origami, `origin.path` lists the source IDs as decimal
 
 Call `asset_usage` with an exact package file name such as `asset: "cover.png"`. `exists` tells you whether the file is present. `total` counts stored references, including those inside component definitions. A missing file can still have references. A label that happens to say "cover.png" isn't one. The tool doesn't open files or follow paths.
 
-To point those references at another file already in the package, use `{"op":"replace_asset","asset":"cover.png","replacement":"poster.jpg"}` at the document level. It changes every typed use, including effect masks and image fallbacks, in one undo step. Neither file changes. Tango refuses the whole operation if a use belongs to a linked library, the replacement has the wrong type, or the same value also supplies ordinary text.
+To point those references at another file already in the package, use `{"op":"replace_asset","asset":"cover.png","replacement":"poster.jpg"}` at the document level. It changes every typed use, including effect masks, image fallbacks and pictures in Map Pins’ stored annotations, in one undo step. Neither file changes. Tango refuses the whole operation if a use belongs to a linked library, the replacement has the wrong type, or the same value also supplies ordinary text.
 
 Both tools read the selected document or variation without navigating or starting playback. They return 50 results by default. Pass `next` back as `offset` for another page. Restart if `documentRevision` changes between calls.
 
@@ -699,7 +701,7 @@ An **Image layer** keeps its Fill Style as Content Mode. Choose Fill, Fit, Stret
 
 For an imported **Image URL**, turn on **Allow Requests** on the layer’s Image Info patch. It starts off. Edit or cable **URL** and the fallback **Image** there. **Shown Image** drives the view. Each copy keeps its last picture while **Loading** is on. Clearing the URL, turning requests off or receiving an error restores the fallback. Offline previews use the fallback without sending a request.
 
-The separate **Image Info** patch reports Size in points, Scale and the original name saved in the document. A 750-pixel image at 2× measures 375 points. A missing picture reports zero size, scale 1 and an empty name.
+Add **Image Info** from the Library and choose a document picture in the Inspector, or connect a cable to **Image**. Each row reports Size in points, Scale and the original picture name. A 750-pixel image at 2× measures 375 points. A missing picture reports zero size, scale 1 and an empty name. A camera frame or snapshot has no file name.
 
 **Blur Effect** fills its parent. You can edit its radius, saturation and sampling scale in Appearance. Cables pass through Clamp patches that keep these values in range. Effects filter the picture behind the layer even when the blur radius is zero. For example, connect Invert to reverse the colors behind a clear bar without softening its edges.
 
@@ -721,11 +723,13 @@ Tango also draws **Multiply Color**, **Color Add**, **Color Subtract**, **Lumina
 
 A **Reflective Container** shows only its **Reflective Elements** and groups masked by one. Other children stay editable but don’t draw, take up space or receive touches. Smoothness, Gaussian Radius and the element’s Union or Subtract setting are editable, but the open-source renderer doesn’t draw merged glass.
 
-**Map View** keeps its center and span editable. Drag or scroll to pan, pinch to zoom, turn two fingers to rotate, or double-tap to center there and zoom in 2×. Pins and the location marker turn with the map. Reimport older maps to connect **Pinch Rotation** and **Pan Translation**. **Region Changed** pulses as gestures or a resize move the map, not when a cable changes its region. **Visible Map Span** can be wider than the requested span because MapKit fits it to the view. The last picture moves with the map until the region settles and MapKit draws a new one. Snapshots and offline viewers don’t fetch map pictures.
+Add **Map View** from the Patch Library or use `add_patch` with `kind: "origamiMapView"`. The map, pins, compass and gestures come connected. Set `inside` to place the map in a particular view. Move, resize or duplicate the map as a view. Its patch controls the center and span.
+
+Drag or scroll to pan, pinch to zoom, turn two fingers to rotate, or double-tap to center there and zoom in 2×. Pins and the location marker turn with the map. Reimport older maps to connect **Pinch Rotation** and **Pan Translation**. **Region Changed** pulses as gestures or a resize move the map, not when a cable changes its region. **Visible Map Span** can be wider than the requested span because MapKit fits it to the view. The last picture moves with the map until the region settles and MapKit draws a new one. Snapshots and offline viewers don’t fetch map pictures.
 
 **Use Device Location** starts off on every import. Turn it on and set **User Location** to **Show** for a dot or **Follow** to center the map on new readings. A gesture or a change to the center or span stops following. Switch modes to resume. **Follow with Heading** follows without rotating. The map doesn’t tilt.
 
-Turn on **Show Scale** to see the distance across the bar at the map’s center latitude. **Scale Units** switches between metric and imperial. Each map in a loop has its own scale. Reimport older maps to add the scale and pin callout layers.
+Turn on **Show Scale** to see the distance across the bar at the map’s center latitude. **Scale Units** switches between metric and imperial. With **Show Compass** on, turning the map reveals a compass in the top right. Tap it to turn north without changing the center or zoom. Each map in a loop has its own scale and compass. Reimport older maps to add these layers and keep the map’s patches together when copying it.
 
 **Location Override** simulates 13 cities without asking for your location. Choose **None** to use the Mac’s or iPhone’s location, or wire both **Device Latitude** and **Device Longitude** to supply your own coordinates. A loop requests the device only while a row needs it. Unavailable device coordinates read as zero. On iPhone, the player asks before sharing coordinates with a prototype and stops when it leaves the screen.
 
@@ -750,6 +754,8 @@ With `add_patch` or `set_inputs`, set these view inputs by name, ID or ref. Use 
 **Shadow Opacity** changes the shadow without dimming the view. Imported shadows keep their own color, opacity, radius and offset. A radius of zero gives an imported shadow a sharp edge.
 
 **Restart Prototype** lets a button start the prototype over. Connect its Tap output to Restart. A pulse in any loop row finishes the current frame, then resets the clock, gestures and patch state before the next frame. Restart ignores pulses on the first frame so a startup event can’t trap the prototype in a loop.
+
+On an imported **Pop Switch**, change **Gesture** to switch between horizontal or vertical swipes, two-finger gestures and None. The switch’s **Interaction** sets the layer and enables swipes. Swipe distance follows the first finger across the screen, even over a scaled view. Two-finger gestures work anywhere, independently of that layer and its Enable setting.
 
 An imported Interaction, Drag, or draggable Pop Switch can follow a touch that starts on a child with its own Interaction. For example, in Interaction Drag, pressing the square changes its opacity and dragging it moves it. An Interaction with no layer selected listens across the screen. If the file names a missing layer instead, the patch keeps its cables but needs a new target. Native Tango interactions still receive touches only on the frontmost listening view.
 

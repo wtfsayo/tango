@@ -16,7 +16,8 @@ nonisolated enum TwoFingerGesture {
 }
 
 /// Runs the prototype. The mouse is one finger; holding Option adds a second, mirrored
-/// through the middle of the screen, as in the iOS Simulator.
+/// through the middle of the screen, as in the iOS Simulator. Option-3 to Option-0 leave
+/// fingers 3 to 10 resting where the pointer is (`PinnedTouches`).
 ///
 /// The prototype itself (its runtime, renderer, pictures, videos, fetched fonts and icons,
 /// network requests and Apple's models) is a `PrototypeHost`, as on the phone. This view
@@ -270,6 +271,7 @@ public final class ViewerView: NSView {
             if case .origamiSound = effect, !self.isVisibleOnScreen { return }
             self.services?.perform(effect, assets: self.host.assets(for: effect))
         }
+        ghostFingers = [TouchMarker.make(), TouchMarker.make()]
         for finger in agentFingers + [agentRest] + ghostFingers {
             finger.isHidden = true
             finger.borderWidth = 1.5
@@ -503,6 +505,9 @@ public final class ViewerView: NSView {
         urlReview.cancel(in: self)
         debuggerPanel?.close()
         closePhotoSheet()
+        // Lifted before leaving the deck, so the others let go of them too.
+        cancelPins()
+        removeKeyWindowObserver()
         mirror?.leave(self)
         isActive = false
         syncTrackpad(active: false)
@@ -582,8 +587,10 @@ public final class ViewerView: NSView {
         if restartToken != self.restartToken {
             self.restartToken = restartToken
             // Starting over is the person's call: what the assistant was showing ends, and
-            // so does what AI patches were doing (an answer, speech, a recording).
+            // so does what AI patches were doing (an answer, speech, a recording). Resting
+            // fingers lift from the run that ends: the new one never saw them come down.
             cancelReplay()
+            cancelPins()
             queuedTouches = []
             ai.stopAll()
         }
@@ -734,6 +741,8 @@ public final class ViewerView: NSView {
         layoutWorkingOverlay()
         placeTimingBadge()
         placeAgentBadge()
+        // Resting fingers keep their place on the screen, wherever it is now drawn.
+        if !pinned.isEmpty { drawPins() }
     }
 
     private func layoutWorkingOverlay() {
@@ -762,12 +771,20 @@ public final class ViewerView: NSView {
         syncTrackpad(active: false)
         if window == nil { cancelTouches() }
         removeModifierMonitor()
+        removeKeyWindowObserver()
         if let occlusionObserver {
             NotificationCenter.default.removeObserver(occlusionObserver)
             self.occlusionObserver = nil
         }
         if let window {
             store.openPendingDebugger(in: self)
+            // Resting fingers are lifted with Escape or their shortcut, which reach this
+            // Viewer only while its window is key: they go when the keys go elsewhere.
+            keyWindowObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification, object: window, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.cancelPins() }
+            }
             occlusionObserver = NotificationCenter.default.addObserver(
                 forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
             ) { [weak self] _ in
@@ -803,6 +820,14 @@ public final class ViewerView: NSView {
     }
 
     private var occlusionObserver: NSObjectProtocol?
+    private var keyWindowObserver: NSObjectProtocol?
+
+    private func removeKeyWindowObserver() {
+        if let keyWindowObserver {
+            NotificationCenter.default.removeObserver(keyWindowObserver)
+            self.keyWindowObserver = nil
+        }
+    }
 
     private func installModifierMonitorIfNeeded() {
         guard modifierMonitor == nil else { return }
@@ -842,6 +867,7 @@ public final class ViewerView: NSView {
             installModifierMonitorIfNeeded()
         } else {
             releasePressedKeys()
+            cancelPins()
             removeModifierMonitor()
         }
         if host.playsVideo != shown {
@@ -955,6 +981,8 @@ public final class ViewerView: NSView {
             layer.cornerRadius = 0
             layer.masksToBounds = false
             secondFinger.isHidden = true
+            // Resting fingers' numbers are the Viewer's: a movie draws them as touches, or not at all.
+            for marker in pinMarkers.values { marker.isHidden = true }
             // What the Tools panel lights up and the working overlay are the editor's, not the prototype's.
             highlightLayer.isHidden = true
             timingBadge?.isHidden = true
@@ -964,7 +992,7 @@ public final class ViewerView: NSView {
                 for finger in ghostFingers { finger.isHidden = true }
                 ghostPointerRing.isHidden = true
             }
-            for (finger, touch) in zip([firstFinger, recordedTwin], touches) {
+            for (finger, touch) in zip(recordedFingerLayers(touches.count), touches) {
                 style(finger, pressed: true)
                 finger.position = touch.position
                 finger.opacity = Float(touch.opacity)
@@ -978,6 +1006,8 @@ public final class ViewerView: NSView {
             layer.masksToBounds = savedMasksToBounds
             firstFinger.isHidden = true
             recordedTwin.isHidden = true
+            for finger in recordedExtras { finger.isHidden = true }
+            for marker in pinMarkers.values { marker.isHidden = false }
             secondFinger.isHidden = !twinShown
             highlightLayer.isHidden = false
             timingBadge?.isHidden = false
@@ -1022,29 +1052,45 @@ public final class ViewerView: NSView {
         layer?.addSublayer(twin)
         return twin
     }()
+    /// Layers for the fingers past the mouse's and its twin in one picture: resting ones.
+    private var recordedExtras: [CALayer] = []
     /// Where a finger just lifted, and how much of its fade is left.
     private var lifted: (positions: [CGPoint], left: Double)?
 
+    /// At least `count` layers to draw a picture's fingers with.
+    private func recordedFingerLayers(_ count: Int) -> [CALayer] {
+        while 2 + recordedExtras.count < count {
+            let finger = CALayer()
+            finger.isHidden = true
+            finger.borderWidth = 1
+            finger.zPosition = 10
+            layer?.addSublayer(finger)
+            recordedExtras.append(finger)
+        }
+        return [firstFinger, recordedTwin] + recordedExtras
+    }
+
     /// The fingers the next picture of the movie shows: those touching now, or those that
-    /// just lifted, fading. Moves the fade on by `dt`.
+    /// just lifted, fading, and those resting on the screen. Moves the fade on by `dt`.
     func recordedTouches(advancing dt: Double) -> [RecordedTouch] {
         guard recordsTouches else {
             lifted = nil
             return []
         }
+        let resting = pinned.sorted { $0.key < $1.key }.map { RecordedTouch(position: viewPoint($0.value), opacity: 1) }
         if isTouching, let pointer {
             lifted = nil
             var touches = [RecordedTouch(position: pointer, opacity: 1)]
             if secondFingerDown {
                 touches.append(RecordedTouch(position: TwoFingerGesture.mirror(of: pointer, through: currentPivot), opacity: 1))
             }
-            return touches
+            return touches + resting
         }
-        guard let fading = lifted else { return [] }
+        guard let fading = lifted else { return resting }
         let touches = fading.positions.map { RecordedTouch(position: $0, opacity: max(fading.left / Self.touchLinger, 0)) }
         let left = fading.left - dt
         lifted = left > 0 ? (fading.positions, left) : nil
-        return touches
+        return touches + resting
     }
 
     /// A finger lifted at these places: let it fade from the movie instead of vanishing.
@@ -1131,6 +1177,7 @@ public final class ViewerView: NSView {
     /// Whether the person is holding something here now: a finger, a pinch, a key.
     var holdsInput: Bool {
         isTouching || secondFingerDown || isMagnifying || isRotating || !pressedKeys.isEmpty || !heldMouseButtons.isEmpty
+            || !pinned.isEmpty
     }
 
     /// The setting for whether touches are mirrored across the prototypes in the Viewer.
@@ -1159,7 +1206,8 @@ public final class ViewerView: NSView {
     private var ghostKeys: Set<String> = []
     /// Where mirrored fingers just lifted, and how much of their fade is left.
     private var ghostFade: (positions: [CGPoint], left: Double)?
-    private let ghostFingers = [CALayer(), CALayer()]
+    /// Grows as more fingers come down elsewhere: the mouse's, its twin, resting ones.
+    private var ghostFingers: [CALayer] = []
     /// Where the person's pointer rests over another prototype without touching, in this
     /// prototype's screen points: drawn as a dotted ring, whether or not anything here
     /// listens for a pointer.
@@ -1180,6 +1228,13 @@ public final class ViewerView: NSView {
     /// What the person did to another prototype of the deck, done here too. `screen` is
     /// that prototype's size: a point keeps its place across the screen when the two differ.
     func receiveMirrored(_ event: InputEvent, onScreenOf screen: CGSize) {
+        // A finger resting here is the person's own: the same finger from elsewhere is not
+        // put down on it, moved or lifted.
+        switch event {
+        case let .touchBegan(id, _), let .touchChanged(id, _), let .touchEnded(id, _), let .touchCancelled(id), let .touchForce(id, _):
+            if pinned[id] != nil { return }
+        default: break
+        }
         // The prototype is the person's first, here as in the one they are touching:
         // nothing new starts under their own fingers. What ends does end, or a finger or
         // key held from before would stay held for good.
@@ -1365,13 +1420,25 @@ public final class ViewerView: NSView {
         drawGhosts()
     }
 
-    /// Draws the mirrored fingers as they are now.
+    /// Draws the mirrored fingers as they are now. Resting fingers carry their number, as
+    /// they do in the prototype they rest on.
     private func drawGhosts() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        var touches: [(CGPoint, Double)] = ghostDown.sorted { $0.key < $1.key }.map { (viewPoint($0.value), 1) }
-        if touches.isEmpty, let fade = ghostFade {
-            touches = fade.positions.map { ($0, max(fade.left / Self.touchLinger, 0)) }
+        let down = ghostDown.sorted { $0.key < $1.key }
+        var touches: [(point: CGPoint, opacity: Double, finger: Int?)] = down.map {
+            (viewPoint($0.value), 1, PinnedTouches.isPinned($0.key) ? PinnedTouches.finger(ofID: $0.key) : nil)
+        }
+        // Resting fingers stay put, so they do not stand for the pointer or hide a fade.
+        let moving = down.contains { !PinnedTouches.isPinned($0.key) }
+        if !moving, let fade = ghostFade {
+            touches += fade.positions.map { (point: $0, opacity: max(fade.left / Self.touchLinger, 0), finger: Int?.none) }
+        }
+        while ghostFingers.count < touches.count {
+            let finger = TouchMarker.make()
+            finger.borderWidth = 1.5
+            layer?.addSublayer(finger)
+            ghostFingers.append(finger)
         }
         for (index, finger) in ghostFingers.enumerated() {
             guard index < touches.count else {
@@ -1379,12 +1446,13 @@ public final class ViewerView: NSView {
                 continue
             }
             styleGhost(finger)
-            finger.position = touches[index].0
-            finger.opacity = Float(touches[index].1)
+            TouchMarker.label(finger, touches[index].finger, scale: window?.backingScaleFactor ?? 2)
+            finger.position = touches[index].point
+            finger.opacity = Float(touches[index].opacity)
             finger.isHidden = false
         }
         // The pointer shows while no finger is down; pressing, the finger's ring stands for it.
-        if let ghostPointer, ghostDown.isEmpty {
+        if let ghostPointer, !moving {
             styleGhostPointer()
             ghostPointerRing.position = viewPoint(ghostPointer)
             ghostPointerRing.isHidden = false
@@ -1450,11 +1518,12 @@ public final class ViewerView: NSView {
     /// from what was really sent, so letting go is right even when the steps stop short
     /// of a lift.
     private var agentDown: [Int: Point2] = [:]
+    private var agentKeys: [String] = []
     private var agentHovers = false
 
     /// Where its fingers just lifted, and how much of their fade is left.
     private var agentFade: (positions: [CGPoint], left: Double)?
-    private let agentFingers = [CALayer(), CALayer()]
+    private var agentFingers = [CALayer(), CALayer()]
     private let agentRest = CALayer()
 
     /// Whether the assistant's steps are being played.
@@ -1480,9 +1549,10 @@ public final class ViewerView: NSView {
         debuggerPanel?.close()
         // The prototype is the person's first: not while they are touching it, and not in
         // a Viewer that is out of sight, where it would sit waiting to play later.
-        guard !isTouching, !secondFingerDown, !isMagnifying, !isRotating else { return }
+        guard !isTouching, !secondFingerDown, !isMagnifying, !isRotating, pinned.isEmpty else { return }
         // Nor while they are touching it through another prototype in the deck.
         guard ghostDown.isEmpty, !ghostPinches else { return }
+        guard pressedKeys.isEmpty, ghostKeys.isEmpty, phoneKeys.isEmpty else { return }
         if let window, !window.isVisible { return }
         guard !isReplaying else {
             waitingReplay = steps
@@ -1531,6 +1601,8 @@ public final class ViewerView: NSView {
         for (id, point) in agentDown.sorted(by: { $0.key < $1.key }) { runtime.send(.touchEnded(id: id, point)) }
         if !agentTouches.isEmpty { agentFade = (agentTouches.map(viewPoint), Self.touchLinger) }
         if agentHovers { runtime.send(.hover(nil)) }
+        for key in agentKeys { runtime.send(.keyUp(key)) }
+        agentKeys.removeAll()
         agentTouches = []
         agentResting = nil
         agentDown = [:]
@@ -1566,6 +1638,8 @@ public final class ViewerView: NSView {
             case let .touchBegan(id, point), let .touchChanged(id, point): agentDown[id] = point
             case let .touchEnded(id, _), let .touchCancelled(id): agentDown[id] = nil
             case let .hover(point): agentHovers = point != nil
+            case let .keyDown(key): agentKeys.append(key)
+            case let .keyUp(key): agentKeys.removeAll { $0.utf8.elementsEqual(key.utf8) }
             default: break
             }
         }
@@ -1596,6 +1670,12 @@ public final class ViewerView: NSView {
         var touches: [(CGPoint, Double)] = agentTouches.map { (viewPoint($0), 1) }
         if touches.isEmpty, let fade = agentFade {
             touches = fade.positions.map { ($0, max(fade.left / Self.touchLinger, 0)) }
+        }
+        while agentFingers.count < touches.count {
+            let finger = CALayer()
+            finger.zPosition = 10
+            layer?.addSublayer(finger)
+            agentFingers.append(finger)
         }
         for (index, finger) in agentFingers.enumerated() {
             guard index < touches.count else {
@@ -2370,10 +2450,11 @@ public final class ViewerView: NSView {
 
     /// Lets go of a finger or pinch still down when the Viewer goes away mid-gesture (the
     /// panel hidden, the window closed): the mouse-up or pinch end never arrives here then,
-    /// and the prototype would hold the touch for ever.
+    /// and the prototype would hold the touch for ever. Resting fingers lift too.
     func cancelTouches() {
         if runtime.usesTrackpad { runtime.setDevice("trackpad.touches", .array([])) }
         isPressPicking = false
+        cancelPins()
         if isTouching {
             isTouching = false
             sendInput(.touchCancelled(id: 0))
@@ -2398,9 +2479,18 @@ public final class ViewerView: NSView {
         pressedKeys.removeAll()
     }
 
+    public override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        // Escape and the shortcuts that lift resting fingers go elsewhere now.
+        if resigned { cancelPins() }
+        return resigned
+    }
+
     public override func keyDown(with event: NSEvent) {
         cancelReplay()
+        // While a text field has focus every key is its own, these shortcuts too.
         if type(event) { return }
+        if pinShortcut(event) { return }
         let keys = keyNames(event)
         guard !event.modifierFlags.contains(.command), !keys.isEmpty else {
             super.keyDown(with: event)
@@ -2422,6 +2512,100 @@ public final class ViewerView: NSView {
             sendInput(.keyUp(key), from: event)
         }
         wake()
+    }
+
+    // MARK: Resting fingers
+
+    /// The fingers Option-3 to Option-0 left resting on the screen, by id, in screen points.
+    private var pinned: [Int: Point2] = [:]
+    private var pinMarkers: [Int: CALayer] = [:]
+
+    /// Where each resting finger is drawn now, by its number, in view coordinates, for tests.
+    var pinnedFingerPositions: [Int: CGPoint] {
+        Dictionary(uniqueKeysWithValues: pinMarkers.filter { !$0.value.isHidden }.map {
+            (PinnedTouches.finger(ofID: $0.key), $0.value.position)
+        })
+    }
+
+    /// Option-3 to Option-0 put that finger down where the pointer is, or lift it; Escape
+    /// cancels them all. Whether `event` was one of these shortcuts and is done with: any
+    /// other key, or one of these while it cannot apply, is the prototype's as before.
+    private func pinShortcut(_ event: NSEvent) -> Bool {
+        if PinnedTouches.isEscape(keyCode: event.keyCode, modifiers: event.modifierFlags) {
+            guard !pinned.isEmpty else { return false }
+            if !event.isARepeat { cancelPins() }
+            return true
+        }
+        guard let finger = PinnedTouches.finger(keyCode: event.keyCode, modifiers: event.modifierFlags) else { return false }
+        let id = PinnedTouches.id(ofFinger: finger)
+        if pinned[id] != nil {
+            // Held down, the key repeats: the finger it put down stays.
+            if !event.isARepeat { liftPin(id, from: event) }
+            return true
+        }
+        guard let point = pinPoint(modifiers: event.modifierFlags) else { return false }
+        // That finger is held here already, from another prototype in the deck.
+        if event.isARepeat || ghostDown[id] != nil { return true }
+        cancelReplay()
+        pinned[id] = point
+        sendInput(.touchBegan(id: id, point), from: event)
+        drawPins()
+        wake()
+        return true
+    }
+
+    /// Where a finger would rest now: under the pointer, when it is over the screen and
+    /// touching there is what a click would do (not picking a view, not turning the phone).
+    private func pinPoint(modifiers: NSEvent.ModifierFlags) -> Point2? {
+        guard let pointer, bounds.contains(pointer), !isTiltInspecting, !isPickingView(modifiers: modifiers) else { return nil }
+        let point = artboardPoint(view: pointer)
+        let size = host.screenSize
+        guard point.x.isFinite, point.y.isFinite, (0...size.width).contains(point.x), (0...size.height).contains(point.y) else { return nil }
+        return point
+    }
+
+    private func liftPin(_ id: Int, from event: NSEvent) {
+        guard let point = pinned.removeValue(forKey: id) else { return }
+        fingersLifted([viewPoint(point)])
+        sendInput(.touchEnded(id: id, point), from: event)
+        drawPins()
+        wake()
+    }
+
+    /// Takes every resting finger off the screen without its touch ending: Escape, or the
+    /// keys going elsewhere, the Viewer going away, the prototype starting over.
+    func cancelPins() {
+        guard !pinned.isEmpty else { return }
+        for id in pinned.keys.sorted() { sendInput(.touchCancelled(id: id)) }
+        pinned = [:]
+        drawPins()
+        wake()
+    }
+
+    /// Draws a marker with its number where each resting finger is.
+    private func drawPins() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (id, marker) in pinMarkers where pinned[id] == nil {
+            marker.removeFromSuperlayer()
+            pinMarkers[id] = nil
+        }
+        for (id, point) in pinned {
+            let marker: CALayer
+            if let existing = pinMarkers[id] {
+                marker = existing
+            } else {
+                marker = TouchMarker.make()
+                marker.borderWidth = 1
+                layer?.addSublayer(marker)
+                pinMarkers[id] = marker
+            }
+            style(marker, pressed: true)
+            TouchMarker.label(marker, PinnedTouches.finger(ofID: id), scale: window?.backingScaleFactor ?? 2)
+            marker.position = viewPoint(point)
+            marker.isHidden = false
+        }
+        CATransaction.commit()
     }
 
     #if DEBUG

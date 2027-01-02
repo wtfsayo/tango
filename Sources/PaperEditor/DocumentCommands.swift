@@ -928,12 +928,54 @@ extension DocumentStore {
     @discardableResult
     public func addPatch(_ kind: String, at position: Point2? = nil, home: LayerID?) -> NodeID {
         let level = home == document.screen.id ? nil : home
+        if kind == OrigamiMapView.kind { return addMapView(at: position, level: level) }
         var node = PatchNode(kind: kind, position: PatchGrid.snap(position ?? freeSpot(inLevel: level)))
         node.home = level
         if kind == PatchKind.javascript { node.script = Script.template }
         if kind == "origamiLayerInfo" { node.inputs[OrigamiLayerTarget.port] = .text("") }
         apply("Add Patch") { $0.graph.add(node) }
         return node.id
+    }
+
+    /// Insert the same editable graph as an imported map, in one undo step.
+    private func addMapView(at position: Point2?, level: LayerID?) -> NodeID {
+        let container: Layer
+        if level == openView {
+            container = containerForNewViews
+        } else {
+            let kept = document.container(level)
+            // At the top of a document with screens, in a screen, as `containerForNewViews` has it.
+            container = scope == nil && kept.id == document.screen.id ? kept.pages.first ?? kept : kept
+        }
+        var layer = Layer(name: uniqueLayerName("Map View"), kind: .view)
+        let room = container.value(.size).sizeValue
+        // The Map View patch's own Width and Height, no larger than what it goes into.
+        let side = 300.0
+        let size = Size2(width: min(side, max(room.width, 1)).rounded(), height: min(side, max(room.height, 1)).rounded())
+        layer.set(.size, .size(size))
+        if container.arrangement == .view {
+            layer.set(.position, .point(Point2(x: max(((room.width - size.width) / 2).rounded(), 0),
+                                               y: max(((room.height - size.height) / 2).rounded(), 0))))
+        }
+        // `attach` puts the Map View patch a column left of the view's, where it was asked for.
+        let spot = PatchGrid.snap(position ?? freeSpot(inLevel: level))
+        let view = PatchNode.view(of: layer.id, position: spot + Point2(x: 300, y: 0))
+        let attached = OrigamiMapView.attach(to: &layer, view: view)
+        var patch = attached.patch
+        // MapKit's scale measures in the locale's units, as an imported map's does.
+        patch.inputs["scaleUnits"] = .number(OrigamiGraph.mapScaleUnits(.current))
+        patch.inputs["useDeviceLocation"] = .bool(false)
+        apply("Add Map View") { document in
+            document.screen.insert(layer, into: container.id)
+            document.graph.add(view)
+            document.graph.add(patch)
+            for var node in attached.nodes {
+                node.position = PatchGrid.snap(node.position)
+                document.graph.add(node)
+            }
+            for cable in attached.cables { document.graph.connect(from: cable.from, to: cable.to) }
+        }
+        return patch.id
     }
 
     /// Patch kinds that attach to a layer and report touches on it.
@@ -1568,13 +1610,14 @@ extension DocumentStore {
         Self.addAsset(data, named: file, into: &assets)
     }
 
-    static func addAsset(_ data: Data, named file: String, into assets: inout [String: Data]) -> String {
+    static func addAsset(_ data: Data, named file: String, into assets: inout [String: Data],
+                         canReuse: (String) -> Bool = { _ in true }) -> String {
         func taken(_ name: String) -> String? {
             assets[name] != nil ? name : assets.keys.first { $0.caseInsensitiveCompare(name) == .orderedSame }
         }
         var name = file, count = 2
         while let existing = taken(name) {
-            if assets[existing] == data { return existing }
+            if assets[existing] == data, canReuse(existing) { return existing }
             let url = URL(fileURLWithPath: file)
             name = "\(url.deletingPathExtension().lastPathComponent) \(count)" + (url.pathExtension.isEmpty ? "" : ".\(url.pathExtension)")
             count += 1

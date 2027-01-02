@@ -174,6 +174,107 @@ import PaperHost
         #expect(runtime.outputValues(name) == ["Photo 12.png", "", "", ""].map(Value.text))
     }
 
+    @Test func authoredImageInfoFollowsDocumentPicturesAcrossPasteAndReplacement() throws {
+        let first = ImageImportTests.png(width: 30, height: 18)
+        let next = ImageImportTests.png(width: 11, height: 9)
+        var source = OrigamiGraph(data: Data(), assets: ["11.png": first])
+        source.resourceNames[11] = "11.png"
+        var screen = Layer(kind: .screen)
+        source.storeImageMetadata([11: .init(type: 7, size: .zero, scale: 3, name: "Portrait.png")], on: &screen)
+        let store = DocumentStore(package: .init(document: .init(screen: screen), assets: source.assets))
+        let definition = try #require(store.registry.library.first { $0.name == "Image Info" })
+        let result = AssistantToolbox(store: store).call("edit_document", input: ["operations": [
+            ["op": "add_patch", "kind": definition.kind, "inputs": ["image": "11.png"]]
+        ]])
+        #expect(!result.isError, "\(result.text)")
+        let reader = try #require(store.document.graph.nodes.first { $0.kind == definition.kind })
+        let image = try #require(store.registry.ports(for: reader).input("image"))
+        #expect(store.options(for: image, of: reader).contains("11.png"))
+        store.selectedNodes = [reader.id]
+        let target = DocumentStore()
+        target.addAsset(next, named: "11.png")
+        target.addAsset(Data([1]), named: "tone.wav")
+        let fragment = try JSONDecoder().decode(DocumentFragment.self, from: JSONEncoder().encode(store.fragmentOfSelectedPatches()))
+        #expect(target.insert(fragment))
+        let reopened = try DocumentPackage(archive: target.package.archived())
+        let pasted = try #require(reopened.document.graph.nodes.first { $0.kind == definition.kind })
+        let file = try #require(pasted.inputs["image"]?.textValue)
+        #expect(file != "11.png")
+        #expect(reopened.assets[file] == first)
+        let host = PrototypeHost(package: reopened, sendsRequests: false)
+        defer { host.stop() }
+        func check(_ name: String, _ scale: Double, _ size: Size2) {
+            host.tick(of: 0)
+            #expect(host.runtime.outputValue(.init(node: pasted.id, port: "name")) == .text(name))
+            #expect(host.runtime.outputValue(.init(node: pasted.id, port: "scale")) == .number(scale))
+            #expect(host.runtime.outputValue(.init(node: pasted.id, port: "size")) == .size(size))
+        }
+        check("Portrait.png", 3, .init(width: 10, height: 6))
+        let toolbox = AssistantToolbox(store: target)
+        #expect(throws: AssistantToolbox.Problem.self) { try toolbox.replaceAsset(file, with: "tone.wav") }
+        try toolbox.replaceAsset(file, with: "11.png")
+        host.update(document: try PaperModel.Document.decode(from: target.document.encoded()))
+        check("11.png", 1, .init(width: 11, height: 9))
+        target.setLiteral(.text("missing.png"), node: pasted.id, port: "image")
+        host.update(document: target.document)
+        check("", 1, .zero)
+    }
+
+    @Test func pastingInsideAComponentKeepsDistinctScalesForTheSamePixels() throws {
+        let data = ImageImportTests.png(width: 40, height: 18)
+        let component = ComponentDefinition(name: "Card", root: Layer(kind: .view), graph: Graph())
+        var document = PaperModel.Document()
+        document.components = [component]
+        let store = DocumentStore(package: .init(document: document, assets: ["41.png": data]))
+        store.enterComponent(component.id)
+        var fragment = DocumentFragment()
+        fragment.nodes = [PatchNode(kind: "origamiResourceInfo", inputs: ["image": .text("41.png")])]
+        fragment.assets = ["41.png": data]
+        fragment.imageNames = ["41.png": "Sky.png"]
+        fragment.imageScales = ["41.png": 2]
+        #expect(store.insert(fragment))
+        let reopened = try DocumentPackage(archive: store.package.archived())
+        let inside = try #require(reopened.document.inside(of: component.id))
+        let reader = try #require(inside.graph.nodes.first { $0.kind == "origamiResourceInfo" })
+        let file = try #require(reader.inputs["image"]?.textValue)
+        #expect(file != "41.png")
+        #expect(reopened.document.screen.origamiImageScales == [file: 2])
+        #expect(reopened.document.screen.origamiImageNames == [file: "Sky.png"])
+        let host = PrototypeHost(package: .init(document: inside, assets: reopened.assets), sendsRequests: false)
+        defer { host.stop() }
+        host.tick(of: 0)
+        #expect(host.runtime.outputValue(.init(node: reader.id, port: "size")) == .size(.init(width: 20, height: 9)))
+        #expect(store.insert(fragment))
+        #expect(store.assets.count == 2)
+    }
+
+    @Test func cabledImageInfoKeepsOriginalNamesAndScaleWhenAFileCollides() throws {
+        let data = ImageImportTests.png(width: 40, height: 18)
+        let source = PatchNode(kind: "value", inputs: ["value": .text("41.png")], valueType: .text)
+        let reader = PatchNode(kind: "origamiResourceInfo", inputs: [
+            "pictures": .object(["41.png": .array([.number(100), .number(90), .number(2), .text("Sky.png")])])
+        ])
+        var graph = Graph(nodes: [source, reader])
+        graph.connect(from: .init(node: source.id, port: "value"), to: .init(node: reader.id, port: "image"))
+        let store = DocumentStore(package: .init(document: .init(graph: graph), assets: ["41.png": data]))
+        store.selectedNodes = [source.id, reader.id]
+        let target = DocumentStore()
+        target.addAsset(ImageImportTests.png(width: 8, height: 7), named: "41.png")
+        #expect(target.insert(store.fragmentOfSelectedPatches()))
+        let reopened = try DocumentPackage(archive: target.package.archived())
+        let pasted = try #require(reopened.document.graph.nodes.first { $0.kind == reader.kind })
+        let host = PrototypeHost(package: reopened, sendsRequests: false)
+        defer { host.stop() }
+        host.tick(of: 0)
+        #expect(host.runtime.outputValue(.init(node: pasted.id, port: "size")) == .size(.init(width: 20, height: 9)))
+        #expect(host.runtime.outputValue(.init(node: pasted.id, port: "name")) == .text("Sky.png"))
+        try AssistantToolbox(store: target).replaceAsset(try #require(reopened.assets.first { $0.value == data }?.key), with: "41.png")
+        host.update(document: target.document)
+        host.tick(of: 0)
+        #expect(host.runtime.outputValue(.init(node: pasted.id, port: "size")) == .size(.init(width: 8, height: 7)))
+        #expect(host.runtime.outputValue(.init(node: pasted.id, port: "name")) == .text("41.png"))
+    }
+
     @Test func storedPictureReportsItsNaturalSizeScaleAndLoading() throws {
         let fixture = Fixture()
         var graph = imageGraph(fixture.data)

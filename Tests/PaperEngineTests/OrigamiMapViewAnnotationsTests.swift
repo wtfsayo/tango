@@ -197,6 +197,52 @@ import Testing
         #expect(map.out("regionChanged") == .pulse(true))
     }
 
+    @Test func theCompassTakesATapFromAPinUnderItOnlyWhileItShows() throws {
+        var map = make(.array([]))
+        let spot = OrigamiMapViewTests.compassSpot
+        /// A pin whose marker's middle is under the compass: its point half a marker lower.
+        func pinUnderTheCompass() -> Map {
+            let coordinate = OrigamiMapViewTests.coordinate(
+                at: spot + Point2(x: 0, y: OrigamiMapPins.markerSize.height / 2), center: map.out("visibleCenter").pointValue,
+                span: map.out("visibleSpan").pointValue, rotation: map.out("rotation").numberValue)
+            let edited = map.edit(map.pins, "annotations", .array([Self.pin("under", coordinate.x, coordinate.y)]))
+            edited.runtime.tick(dt: frame)
+            return edited
+        }
+
+        // North up, the compass is hidden: a tap there selects the pin.
+        map = pinUnderTheCompass()
+        let middle = try #require(map.middle(of: "under"))
+        #expect(abs(middle.x - spot.x) < 1e-6 && abs(middle.y - spot.y) < 1e-6)
+        #expect(map.out("showsCompass") == .bool(false))
+        map.tap(at: spot)
+        #expect(map.flags("selected") == [true])
+        map.tap(at: Point2(x: 40, y: 185))
+        #expect(map.flags("selected") == [false])
+
+        func turnMap() {
+            map.runtime.send(.pinchBegan(Self.corner + Point2(x: 150, y: 100)))
+            map.runtime.tick(dt: frame)
+            map.runtime.send(.pinchChanged(scale: 1, rotation: 30))
+            map.runtime.tick(dt: frame)
+            map.runtime.send(.pinchEnded)
+            #expect(map.runtime.settle(within: 2))
+        }
+        turnMap()
+        map = pinUnderTheCompass()
+        let turned = try #require(map.middle(of: "under"))
+        #expect(abs(turned.x - spot.x) < 1e-6 && abs(turned.y - spot.y) < 1e-6)
+        let children = try #require(map.runtime.resolved.find(map.layer)?.children)
+        #expect(children.map(\.name).suffix(2) == ["Pin", "Compass"])
+        map.tap(at: spot)
+        #expect(map.out("rotation") == .number(0) && map.out("showsCompass") == .bool(false))
+        // Turning north puts the pin above the viewport. Bring it back before reading its selection.
+        #expect(map.ids().isEmpty)
+        turnMap()
+        #expect(map.ids() == ["under"])
+        #expect(map.flags("selected") == [false])
+    }
+
     @Test func annotationsKeepTheSelectionOnlyWhileTheyHoldItsID() throws {
         let map = make(.array([Self.pin("middle", Self.center.x, Self.center.y, ["title": .text("Old")]),
                                Self.pin("other", Self.center.x, Self.center.y - 0.02)]))

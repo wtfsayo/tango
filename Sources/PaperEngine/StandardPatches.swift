@@ -10,7 +10,7 @@ enum StandardPatches {
 
     static var all: [PatchDefinition] {
         let spatial = SpatialPatches.readers + [SpatialPatches.drag, SpatialPatches.orbit] + SpatialPatches.math + SpatialPatches.dynamics
-        let core = input + state + [dragValue] + logic + math + animation + [impulse]
+        let core = input + [edgeSwipe] + state + [dragValue] + logic + math + animation + [impulse]
         let services = loops + data + [webSocket] + ai + media + device + HardwarePatches.all + controls + utility
         let interactions = motionPhysics + motionComposition + collectionOperators + particlePatches
         let imported = origamiPresentation + [origamiScreenEdgeSwipe] + origamiSpatial + origamiScroll + origamiSignals + [origamiTouches, origamiVirtualTouch, origamiGesture] + origamiShapes + origamiMedia + origamiDevice

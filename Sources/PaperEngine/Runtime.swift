@@ -728,6 +728,8 @@ public final class Runtime {
         case origamiTwoFinger
         /// Origami's Virtual Touch: touches for the next frame (`virtualTouches`).
         case origamiVirtualTouch
+        /// An authored Edge Swipe: the pointer and screen width it reads come from here (`EdgeSwipe`).
+        case edgeSwipe
         case unknown
     }
 
@@ -1686,6 +1688,8 @@ public final class Runtime {
                 role = .origamiTwoFinger
             } else if node.kind == StandardPatches.origamiVirtualTouch.kind {
                 role = .origamiVirtualTouch
+            } else if node.kind == StandardPatches.edgeSwipe.kind {
+                role = .edgeSwipe
             } else if let definition = registry.definition(node.kind),
                       !SpatialPatches.readers.contains(where: { $0.kind == node.kind }),
                       !["interaction", "scenePick", "drag3D", "scroll", "layerSize", "origamiLayerInfo", PatchKind.videoTime, "networkRequest", "textInput", "swipe", "pinch", "hover", "origamiHover",
@@ -3309,6 +3313,21 @@ public final class Runtime {
                 outputs[index][0][1] = .point(touch.map { $0.current - origamiPointerOrigin } ?? .zero)
             case .origamiVirtualTouch:
                 virtualTouches.add(node: node.id, downs: inputs[0], positions: inputs[1], forces: inputs[2])
+            case .edgeSwipe:
+                // The pointer as imported screens' edge swipes read it: the first finger, else
+                // the left button, from the screen's centre. It takes no touch.
+                let finger = arena.fingersDown.first?.current
+                let point = finger ?? mousePoint ?? hoverPoint
+                var swipe = states[index][0] as? EdgeSwipe ?? EdgeSwipe()
+                let before = swipe
+                let frame = swipe.step(
+                    enabled: inputs[0].first?.boolValue ?? false, reset: inputs[1].contains(where: \.pulseValue),
+                    down: finger != nil || mouseButtons.first == .left,
+                    x: point.map { $0.x - origamiPointerOrigin.x } ?? 0, width: resolved.size.width, clock: time)
+                states[index][0] = swipe
+                outputs[index] = [frame.row]
+                // A glide moves on its own, and a pulse needs the frame that clears it.
+                if swipe != before || frame.completed || frame.cancelled { stillActive = true }
             case .origamiTwoFinger:
                 outputs[index] = [[
                     .bool(twoFinger.active),

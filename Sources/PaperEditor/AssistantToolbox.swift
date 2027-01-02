@@ -568,18 +568,25 @@ public struct AssistantToolbox {
         var told: [String] = []
         /// Which fingers the steps so far have left down.
         var down: Set<Int> = []
+        var keys: Set<Data> = []
         let lookup = Batch()
         var lookCount = 0
         for (index, step) in list.enumerated() {
             var finger = 1
             if let named = step["finger"] {
-                guard let number = Self.number(named), number == 1 || number == 2 else {
-                    throw Problem("Step \(index): finger must be 1 or 2.")
+                guard let number = Self.number(named), let id = Int(exactly: number),
+                      ViewerSnapshot.fingerNumbers.contains(id) else {
+                    throw Problem("Step \(index): finger must be an integer from 1 to 10.")
                 }
-                finger = number.whole
+                finger = id
             }
-            let which = finger == 1 ? "finger" : "second finger"
-            switch step["do"] as? String {
+            let which = finger == 1 ? "finger" : finger == 2 ? "second finger" : "finger \(finger)"
+            let action = step["do"] as? String
+            let needed = action == "pinch" ? 2 : (action == "tap" || action == "drag" ? 1 : 0)
+            guard down.count + needed <= ViewerSnapshot.fingerNumbers.count else {
+                throw Problem("Step \(index): lift a held finger first. At most 10 fingers can touch at once.")
+            }
+            switch action {
             case "tap":
                 if let viewKey = step["view"] {
                     do {
@@ -642,9 +649,21 @@ public struct AssistantToolbox {
                 let seconds = Self.number(step["seconds"]) ?? 0.3
                 steps.append(.concrete(.move(to: to, seconds: seconds, finger: finger)))
                 told.append("moved the \(which) to \(Value.format(to.x)), \(Value.format(to.y))")
+            case "force":
+                guard down.contains(finger) else {
+                    throw Problem("Step \(index): finger \(finger) must be down before changing its force.")
+                }
+                guard let raw = step["value"] as? NSNumber, let value = Self.number(raw),
+                      ViewerSnapshot.forceRange.contains(value) else {
+                    throw Problem("Step \(index): force needs a finite `value` from 0 to 10.")
+                }
+                steps.append(.concrete(.force(value, finger: finger)))
+                told.append("set the force of \(which) to \(Value.format(value))")
             case "up":
+                guard down.remove(finger) != nil else {
+                    throw Problem("Step \(index): finger \(finger) must be down before lifting it.")
+                }
                 steps.append(.concrete(.up(finger: finger)))
-                down.remove(finger)
                 told.append("\(which) lifted")
             case "wait":
                 let seconds = Self.number(step["seconds"]) ?? 1
@@ -661,6 +680,23 @@ public struct AssistantToolbox {
                 default: throw Problem("Step \(index): press needs key \"return\" or \"delete\".")
                 }
                 told.append("pressed \(step["key"] as? String ?? "")")
+            case "keyDown", "keyUp":
+                guard let key = step["key"] as? String, let id = ViewerSnapshot.keyID(key) else {
+                    throw Problem("Step \(index): key must be a nonempty string of at most \(ViewerSnapshot.maxKeyBytes) UTF-8 bytes.")
+                }
+                if action == "keyDown" {
+                    guard keys.insert(id).inserted else {
+                        throw Problem("Step \(index): that key is already down. Release it with keyUp first.")
+                    }
+                    steps.append(.concrete(.keyDown(key)))
+                    told.append("held \(key.debugDescription)")
+                } else {
+                    guard keys.remove(id) != nil else {
+                        throw Problem("Step \(index): keyUp needs a matching keyDown with the exact same key.")
+                    }
+                    steps.append(.concrete(.keyUp(key)))
+                    told.append("released \(key.debugDescription)")
+                }
             case "pinch":
                 let scale = Self.number(step["scale"]) ?? 1
                 let rotation = Self.number(step["rotation"]) ?? 0
@@ -672,13 +708,11 @@ public struct AssistantToolbox {
                         let id = try layerID(viewKey, lookup)
                         usesDynamic = true
                         steps.append(.pinchView(store.runningID(id), scale: scale, rotation: rotation, seconds: seconds, pan: pan))
-                        down = []
                         told.append("pinched \"\(store.document.layer(id)?.name ?? "\(viewKey)")\" to \(Value.format(scale))×")
                     } catch { throw Problem("Step \(index): \(error)") }
                 } else {
                     guard let at = Self.point(step["at"]) else { throw Problem("Step \(index): pinch needs at {x, y} or `view`.") }
                     steps.append(.concrete(.pinch(at: at, scale: scale, rotation: rotation, seconds: seconds, pan: pan)))
-                    down = []
                     told.append("two fingers at \(Value.format(at.x)), \(Value.format(at.y)) spread to \(Value.format(scale)) times as far apart, turned \(Value.format(rotation))°"
                         + (pan == .zero ? "" : ", carried \(Value.format(pan.x)), \(Value.format(pan.y))"))
                 }
@@ -700,7 +734,7 @@ public struct AssistantToolbox {
                 steps.append(.concrete(.look))
                 told.append("picture \(lookCount)")
             default:
-                throw Problem("Step \(index): `do` must be tap, drag, down, move, up, wait, type, press, pinch, hover or look.")
+                throw Problem("Step \(index): `do` must be tap, drag, down, move, force, up, wait, type, press, keyDown, keyUp, pinch, hover or look.")
             }
         }
         if steps.last != .concrete(.look) {
@@ -1604,14 +1638,31 @@ public struct AssistantToolbox {
                     let name = definition.origin?.name ?? "its extension"
                     throw Problem("\"\(kind)\" cannot be added: the extension \(name) is not installed or is switched off on this Mac.")
                 }
-                id = store.addPatch(kind, home: store.openView)
+                if kind == OrigamiMapView.kind {
+                    var parent = store.openView
+                    if let inside = operation["inside"] {
+                        let target = try layerID(inside, batch)
+                        guard store.document.layer(target)?.kind.canHaveChildren == true else {
+                            throw Problem("Choose a screen, view, stack or grid to hold the map.")
+                        }
+                        parent = target
+                    }
+                    let start = store.document.graph.nodes.count
+                    id = store.addPatch(kind, home: parent)
+                    // These helpers already belong to the map, not to the level its cables reach.
+                    for helper in store.document.graph.nodes.dropFirst(start) where helper.home != nil {
+                        batch.homed.insert(helper.id)
+                    }
+                } else {
+                    id = store.addPatch(kind, home: store.openView)
+                }
             }
             made(node: id)
             // Validate & coalesce patch metadata (home, position, name, type, input_count,
             // script, source) into as few store.apply calls as possible so live streaming does
             // not normalize the document 6 times per patch.
             var resolvedHome: (set: Bool, value: LayerID?) = (false, nil)
-            if let inside = operation["inside"] {
+            if kind != OrigamiMapView.kind, let inside = operation["inside"] {
                 let home = try layerID(inside, batch)
                 guard store.document.layer(home)?.kind.canHaveChildren == true, try node(id).layerID == nil else {
                     throw Problem("A patch can be kept inside the screen, a view, a stack or a grid; one attached to a view goes where its view is.")

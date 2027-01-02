@@ -100,6 +100,11 @@ struct AssetUsage {
                 for (index, sound) in (node.inputs["sounds"]?.arrayValue ?? []).enumerated() where sound == target {
                     patchRow("sounds", index: index)
                 }
+            } else if node.kind == OrigamiMapPins.kind {
+                for (index, pin) in (node.inputs["annotations"]?.arrayValue ?? []).enumerated()
+                    where DocumentFragment.pinImage(pin).map(Value.text) == target {
+                    patchRow("annotations", index: index)
+                }
             }
         }
     }

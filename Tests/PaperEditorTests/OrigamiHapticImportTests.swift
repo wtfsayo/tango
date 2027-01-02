@@ -57,6 +57,51 @@ import Testing
         #expect(runtime.takeEffects() == [.origamiHaptic(.impactHeavy)])
     }
 
+    @Test func agentEditsCustomPatternsAndTrackpadTypeAcrossReopening() throws {
+        let data = OrigamiStructureImportTests.file([
+            .init(id: 1, builtin: 7108, name: "Feedback", inputs: [
+                .init(id: 11, tag: 1, type: 6, subtype: 2),
+                .init(id: 12, tag: 2, type: 5, subtype: 1),
+                .init(id: 13, tag: 3, type: 13),
+            ], outputs: [.init(id: 14, tag: 1001, type: 6)]),
+        ], cables: [])
+        var doc = try OrigamiImport.load(data).package.document
+        let player = try #require(doc.graph.nodes.first { $0.kind == "origamiHapticPlayer" })
+        let phone = doc.graph.add(PatchNode(kind: "origamiHapticiOS"))
+        let mac = doc.graph.add(PatchNode(kind: "origamiHapticmacOS"))
+        let event: [String: Any] = ["Time": 0.125, "EventType": "HapticTransient"]
+        let pattern: [String: Any] = ["Version": 1, "Pattern": [["Event": event]]]
+        let expected: Value = .object(["Version": .number(1), "Pattern": .array([
+            .object(["Event": .object(["Time": .number(0.125), "EventType": .text("HapticTransient")])]),
+        ])])
+        let edits: [(NodeID, [String: Any], Double, DeviceEffect)] = [
+            (phone, ["type": "Custom Pattern", "file": pattern], 7, .origamiHaptic(.custom, pattern: expected)),
+            (player.id, ["type": "Custom Pattern (iOS)", "ahap": pattern], 10, .origamiHaptic(.custom, pattern: expected)),
+            (mac, ["type": "Level Change"], 1, .origamiHaptic(.levelChange)),
+        ]
+        let buttons = edits.map { id, _, _, _ in
+            let button = doc.graph.add(PatchNode(kind: PatchKind.button))
+            doc.graph.connect(from: .init(node: button, port: "pressed"), to: .init(node: id, port: "play"))
+            return button
+        }
+        let store = DocumentStore(package: .init(document: doc))
+        let operations: [[String: Any]] = edits.map { id, inputs, _, _ in
+            ["op": "set_inputs", "patch": id.uuidString, "inputs": inputs]
+        }
+        let result = AssistantToolbox(store: store).call("edit_document", input: ["operations": operations])
+        #expect(!result.isError, "\(result.text)")
+        let reopened = try DocumentPackage(fileWrapper: DocumentPackage(document: store.document).fileWrapper())
+        let runtime = Runtime(document: reopened.document)
+        runtime.tick(dt: 0)
+        #expect(runtime.takeEffects().isEmpty)
+        for (button, (id, _, index, effect)) in zip(buttons, edits) {
+            #expect(reopened.document.graph.node(id)?.inputs["type"] == .number(index))
+            runtime.press(control: button)
+            runtime.tick(dt: 0)
+            #expect(runtime.takeEffects() == [effect])
+        }
+    }
+
     @Test func aPulseReadsTheCurrentTypeInEachLoopRow() {
         let button = PatchNode(kind: PatchKind.button)
         let loop = PatchNode(kind: "loopBuilder", inputs: ["value0": .number(1), "value1": .number(6)],

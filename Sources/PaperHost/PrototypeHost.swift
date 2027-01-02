@@ -259,7 +259,10 @@ public final class PrototypeHost {
         }
         runtime.pictureMetadata = { [weak self, pictures] name in
             guard var metadata = pictures.metadata(named: name, assets: self?.assets ?? [:], registry: self?.registry) else { return nil }
-            if let scale = self?.runtime.document.screen.origamiImageScales?[name] { metadata.scale = scale }
+            if metadata.assetName != nil, let screen = self?.runtime.document.screen {
+                if let scale = screen.origamiImageScales?[name] { metadata.scale = scale }
+                if let original = screen.origamiImageNames?[name] { metadata.assetName = original }
+            }
             return metadata
         }
         renderer.imageScaleProvider = { [weak self] name in

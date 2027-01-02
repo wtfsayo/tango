@@ -49,7 +49,7 @@ public struct PatchRegistry: Sendable {
         ordered.filter {
             $0.kind != "scroll"
                 && $0.kind != "origamiImageInfo" && $0.kind != StandardPatches.origamiScreenEdgeSwipe.kind
-                && $0.kind != "origamiResourceInfo" && $0.kind != "origamiOptionSwitch"
+                && $0.kind != "origamiOptionSwitch"
                 && $0.kind != "origamiHapticPlayer" && $0.kind != "origamiVibrate"
                 // Its sounds come only from the Origami file it was imported from.
                 && $0.kind != "origamiSoundKit"

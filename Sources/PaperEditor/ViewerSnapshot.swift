@@ -6,16 +6,28 @@ import PaperModel
 /// Pictures of a prototype as the Viewer would show it, made without a window. Used by
 /// `papertool` and by the assistant to look at what it built.
 public enum ViewerSnapshot {
+    static let fingerNumbers = 1...10
+    static let forceRange = 0.0...10.0
+    static let maxKeyBytes = 64
+
+    /// String equality folds canonically equivalent spellings; Origami Keyboard does not.
+    static func keyID(_ key: String) -> Data? {
+        guard !key.isEmpty, key.utf8.count <= maxKeyBytes else { return nil }
+        return Data(key.utf8)
+    }
+
     /// One thing done to a running prototype, in order.
     public enum Step: Equatable {
         case tap(Point2)
         /// A finger down at `from`, moved to `to` over `seconds`, then lifted.
         case drag(from: Point2, to: Point2, seconds: Double)
         /// A finger down that stays down, so a picture can be taken while it is held.
-        /// `finger` 2 is a second one beside the first, so two can be down at once.
+        /// Each finger (1 through 10) stays down independently.
         case down(Point2, finger: Int = 1)
         /// That finger moved to a point over `seconds`.
         case move(to: Point2, seconds: Double, finger: Int = 1)
+        /// Change the pressure of a held finger without moving it.
+        case force(Double, finger: Int = 1)
         /// That finger lifted.
         case up(finger: Int = 1)
         case wait(Double)
@@ -24,6 +36,9 @@ public enum ViewerSnapshot {
         /// Return in the text field that has focus.
         case submit
         case deleteBackward
+        /// Prototype keyboard input, independent of the focused text field.
+        case keyDown(String)
+        case keyUp(String)
         /// Two fingers either side of `at`, spread to `scale` times as far apart, turned by
         /// `rotation` degrees and carried `pan` points over `seconds`, then lifted. They
         /// are two touches, so what a patch reports counts from where its gesture began.
@@ -104,6 +119,7 @@ public enum ViewerSnapshot {
         /// Where the fingers of `down` steps are while they are held, by the id the
         /// prototype knows each by: 0 for finger 1.
         var held: [Int: Point2] = [:]
+        var keys: Set<Data> = []
         // A touch is seen by the prototype on the next frame, and a lift on the one after
         // (a down and its up are kept in separate frames). A picture waits for both.
         var unseen = false
@@ -113,6 +129,12 @@ public enum ViewerSnapshot {
         }
 
         private static func fingers(_ held: [Int: Point2]) -> [Point2] { held.sorted { $0.key < $1.key }.map(\.value) }
+
+        // A shortcut gesture borrows the lowest free IDs, never an explicit hold.
+        // Inserting them in ascending order makes each ID its index in the sorted positions.
+        private func freeID(startingAt start: Int = 0) -> Int? {
+            (start..<ViewerSnapshot.fingerNumbers.count).first { held[$0] == nil }
+        }
         // The first finger is sent as the one-finger events, the way a mouse sends it.
         private static func began(_ id: Int, _ point: Point2) -> InputEvent { id == 0 ? .touchDown(point) : .touchBegan(id: id, point) }
         private static func moved(_ id: Int, _ point: Point2) -> InputEvent { id == 0 ? .touchMoved(point) : .touchChanged(id: id, point) }
@@ -128,28 +150,31 @@ public enum ViewerSnapshot {
             }
             switch step {
             case let .tap(point):
-                run.approach(point)
+                guard let id = freeID() else { return }
+                if held.isEmpty { run.approach(point) }
                 // A frame with the finger down, so two taps in a row are two taps.
-                run.send(.touchDown(point))
-                run.fingers = [point]
+                run.send(Self.began(id, point))
+                run.fingers.insert(point, at: id)
                 run.run(ViewerSnapshot.frameLength)
-                run.send(.touchUp(point))
-                run.fingers = []
+                run.send(Self.ended(id, point))
+                run.fingers.remove(at: id)
             case let .drag(from, to, seconds):
-                run.approach(from)
-                run.send(.touchDown(from))
-                run.fingers = [from]
+                guard let id = freeID() else { return }
+                if held.isEmpty { run.approach(from) }
+                run.send(Self.began(id, from))
+                run.fingers.insert(from, at: id)
                 run.run(ViewerSnapshot.frameLength)
                 run.run(max(seconds, 2 * ViewerSnapshot.frameLength)) { run, progress in
                     let point = Point2(x: from.x + (to.x - from.x) * progress, y: from.y + (to.y - from.y) * progress)
-                    run.send(.touchMoved(point))
-                    run.fingers = [point]
+                    run.send(Self.moved(id, point))
+                    run.fingers[id] = point
                 }
-                run.send(.touchUp(to))
-                run.fingers = []
+                run.send(Self.ended(id, to))
+                run.fingers.remove(at: id)
                 run.last = to
             case let .down(point, finger):
-                let id = max(finger, 1) - 1
+                guard ViewerSnapshot.fingerNumbers.contains(finger) else { return }
+                let id = finger - 1
                 if let before = held[id] {
                     run.send(Self.ended(id, before))
                     held[id] = nil
@@ -163,20 +188,25 @@ public enum ViewerSnapshot {
                 run.fingers = Self.fingers(held)
                 run.run(ViewerSnapshot.frameLength)
             case let .move(to, seconds, finger):
-                let id = max(finger, 1) - 1
+                guard ViewerSnapshot.fingerNumbers.contains(finger) else { return }
+                let id = finger - 1
                 guard let from = held[id] else { return }
-                let others = held
+                let index = held.keys.count { $0 < id }
                 run.run(max(seconds, 2 * ViewerSnapshot.frameLength)) { run, progress in
                     let point = Point2(x: from.x + (to.x - from.x) * progress, y: from.y + (to.y - from.y) * progress)
                     run.send(Self.moved(id, point))
-                    var now = others
-                    now[id] = point
-                    run.fingers = Self.fingers(now)
+                    run.fingers[index] = point
                 }
                 held[id] = to
                 run.last = to
+            case let .force(value, finger):
+                guard ViewerSnapshot.fingerNumbers.contains(finger), held[finger - 1] != nil,
+                      ViewerSnapshot.forceRange.contains(value) else { return }
+                run.send(.touchForce(id: finger - 1, value))
+                run.run(ViewerSnapshot.frameLength)
             case let .up(finger):
-                let id = max(finger, 1) - 1
+                guard ViewerSnapshot.fingerNumbers.contains(finger) else { return }
+                let id = finger - 1
                 guard let point = held[id] else { return }
                 run.send(Self.ended(id, point))
                 held[id] = nil
@@ -196,31 +226,36 @@ public enum ViewerSnapshot {
                 run.run(3 * ViewerSnapshot.frameLength)
                 run.send(.deleteBackward)
                 run.run(ViewerSnapshot.frameLength)
+            case let .keyDown(key):
+                guard let id = ViewerSnapshot.keyID(key), keys.insert(id).inserted else { return }
+                run.send(.keyDown(key))
+                run.run(ViewerSnapshot.frameLength)
+            case let .keyUp(key):
+                guard let id = ViewerSnapshot.keyID(key), keys.remove(id) != nil else { return }
+                run.send(.keyUp(key))
+                run.run(ViewerSnapshot.frameLength)
             case let .pinch(at, scale, rotation, seconds, pan):
-                // Fingers already down would make it four: they lift first.
-                if !held.isEmpty {
-                    for (id, point) in held.sorted(by: { $0.key < $1.key }) { run.send(Self.ended(id, point)) }
-                    held = [:]
-                    run.fingers = []
-                    run.run(2 * ViewerSnapshot.frameLength)
-                }
-                run.approach(at)
+                guard let first = freeID(), let second = freeID(startingAt: first + 1) else { return }
+                if held.isEmpty { run.approach(at) }
                 var places = ViewerSnapshot.pinchFingers(at: at, scale: 1, rotation: 0)
-                run.send(.touchBegan(id: 0, places[0]))
-                run.send(.touchBegan(id: 1, places[1]))
-                run.fingers = places
+                run.send(.touchBegan(id: first, places[0]))
+                run.send(.touchBegan(id: second, places[1]))
+                run.fingers.insert(places[0], at: first)
+                run.fingers.insert(places[1], at: second)
                 run.run(ViewerSnapshot.frameLength)
                 run.run(max(seconds, 2 * ViewerSnapshot.frameLength)) { run, progress in
                     let (spread, turn) = (1 + (scale - 1) * progress, rotation * progress)
                     let middle = Point2(x: at.x + pan.x * progress, y: at.y + pan.y * progress)
                     places = ViewerSnapshot.pinchFingers(at: middle, scale: spread, rotation: turn)
-                    run.send(.touchChanged(id: 0, places[0]))
-                    run.send(.touchChanged(id: 1, places[1]))
-                    run.fingers = places
+                    run.send(.touchChanged(id: first, places[0]))
+                    run.send(.touchChanged(id: second, places[1]))
+                    run.fingers[first] = places[0]
+                    run.fingers[second] = places[1]
                 }
-                run.send(.touchEnded(id: 0, places[0]))
-                run.send(.touchEnded(id: 1, places[1]))
-                run.fingers = []
+                run.send(.touchEnded(id: first, places[0]))
+                run.send(.touchEnded(id: second, places[1]))
+                run.fingers.remove(at: second)
+                run.fingers.remove(at: first)
                 run.last = Point2(x: at.x + pan.x, y: at.y + pan.y)
             case let .hover(point):
                 run.send(.hover(point))

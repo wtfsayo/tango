@@ -32,10 +32,15 @@ import Testing
     }
 
     @Test func patternCannotRequestAudioOrFiles() throws {
+        let device = PlayerDevice(report: { _, _ in }, appearance: { ("Phone", false, 3) },
+                                  haptic: { _ in Issue.record("Unexpected feedback") }, sound: { _, _ in Issue.record("Unexpected sound") })
+        device.playOrigamiHaptic = { _, _ in Issue.record("Unsafe pattern reached playback") }
+        device.perform(.origamiHaptic(.custom, pattern: .object(["Pattern": .array([])])))
         for event in [#"{"EventType":"AudioCustom","EventWaveformPath":"file:///sample"}"#,
                       #"{"EventType":"AudioContinuous"}"#, #"{"EventType":"HapticContinuous","EventWaveformPath":"sample"}"#] {
             let pattern = try #require(Value.parseJSON("{\"Version\":1,\"Pattern\":[{\"Event\":\(event)}]}"))
             #expect(PlayerDevice.hapticPattern(pattern) == nil)
+            device.perform(.origamiHaptic(.custom, pattern: pattern))
         }
         #expect(PlayerDevice.hapticPattern(.text("file:///pattern.ahap")) == nil)
     }

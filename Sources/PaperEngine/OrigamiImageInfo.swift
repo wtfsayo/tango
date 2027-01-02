@@ -6,6 +6,7 @@ import PaperModel
 public struct PictureMetadata: Sendable, Hashable {
     public var size: Size2
     public var scale: Double
+    package var assetName: String?
 
     public init(size: Size2, scale: Double) {
         self.size = size
@@ -67,7 +68,7 @@ extension StandardPatches {
             guard let metadata, metadata.scale > 0 else { return [.size(.zero), .number(1), .text("")] }
             let size = Size2(width: (metadata.size.width / metadata.scale).clampedFinite,
                              height: (metadata.size.height / metadata.scale).clampedFinite)
-            let original = stored[name]?.arrayValue.dropFirst(3).first?.textValue ?? ""
+            let original = stored[name]?.arrayValue.dropFirst(3).first?.textValue ?? metadata.assetName ?? ""
             return [.size(size), .number(metadata.scale), .text(original)]
         }
     }

@@ -1,7 +1,7 @@
 extension PatchGuide {
     static let origamiMapView: [String: PatchGuide] = [
         "origamiMapView": PatchGuide(
-            "Keeps the region an imported Origami Map View shows. Map Center and Map Span move the map only when they change. Drag or scroll over the map to pan, pinch or double-tap to zoom, and turn two fingers to rotate it: the place between your fingers stays under them. The map stays where you left it. Its outputs report the region in view. The map picture is drawn north up once the region settles and turned with the map; while it moves, the last picture moves with it. Show Scale draws a distance scale in the map’s top left corner that follows every pan and zoom.",
+            "Keeps the region a Map View shows. Added from the Patch Library, it comes with its map: a view beside it holding the map, its pins, scale and compass, with the Pan, Pinch and double Tap that move it, all connected. Resize or move the view like any other; edit the map here. Map Center and Map Span move the map only when they change. Drag or scroll over the map to pan, pinch or double-tap to zoom, and turn two fingers to rotate it: the place between your fingers stays under them. The map stays where you left it. Its outputs report the region in view. The map picture is drawn north up once the region settles and turned with the map; while it moves, the last picture moves with it. Show Scale draws a distance scale in the map’s top left corner that follows every pan and zoom. Show Compass shows a compass in its top right corner while the map is turned; tap it to turn the map back to north.",
             tip: "Connect Region Changed to a Switch’s Turn On to show a “Search this area” button. Visible Map Center and Visible Map Span give the area to search. In a loop, each map zooms and turns around its own touch point.",
             inputs: [
                 "enable": "Off removes the map: every output is off or (0, 0), and it starts again from Map Center and Map Span.",
@@ -11,7 +11,7 @@ extension PatchGuide {
                 "showPOI": "Shows businesses and landmarks on Standard and Hybrid maps.",
                 "appearance": "0 follows the app or the device, 1 Light, 2 Dark.",
                 "showScale": "Shows a distance scale in the map’s top left corner: a bar of a round distance measured across the middle of the map. It takes no touches. Each map in a loop shows its own.",
-                "scaleUnits": "0 Metric (kilometers and meters), 1 Imperial (miles and feet). An imported map starts in the units of your region.",
+                "scaleUnits": "0 Metric (kilometers and meters), 1 Imperial (miles and feet). A new or imported map starts in the units of your region.",
                 "width": "The view’s width in points.", "height": "The view’s height in points.",
                 "panning": "On while the view’s Pan is dragging.", "panPosition": "Where the Pan’s fingers are, in screen points.",
                 "panVelocity": "The Pan’s speed, for coasting on release.",
@@ -25,7 +25,9 @@ extension PatchGuide {
                 "loaded": "The size of the picture being drawn, zero until it arrives.",
                 "identity": "Names the map’s pictures.",
                 "userLocationMode": "0 Off, 1 Show, 2 Follow, 3 Follow with Heading. Show puts a dot at the device’s location; Follow also glides the map to each new fix, keeping its zoom, until you pan, scroll, pinch or double-tap, or Map Center or Map Span changes. Follow with Heading follows without turning the map. Each map in a loop locates by itself.",
-                "useDeviceLocation": "Off, the map never asks for the device’s location. On, a map whose User Location isn’t Off asks for it, and the system may ask the person for permission first. An imported map starts off.",
+                "useDeviceLocation": "Off, the map never asks for the device’s location. On, a map whose User Location isn’t Off asks for it, and the system may ask the person for permission first. A new or imported map starts off.",
+                "showCompass": "Shows a compass in the map’s top right corner while the map is turned, its needle pointing north. Off, or while the map points north, it is hidden and takes no touches. Each map in a loop shows its own.",
+                "compassTap": "The compass’s Tap: turns the map back to north the short way about its middle, unless a pan or pinch takes over.",
             ],
             outputs: [
                 "loading": "On while the next picture of the map is being drawn.",
@@ -48,9 +50,11 @@ extension PatchGuide {
                 "scaleDistance": "The distance the bar stands for, in meters.",
                 "showsUserLocation": "On while the location dot is shown: the same as User Location Available.",
                 "userX": "Where the location dot sits in the map, from the left.", "userY": "From the top.",
-                "rotation": "Degrees the map is turned clockwise, 0 up to 360: north points this far clockwise from the top of the view. It turns the map’s pictures and places its pins.",
+                "rotation": "Degrees the map is turned clockwise, 0 up to 360: north points this far clockwise from the top of the view. It turns the map’s pictures and its compass needle, and places its pins.",
+                "showsCompass": "On while the compass is shown: Show Compass is on and the map is turned.",
+                "compassX": "Where the compass sits in the map, from the left.",
             ],
-            tags: ["map", "maps", "mapkit", "location", "latitude", "longitude", "region", "pan", "zoom", "rotate", "satellite", "scale", "distance",
+            tags: ["map", "maps", "mapkit", "location", "latitude", "longitude", "region", "pan", "zoom", "rotate", "satellite", "scale", "distance", "compass", "north",
                    "user location", "follow", "gps"]
         ),
         "origamiMapPins": PatchGuide(

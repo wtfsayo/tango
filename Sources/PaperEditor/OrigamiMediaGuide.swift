@@ -40,6 +40,7 @@ extension PatchGuide {
             outputs: ["time": "Last requested playhead time.", "currentTime": "Target within the duration while scrubbing, otherwise the player time.",
                       "scrubbing": "On while the scrub controls playback.", "duration": "Length in seconds, zero until the player is ready."], tags: ["video", "seek"]),
         "origamiResourceInfo": PatchGuide("Reports each picture’s size in points, scale and original name.",
+            tip: "Choose a document image in the Inspector or connect an Image cable. A 750-pixel image at 2× measures 375 points.",
             inputs: ["image": "The picture to measure.", "pictures": "Size, scale and name saved with each picture."],
             outputs: ["size": "Width and height in points.", "scale": "Pixels per point, or 1 for no picture.",
                       "name": "Original picture name, or empty when unavailable."], tags: ["image", "size"]),

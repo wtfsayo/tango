@@ -375,6 +375,22 @@ public struct PatchGuide: Sendable {
             ],
             tags: ["flick", "gesture", "fling", "swipe to dismiss", "swipe left", "swipe right", "tinder", "card stack", "next", "previous", "uiswipegesturerecognizer"]
         ),
+        "edgeSwipe": PatchGuide(
+            "Follows a finger (or the mouse) that swipes in from the left edge of the screen, as iOS does to go back. It needs no view and no cables: it reads the first touch and the screen's width itself. A swipe starts when the finger moves right from within 30 points of the edge; a touch that comes down further in, or moves left, is not one. From the next frame Progress follows the finger. Let go past half way, or flicked fast enough that it would carry there, it glides the rest of the way across and Completed pulses; let go short of that, it lands back at 0 at once and Cancelled pulses. After Completed it stays across, and no new swipe starts, until Reset. It only watches the touch: the views under the finger still get it. A screen that Tango's own navigation lets you swipe back takes the touch first, and this patch does not see it.",
+            tip: "Cable Offset into the X of a screen's content to drag it off to the right, and Completed into a Navigate Back, then Reset when the screen comes back.",
+            inputs: [
+                "enabled": "Off, no swipe starts, and a swipe under way ends where it began with a Cancelled pulse. A finger that was already swiping has to lift before it can start another.",
+                "reset": "A pulse puts Progress back to 0 at once and lets a new swipe start after one that completed. A swipe under way ends with a Cancelled pulse.",
+            ],
+            outputs: [
+                "progress": "How far across the screen the swipe has come, from 0 at rest to 1 all the way across.",
+                "offset": "The same distance in points from the left edge: Progress times the screen's width.",
+                "dragging": "On while the finger is swiping.",
+                "completed": "Pulses on the frame a swipe is let go past half way, or flicked there.",
+                "cancelled": "Pulses when a swipe is let go short of half way, or is ended by Enable or Reset.",
+            ],
+            tags: ["edge swipe", "swipe back", "back gesture", "left edge", "screen edge", "interactive pop", "uiscreenedgepangesturerecognizer", "drag to dismiss", "navigation", "gesture"]
+        ),
         "pinch": PatchGuide(
             "Attach it to a view to follow two fingers on it moving apart or together. Both fingers must be on the view. It begins once the distance between them has changed a little, and Scale counts from there. In the Viewer, hold Option to place a mirrored second finger and drag (Shift moves both), or pinch on a trackpad. Its values keep their last reading when the fingers lift, so a spring can settle from there.",
             tip: "Scale into the view's Scale zooms a photo; with a Pan and a Rotation on the same view it can be moved, zoomed and turned at once. Feed Scale to a Spring with Hold on while Pinching for a zoom that snaps back.",

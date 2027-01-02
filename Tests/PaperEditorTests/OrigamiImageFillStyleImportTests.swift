@@ -19,7 +19,7 @@ import PaperEngine
         let view = try #require(graph.nodes[1])
         var screen = OrigamiGraph.importedScreen(children: [layer])
         graph.resourceNames[42] = "42.png"
-        screen.origamiImageScales = graph.imageScales([42: .init(type: 7, size: Size2(width: 60, height: 30), scale: 3)])
+        graph.storeImageMetadata([42: .init(type: 7, size: Size2(width: 60, height: 30), scale: 3)], on: &screen)
         var cables: [Connection] = []
         try graph.connectMedia(screen: screen, cables: &cables)
         #expect(graph.warnings.isEmpty, "\(graph.warnings)")

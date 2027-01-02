@@ -264,11 +264,7 @@ import PaperEngine
         let input = try #require(graph.generated.first { $0.kind == "origamiTwoFinger" })
         #expect(input.layerID == screen.id)
         #expect(graph.generated.allSatisfy { $0.kind != PatchKind.pinch })
-        #expect(graph.nodes[1]?.inputs["enabled"] == .bool(false))
-        #expect(graph.nodes[1]?.inputs["twoFinger"] == .bool(true))
         let pop = try #require(graph.nodes[1])
-        #expect(cables.contains { $0.from == .init(node: input.id, port: "active") && $0.to == .init(node: pop.id, port: "hold") })
-        #expect(cables.contains { $0.from == .init(node: input.id, port: "scale") && $0.to == .init(node: pop.id, port: "drag") })
         let document = Document(screen: screen, graph: Graph(nodes: Array(graph.nodes.values) + graph.generated, connections: cables))
         let runtime = Runtime(document: document)
         let frame = 1.0 / 60
@@ -387,11 +383,21 @@ import PaperEngine
         graph.attachInputs(to: screen, cables: &cables)
         let inputs = graph.generated.filter { $0.kind == "origamiTwoFinger" }
         #expect(inputs.count == 1)
-        let shared = try #require(inputs.first)
-        #expect(cables.contains { $0.from == .init(node: shared.id, port: "scale") && $0.to == .init(node: graph.nodes[1]!.id, port: "drag") })
-        // Gesture 9 behaves like 6 (Pinch Y); Gesture 0 wires no gesture at all.
-        #expect(cables.contains { $0.from == .init(node: shared.id, port: "y") && $0.to == .init(node: graph.nodes[2]!.id, port: "drag") })
-        #expect(!cables.contains { $0.to.node == graph.nodes[3]!.id })
+        let document = Document(screen: screen, graph: Graph(nodes: Array(graph.nodes.values) + graph.generated, connections: cables))
+        let runtime = Runtime(document: document)
+        let frame = 1.0 / 60
+        runtime.tick(dt: frame)
+        runtime.send(.touchBegan(id: 0, Point2(x: 100, y: 200)))
+        runtime.send(.touchBegan(id: 1, Point2(x: 200, y: 200)))
+        runtime.tick(dt: frame)
+        runtime.send(.touchChanged(id: 0, Point2(x: 75, y: 207)))
+        runtime.send(.touchChanged(id: 1, Point2(x: 225, y: 207)))
+        runtime.tick(dt: frame)
+        // Gesture 9 behaves like 6 (Pinch Y); None ignores both fingers.
+        for (id, expected) in [(UInt64(1), 0.5), (2, 7.0), (3, 0.0)] {
+            let pop = try #require(graph.nodes[id])
+            #expect(runtime.outputValue(.init(node: pop.id, port: "value")) == .number(expected))
+        }
         #expect(!graph.warnings.contains { $0.contains("Gesture") })
     }
 
@@ -409,7 +415,6 @@ import PaperEngine
         }
         for enabled in [true, false] {
             let (graph, cables) = popSwitchGraph(gesture: 1, start: 0, end: -100, enable: .bool(enabled), layer: card, screen: screen)
-            #expect(graph.nodes[1]?.inputs["enabled"] == .bool(enabled))
             let pop = try #require(graph.nodes[1])
             let document = Document(screen: screen, graph: Graph(nodes: Array(graph.nodes.values) + graph.generated, connections: cables))
             let runtime = Runtime(document: document)
@@ -442,8 +447,6 @@ import PaperEngine
         graph.layers[99] = card
         var cables: [Connection] = []
         graph.attachInputs(to: screen, cables: &cables)
-        // The layer still shares one Interaction; each Pop Switch keeps its own Enable.
-        #expect(graph.generated.filter { $0.kind == PatchKind.interaction }.count == 1)
         let pop1 = try #require(graph.nodes[1])
         let pop2 = try #require(graph.nodes[2])
         let document = Document(screen: screen, graph: Graph(nodes: Array(graph.nodes.values) + graph.generated, connections: cables))

@@ -12,6 +12,8 @@ public struct DocumentFragment: Codable, Sendable {
     /// The document's files the copied views show (pictures, movies, models), so they
     /// come along into another document. Absent in what older versions copied.
     public var assets: [String: Data]?
+    var imageScales: [String: Double]?
+    var imageNames: [String: String]?
 
     public var isEmpty: Bool { layers.isEmpty && nodes.isEmpty }
 
@@ -84,11 +86,17 @@ public struct DocumentFragment: Codable, Sendable {
         switch node.kind {
         case "playSound", "origamiSoundPlayer": "sound"
         case "origamiBase64EncodeImage", "origamiBase64EncodeSound": "data"
-        case "origamiImageInfo": "image"
+        case "origamiImageInfo", "origamiResourceInfo": "image"
         case "origamiVariableBlurEffect", "origamiDisplacementMapEffect", "origamiChromaticAberrationMapEffect": "maskImage"
         case "origamiLuminanceMapEffect", "origamiLUTEffect": "colorMap"
         default: nil
         }
+    }
+
+    // A pin’s title and ID can have the same spelling as a file.
+    static func pinImage(_ entry: Value) -> String? {
+        guard case let .object(fields) = entry, case let .text(name)? = fields["image"], !name.isEmpty else { return nil }
+        return name
     }
 
     static func collectAssets(in node: PatchNode, among assets: [String: Data], into names: inout Set<String>) {
@@ -97,6 +105,10 @@ public struct DocumentFragment: Codable, Sendable {
         } else if node.kind == OrigamiSoundKit.kind {
             for case let .text(name) in node.inputs["sounds"]?.arrayValue ?? [] where assets[name] != nil {
                 names.insert(name)
+            }
+        } else if node.kind == OrigamiMapPins.kind {
+            for entry in node.inputs["annotations"]?.arrayValue ?? [] {
+                if let name = pinImage(entry), assets[name] != nil { names.insert(name) }
             }
         }
     }
@@ -107,9 +119,31 @@ public struct DocumentFragment: Codable, Sendable {
             copy.inputs["sounds"] = .array(sounds.map { sound in renamed[sound.textValue].map(Value.text) ?? sound })
             return copy
         }
-        guard let port = assetPort(of: node), case let .text(name)? = node.inputs[port], let new = renamed[name] else { return node }
         var copy = node
-        copy.inputs[port] = .text(new)
+        let port = assetPort(of: node)
+        if node.kind == OrigamiMapPins.kind {
+            if case var .array(items)? = node.inputs["annotations"] {
+                for index in items.indices {
+                    guard let name = pinImage(items[index]), let new = renamed[name],
+                          case var .object(fields) = items[index] else { continue }
+                    fields["image"] = .text(new)
+                    items[index] = .object(fields)
+                }
+                copy.inputs["annotations"] = .array(items)
+            }
+        } else if let port, case let .text(name)? = node.inputs[port], let new = renamed[name] {
+            copy.inputs[port] = .text(new)
+        }
+        // A cable can select a different picture on each row. Move table keys together
+        // so a collision chain never reads a row written earlier in the same paste.
+        if port == "image" || node.kind == OrigamiMapPins.kind, case let .object(rows)? = node.inputs["pictures"] {
+            var moved = rows
+            for old in renamed.keys { moved[old] = nil }
+            for (old, new) in renamed {
+                if let row = rows[old] { moved[new] = row }
+            }
+            copy.inputs["pictures"] = .object(moved)
+        }
         return copy
     }
 
@@ -213,7 +247,11 @@ extension DocumentStore {
         let ports = LibraryAssetPorts(components)
         var named = fragment.copiedLevel.files(among: assets, ports: ports)
         for component in components { named.formUnion(component.files(among: assets, ports: ports)) }
-        if !named.isEmpty { fragment.assets = assets.filter { named.contains($0.key) } }
+        if !named.isEmpty {
+            fragment.assets = assets.filter { named.contains($0.key) }
+            fragment.imageScales = fullDocument.screen.origamiImageScales?.filter { named.contains($0.key) }
+            fragment.imageNames = fullDocument.screen.origamiImageNames?.filter { named.contains($0.key) }
+        }
         return fragment
     }
 
@@ -259,12 +297,28 @@ extension DocumentStore {
         let before = Set(assets.keys)
         if let carried = fragment.assets, !carried.isEmpty {
             var renamed: [String: String] = [:]
+            var scales: [String: Double] = [:], names: [String: String] = [:]
+            let screen = fullDocument.screen
             for (name, data) in carried.sorted(by: { $0.key < $1.key }) {
-                let given = addAsset(data, named: name)
+                // Identical pixels can represent different point sizes or source names.
+                let scale = fragment.imageScales?[name], original = fragment.imageNames?[name]
+                let given = Self.addAsset(data, named: name, into: &assets) { existing in
+                    (scales[existing] ?? screen.origamiImageScales?[existing] ?? 1) == (scale ?? 1)
+                        && (names[existing] ?? screen.origamiImageNames?[existing]) == original
+                }
                 if given != name { renamed[name] = given }
+                if !before.contains(given) {
+                    scales[given] = scale
+                    names[given] = original
+                }
                 added.append(given)
             }
             if !renamed.isEmpty { fragment.renameAssets(renamed) }
+            fragment.imageScales = scales.isEmpty ? nil : scales
+            fragment.imageNames = names.isEmpty ? nil : names
+        } else {
+            fragment.imageScales = nil
+            fragment.imageNames = nil
         }
         guard let copied = insertCopy(fragment, into: containerForNewViews.id, home: openView, actionName: actionName) else {
             // Refused after all: the files brought for it go again.
@@ -329,6 +383,9 @@ extension DocumentStore {
             }
             if node.layerID == nil { clone.home = node.home.flatMap { layerIDs[$0] } ?? home }
             clone.remapLayerInputs { layerIDs[$0] }
+            if node.kind == OrigamiMapView.kind, node.inputs["identity"] == .text(node.id.uuidString) {
+                clone.inputs["identity"] = .text(clone.id.uuidString)
+            }
             clone.position = Point2(x: node.position.x + 24, y: node.position.y + 24)
             nodeIDs[node.id] = clone.id
             nodes.append(clone)
@@ -363,6 +420,12 @@ extension DocumentStore {
         guard usable.count == fragment.components.count else { return nil }
 
         apply(actionName) { document in
+            if let scales = fragment.imageScales {
+                document.screen.origamiImageScales = (document.screen.origamiImageScales ?? [:]).merging(scales) { _, new in new }
+            }
+            if let names = fragment.imageNames {
+                document.screen.origamiImageNames = (document.screen.origamiImageNames ?? [:]).merging(names) { _, new in new }
+            }
             for component in usable { document.adopt(component) }
             for placement in placements { document.screen.insert(placement.layer, into: placement.parent) }
             for node in nodes { document.graph.add(node) }

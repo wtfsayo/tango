@@ -1104,21 +1104,23 @@ public final class AgentServer {
         ),
         tool(
             "interact_prototype",
-            "Use the prototype with several touches in a row and look at it along the way. Supports both `{x, y}` coordinates and semantic `view` targeting resolved against the live layout at each step. Returns an image for each `look` and one at the end.",
+            "Use touches and keys in the prototype and look at it along the way. Supports both `{x, y}` coordinates and semantic `view` targeting resolved against the live layout at each step. Returns an image for each `look` and one at the end.",
             [
                 "steps": [
                     "type": "array",
-                    "description": "Each step is {do:\"tap\", at:{x,y} | view}, {do:\"drag\", from:{x,y}, to:{x,y} | view/from_view with by:{x,y} or to_view, seconds?}, {do:\"down\", at:{x,y} | view}, {do:\"move\", to:{x,y}, seconds?} and {do:\"up\"} (add finger:2 for a second finger), {do:\"wait\", seconds}, {do:\"type\", text}, {do:\"press\", key:\"return\"|\"delete\"}, {do:\"pinch\", at:{x,y} | view, scale, rotation?, pan?:{x,y}, seconds?}, {do:\"hover\", at:{x,y} | view} or {do:\"look\"}.",
+                    "description": "Each step is {do:\"tap\", at:{x,y} | view}, {do:\"drag\", from:{x,y}, to:{x,y} | view/from_view with by:{x,y} or to_view, seconds?}, {do:\"down\", at:{x,y} | view, finger?}, {do:\"move\", to:{x,y}, seconds?, finger?}, {do:\"force\", value:0–10, finger?} to change a held finger’s pressure, {do:\"up\", finger?} (use the same finger number, 1 through 10, default 1), {do:\"wait\", seconds}, {do:\"type\", text} or {do:\"press\", key:\"return\"|\"delete\"} for focused text, {do:\"keyDown\", key} or {do:\"keyUp\", key} for prototype keyboard patches, {do:\"pinch\", at:{x,y} | view, scale, rotation?, pan?:{x,y}, seconds?}, {do:\"hover\", at:{x,y} | view} or {do:\"look\"}.",
                     "items": [
                         "type": "object",
                         "properties": [
-                            "do": ["type": "string", "enum": ["tap", "drag", "down", "move", "up", "wait", "type", "press", "pinch", "hover", "look"]],
+                            "do": ["type": "string", "enum": ["tap", "drag", "down", "move", "force", "up", "wait", "type", "press", "keyDown", "keyUp", "pinch", "hover", "look"]],
+                            "value": ["type": "number", "minimum": 0, "maximum": 10],
                             "at": pointSchema, "from": pointSchema, "to": pointSchema, "by": pointSchema,
                             "view": ["type": "string"], "from_view": ["type": "string"], "to_view": ["type": "string"],
                             "seconds": ["type": "number"], "text": ["type": "string"],
-                            "key": ["type": "string", "enum": ["return", "delete"]],
+                            "key": ["type": "string", "minLength": 1, "maxLength": ViewerSnapshot.maxKeyBytes,
+                                    "description": "Up to \(ViewerSnapshot.maxKeyBytes) UTF-8 bytes. Keys can overlap. Match keyUp to keyDown exactly, including case and spaces. Origami Keyboard uses a literal space for the space bar."],
                             "scale": ["type": "number"], "rotation": ["type": "number"],
-                            "finger": ["type": "integer", "enum": [1, 2]], "pan": pointSchema,
+                            "finger": ["type": "integer", "enum": Array(ViewerSnapshot.fingerNumbers)], "pan": pointSchema,
                         ],
                         "required": ["do"],
                     ],

@@ -1140,6 +1140,70 @@ def printTraces : IO Unit := do
 
 end Still
 
+namespace PicturePaste
+
+-- One occupied candidate filename. Natural numbers stand for exact byte
+-- identities, positive scales and optional original names (zero = absent).
+def reuse (bytes scale name incomingBytes incomingScale incomingName : Nat) : Bool :=
+  bytes == incomingBytes && scale == incomingScale && name == incomingName
+
+theorem preservesIdentity (a s n b t m : Nat) :
+    reuse a s n b t m = true ↔ a = b ∧ s = t ∧ n = m := by
+  simp [reuse, and_assoc]
+
+theorem samePixelsWereInsufficient :
+    ∃ a s t : Nat, (a == a) = true ∧ reuse a s 0 a t 0 = false := by
+  exact ⟨1, 1, 2, by decide⟩
+
+theorem identicalCanShare (a s n : Nat) : reuse a s n a s n = true := by simp [reuse]
+
+#print axioms preservesIdentity
+#print axioms samePixelsWereInsufficient
+#print axioms identicalCanShare
+
+def printTraces : IO Unit := do
+  for bytes in [:2] do
+    for scale in [1:4] do
+      for name in [:3] do
+        for otherScale in [1:4] do
+          for otherName in [:3] do
+            IO.println (reuse 1 scale name bytes otherScale otherName)
+
+end PicturePaste
+
+namespace TouchSlots
+
+-- A pinch borrows the first two unoccupied finger IDs, or sends no events.
+def borrow (held : Nat → Bool) (ids : List Nat) : Option (Nat × Nat) :=
+  match ids.filter (fun i => !held i) with
+  | a :: b :: _ => some (a, b)
+  | _ => none
+
+theorem neverDisplaces (held : Nat → Bool) (ids : List Nat) (a b : Nat)
+    (h : borrow held ids = some (a, b)) : held a = false ∧ held b = false := by
+  unfold borrow at h
+  split at h
+  · next x y tail eq =>
+      have free (i : Nat) (hi : i ∈ x :: y :: tail) : held i = false := by
+        rw [← eq] at hi
+        simpa using (List.mem_filter.mp hi).2
+      cases h
+      exact ⟨free a (by simp), free b (by simp)⟩
+  · contradiction
+
+theorem canBorrow : borrow (fun i => i == 1) (List.range 10) = some (0, 2) := by decide
+
+#print axioms neverDisplaces
+#print axioms canBorrow
+
+def printTraces : IO Unit := do
+  for mask in [:1024] do
+    match borrow mask.testBit (List.range 10) with
+    | some (a, b) => IO.println s!"{a} {b}"
+    | none => IO.println "-"
+
+end TouchSlots
+
 def main : IO Unit := do
   for d in [:5] do
     for mask in [:256] do
@@ -1198,3 +1262,5 @@ def main : IO Unit := do
   Location.printTraces
   SensorDemand.printTraces
   Still.printTraces
+  PicturePaste.printTraces
+  TouchSlots.printTraces

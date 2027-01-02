@@ -133,6 +133,7 @@ public final class PictureStore {
     /// Document assets share the renderer's upright, byte-sensitive decode cache.
     public func metadata(named name: String, assets: [String: Data] = [:], registry: PatchRegistry?) -> PictureMetadata? {
         let picture: CGImage?
+        var assetName: String?
         if name.hasPrefix("capture:") {
             picture = photos[name] ?? captured?(name)
         } else if name.hasPrefix("fetched:") || name.hasPrefix("ai:") {
@@ -142,10 +143,13 @@ public final class PictureStore {
             picture = self.picture(named: name, assets: [:], registry: registry)
         } else {
             picture = asset(named: name, in: assets)
+            if generated?.decoded[name] == nil { assetName = name }
         }
         guard let picture else { return nil }
-        return PictureMetadata(size: Size2(width: Double(picture.width), height: Double(picture.height)),
-                               scale: keptPictures[name]?.scale ?? 1)
+        var metadata = PictureMetadata(size: Size2(width: Double(picture.width), height: Double(picture.height)),
+                                       scale: keptPictures[name]?.scale ?? 1)
+        metadata.assetName = assetName
+        return metadata
     }
 
     // MARK: Assets

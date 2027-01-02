@@ -862,6 +862,8 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     public var origamiTransform: Bool?
     /// Pixels per point of the imported screen's image assets, keyed by their Tango file names.
     package var origamiImageScales: [String: Double]?
+    /// Original names when the archive stores the bytes under a numeric resource ID.
+    package var origamiImageNames: [String: String]?
     /// An explicit corner style, absent on views that use Tango's continuous default.
     public var smoothCorners: Bool? {
         get { properties[.smoothing]?.boolValue }
@@ -907,7 +909,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     /// which is right for a stack, a grid and a component's root.
     public static let viewFill = ColorValue(white: 0.85)
 
-    private enum CodingKeys: String, CodingKey { case id, name, kind, properties, children, component, shader, custom, scene, page, startsPresented, maskGroup, source, origamiTransform, origamiImageScales, origamiRectangle, origamiBackdrop, screenContent, origamiRootChoices, origamiFallbackFace, origamiBorderPosition, origamiTextInput, origamiClone, origamiReflective }
+    private enum CodingKeys: String, CodingKey { case id, name, kind, properties, children, component, shader, custom, scene, page, startsPresented, maskGroup, source, origamiTransform, origamiImageScales, origamiImageNames, origamiRectangle, origamiBackdrop, screenContent, origamiRootChoices, origamiFallbackFace, origamiBorderPosition, origamiTextInput, origamiClone, origamiReflective }
     private enum LegacyKeys: String, CodingKey { case smoothCorners }
 
     public init(from decoder: Decoder) throws {
@@ -926,6 +928,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         maskGroup = try container.decodeIfPresent(Bool.self, forKey: .maskGroup)
         origamiTransform = try container.decodeIfPresent(Bool.self, forKey: .origamiTransform)
         origamiImageScales = try container.decodeIfPresent([String: Double].self, forKey: .origamiImageScales)
+        origamiImageNames = try container.decodeIfPresent([String: String].self, forKey: .origamiImageNames)
         if properties[.smoothing] == nil {
             let legacy = try decoder.container(keyedBy: LegacyKeys.self)
             properties[.smoothing] = try legacy.decodeIfPresent(Bool.self, forKey: .smoothCorners).map(Value.bool)

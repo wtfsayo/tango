@@ -7,8 +7,9 @@ import PaperEngine
 /// holds the region, takes Map Center, Map Span, Map Style, Show POI, Appearance and Enable
 /// (their cables included), and gives the patch's seven outputs (`OrigamiMapView.attach`).
 /// The view's Pinch turns the map as well as zooming it, through the patch's Pinch Rotation.
-/// Show Scale reaches the patch too, which draws the scale in the map's Scale view, and so
-/// does User Location, which reads the device only once Use Device Location is turned on.
+/// Show Scale reaches the patch too, which draws the scale in the map's Scale view, as does
+/// Show Compass, which shows the map's Compass while it is turned, and User Location, which
+/// reads the device only once Use Device Location is turned on.
 /// Annotations (its constant or its cable) reaches the `origamiMapPins` patch beside them.
 nonisolated extension OrigamiGraph {
     static let mapViewBuiltin: UInt64 = 7029
@@ -24,6 +25,7 @@ nonisolated extension OrigamiGraph {
         case (12002, _), (0, "Show POI"): "showPOI"
         case (12003, _), (0, "Appearance"): "appearance"
         case (12006, _), (0, "Show Scale"): "showScale"
+        case (12007, _), (0, "Show Compass"): "showCompass"
         case (12008, _), (0, "User Location"): "userLocationMode"
         default: nil
         }
@@ -77,6 +79,7 @@ nonisolated extension OrigamiGraph {
                     routedInputs[id, default: [:]][input.id] = .init(node: patch.id, port: port)
                     if let value = values[input.id] ?? input.defaultValue { patch.inputs[port] = value }
                     if port == "showScale", cabled(input) || patch.inputs[port]?.boolValue == true { drawsScale = true }
+                    if port == "showCompass" { showsCompass = cabled(input) || patch.inputs[port]?.boolValue != false }
                     if port == "userLocationMode", cabled(input) || (patch.inputs[port]?.numberValue ?? 0).whole != 0 {
                         showsUser = true
                     }
@@ -101,9 +104,6 @@ nonisolated extension OrigamiGraph {
                     if !literal.onlyOrigami.isEmpty {
                         warnings.append("Map View “\(layer.name)” doesn’t show pins \(Self.quoted(literal.onlyOrigami)) that Origami shows.")
                     }
-                case (12007, _), (0, "Show Compass"):
-                    // MapKit shows its compass only on a turned map; Tango draws none.
-                    showsCompass = cabled(input) || (values[input.id] ?? input.defaultValue)?.boolValue != false
                 default:
                     continue
                 }
@@ -118,7 +118,7 @@ nonisolated extension OrigamiGraph {
             cables += attached.cables
             warnings.append("Map View “\(layer.name)” shows a picture of its map drawn once the region settles, and moves it while you pan, scroll, pinch, turn two fingers or double-tap. Tilting isn’t supported, and snapshots and offline viewers draw no map.")
             if showsCompass {
-                warnings.append("Map View “\(layer.name)” draws no compass (Show Compass) when it is turned. Its Map Rotation output says how far it is turned.")
+                warnings.append("“\(layer.name)” uses Tango’s compass in the top right corner instead of MapKit’s (Show Compass). It shows while the map is turned, and tapping it turns the map back to north. Turn off Show Compass on the Map View patch to hide it.")
             }
             if drawsScale {
                 warnings.append("“\(layer.name)” uses Tango’s scale in the top left corner instead of MapKit’s scale. Change Scale Units or turn off Show Scale on the Map View patch.")

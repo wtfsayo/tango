@@ -83,14 +83,15 @@ nonisolated extension OrigamiGraph {
     }
 
     /// Store once on the screen: a cable or edit can select any asset, including in a loop.
-    func imageScales(_ resources: [UInt64: OrigamiImageResource]) -> [String: Double]? {
-        var scales: [String: Double] = [:]
+    func storeImageMetadata(_ resources: [UInt64: OrigamiImageResource], on screen: inout Layer) {
+        var scales: [String: Double] = [:], names: [String: String] = [:]
         for (id, name) in resourceNames {
-            guard let picture = resources[id], picture.type == OrigamiImageResource.imageType,
-                  picture.scale.isFinite, picture.scale > 0 else { continue }
-            scales[name] = picture.scale
+            guard let picture = resources[id], picture.type == OrigamiImageResource.imageType else { continue }
+            if picture.scale.isFinite, picture.scale > 0 { scales[name] = picture.scale }
+            names[name] = picture.name
         }
-        return scales.isEmpty ? nil : scales
+        screen.origamiImageScales = scales.isEmpty ? nil : scales
+        screen.origamiImageNames = names.isEmpty ? nil : names
     }
 
     /// Each row stands alone. Pictures without a declaration can still be

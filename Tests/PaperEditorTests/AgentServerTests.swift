@@ -558,7 +558,11 @@ import PaperModel
         #expect(held.count == 2 && held[0] != held[1])
 
         for steps in [
-            [["do": "down", "finger": 3, "at": ["x": 1, "y": 1]]],
+            [["do": "down", "finger": 0, "at": ["x": 1, "y": 1]]],
+            [["do": "down", "finger": 11, "at": ["x": 1, "y": 1]]],
+            [["do": "down", "finger": 1.5, "at": ["x": 1, "y": 1]]],
+            [["do": "down", "finger": 1e100, "at": ["x": 1, "y": 1]]],
+            [["do": "down", "finger": 10, "at": ["x": 1, "y": 1]], ["do": "up", "finger": 3]],
             [["do": "down", "at": ["x": 1, "y": 1]], ["do": "move", "finger": 2, "to": ["x": 9, "y": 9]]],
             [["do": "pinch", "at": ["x": 1, "y": 1], "pan": "left"]],
         ] as [[[String: Any]]] {

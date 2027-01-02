@@ -158,9 +158,8 @@ extension AssistantToolbox {
         case let .instance(_, _, component, port, _):
             guard let id = UUID(uuidString: port) else { return [] }
             return destinations.kinds(from: id, in: component)
-        case let .patch(id, _, _, port, _, index):
-            // A sound kit's items are sounds whatever they are called.
-            if index != nil { return [.sound] }
+        case let .patch(id, kind, _, port, _, index):
+            if index != nil { return kind == OrigamiMapPins.kind ? [.picture] : [.sound] }
             let graph = use.component.map { document.component($0.id)?.graph ?? Graph() } ?? document.graph
             guard let node = graph.node(id) else { return [] }
             if let kind = AssetDestinations.kind(readBy: node, port: port) { return [kind] }
@@ -242,8 +241,15 @@ extension AssistantToolbox {
             editGraph { graph in
                 graph.update(id) { node in
                     if let index {
-                        guard case var .array(items)? = node.inputs[port], items.indices.contains(index), items[index] == was else { return }
-                        items[index] = now
+                        guard case var .array(items)? = node.inputs[port], items.indices.contains(index) else { return }
+                        if node.kind == OrigamiMapPins.kind {
+                            guard case var .object(fields) = items[index], fields["image"] == was else { return }
+                            fields["image"] = now
+                            items[index] = .object(fields)
+                        } else {
+                            guard items[index] == was else { return }
+                            items[index] = now
+                        }
                         node.inputs[port] = .array(items)
                         done = true
                     } else {

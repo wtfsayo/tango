@@ -1472,6 +1472,7 @@ struct PatchInputRow: View {
             } else if port.type == .json && (node.kind == "origamiJSONValue" || node.kind == "origamiOptionPicker"
                         || node.kind == "origamiKeyframes1" || curve
                         || (node.kind == OrigamiMapPins.kind && port.id == "annotations")
+                        || node.kind == "origamiHapticiOS" || node.kind == "origamiHapticPlayer"
                         || node.kind == "origamiBase64Encode" || node.kind == OrigamiNetworkRequest.kind
                         || node.kind == OrigamiSoundPlayback.kind || node.kind == OrigamiSoundPlayback.rawDataKind
                         || OrigamiWebSocket.kinds.contains(node.kind)) {

@@ -527,6 +527,122 @@ import PaperModel
         #expect(held.contains { $0.events == [.touchBegan(id: 1, Point2(x: 90, y: 10))] })
     }
 
+    @Test func overlappingHoldsSurviveShortcutGesturesAndLiftIndependently() throws {
+        let store = cardStore()
+        var replay: [ViewerSnapshot.Step] = []
+        store.onReplay = { steps, _ in replay = steps }
+        let steps: [[String: Any]] = [
+            ["do": "down", "finger": 10, "view": "Card"],
+            ["do": "down", "at": ["x": 20, "y": 30]],
+            ["do": "down", "finger": 3, "at": ["x": 60, "y": 30]],
+            ["do": "tap", "at": ["x": 40, "y": 30]],
+            ["do": "drag", "from": ["x": 40, "y": 30], "to": ["x": 40, "y": 60], "seconds": 0.05],
+            ["do": "pinch", "at": ["x": 150, "y": 100], "scale": 2, "seconds": 0.05],
+            ["do": "move", "finger": 10, "to": ["x": 110, "y": 40], "seconds": 0.05],
+            ["do": "up", "finger": 3], ["do": "look"],
+            ["do": "up"], ["do": "up", "finger": 10],
+        ]
+        let result = AssistantToolbox(store: store).call("interact_prototype", input: ["steps": steps])
+        #expect(!result.isError, "\(result.text)")
+        let exact = ViewerSnapshot.beats(for: replay)
+        #expect(timeline(exact) == timeline(ViewerSnapshot.beats(for: replay, paced: true)))
+        let all = frames(exact)
+        let ten = try #require(all.first?.fingers.first)
+        let one = Point2(x: 20, y: 30), three = Point2(x: 60, y: 30), moved = Point2(x: 110, y: 40)
+        #expect(all.first?.events == [.touchBegan(id: 9, ten)])
+        #expect(all.contains { $0.fingers == [one, Point2(x: 40, y: 30), three, ten] })
+        #expect(all.contains { $0.fingers == [one, Point2(x: 40, y: 60), three, ten] })
+        #expect(all.contains { $0.fingers == [one, Point2(x: 62, y: 100), three, Point2(x: 238, y: 100), ten] })
+        #expect(all.contains { $0.events == [.touchChanged(id: 9, moved)] && $0.fingers == [one, three, moved] })
+        #expect(all.contains { $0.events == [.touchEnded(id: 2, three)] && $0.fingers == [one, moved] })
+        #expect(all.contains { $0.events == [.touchUp(one), .touchEnded(id: 9, moved)] && $0.fingers.isEmpty })
+        #expect(all.last?.fingers.isEmpty == true)
+    }
+
+    @Test func simulatedForceChangesOnlyTheHeldFingerAndClearsOnLift() throws {
+        let touches = PatchNode(kind: "origamiTouches")
+        var document = PaperModel.Document(screen: Layer(name: "Screen", kind: .screen))
+        document.graph.add(touches)
+        let store = DocumentStore(package: DocumentPackage(document: document))
+        let steps: [[String: Any]] = [
+            ["do": "down", "at": ["x": 20, "y": 30]],
+            ["do": "down", "at": ["x": 50, "y": 60], "finger": 3],
+            ["do": "force", "finger": 3, "value": 1.5],
+            ["do": "move", "finger": 3, "to": ["x": 80, "y": 60], "seconds": 0.05],
+            ["do": "look"],
+            ["do": "force", "value": 0], ["do": "force", "finger": 3, "value": 10],
+            ["do": "look"],
+            ["do": "up", "finger": 3], ["do": "down", "finger": 3, "at": ["x": 50, "y": 60]],
+        ]
+        let parsed = try AssistantToolbox(store: store).interactionSteps(steps)
+        var playback = ViewerSnapshot.Playback(steps: parsed.steps, limit: 1)
+        let runtime = Runtime(document: document)
+        runtime.tick(dt: frame)
+        var samples: [[Value?]] = []
+        while let beat = playback.next(in: runtime.resolved) {
+            switch beat {
+            case let .frame(input):
+                for event in input.events { runtime.send(event) }
+                runtime.tick(dt: frame)
+            case .look:
+                guard case let .array(entries)? = runtime.outputValue(.init(node: touches.id, port: "touches")) else {
+                    Issue.record("Missing touch list")
+                    return
+                }
+                samples.append(entries.map { entry -> Value? in
+                    guard case let .object(fields) = entry else { return nil }
+                    return fields["force"]
+                })
+            }
+        }
+        #expect(samples == [[nil, .number(1.5)], [.number(0), .number(10)], [.number(0), nil]])
+        #expect(events(ViewerSnapshot.beats(for: playback.resolved, paced: true)).contains(.touchForce(id: 2, 1.5)))
+    }
+
+    @Test func forceRejectsInvalidPressureAndMissingHolds() {
+        let store = cardStore()
+        let toolbox = AssistantToolbox(store: store)
+        let down: [String: Any] = ["do": "down", "at": ["x": 10, "y": 20]]
+        for value in [-0.1, 10.01, Double.nan, Double.infinity, true, "1.5", "bad", NSNull()] as [Any] {
+            let result = toolbox.call("interact_prototype", input: ["steps": [down, ["do": "force", "value": value]]])
+            #expect(result.isError && result.text.contains("0 to 10"))
+        }
+        for steps in [
+            [down, ["do": "force"]],
+            [down, ["do": "force", "finger": 3, "value": 1.5]],
+            [down, ["do": "up"], ["do": "force", "value": 1.5]],
+        ] as [[[String: Any]]] {
+            #expect(toolbox.call("interact_prototype", input: ["steps": steps]).isError)
+        }
+    }
+
+    @Test func shortcutGesturesCannotDisplaceAnyOfTenHolds() throws {
+        let store = cardStore()
+        let toolbox = AssistantToolbox(store: store)
+        let holds: [[String: Any]] = (1...10).map { ["do": "down", "finger": $0, "at": ["x": $0, "y": 50]] }
+        let parsed = try toolbox.interactionSteps(holds)
+        var playback = ViewerSnapshot.Playback(steps: parsed.steps, limit: 1)
+        let tree = Runtime(document: store.runtimeDocument).resolved
+        var last: [Point2] = []
+        while let beat = playback.next(in: tree) {
+            if case let .frame(frame) = beat { last = frame.fingers }
+        }
+        #expect(last == (1...10).map { Point2(x: Double($0), y: 50) })
+        let view = viewer(store)
+        defer { view.stop() }
+        view.replay(playback.resolved)
+        for _ in 0..<60 where view.agentFingerPositions.count < 10 { view.advance(by: frame) }
+        #expect(view.agentFingerPositions.map(\.x) == (1...10).map { CGFloat($0) })
+        view.cancelReplay()
+        #expect(view.agentFingerPositions.isEmpty)
+        #expect(throws: (any Error).self) {
+            try toolbox.interactionSteps(holds + [["do": "tap", "view": "Card"]])
+        }
+        #expect(throws: (any Error).self) {
+            try toolbox.interactionSteps(Array(holds.dropLast()) + [["do": "pinch", "view": "Card"]])
+        }
+    }
+
     @Test func aReplayedPinchMovesThePictureAndLeavesNoFingerOnIt() {
         let example = SampleDocuments.pinchZoom()
         let store = DocumentStore(package: DocumentPackage(document: example.document))
@@ -698,6 +814,99 @@ import PaperModel
         view.replay([.wait(0.1)])
         _ = play(view)
         #expect(view.runtime.resolved.children.first { $0.name == "Button" }?.position.y == 600)
+    }
+
+    @Test func prototypeKeysTakeSeparateFramesAndDoNotReplaceTextCommands() throws {
+        let steps = try AssistantToolbox(store: DocumentStore()).interactionSteps([
+            ["do": "keyDown", "key": " "], ["do": "keyUp", "key": " "],
+            ["do": "keyDown", "key": "return"], ["do": "keyUp", "key": "return"],
+            ["do": "press", "key": "return"], ["do": "press", "key": "delete"],
+        ])
+        let runtime = Runtime(document: PaperModel.Document())
+        var playback = ViewerSnapshot.Playback(steps: steps.steps, limit: 1)
+        var inputs: [[InputEvent]] = []
+        while let beat = playback.next(in: runtime.resolved) {
+            if case let .frame(frame) = beat { inputs.append(frame.events) }
+        }
+        #expect(inputs.filter { !$0.isEmpty } == [
+            [.keyDown(" ")], [.keyUp(" ")], [.keyDown("return")], [.keyUp("return")], [.submit], [.deleteBackward],
+        ])
+        #expect(timeline(ViewerSnapshot.beats(for: playback.resolved, paced: true)) == inputs)
+    }
+
+    @Test func overlappingKeyboardHoldsKeepExactSpellingsUntilCancellationOrEnd() throws {
+        let native = PatchNode(kind: "keyboard", inputs: ["key": .text("a")])
+        let raw = ["A", "a", " ", "é", "e\u{301}"].map { PatchNode(kind: "origamiKeyboard", inputs: ["key": .text($0)]) }
+        let document = PaperModel.Document(graph: Graph(nodes: [native] + raw))
+        let store = DocumentStore(package: DocumentPackage(document: document))
+        let view = viewer(store)
+        let parsed = try AssistantToolbox(store: store).interactionSteps([
+            ["do": "keyDown", "key": "A"], ["do": "keyDown", "key": "a"], ["do": "keyUp", "key": "A"],
+            ["do": "keyDown", "key": " "], ["do": "keyDown", "key": "é"],
+            ["do": "keyDown", "key": "e\u{301}"], ["do": "keyUp", "key": "é"],
+        ])
+        var playback = ViewerSnapshot.Playback(steps: parsed.steps, limit: 1)
+        while playback.next(in: view.runtime.resolved) != nil {}
+        func down() -> [Value?] {
+            ([native] + raw).map { view.runtime.outputValue(.init(node: $0.id, port: "down")) }
+        }
+        for cancel in [true, false] {
+            view.replay(playback.resolved)
+            view.advance(by: frame)
+            #expect(down() == [.bool(true), .bool(true), .bool(false), .bool(false), .bool(false), .bool(false)])
+            #expect(view.runtime.outputValue(.init(node: native.id, port: "pressed")) == .pulse(true))
+            for _ in 0..<5 { view.advance(by: frame) }
+            #expect(down() == [.bool(true), .bool(false), .bool(true), .bool(true), .bool(true), .bool(true)])
+            view.advance(by: frame)
+            #expect(down() == [.bool(true), .bool(false), .bool(true), .bool(true), .bool(false), .bool(true)])
+            if cancel { view.cancelReplay() } else { _ = play(view) }
+            view.advance(by: frame)
+            #expect(!view.isReplaying)
+            #expect(down().allSatisfy { $0 == .bool(false) })
+        }
+    }
+
+    @Test func replayNeverRestartsUnderAHeldKey() throws {
+        let keyboard = PatchNode(kind: "keyboard", inputs: ["key": .text("a")])
+        let view = viewer(DocumentStore(package: .init(document: .init(graph: .init(nodes: [keyboard])))))
+        defer { view.stop() }
+        let size = view.bounds.size
+        func checkHeld() {
+            view.advance(by: frame)
+            view.replay([.keyDown("b"), .look])
+            #expect(!view.isReplaying)
+            #expect(view.runtime.outputValue(.init(node: keyboard.id, port: "down")) == .bool(true))
+        }
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: 0, context: nil, characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
+        }
+        view.keyDown(with: try event(.keyDown))
+        checkHeld()
+        view.keyUp(with: try event(.keyUp))
+        view.receiveMirrored(.keyDown("a"), onScreenOf: size)
+        checkHeld()
+        view.receiveMirrored(.keyUp("a"), onScreenOf: size)
+        view.receivePhone(.keyDown("a"), onScreenOf: size)
+        checkHeld()
+        view.receivePhone(.keyUp("a"), onScreenOf: size)
+        view.replay([.keyDown("b"), .look])
+        #expect(view.isReplaying)
+    }
+
+    @Test func keyboardStepsRejectInvalidKeysAndUnmatchedReleases() {
+        let toolbox = AssistantToolbox(store: DocumentStore())
+        let down = ["do": "keyDown", "key": "é"]
+        let up = ["do": "keyUp", "key": "é"]
+        let invalid: [[[String: Any]]] = [
+            [["do": "keyDown"]], [["do": "keyDown", "key": ""]], [["do": "keyDown", "key": 1]],
+            [["do": "keyDown", "key": String(repeating: "é", count: 33)]],
+            [up], [down, up, up], [down, ["do": "keyUp", "key": "e\u{301}"]],
+            [down, ["do": "keyUp", "key": "É"]], [["do": "press", "key": "a"]],
+        ]
+        for steps in invalid {
+            #expect(throws: (any Error).self) { try toolbox.interactionSteps(steps) }
+        }
     }
 
     @Test func typingIsReplayedIntoTheField() {

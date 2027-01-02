@@ -167,6 +167,54 @@ import PaperGallery
         }
         printSensorDemand()
         printStillTraces()
+        printPicturePasteTraces()
+        printTouchSlotTraces()
+    }
+
+    @MainActor static func printTouchSlotTraces() {
+        for mask in 0..<1024 {
+            var steps: [ViewerSnapshot.Step] = []
+            for id in 0..<10 where mask & (1 << id) != 0 {
+                steps.append(.down(.zero, finger: id + 1))
+            }
+            steps.append(.pinch(at: .zero, scale: 2, rotation: 0, seconds: 0.1))
+            var pair = "-"
+            for case let .frame(frame) in ViewerSnapshot.beats(for: steps) {
+                if frame.events.count == 2, case let .touchBegan(a, _) = frame.events[0],
+                   case let .touchBegan(b, _) = frame.events[1] {
+                    pair = "\(a) \(b)"
+                }
+            }
+            print(pair)
+        }
+    }
+
+    @MainActor static func printPicturePasteTraces() {
+        let file = "photo.png"
+        let names: [[String: String]?] = [nil, [file: "Sky.png"], [file: "River.png"]]
+        let scales: [[String: Double]?] = [nil, [file: 2], [file: 3]]
+        for byte in UInt8(0)...1 {
+            for scale in scales {
+                for name in names {
+                    var document = PaperModel.Document()
+                    document.screen.origamiImageScales = scale
+                    document.screen.origamiImageNames = name
+                    for otherScale in scales {
+                        for otherName in names {
+                            let store = DocumentStore(package: .init(document: document, assets: [file: Data([1])]))
+                            var fragment = DocumentFragment()
+                            fragment.nodes = [PatchNode(kind: "origamiResourceInfo", inputs: ["image": .text(file)])]
+                            fragment.assets = [file: Data([byte])]
+                            fragment.imageScales = otherScale
+                            fragment.imageNames = otherName
+                            precondition(store.insert(fragment))
+                            let reader = store.document.graph.nodes.first { $0.kind == "origamiResourceInfo" }!
+                            print(reader.inputs["image"] == .text(file))
+                        }
+                    }
+                }
+            }
+        }
     }
 
     static func printStillTraces() {

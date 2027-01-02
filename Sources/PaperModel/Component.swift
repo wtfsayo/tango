@@ -143,6 +143,9 @@ extension Document {
         guard let definition = component(id) else { return nil }
         var screen = definition.root
         screen.kind = .screen
+        // Picture references inside a component use the document's asset namespace.
+        screen.origamiImageNames = self.screen.origamiImageNames
+        screen.origamiImageScales = self.screen.origamiImageScales
         // An screen is white unless told otherwise; a component's root is see-through.
         if screen.properties[.fill] == nil { screen.properties[.fill] = .color(.clear) }
         var view = Document(screen: screen, graph: definition.graph)
@@ -157,6 +160,10 @@ extension Document {
         guard let index = result.components.firstIndex(where: { $0.id == id }) else { return self }
         var root = view.screen
         root.kind = .view
+        result.screen.origamiImageNames = root.origamiImageNames
+        result.screen.origamiImageScales = root.origamiImageScales
+        root.origamiImageNames = nil
+        root.origamiImageScales = nil
         if root.properties[.fill] == .color(.clear) { root.properties[.fill] = nil }
         result.components[index].root = root
         result.components[index].graph = view.graph

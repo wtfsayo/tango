@@ -338,12 +338,14 @@ The rules:
 
 ### In the Viewer
 
-- The mouse's left button is finger 0.
-- Holding Option shows a second finger mirrored from the pointer through a pivot in the middle, as in the iOS Simulator; pressing puts both down as two touches (finger 1 is the mirror), and dragging spreads and turns them.
+- The mouse’s left button controls finger 1 (touch ID 0).
+- Holding Option mirrors the pointer around a pivot in the middle, as in the iOS Simulator. Pressing puts both fingers down (the mirror is finger 2, touch ID 1). Drag to spread and turn them.
 - Holding Shift as well moves the pivot with the pointer, before pressing (to put the fingers somewhere else) and while pressing (both travel together: a two-finger pan).
+- Focus the Viewer and point inside the screen. Press Option-3 through Option-9 to leave that finger down, or Option-0 for finger 10. Press the same shortcut to lift it. Escape cancels all resting fingers. The mouse and its Option twin can drag alongside them. While a text field is editing, it gets the keys instead.
 - Both fingers must be on a view for its Pinch to hear them. Trackpad magnify and rotate are the indirect pinch.
 - The Trackpad patch reads the Mac trackpad itself, not screen touches. Its Touches array lists fingers by descending id, with x from 0 to 1 left to right and y from 0 to −1 bottom to top. Each finger shares the click force and button at the last trackpad event. Lifting the last finger or leaving the active Viewer window clears the list. Scrolling, magnifying and rotating still work as usual.
 - A swipe is a touch that travelled `Runtime.swipeDistance` and was still moving at `swipeSpeed` when lifted.
+- **Edge Swipe** watches the first finger within 30 points of the left edge. Drag right to drive **Progress** and **Offset**. A release past halfway or a fast enough flick pulses **Completed** and finishes the slide. Pulse **Reset** to use it again. A short swipe returns to zero and pulses **Cancelled**. The patch doesn’t claim touches or override navigation’s swipe back.
 - Hover comes from pointer movement, sent only when the prototype has a Hover patch (`runtime.usesHover`), so other prototypes stay idle under a moving pointer.
 - Mouse buttons are `InputEvent.mouseButtons`: every button held and where the pointer is. The left is finger 0 as well; the right and middle touch nothing, so only the Mouse patch (`origamiMouse`) reads them, one at a time (Left over Right over Middle, as Origami's does). A right press still goes on to a framed phone's orbit drag, and the buttons are let go when the orbit's loop took their release, when the pointer next moves with none down, and with the touches when the Viewer goes away. A finger (the player, a paired phone, `tap(at:)`) presses no button.
 - The scroll wheel is `InputEvent.scrollWheel`, AppKit's delta unscaled, sent only to a prototype with a Mouse patch (`runtime.usesMouse`) and passed on to whatever scrolls around the Viewer. Scroll Velocity is the frame's last scroll, not a sum, and zero the frame after.

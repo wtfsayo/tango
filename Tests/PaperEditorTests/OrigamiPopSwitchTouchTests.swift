@@ -6,20 +6,33 @@ import PaperEngine
 
 @MainActor
 @Suite struct OrigamiPopSwitchTouchTests {
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["TANGO_ORIGAMI_SYSTEM_PATCHES"] != nil))
-    func stockGestureAndLayerFollowEditedDriversAfterReopening() throws {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TANGO_ORIGAMI_SYSTEM_PATCHES"] != nil), arguments: [false, true])
+    func stockGestureAndLayerFollowEditsAfterReopening(cabled: Bool) throws {
         let folder = try #require(try OrigamiFixture.stockFolders()["origami.PopSwitch"])
-        let (source, imported) = try OrigamiFixture.stock(in: folder, drivingInputs: true)
+        let (source, imported) = try OrigamiFixture.stock(in: folder, drivingInputs: cabled)
         let pop = try #require(imported.graph.nodes.first { $0.kind == "origamiPopSwitch" })
         let card = Layer(name: "Card", kind: .view, properties: [
             .anchor: .point(.zero), .position: .point(.zero), .size: .size(Size2(width: 150, height: 150)),
+            .scale: .number(0.75),
         ])
         let frame = 1.0 / 60
         var document = imported
         document.screen.children.append(card)
         func edit(_ index: Int, _ value: Value) throws {
-            let driver = try #require(source.nodes[OrigamiFixture.stockDriver(index).patch])
-            document.graph.update(driver.id) { $0.inputs["value"] = value }
+            let input: PortRef
+            if cabled {
+                let driver = try #require(source.nodes[OrigamiFixture.stockDriver(index).patch])
+                input = .init(node: driver.id, port: "value")
+            } else {
+                let instance = try #require(source.patches[42])
+                let port = instance.inputs[index].id
+                if let route = source.routedInputs[42]?[port] {
+                    input = route
+                } else {
+                    input = .init(node: pop.id, port: try #require(source.ports[42]?[port]))
+                }
+            }
+            document.graph.update(input.node) { $0.inputs[input.port] = value }
         }
         func reopen() throws -> Runtime {
             let runtime = Runtime(document: try PaperModel.Document.decode(from: document.encoded()))
@@ -38,6 +51,7 @@ import PaperEngine
             (1, "missing", inside, true, 0),
             (1, card.id.uuidString, outside, true, 0),
             (1, card.id.uuidString, inside, false, 0),
+            (1, card.id.uuidString, inside, true, 40),
             (2, card.id.uuidString, inside, true, 60),
         ]
         for (gesture, layer, point, enabled, expected) in cases {
@@ -90,6 +104,56 @@ import PaperEngine
             let actual = try value(runtime)
             #expect(abs(actual - expected) < 1e-6)
         }
+    }
+
+    @Test func staticSwipeUsesFirstFingerEvenWhenAnotherFingerHitsTheTarget() throws {
+        let card = Layer(name: "Card", kind: .view, properties: [
+            .anchor: .point(.zero), .position: .point(.zero), .size: .size(Size2(width: 160, height: 160)),
+            .scale: .number(0.75),
+        ])
+        let screen = Layer(name: "Screen", kind: .screen, children: [card])
+        var graph = OrigamiGraph(data: Data(), assets: [:])
+        graph.patchOrder = [1]
+        graph.patches[1] = .init(builtin: 0, prototype: "origami.PopSwitch", name: "Pop Switch", inputs: [
+            .init(id: 11, name: "Layer"), .init(id: 12, name: "Gesture", defaultValue: .number(1)),
+            .init(id: 13, name: "Enable", defaultValue: .bool(true)),
+        ], outputs: [.init(id: 14, name: "Value")])
+        graph.layers[99] = card
+        graph.targets[11] = 99
+        let pop = PatchNode(kind: "origamiPopSwitch", position: .zero, inputs: ["start": .number(0), "end": .number(100)])
+        graph.nodes[1] = pop
+        var cables: [Connection] = []
+        graph.attachInputs(to: screen, cables: &cables)
+        let document = PaperModel.Document(screen: screen, graph: Graph(nodes: [pop] + graph.generated, connections: cables))
+        let store = DocumentStore(package: .init(document: try PaperModel.Document.decode(from: document.encoded())))
+        let layer = try #require(graph.routedInputs[1]?[11])
+        let gesture = try #require(graph.routedInputs[1]?[12])
+        let enable = try #require(graph.routedInputs[1]?[13])
+        func sample(_ expected: Double) throws {
+            let runtime = Runtime(document: try PaperModel.Document.decode(from: store.document.encoded()))
+            let frame = 1.0 / 60
+            runtime.tick(dt: frame)
+            runtime.send(.touchBegan(id: 0, Point2(x: 220, y: 250)))
+            runtime.send(.touchBegan(id: 1, Point2(x: 60, y: 60)))
+            runtime.tick(dt: frame)
+            runtime.send(.touchChanged(id: 0, Point2(x: 250, y: 270)))
+            runtime.send(.touchChanged(id: 1, Point2(x: 50, y: 50)))
+            runtime.tick(dt: frame)
+            #expect(runtime.outputValue(.init(node: pop.id, port: "value")) == .number(expected))
+        }
+        try sample(30)
+        store.setLiteral(.number(2), node: gesture.node, port: gesture.port)
+        try sample(20)
+        store.setLiteral(.text("missing"), node: layer.node, port: layer.port)
+        try sample(0)
+        store.setLiteral(.text(card.id.uuidString), node: layer.node, port: layer.port)
+        try sample(20)
+        store.setLiteral(.bool(false), node: enable.node, port: enable.port)
+        try sample(0)
+        store.setLiteral(.number(5), node: gesture.node, port: gesture.port)
+        try sample(10) // Pinch X follows the midpoint, independent of Enable.
+        store.setLiteral(.number(0), node: gesture.node, port: gesture.port)
+        try sample(0)
     }
 
     @Test(arguments: [nil, 0, 99] as [UInt64?])
