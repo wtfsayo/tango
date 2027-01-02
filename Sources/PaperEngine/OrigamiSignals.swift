@@ -134,8 +134,9 @@ extension StandardPatches {
             }
         },
         PatchDefinition(kind: "origamiHover", name: "Origami Hover", category: .input,
-            summary: "Reports the pointer position from the prototype center while over the attached view.",
-            inputs: [PortSpec("enabled", "Enable", .bool, .bool(true))],
+            summary: "Reports the pointer position from the prototype center while over the selected view.",
+            inputs: [PortSpec("enabled", "Enable", .bool, .bool(true)),
+                     PortSpec(OrigamiLayerTarget.port, "Layer", .text, .text(""))],
             outputs: [PortSpec("hovering", "Hover", .bool), PortSpec("position", "Position", .point)]),
         PatchDefinition(kind: "origamiKeyboard", name: "Origami Keyboard", category: .input,
             summary: "Reports whether each key in a loop is held, matching the exact character.",

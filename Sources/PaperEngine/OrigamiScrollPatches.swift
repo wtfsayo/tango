@@ -98,6 +98,10 @@ private struct OrigamiDragState: Sendable {
     /// edge and back finds the layer where it left it, and kept to whole pixels.
     var position: Point2
     var lastTranslation = Point2.zero
+    /// The Translation input on the frame the touch was taken: Gesture measures
+    /// Translation and its slop from where the touch was then (`touchInitialGlobalPosition`),
+    /// which for a touch taken back after Enable was turned on again is not where it landed.
+    var anchor = Point2.zero
     var wasDown = false
     /// Gesture's 4-point slop, kept for the rest of the touch once passed.
     var moved = false
@@ -172,9 +176,12 @@ extension StandardPatches {
             let start = ctx.point(1)
             let dt = max(1.0 / 1000, min(ctx.dt, 0.1))
             let first = ctx.state == nil
+            let began = down && !state.wasDown
+            if began { state.anchor = translation }
+            let travel = translation - state.anchor
             // Gesture gates these outputs, but Position follows even a sub-threshold move.
-            state.moved = down && state.wasDown && (state.moved || translation.length > origamiDragSlop)
-            let reportedTranslation = state.moved ? translation : .zero
+            state.moved = down && state.wasDown && (state.moved || travel.length > origamiDragSlop)
+            let reportedTranslation = state.moved ? travel : .zero
             let delta = translation - state.lastTranslation
             let reportedVelocity = state.moved && ctx.dt > 0
                 ? Point2(x: delta.x / ctx.dt, y: -delta.y / ctx.dt) : .zero
@@ -186,7 +193,6 @@ extension StandardPatches {
                 return Point2(x: Swift.min(Swift.max(point.x, minX), maxX), y: Swift.min(Swift.max(point.y, minY), maxY))
             }
 
-            let began = down && !state.wasDown
             if began {
                 // A new touch starts from where the layer was seen, not from where it was dragged.
                 state.position = clipped(state.position)

@@ -21,7 +21,7 @@ public final class PlayerDevice {
     struct Camera {
         var start: () -> Void
         var stop: () -> Void
-        var capture: () -> Void
+        var capture: (CameraPhoto) -> Void
         var tracking: (Bool, Bool) -> Void = { _, _ in }
         /// The Quality imported Origami Camera patches ask for: kept, and applied to the
         /// camera while it runs. It never starts the camera.
@@ -333,7 +333,9 @@ public final class PlayerDevice {
         case let .origamiSound(player, request):
             assetSounds.perform(request, for: player, assets: assets)
         // Only while the camera runs: off screen it does not.
-        case .capturePhoto: if active.contains(.camera) { camera?.capture() }
+        case .capturePhoto: if active.contains(.camera) { camera?.capture(.native) }
+        case let .captureImage(request, facing):
+            if active.contains(.camera) { camera?.capture(.image(request, facing)) }
         case let .cameraQuality(quality): camera?.quality(quality)
         case let .cameraFacing(facing): camera?.facing(facing)
         case .mouseCursor, .snapshot, .mapSnapshot, .origamiMapView, .freezeImage: break
@@ -747,7 +749,7 @@ extension PlayerDevice {
             haptic: { feedback.play($0) },
             sound: { name, _ in Self.playSound(name) },
             camera: camera.map { camera in
-                Camera(start: { camera.start() }, stop: { camera.stop() }, capture: { camera.capture() },
+                Camera(start: { camera.start() }, stop: { camera.stop() }, capture: { camera.capture($0) },
                        tracking: { camera.setTracking(face: $0, hand: $1) }, quality: { camera.setQuality($0) },
                        facing: { camera.setFacing($0) })
             },

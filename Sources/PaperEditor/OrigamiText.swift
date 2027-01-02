@@ -74,6 +74,10 @@ nonisolated extension OrigamiGraph {
         // A cabled Character Spacing is pushed over every Text Attributes range
         // (`attributesWithConnection_`), so those ranges take the layer's as it changes.
         let liveSpacing = source.inputs.contains { $0.tag == 180 && connected.contains($0.id) }
+        // A cabled Font Name is pushed over them too: every Text Attributes range, and each
+        // Style Override range without a face of its own, is set in the text's face as the
+        // cable changes it (`OrigamiTextLayout.inheritedFace`).
+        let liveFont = source.inputs.contains { $0.isFontName && connected.contains($0.id) }
         var styles: [Value] = []
         for tag: UInt64 in [188, 189] {
             guard let port = source.inputs.first(where: { $0.tag == tag }),
@@ -87,7 +91,8 @@ nonisolated extension OrigamiGraph {
                 var fields = base
                 fields[0] = .number(Double(start))
                 fields[1] = .number(Double(length))
-                if let name = try buffer.string(run, 1) { fields[2] = .text(name) }
+                let ownFace = try buffer.string(run, 1)
+                if let ownFace { fields[2] = .text(ownFace) }
                 // A range's Transform is its own or none; an imported text draws the layer's
                 // over it (`OrigamiTextLayout.Typography`).
                 fields[10] = .number(0)
@@ -113,7 +118,9 @@ nonisolated extension OrigamiGraph {
                     // corresponding scalar ports at their prototype defaults. Its Transform
                     // is not one of them: the layer's Transform is drawn over it.
                     for (index, tag) in [16, 17, 11, 6, 18, 20, 180, 185].enumerated() {
-                        if let port = source.inputs.first(where: { $0.tag == UInt64(tag) }), values[port.id] != nil { continue }
+                        // A stored font value has no scalar value, yet is stored (`fontLiteral`).
+                        if let port = source.inputs.first(where: { $0.tag == UInt64(tag) }),
+                           values[port.id] != nil || (tag == 16 && valueTables[port.id] != nil) { continue }
                         if tag == 180 {
                             if let ownSpacing { base[8] = ownSpacing }
                         } else {
@@ -124,6 +131,7 @@ nonisolated extension OrigamiGraph {
                     layer.set(.fontSize, base[3])
                     layer.set(.textColor, base[4])
                 } else {
+                    if liveFont, tag == 188 || ownFace == nil { fields[2] = OrigamiTextLayout.inheritedFace }
                     styles.append(.array(fields))
                 }
             }
@@ -140,15 +148,16 @@ nonisolated extension OrigamiGraph {
         // Transform is stored even when it is none: it is what tells this text's ranges
         // apart from those of text imported before, which each keep their own.
         layer.set(.textTransform, base[10])
+        let face = base[2].textValue
         base[8] = OrigamiTextLayout.inheritedSpacing
         base[10] = .number(0)
+        if liveFont { base[2] = OrigamiTextLayout.inheritedFace }
         if base[5].colorValue.alpha > 0 || base[7].numberValue != 0 || base[9].numberValue != 0 {
             styles.insert(.array(base), at: 0)
         }
         if !styles.isEmpty { layer.set(.textStyles, .array(styles)) }
-        if layer.value(.fontFamily).textValue.isEmpty, !base[2].textValue.isEmpty,
-           OrigamiTextLayout.lineHeightFamily(base[2].textValue) != "SFUI" {
-            layer.origamiFallbackFace = base[2].textValue
+        if layer.value(.fontFamily).textValue.isEmpty, !face.isEmpty, OrigamiTextLayout.lineHeightFamily(face) != "SFUI" {
+            layer.origamiFallbackFace = face
         }
     }
 }

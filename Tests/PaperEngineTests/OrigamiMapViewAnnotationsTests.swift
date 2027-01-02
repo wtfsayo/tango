@@ -426,6 +426,105 @@ import Testing
         #expect(abs(after[1][1].origin.x + 32 - 150 - 2 * distance) < 1e-6)
     }
 
+    @Test func eachRepeatedMapTurnsOnlyItsOwnPinsAboutItsMiddleAndKeepsThemUpright() throws {
+        let map = make(.array([
+            Self.pin("middle", Self.center.x, Self.center.y),
+            Self.pin("east", Self.center.x, Self.center.y + 0.01, ["image": .text("picture.png")]),
+        ]))
+        var document = map.document
+        let view = try #require(document.graph.viewNode(layer: map.layer))
+        let positions = document.graph.add(PatchNode(kind: "loopBuilder",
+            inputs: ["value0": .number(Self.corner.y), "value1": .number(350)], valueType: .number, inputCount: 2))
+        document.graph.connect(from: .init(node: positions, port: "loop"), to: .init(node: view.id, port: "y"))
+        let runtime = Runtime(document: try Document.decode(from: document.encoded()))
+        for _ in 0..<4 { runtime.tick(dt: frame) }
+        func drawn() -> [[ResolvedLayer]] {
+            runtime.resolved.children.filter { $0.id == map.layer }.map { $0.children.filter { $0.name == "Pin" } }
+        }
+        func values(_ port: String) -> [Value] { runtime.outputValues(.init(node: map.patch, port: port)) }
+        let before = drawn(), centers = values("visibleCenter")
+        try #require(before.map(\.count) == [2, 2] && centers.count == 2)
+        // The second map's Pinch, a trackpad's, a quarter turn about its middle.
+        runtime.send(.pinchBegan(Point2(x: Self.corner.x + 150, y: 450)))
+        runtime.tick(dt: frame)
+        runtime.send(.pinchChanged(scale: 1, rotation: 90))
+        runtime.tick(dt: frame)
+        #expect(values("rotation") == [.number(0), .number(90)])
+        #expect(values("visibleCenter")[0] == centers[0])
+        #expect(OrigamiMapViewTests.same(values("visibleCenter")[1].pointValue, centers[1].pointValue), "a centered pinch keeps the middle")
+        let after = drawn()
+        try #require(after.map(\.count) == [2, 2])
+        #expect(after[0].map(\.origin) == before[0].map(\.origin))
+        // The middle pin stays; the picture pin, centered on its coordinate, is a quarter turn clockwise.
+        let offset = before[1][1].origin.x + 32 - 150
+        #expect(offset > 1)
+        #expect(abs(after[1][0].origin.x - 135) < 1e-6 && abs(after[1][0].origin.y - 70) < 1e-6)
+        #expect(abs(after[1][1].origin.x + 32 - 150) < 1e-6 && abs(after[1][1].origin.y + 32 - 100 - offset) < 1e-6)
+        #expect(after.joined().allSatisfy { $0.rotation == 0 && $0.children.allSatisfy { $0.rotation == 0 } })
+    }
+
+    @Test func pinsTurnWithTheMapAndFollowItAcrossTheAntimeridianUnderTheFinger() throws {
+        let east = Point2(x: 10, y: -179.98)
+        let map = make(.array([Self.pin("east", east.x, east.y, ["title": .text("East")])]),
+                       map: ["center": .point(Point2(x: 10, y: 179.995))])
+        let pan = try #require(map.document.graph.nodes.first { $0.kind == PatchKind.pan && $0.layerID == map.layer }).id
+        func region() -> (center: Point2, span: Point2, rotation: Double) {
+            (map.out("visibleCenter").pointValue, map.out("visibleSpan").pointValue, map.out("rotation").numberValue)
+        }
+        /// The marker's point, its bottom middle, is on the pin's coordinate, and it stays upright.
+        func expectPin(sourceLocation: SourceLocation = #_sourceLocation) throws {
+            let (center, span, rotation) = region()
+            let pin = try #require(map.drawn().first, sourceLocation: sourceLocation)
+            let expected = OrigamiMapViewTests.point(of: east, center: center, span: span, rotation: rotation)
+            #expect(abs(pin.origin.x + 15 - expected.x) < 1e-6 && abs(pin.origin.y + 30 - expected.y) < 1e-6,
+                    sourceLocation: sourceLocation)
+            #expect(pin.rotation == 0 && pin.children.allSatisfy { $0.rotation == 0 }, sourceLocation: sourceLocation)
+        }
+        try #require(map.ids() == ["east"])
+        try expectPin()
+        let start = region().center
+        map.runtime.send(.pinchBegan(Self.corner + Point2(x: 150, y: 100)))
+        map.runtime.tick(dt: frame)
+        map.runtime.send(.pinchChanged(scale: 1, rotation: 95))
+        map.runtime.tick(dt: frame)
+        map.runtime.send(.pinchEnded)
+        #expect(map.runtime.settle(within: 2))
+        #expect(abs(region().rotation - 95) < 1e-9 && OrigamiMapViewTests.same(region().center, start))
+        try #require(map.ids() == ["east"])
+        try expectPin()
+
+        // Dragged up, the turned map moves east under the finger, across the 180th meridian.
+        let from = Self.corner + Point2(x: 150, y: 160)
+        map.runtime.send(.touchBegan(id: 0, from))
+        map.runtime.tick(dt: frame)
+        var held: Point2?
+        for step in 1...12 {
+            let finger = from + Point2(x: 0, y: -10 * Double(step))
+            map.runtime.send(.touchChanged(id: 0, finger))
+            map.runtime.tick(dt: frame)
+            guard map.runtime.outputValue(PortRef(node: pan, port: "panning"))?.boolValue == true else { continue }
+            let (center, span, rotation) = region()
+            let under = OrigamiMapViewTests.coordinate(at: finger - Self.corner, center: center, span: span, rotation: rotation)
+            if let held { #expect(OrigamiMapViewTests.same(under, held), "step \(step)") } else { held = under }
+            #expect((-180...180).contains(center.y))
+            try expectPin()
+        }
+        #expect(held != nil)
+        #expect(region().center.y < 0, "the middle is east of the 180th meridian")
+        // Held still before lifting, so it doesn't coast, then a tap on the pin selects it.
+        let last = from + Point2(x: 0, y: -120)
+        for _ in 0..<20 {
+            map.runtime.send(.touchChanged(id: 0, last))
+            map.runtime.tick(dt: frame)
+        }
+        map.runtime.send(.touchEnded(id: 0, last))
+        #expect(map.runtime.settle(within: 5))
+        try expectPin()
+        map.tap(at: try #require(map.middle(of: "east")))
+        #expect(map.flags("selected") == [true] && map.flags("showsCallout") == [true])
+        #expect(abs(region().rotation - 95) < 1e-9)
+    }
+
     @Test func annotationLoopRepeatsTheMapAndShorterSetsWrap() throws {
         var map = make(.array([]))
         let first = Value.array([Self.pin("first", Self.center.x, Self.center.y)])

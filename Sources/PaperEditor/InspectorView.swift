@@ -1429,6 +1429,32 @@ struct PatchInputRow: View {
     let node: PatchNode
     let port: PaperEngine.Port
 
+    private func layerPicker(_ target: OrigamiLayerTarget) -> some View {
+        let screen = store.document.screen
+        let layers = screen.flattened.filter { $0.id != screen.id && target.accepts($0) }
+        let empty: String, missing: String
+        switch target {
+        case .screen: (empty, missing) = ("Screen", "Missing view")
+        case .content: (empty, missing) = ("None", "Missing view")
+        case .video: (empty, missing) = ("None", "Missing video")
+        case .imageOrVideo: (empty, missing) = ("None", "Missing image or video")
+        }
+        let literal = store.literal(for: port, of: node).textValue
+        let current = target == .screen && literal == screen.id.uuidString ? "" : literal
+        return Picker(port.name, selection: Binding(get: { current }, set: {
+            store.setLiteral(.text($0), node: node.id, port: port.id)
+        })) {
+            Text(empty).tag("")
+            if !current.isEmpty && !layers.contains(where: { $0.id.uuidString == current }) {
+                Text(missing).tag(current)
+            }
+            ForEach(layers) { layer in
+                Text("\(layer.name) · \(AssistantToolbox.short(layer.id))").tag(layer.id.uuidString)
+            }
+        }
+        .labelsHidden()
+    }
+
     var body: some View {
         let ref = PortRef(node: node.id, port: port.id)
         let source = store.cableSource(into: ref)
@@ -1441,21 +1467,8 @@ struct PatchInputRow: View {
                         PatchPortValue.shown(store.liveInputValues(of: ref), type: type)
                     }
                 }
-            } else if port.id == OrigamiLayerTarget.port && OrigamiImageDetection.Kind(rawValue: node.kind) != nil {
-                let layers = store.document.screen.flattened.filter { $0.kind == .image || $0.kind == .video }
-                let current = store.literal(for: port, of: node).textValue
-                Picker(port.name, selection: Binding(get: { current }, set: {
-                    store.setLiteral(.text($0), node: node.id, port: port.id)
-                })) {
-                    Text("None").tag("")
-                    if !current.isEmpty && !layers.contains(where: { $0.id.uuidString == current }) {
-                        Text("Missing image or video").tag(current)
-                    }
-                    ForEach(layers) { layer in
-                        Text("\(layer.name) · \(AssistantToolbox.short(layer.id))").tag(layer.id.uuidString)
-                    }
-                }
-                .labelsHidden()
+            } else if let target = node.editableLayerTarget(port.id) {
+                layerPicker(target)
             } else if port.type == .json && (node.kind == "origamiJSONValue" || node.kind == "origamiOptionPicker"
                         || node.kind == "origamiKeyframes1" || curve
                         || (node.kind == OrigamiMapPins.kind && port.id == "annotations")

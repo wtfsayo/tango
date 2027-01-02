@@ -14,13 +14,6 @@ nonisolated extension OrigamiGraph {
         source.builtin == 7200 || source.prototype == "builtin.textSize"
     }
 
-    /// `fontNameFromValue` (foundation/text_attributes.cpp): a variable font's "name" entry,
-    /// empty without one, and otherwise the value as text. Its axes never change a measurement.
-    static func textSizeFontName(_ value: Value) -> String {
-        if case let .object(fields) = value { return fields["name"]?.textValue ?? "" }
-        return value.textValue
-    }
-
     mutating func prepareTextSize() throws {
         let registry = PatchRegistry.standard
         for id in patchOrder {
@@ -36,11 +29,10 @@ nonisolated extension OrigamiGraph {
                       let type = native.input(key)?.type else { continue }
                 mapped[port.id] = key
                 let literal: Value?
-                if key == "font", let raw = valueTables[port.id] ?? port.defaultTable,
-                   try buffer.scalar(raw, 0, 1) == 13 {
-                    // An UnstructuredF without a value is UNDEFINED, whose text is empty.
-                    let name = try buffer.table(raw, 10).map { try Self.textSizeFontName(buffer.unstructured($0)) }
-                    literal = .text(name ?? "")
+                // A variable font's value is measured by its name (`fontNameFromValue`):
+                // its axes never change a measurement.
+                if key == "font", let name = try fontNameLiteral(port) {
+                    literal = .text(name)
                 } else {
                     literal = values[port.id] ?? port.defaultValue
                 }

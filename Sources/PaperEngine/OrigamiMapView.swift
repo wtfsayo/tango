@@ -102,8 +102,9 @@ public enum OrigamiMapProjection {
     }
 
     /// `rect` with the view's aspect ratio, zoomed no closer than `minimumScale` and no
-    /// farther than the whole world, kept between the poles, its middle within one world.
-    public static func limited(_ rect: OrigamiMapRect, in size: Size2) -> OrigamiMapRect {
+    /// farther than the whole world, the north-up area around it turned `degrees` clockwise
+    /// kept between the poles, its middle within one world.
+    public static func limited(_ rect: OrigamiMapRect, in size: Size2, turned degrees: Double = 0) -> OrigamiMapRect {
         let maximum = world / Swift.max(size.width, size.height)
         var scale = rect.width / size.width
         if !scale.isFinite || scale < minimumScale { scale = minimumScale }
@@ -112,8 +113,59 @@ public enum OrigamiMapProjection {
         var midX = rect.midX.isFinite ? rect.midX : world / 2
         midX -= (midX / world).rounded(.down) * world
         let midY = rect.midY.isFinite ? rect.midY : world / 2
-        let clampedY = height >= world ? world / 2 : Swift.min(Swift.max(midY, height / 2), world - height / 2)
+        let reach = bounds(of: OrigamiMapRect(x: 0, y: 0, width: width, height: height), turned: degrees).height
+        let clampedY = reach >= world ? world / 2 : Swift.min(Swift.max(midY, reach / 2), world - reach / 2)
         return OrigamiMapRect(x: midX - width / 2, y: clampedY - height / 2, width: width, height: height)
+    }
+
+    /// `vector` turned `degrees` clockwise on the screen, whose y points down.
+    public static func turn(_ vector: Point2, by degrees: Double) -> Point2 {
+        guard degrees != 0 else { return vector }
+        let angle = degrees * .pi / 180, c = cos(angle), s = sin(angle)
+        return Point2(x: c * vector.x - s * vector.y, y: s * vector.x + c * vector.y)
+    }
+
+    /// The north-up rect around `rect` turned `degrees` clockwise about its middle: the map
+    /// a view showing `rect` turned that far has in view.
+    public static func bounds(of rect: OrigamiMapRect, turned degrees: Double) -> OrigamiMapRect {
+        guard degrees != 0 else { return rect }
+        let angle = degrees * .pi / 180, c = abs(cos(angle)), s = abs(sin(angle))
+        let width = rect.width * c + rect.height * s, height = rect.width * s + rect.height * c
+        return OrigamiMapRect(x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height)
+    }
+
+    /// What the host draws for a view showing `rect` turned `degrees` clockwise: the north-up
+    /// rect around it, at most one world across and cut at the poles.
+    public static func drawn(_ rect: OrigamiMapRect, turned degrees: Double) -> OrigamiMapRect {
+        let around = bounds(of: rect, turned: degrees)
+        guard around.width > world || around.y < 0 || around.y + around.height > world else { return around }
+        let width = Swift.min(around.width, world)
+        let top = Swift.max(around.y, 0), bottom = Swift.min(around.y + around.height, world)
+        return OrigamiMapRect(x: around.midX - width / 2, y: top, width: width, height: Swift.max(bottom - top, 0))
+    }
+
+    /// The map point under `point`, in the points of a view of `size` showing `visible`
+    /// turned `degrees` clockwise about the view's middle.
+    public static func mapPoint(_ point: Point2, in visible: OrigamiMapRect, size: Size2, turned degrees: Double = 0) -> Point2 {
+        let offset = turn(Point2(x: point.x - size.width / 2, y: point.y - size.height / 2), by: -degrees)
+        return Point2(x: visible.midX + offset.x * visible.width / size.width,
+                      y: visible.midY + offset.y * visible.height / size.height)
+    }
+
+    /// Where the map point (`x`, `y`) is in the points of a view of `size` showing `visible`
+    /// turned `degrees` clockwise: its copy nearest the view's middle, as the map repeats
+    /// east and west.
+    public static func viewPoint(x: Double, y: Double, in visible: OrigamiMapRect, size: Size2, turned degrees: Double = 0) -> Point2 {
+        let near = x - ((x - visible.midX) / world).rounded() * world
+        let offset = turn(Point2(x: (near - visible.midX) * size.width / visible.width,
+                                 y: (y - visible.midY) * size.height / visible.height), by: degrees)
+        return Point2(x: size.width / 2 + offset.x, y: size.height / 2 + offset.y)
+    }
+
+    /// `degrees` in 0..<360.
+    public static func normalized(_ degrees: Double) -> Double {
+        let turned = degrees - (degrees / 360).rounded(.down) * 360
+        return turned < 360 ? turned : 0
     }
 
     /// `MKCoordinateRegionForMapRect`: the coordinate at the rect's middle, latitude in X and
@@ -125,23 +177,24 @@ public enum OrigamiMapProjection {
         return (Point2(x: latitude(y: rect.midY), y: lon), span)
     }
 
-    /// Where a picture of the map in `picture` sits in a view of `size` showing `visible`,
-    /// in the view's points from its top left: the copy of the picture nearest the view,
-    /// as the map repeats east and west.
-    public static func placement(of picture: OrigamiMapRect, in visible: OrigamiMapRect, size: Size2) -> OrigamiMapRect {
-        let offset = picture.midX - visible.midX
-        let left = picture.x - (offset / world).rounded() * world
-        let sx = size.width / visible.width, sy = size.height / visible.height
-        return OrigamiMapRect(x: (left - visible.x) * sx, y: (picture.y - visible.y) * sy,
-                              width: picture.width * sx, height: picture.height * sy)
+    /// Where a picture of the map in `picture` sits in a view of `size` showing `visible`
+    /// turned `degrees` clockwise, in the view's points from its top left, before it is
+    /// turned as far about its own middle: the copy of the picture nearest the view, as the
+    /// map repeats east and west.
+    public static func placement(of picture: OrigamiMapRect, in visible: OrigamiMapRect, size: Size2,
+                                 turned degrees: Double = 0) -> OrigamiMapRect {
+        let middle = viewPoint(x: picture.midX, y: picture.midY, in: visible, size: size, turned: degrees)
+        let width = picture.width * size.width / visible.width, height = picture.height * size.height / visible.height
+        return OrigamiMapRect(x: middle.x - width / 2, y: middle.y - height / 2, width: width, height: height)
     }
 }
 
 /// An imported Origami Map View (MapViewLayerPatch, builtin 7029): Tango keeps the map's
-/// visible region, moves it with the view's Pan, Pinch and double Tap, and shows pictures
-/// of it that the host draws once the region settles (`OrigamiMapViewRequest`). Its first
-/// seven outputs are MapViewLayerPatch's, which Origami reads back from a live MKMapView
-/// (MapViewLayerPatch.cpp, DRMapView.mm).
+/// visible region, moves it with the view's Pan, Pinch and double Tap, turns it with the
+/// Pinch's Rotation as MKMapView's rotate gesture does, and shows north-up pictures of it
+/// that the host draws once the region settles (`OrigamiMapViewRequest`), turned with the
+/// map. Its first seven outputs are MapViewLayerPatch's, which Origami reads back from a
+/// live MKMapView (MapViewLayerPatch.cpp, DRMapView.mm).
 public enum OrigamiMapView {
     public static let kind = "origamiMapView"
     /// MapViewLayerPatch's prototype defaults for Map Center and Map Span.
@@ -237,7 +290,13 @@ public enum OrigamiMapView {
     /// One map: MapViewLayerPatch's state and the MKMapView's, per loop row.
     struct State: Sendable {
         var token = UUID().uuidString
+        /// The map the view shows before it is turned by `rotation` about its middle.
         var rect: OrigamiMapRect
+        /// Degrees the map is turned clockwise, in 0..<360: north points this far clockwise
+        /// from the top of the view.
+        var rotation = 0.0
+        /// The Pinch's Rotation last frame of this pinch; a pinch's Rotation starts at 0.
+        var turn: Double?
         var size: Size2
         var center: Value
         var span: Value
@@ -270,6 +329,8 @@ public enum OrigamiMapView {
     /// into it: nil before the first layout, or for a view scaled to nothing.
     struct Affine {
         let origin: Point2, ex: Point2, ey: Point2
+        /// A view mirrored on the screen, whose turns are the other way round in it.
+        let mirrors: Bool
 
         init?(_ origin: Value, _ x: Value, _ y: Value) {
             func read(_ value: Value) -> Point2? {
@@ -284,6 +345,7 @@ public enum OrigamiMapView {
             self.origin = o
             self.ex = ex
             self.ey = ey
+            mirrors = determinant < 0
         }
 
         func point(_ p: Point2) -> Point2 { origin + ex * p.x + ey * p.y }
@@ -292,7 +354,7 @@ public enum OrigamiMapView {
 
     public static let definition = PatchDefinition(
         kind: kind, name: "Map View", category: .media,
-        summary: "An imported Origami Map View: keeps the region a map shows, pans and zooms it with the view's gestures, and reports it back, with the device's location once allowed.",
+        summary: "An imported Origami Map View: keeps the region a map shows, pans, zooms and turns it with the view's gestures, and reports it back, with the device's location once allowed.",
         inputs: [
             PortSpec("enable", "Enable", .bool, .bool(true)),
             PortSpec("center", "Map Center", .point, .point(defaultCenter)),
@@ -320,6 +382,8 @@ public enum OrigamiMapView {
             PortSpec("userLocationMode", "User Location", .number, .number(0),
                      options: ["Off", "Show", "Follow", "Follow with Heading"]),
             PortSpec("useDeviceLocation", "Use Device Location", .bool, .bool(false)),
+            PortSpec("pinchRotation", "Pinch Rotation", .number),
+            PortSpec("panTranslation", "Pan Translation", .point),
         ],
         outputs: [
             PortSpec("loading", "Loading", .bool),
@@ -348,6 +412,7 @@ public enum OrigamiMapView {
             PortSpec("showsUserLocation", "Shows User Location", .bool),
             PortSpec("userX", "User Location X", .number),
             PortSpec("userY", "User Location Y", .number),
+            PortSpec("rotation", "Map Rotation", .number),
         ]
     ) { ctx in OrigamiMapView.evaluate(&ctx) }
 
@@ -383,12 +448,12 @@ public enum OrigamiMapView {
             } else {
                 baseline = existing.rect
                 if size != existing.size {
-                    // A map that is resized keeps its middle and its zoom.
+                    // A map that is resized keeps its middle, its zoom and its turn.
                     let scale = existing.rect.width / existing.size.width
                     let resized = OrigamiMapRect(x: existing.rect.midX - size.width * scale / 2,
                                                  y: existing.rect.midY - size.height * scale / 2,
                                                  width: size.width * scale, height: size.height * scale)
-                    existing.rect = OrigamiMapProjection.limited(resized, in: size)
+                    existing.rect = OrigamiMapProjection.limited(resized, in: size, turned: existing.rotation)
                 }
             }
             existing.size = size
@@ -401,6 +466,8 @@ public enum OrigamiMapView {
             previous = rect
             baseline = rect
         }
+        // Map Center and Map Span keep the turn, as setting MKMapView's region keeps its heading.
+        let rotationBefore = state.rotation
 
         // User Location (MapViewLayerPatch's 12008): 0 Off, 1 Show, 2 Follow, 3 Follow with
         // Heading, which follows without turning, as on Mac. Only a map opted in with Use
@@ -433,12 +500,16 @@ public enum OrigamiMapView {
         let panning = ctx.bool(10), pinching = ctx.bool(13)
         // A pan, pinch, scroll or double tap ends Follow, as it does MapKit's tracking.
         if panning || pinching || state.wheel != .zero || ctx.pulse(16) { state.follows = false }
+        // A move across the view is a move across the map turned back.
         func move(by delta: Point2) {
-            state.rect.x -= delta.x * state.rect.width / size.width
-            state.rect.y -= delta.y * state.rect.height / size.height
+            let along = OrigamiMapProjection.turn(delta, by: -state.rotation)
+            state.rect.x -= along.x * state.rect.width / size.width
+            state.rect.y -= along.y * state.rect.height / size.height
         }
         if panning, let affine {
-            let here = affine.point(ctx.point(11))
+            // The Pan's Translation, when it is cabled from the map's Pan, holds still as a
+            // finger joins or lifts, where its Position jumps to the middle of the fingers left.
+            let here = ctx.mapPanTranslation ? affine.vector(ctx.point(26)) : affine.point(ctx.point(11))
             if let last = state.pan { move(by: here - last) }
             state.pan = here
             state.coast = nil
@@ -453,14 +524,29 @@ public enum OrigamiMapView {
         }
         if pinching, let affine {
             let scale = ctx.number(14)
-            if let last = state.pinch, last > 0, scale > 0, scale.isFinite, scale != last {
-                zoom(&state.rect, by: scale / last, around: affine.point(ctx.point(15)), size: size)
-            }
+            var factor = 1.0
+            if let last = state.pinch, last > 0, scale > 0, scale.isFinite, scale != last { factor = scale / last }
             state.pinch = scale
+            // The Pinch's Rotation turns the map by as much, from 0 when the pinch begins so
+            // its first turn counts. The map's own Pinch waits for the rotation slop itself
+            // (`GestureArena.Coordination.beginsOnTurn`), so a zoom alone never turns it.
+            // A mirrored view turns the other way.
+            var degrees = 0.0
+            let reading = ctx.number(25)
+            if reading.isFinite {
+                let change = (reading - (state.turn ?? 0)) * (affine.mirrors ? -1 : 1)
+                if change.isFinite { degrees = change }
+                state.turn = reading
+            }
+            if factor != 1 || degrees != 0 {
+                zoom(&state, by: factor, turning: degrees,
+                     around: affine.point(ctx.point(15)), size: size)
+            }
             state.coast = nil
             state.zoom = nil
         } else {
             state.pinch = nil
+            state.turn = nil
         }
         if !panning, !pinching {
             if state.wheel != .zero, let affine {
@@ -487,12 +573,12 @@ public enum OrigamiMapView {
             }
             // DRMapView's double click: the region centers on the point and its span halves.
             if ctx.pulse(16), let affine {
-                let point = affine.point(ctx.point(17))
-                let target = OrigamiMapRect(
-                    x: state.rect.x + point.x * state.rect.width / size.width - state.rect.width / 4,
-                    y: state.rect.y + point.y * state.rect.height / size.height - state.rect.height / 4,
-                    width: state.rect.width / 2, height: state.rect.height / 2)
-                state.zoom = Zoom(from: state.rect, to: OrigamiMapProjection.limited(target, in: size), elapsed: 0)
+                let point = OrigamiMapProjection.mapPoint(affine.point(ctx.point(17)), in: state.rect, size: size,
+                                                          turned: state.rotation)
+                let target = OrigamiMapRect(x: point.x - state.rect.width / 4, y: point.y - state.rect.height / 4,
+                                            width: state.rect.width / 2, height: state.rect.height / 2)
+                state.zoom = Zoom(from: state.rect, to: OrigamiMapProjection.limited(target, in: size, turned: state.rotation),
+                                  elapsed: 0)
                 state.coast = nil
             }
         }
@@ -502,20 +588,25 @@ public enum OrigamiMapView {
             let target = OrigamiMapRect(x: OrigamiMapProjection.x(longitude: fix.y) - state.rect.width / 2,
                                         y: OrigamiMapProjection.y(latitude: fix.x) - state.rect.height / 2,
                                         width: state.rect.width, height: state.rect.height)
-            state.zoom = Zoom(from: state.rect, to: OrigamiMapProjection.limited(target, in: size), elapsed: 0)
+            state.zoom = Zoom(from: state.rect, to: OrigamiMapProjection.limited(target, in: size, turned: state.rotation),
+                              elapsed: 0)
             state.coast = nil
         }
         state.wheel = .zero
-        state.rect = OrigamiMapProjection.limited(state.rect, in: size)
+        state.rect = OrigamiMapProjection.limited(state.rect, in: size, turned: state.rotation)
         // The first report after the map appears is a baseline; a region that moves after,
-        // by a gesture, an animation or a resize, pulses Region Changed.
-        let regionChanged = !created && state.rect != baseline
-        let moved = applied || state.rect != previous
+        // by a gesture, an animation or a resize, pulses Region Changed, as does a turn.
+        let turnedNow = state.rotation != rotationBefore
+        let regionChanged = !created && (state.rect != baseline || turnedNow)
+        let moved = applied || state.rect != previous || turnedNow
 
+        // A turned map is drawn north up, around the whole turned view, and turned with it.
+        let drawn = OrigamiMapProjection.drawn(state.rect, turned: state.rotation)
+        let look = Look(size: Size2(width: size.width * (drawn.width / state.rect.width),
+                                    height: size.height * (drawn.height / state.rect.height)),
+                        style: ctx.number(3).whole, showsPointsOfInterest: ctx.bool(4), appearance: ctx.number(5).whole)
         // A picture the host kept for the last request: Image Info sees it a frame late,
         // so only what it saw after the frame of the request counts.
-        let look = Look(size: size, style: ctx.number(3).whole, showsPointsOfInterest: ctx.bool(4),
-                        appearance: ctx.number(5).whole)
         if let pending = state.pending, pending.frame < ctx.frameCount {
             let loaded = ctx.inputs[21].sizeValue
             if loaded == OrigamiMapViewRequest.unavailableSize {
@@ -530,25 +621,27 @@ public enum OrigamiMapView {
         let interacting = panning || pinching || state.coast != nil || state.zoom != nil
         // Only a region that held still for a frame is drawn: the host is never asked per frame.
         if !interacting, !moved {
-            func matches(_ picture: Picture?) -> Bool { picture.map { $0.rect == state.rect && $0.look == look } ?? false }
+            func matches(_ picture: Picture?) -> Bool { picture.map { $0.rect == drawn && $0.look == look } ?? false }
             if !matches(state.pending), !matches(state.shown), !matches(state.failed) {
                 state.failed = nil
                 state.requests += 1
                 let identity = ctx.text(22)
                 let name = "ai:mapview:\(identity):\(state.token):\(state.requests)"
-                state.pending = Picture(name: name, rect: state.rect, look: look, frame: ctx.frameCount)
+                state.pending = Picture(name: name, rect: drawn, look: look, frame: ctx.frameCount)
                 ctx.effects.append(.origamiMapView(OrigamiMapViewRequest(
-                    map: "\(identity):\(state.token)", name: name, rect: state.rect, size: size,
+                    map: "\(identity):\(state.token)", name: name, rect: drawn, size: look.size,
                     style: look.style, showsPointsOfInterest: look.showsPointsOfInterest, appearance: look.appearance)))
             }
         }
         if interacting || moved || regionChanged { ctx.wantsNextFrame = true }
 
+        // The span of a turned map is the north-up area around what is in view, as MapKit's.
         let region = OrigamiMapProjection.region(of: state.rect)
+        let around = OrigamiMapProjection.bounds(of: state.rect, turned: state.rotation)
         ctx.outputs[0] = .bool(state.pending != nil)
         ctx.outputs[1] = .pulse(regionChanged)
         ctx.outputs[2] = .point(region.center)
-        ctx.outputs[3] = .point(region.span)
+        ctx.outputs[3] = .point(OrigamiMapProjection.region(of: around).span)
         // Locating User from when the map starts locating until it stops or a fix is lost;
         // the fix and the dot only while there is one.
         if locates {
@@ -568,15 +661,16 @@ public enum OrigamiMapView {
         if let fix {
             let point = OrigamiMapRect(x: OrigamiMapProjection.x(longitude: fix.y), y: OrigamiMapProjection.y(latitude: fix.x),
                                        width: 0, height: 0)
-            let at = OrigamiMapProjection.placement(of: point, in: state.rect, size: size)
+            let at = OrigamiMapProjection.placement(of: point, in: state.rect, size: size, turned: state.rotation)
             ctx.outputs[24] = .number((at.x - userDotSize / 2).clampedFinite)
             ctx.outputs[25] = .number((at.y - userDotSize / 2).clampedFinite)
         } else {
             ctx.outputs[24] = .number(0)
             ctx.outputs[25] = .number(0)
         }
-        write(state.shown, at: 8, visible: state.rect, size: size, into: &ctx)
-        write(state.pending, at: 13, visible: state.rect, size: size, into: &ctx)
+        write(state.shown, at: 8, visible: state.rect, rotation: state.rotation, size: size, into: &ctx)
+        write(state.pending, at: 13, visible: state.rect, rotation: state.rotation, size: size, into: &ctx)
+        ctx.outputs[26] = .number(state.rotation)
         // The scale follows the region every frame, as MapKit's does while the map moves.
         let bar = ctx.bool(6) ? scaleBar(of: state.rect, size: size, imperial: ctx.number(7).whole == 1) : nil
         ctx.outputs[18] = .bool(bar != nil)
@@ -596,17 +690,17 @@ public enum OrigamiMapView {
         ctx.outputs[18] = .bool(false)
         ctx.outputs[23] = .bool(false)
         for index in [8, 13, 19] { ctx.outputs[index] = .text("") }
-        for index in [9, 10, 11, 12, 14, 15, 16, 17, 20, 21, 22, 24, 25] { ctx.outputs[index] = .number(0) }
+        for index in [9, 10, 11, 12, 14, 15, 16, 17, 20, 21, 22, 24, 25, 26] { ctx.outputs[index] = .number(0) }
     }
 
-    private static func write(_ picture: Picture?, at index: Int, visible: OrigamiMapRect, size: Size2,
+    private static func write(_ picture: Picture?, at index: Int, visible: OrigamiMapRect, rotation: Double, size: Size2,
                               into ctx: inout EvalContext) {
         guard let picture else {
             ctx.outputs[index] = .text("")
             for offset in 1...4 { ctx.outputs[index + offset] = .number(0) }
             return
         }
-        let frame = OrigamiMapProjection.placement(of: picture.rect, in: visible, size: size)
+        let frame = OrigamiMapProjection.placement(of: picture.rect, in: visible, size: size, turned: rotation)
         ctx.outputs[index] = .text(picture.name)
         ctx.outputs[index + 1] = .number(frame.x.clampedFinite)
         ctx.outputs[index + 2] = .number(frame.y.clampedFinite)
@@ -614,13 +708,16 @@ public enum OrigamiMapView {
         ctx.outputs[index + 4] = .number(frame.height.clampedFinite)
     }
 
-    /// Zooms by `factor` about `anchor`, a point in the view, which keeps its place.
-    static func zoom(_ rect: inout OrigamiMapRect, by factor: Double, around anchor: Point2, size: Size2) {
-        let ax = rect.x + anchor.x * rect.width / size.width
-        let ay = rect.y + anchor.y * rect.height / size.height
-        let width = rect.width / factor, height = rect.height / factor
-        rect = OrigamiMapRect(x: ax - anchor.x * width / size.width, y: ay - anchor.y * height / size.height,
-                              width: width, height: height)
+    /// Zooms by `factor` and turns by `degrees` clockwise about `anchor`, a point in the
+    /// view, which keeps the place on the map under it.
+    private static func zoom(_ state: inout State, by factor: Double, turning degrees: Double,
+                             around anchor: Point2, size: Size2) {
+        let held = OrigamiMapProjection.mapPoint(anchor, in: state.rect, size: size, turned: state.rotation)
+        state.rotation = OrigamiMapProjection.normalized(state.rotation + degrees)
+        let width = state.rect.width / factor, height = state.rect.height / factor
+        let offset = OrigamiMapProjection.turn(Point2(x: anchor.x - size.width / 2, y: anchor.y - size.height / 2), by: -state.rotation)
+        let midX = held.x - offset.x * width / size.width, midY = held.y - offset.y * height / size.height
+        state.rect = OrigamiMapRect(x: midX - width / 2, y: midY - height / 2, width: width, height: height)
     }
 
     /// Between two rects: the middle moves straight (the short way round the world) and
@@ -712,9 +809,11 @@ public enum OrigamiMapView {
         wire(pan, "panning", patch, "panning")
         wire(pan, "position", patch, "panPosition")
         wire(pan, "velocity", patch, "panVelocity")
+        wire(pan, "translation", patch, "panTranslation")
         wire(pinch, "pinching", patch, "pinching")
         wire(pinch, "scale", patch, "pinchScale")
         wire(pinch, "center", patch, "pinchCenter")
+        wire(pinch, "rotation", patch, "pinchRotation")
         wire(tap, "tapped", patch, "doubleTap")
         wire(tap, "position", patch, "tapPosition")
         wire(origin, "position", patch, "origin")
@@ -728,11 +827,13 @@ public enum OrigamiMapView {
             wire(patch, prefix + "Y", target, ViewInput.Part.y.rawValue)
             wire(patch, prefix + "Width", target, ViewInput.Part.width.rawValue)
             wire(patch, prefix + "Height", target, ViewInput.Part.height.rawValue)
+            wire(patch, "rotation", target, LayerProperty.rotation.rawValue)
         }
         wire(view, ViewOutput.width.rawValue, pins, "width")
         wire(view, ViewOutput.height.rawValue, pins, "height")
         wire(patch, "visibleCenter", pins, "center")
         wire(patch, "visibleSpan", pins, "span")
+        wire(patch, "rotation", pins, "rotation")
         for target in [pinView, pinImageView] {
             wire(pins, "pinWidth", target, ViewInput.Part.width.rawValue)
             wire(pins, "pinHeight", target, ViewInput.Part.height.rawValue)

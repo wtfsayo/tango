@@ -15,5 +15,19 @@ extension PatchGuide {
             outputs: ["size": "The width and height of the laid-out text, never larger than a nonzero side of Box Size."],
             tags: ["measure text", "text bounds", "text width", "text height", "bounding box", "fit text", "wrap", "auto size", "boundingrect", "origami"]
         ),
+        "origamiFontFace": PatchGuide(
+            "Reads an Origami font the way an imported text reads its Font Name. A font is a face name such as HelveticaNeue-BoldItalic, or a variable font's object with its name under \"name\" and its axes beside it. Only the name is used; the axes are dropped. An object without a name, and a point or a color, give no name: the system's face. The name splits into a family Tango knows, a weight from the style after the hyphen (Light 300, Medium 500, Bold 700, Heavy 800 and the rest) and whether it ends in Italic or Oblique. A family that isn't on this device keeps the whole name and is drawn in the system face.",
+            tip: "Cable Family, Weight and Italic into a text view's Font, Weight and Italic to switch its face by name.",
+            inputs: [
+                "font": "A face name, or an object such as {\"name\": \"HelveticaNeue-Bold\", \"wght\": 700}.",
+            ],
+            outputs: [
+                "name": "The face name on its own, as a Text Size or Text Style takes it.",
+                "family": "The family Tango sets: empty for the system's, or the whole name for a family it doesn't know.",
+                "weight": "100 to 900, 400 when the name gives no weight.",
+                "italic": "On when the face name ends in Italic or Oblique.",
+            ],
+            tags: ["font", "font name", "face", "variable font", "weight", "italic", "typeface", "origami"]
+        ),
     ]
 }

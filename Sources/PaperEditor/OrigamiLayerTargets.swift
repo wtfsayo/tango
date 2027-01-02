@@ -14,9 +14,9 @@ nonisolated extension OrigamiGraph {
         let registry = PatchRegistry.standard
         for id in patchOrder {
             guard let source = patches[id], var node = nodes[id], node.kind != PatchKind.view,
-                  // Interaction and Layer Info are attached to their view; Option Picker,
+                  // Interaction, Layer Info and Scroll are attached to their view; Option Picker,
                   // Convert Position and Snapshot name their layers themselves.
-                  ![PatchKind.interaction, "origamiLayerInfo", "origamiOptionPicker"].contains(node.kind),
+                  ![PatchKind.interaction, "origamiLayerInfo", "origamiOptionPicker", "scroll"].contains(node.kind),
                   !hasDedicatedImporter(source) else { continue }
             let native = registry.ports(for: node)
             var changed = false

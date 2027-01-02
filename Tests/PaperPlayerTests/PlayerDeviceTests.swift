@@ -79,7 +79,7 @@ import simd
         var heard: [String] = []
         let device = PlayerDevice(
             report: { _, _ in }, appearance: { ("Test iPhone", false, 3) }, haptic: { _ in }, sound: { _, _ in },
-            camera: .init(start: { heard.append("start") }, stop: { heard.append("stop") }, capture: { heard.append("capture") })
+            camera: .init(start: { heard.append("start") }, stop: { heard.append("stop") }, capture: { _ in heard.append("capture") })
         )
         #expect(device.supported.contains(.camera))
         device.perform(.capturePhoto)
@@ -104,7 +104,7 @@ import simd
         let device = PlayerDevice(
             report: { runtime.setDevice($0, $1) }, appearance: { ("Phone", false, 3) },
             haptic: { _ in }, sound: { _, _ in },
-            camera: .init(start: { starts += 1 }, stop: { stops += 1 }, capture: {},
+            camera: .init(start: { starts += 1 }, stop: { stops += 1 }, capture: { _ in },
                           tracking: { changes.append(($0, $1)) })
         )
         device.sync(runtime.capabilities)

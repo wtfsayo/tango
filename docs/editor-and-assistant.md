@@ -713,7 +713,7 @@ Tango also draws **Multiply Color**, **Color Add**, **Color Subtract**, **Lumina
 
 **LUT** grades color using a 3D lookup table with 2–64 samples per channel. Supply **Values** as sRGB triples with red changing fastest, then green, then blue. Or choose an opaque **Color Map** with blue slices in a horizontal strip or square grid. The picture takes precedence. **Scale** blends from the original at 0 to the full effect at 1. Invalid tables leave the image unchanged.
 
-**Variable Blur** uses the mask’s alpha, up to a 512-pixel radius. Dither and Normalize Transparent Edges are saved but don’t affect the result. **Displacement Map** reads red and green as horizontal and vertical offsets. **Chromatic Aberration Map** shifts red by **Offset** in points and blue in the opposite direction. Green stays put. **Amount** and mask opacity control the blend. Use a picture from the document, not a URL. Missing masks leave the image unchanged. Tango approximates these filters with Core Image.
+**Variable Blur** uses the mask’s alpha, up to a 512-pixel radius. **Normalize Transparent Edges** keeps the view’s outline and prevents clear pixels from darkening the blur. **Dither** adds a faint, fixed pattern to reduce banding. **Displacement Map** reads red and green as horizontal and vertical offsets. **Chromatic Aberration Map** shifts red by **Offset** in points and blue in the opposite direction. Green stays put. **Amount** and mask opacity control the blend. Use a picture from the document, not a URL. Missing masks leave the image unchanged. Tango approximates these filters with Core Image.
 
 **Blend Mode** in Appearance sets how an imported view blends with the views behind it. Choose a mode or cable its number, from 0 (Normal) to 17 (Plus Darker). On Mac, Plus Lighter and Plus Darker draw as Normal, as in Origami’s Core Animation renderer. The iPhone player keeps the setting but draws all modes as Normal.
 
@@ -721,7 +721,7 @@ Tango also draws **Multiply Color**, **Color Add**, **Color Subtract**, **Lumina
 
 A **Reflective Container** shows only its **Reflective Elements** and groups masked by one. Other children stay editable but don’t draw, take up space or receive touches. Smoothness, Gaussian Radius and the element’s Union or Subtract setting are editable, but the open-source renderer doesn’t draw merged glass.
 
-**Map View** keeps its center and span editable. Drag or scroll over the map to pan, pinch about the pointer, or double-tap to center there and zoom in 2×. **Region Changed** pulses as gestures or a resize move the map, not when a cable changes its region. **Visible Map Span** can be wider than the requested span because MapKit fits it to the view. The last picture moves with the map until the region settles and MapKit draws a new one. Snapshots and offline viewers don’t fetch map pictures.
+**Map View** keeps its center and span editable. Drag or scroll to pan, pinch to zoom, turn two fingers to rotate, or double-tap to center there and zoom in 2×. Pins and the location marker turn with the map. Reimport older maps to connect **Pinch Rotation** and **Pan Translation**. **Region Changed** pulses as gestures or a resize move the map, not when a cable changes its region. **Visible Map Span** can be wider than the requested span because MapKit fits it to the view. The last picture moves with the map until the region settles and MapKit draws a new one. Snapshots and offline viewers don’t fetch map pictures.
 
 **Use Device Location** starts off on every import. Turn it on and set **User Location** to **Show** for a dot or **Follow** to center the map on new readings. A gesture or a change to the center or span stops following. Switch modes to resume. **Follow with Heading** follows without rotating. The map doesn’t tilt.
 
@@ -732,6 +732,18 @@ Turn on **Show Scale** to see the distance across the bar at the map’s center 
 **Microphone** supplies live readings to **Audio Metering** on Mac and iPhone. Turn off **Enable** on every imported row to stop listening. A separate native Microphone patch or another cable reading the same microphone can keep it active. Tango doesn’t import audio recording.
 
 **Camera Stream** selects the front (0) or rear (1) camera on iPhone. If enabled rows request both, only the front camera runs. The Mac uses its single camera for both. Disable every row to release the camera unless another patch or view still needs it.
+
+Pulse **Capture Image** to take a photo. Each copy’s **Image** output keeps its own last successful result. Disabling the copy or switching cameras cancels a pending request. A new request supersedes the previous one. The Viewer keeps the five most recent photos in memory. **Record Video** isn’t imported.
+
+When a numeric patch input has a list of choices, the Inspector and agent tools use those labels. The stored value and its cables stay numeric. Tango’s built-in choices take precedence.
+
+**Video Info** reads **Duration** and **Current Time** in seconds from the previous frame. Choose a video in the Inspector or connect a **Layer** cable to switch videos during playback. Disconnect the cable to return to the saved video. A missing video reports zero for both outputs.
+
+Add **Gesture**, **Origami Hover**, **Origami Layer Info** or **Video Info** from the Patch Library. For Gesture, Hover and Layer Info, choose a view in **Layer** or choose **Screen** to watch the whole prototype. Hover can track overlapping views. Gesture keeps following a finger after it leaves the view.
+
+**Convert Position** lets you pick the source and destination parents separately. **Snapshot** captures the selected view when **Sample** pulses. Choose **Screen** to capture the whole prototype. Each copy keeps its last picture until a new capture finishes. A failed capture clears that copy’s picture.
+
+With `add_patch` or `set_inputs`, set these view inputs by name, ID or ref. Use `""` for Screen or to clear a video or image selection. A view belongs to one copy of a component, so set it on that copy rather than using `set_component_inputs`.
 
 **Map Pins** follows the visible region even offline. Connect an array of objects with a unique text `id` and numeric `latitude` and `longitude` to **Annotations**. An optional `image` names a picture to use instead of Tango’s marker. Tap a pin to select it and show its `title` and `subtitle`, if present. Tap elsewhere on the map to deselect it. Wire **Selected** to react to the selection. Each map in a loop keeps its own selection and zoom center and shows up to 100 visible pins. The combined output holds up to 2,000 pins, or 1,000 across copies of an imported component. Pins don’t cluster.
 
@@ -859,9 +871,11 @@ The open-source Origami engine doesn’t sample the picture on **Accent Color**.
 
 Select an imported text layer to edit **Character Spacing**, **Line Height**, **Paragraph Spacing** and **Text Transform**, or connect cables to them. Clear Character Spacing or Line Height to return to Auto. Text Transform changes how the text appears, not the words stored in the document.
 
-If an Interaction refers to a missing view, Tango keeps the patch and its cables but adds no button. It won’t respond to touches. To repair it, open the Touch menu on the intended view in the view list, choose Interaction, and move the old patch’s cables to the new one.
+A **Font Face** patch splits a connected font name into family, weight and italic. For a variable font, Tango reads the face name but not the individual axes.
 
-Each imported **Scroll** follows its own content. Two lists in one viewport can scroll and jump independently. Reimport older files to pick up this behavior.
+If an imported **Interaction** or **Layer Info** refers to a missing view, Tango keeps the patch and its cables. Select the patch and choose a view in **Layer** to repair it without rewiring. A connected Layer cable overrides that choice.
+
+Each imported **Scroll** follows its own content. Two lists in one viewport can scroll and jump independently. Choose **Content Layer** or connect a cable to switch lists. Switching stops the current drag or glide and measures the new list inside its parent. Disconnect the cable to return to the saved list.
 
 Nested **iOS**, **Material** and **Desktop** screens respond to Present and Dismiss without changing the parent’s navigation stack. iOS and Material can switch transitions during playback. An iOS Push dims the background and slides a shadow along the moving edge. A Material Push also reports the previous screen’s scale. Desktop moves dismissed content below the viewport without removing its layout slot.
 

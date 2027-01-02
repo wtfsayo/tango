@@ -1,8 +1,8 @@
 extension PatchGuide {
     static let origamiMapView: [String: PatchGuide] = [
         "origamiMapView": PatchGuide(
-            "Keeps the region an imported Origami Map View shows. Map Center and Map Span move the map only when they change. Drag or scroll over the map to pan, or pinch or double-tap to zoom. The map stays where you left it. Its outputs report the region in view. The map picture is drawn once the region settles; while it moves, the last picture moves with it. Show Scale draws a distance scale in the map’s top left corner that follows every pan and zoom.",
-            tip: "Connect Region Changed to a Switch’s Turn On to show a “Search this area” button. Visible Map Center and Visible Map Span give the area to search. In a loop, each map zooms around its own touch point.",
+            "Keeps the region an imported Origami Map View shows. Map Center and Map Span move the map only when they change. Drag or scroll over the map to pan, pinch or double-tap to zoom, and turn two fingers to rotate it: the place between your fingers stays under them. The map stays where you left it. Its outputs report the region in view. The map picture is drawn north up once the region settles and turned with the map; while it moves, the last picture moves with it. Show Scale draws a distance scale in the map’s top left corner that follows every pan and zoom.",
+            tip: "Connect Region Changed to a Switch’s Turn On to show a “Search this area” button. Visible Map Center and Visible Map Span give the area to search. In a loop, each map zooms and turns around its own touch point.",
             inputs: [
                 "enable": "Off removes the map: every output is off or (0, 0), and it starts again from Map Center and Map Span.",
                 "center": "Latitude in X and longitude in Y. Applied when it changes, held to −90…90 and −180…180.",
@@ -17,6 +17,8 @@ extension PatchGuide {
                 "panVelocity": "The Pan’s speed, for coasting on release.",
                 "pinching": "On while the view’s Pinch is under way.", "pinchScale": "The Pinch’s scale.",
                 "pinchCenter": "The point between the fingers, in screen points.",
+                "pinchRotation": "The Pinch’s Rotation, in degrees clockwise: the map turns with it from the start of each pinch. A Pinch cabled straight here also begins on a turn alone, and its Rotation waits until the fingers have turned 5°, so a zoom doesn’t turn the map. Unconnected, the map stays north up.",
+                "panTranslation": "The Pan’s Translation. Cabled straight from the map’s Pan, the map moves by it instead of by Pan Position, so it doesn’t jump when a finger joins or lifts.",
                 "doubleTap": "A double tap: the map centers on the tap and zooms in 2×.", "tapPosition": "Where it landed, in screen points.",
                 "origin": "Screen (0, 0) in the view’s points.", "unitX": "Screen (1, 0) in the view’s points.",
                 "unitY": "Screen (0, 1) in the view’s points.",
@@ -27,17 +29,17 @@ extension PatchGuide {
             ],
             outputs: [
                 "loading": "On while the next picture of the map is being drawn.",
-                "regionChanged": "Pulses each frame the region moves by dragging, scrolling, pinching, double-tapping, coasting or resizing; never for Map Center or Map Span.",
+                "regionChanged": "Pulses each frame the region moves by dragging, scrolling, pinching, turning, double-tapping, coasting or resizing; never for Map Center or Map Span.",
                 "visibleCenter": "The latitude and longitude in the middle of the view.",
-                "visibleSpan": "The degrees of latitude and longitude in view.",
+                "visibleSpan": "The degrees of latitude and longitude in view. On a turned map, those of the north-up area around the view.",
                 "locatingUser": "On while locating the device. Turns off if you stop tracking, deny access or lose the location signal.",
                 "userLocationAvailable": "On while the map has a fix on the device’s location: off before it arrives, when location isn’t allowed, and after it is lost.",
                 "userLocation": "The device’s latitude in X and longitude in Y; (0, 0) when no fix is available.",
                 "visible": "Enable, for the view.",
-                "image": "The last picture drawn.", "imageX": "Where it sits in the view, from the left.",
+                "image": "The last picture drawn.", "imageX": "Where it sits in the view, from the left, before Map Rotation turns it about its middle.",
                 "imageY": "From the top.", "imageWidth": "Its width in the view.", "imageHeight": "Its height in the view.",
                 "next": "The picture being drawn, shown over the last once it arrives.",
-                "nextX": "Where it sits in the view, from the left.", "nextY": "From the top.",
+                "nextX": "Where it sits in the view, from the left, before Map Rotation turns it about its middle.", "nextY": "From the top.",
                 "nextWidth": "Its width in the view.", "nextHeight": "Its height in the view.",
                 "showsScale": "On while the scale is shown: Show Scale is on and the map is wide enough for a legible bar.",
                 "scaleText": "The distance the bar stands for, such as “500 m” or “2 mi”; empty while no scale is shown.",
@@ -46,12 +48,13 @@ extension PatchGuide {
                 "scaleDistance": "The distance the bar stands for, in meters.",
                 "showsUserLocation": "On while the location dot is shown: the same as User Location Available.",
                 "userX": "Where the location dot sits in the map, from the left.", "userY": "From the top.",
+                "rotation": "Degrees the map is turned clockwise, 0 up to 360: north points this far clockwise from the top of the view. It turns the map’s pictures and places its pins.",
             ],
-            tags: ["map", "maps", "mapkit", "location", "latitude", "longitude", "region", "pan", "zoom", "satellite", "scale", "distance",
+            tags: ["map", "maps", "mapkit", "location", "latitude", "longitude", "region", "pan", "zoom", "rotate", "satellite", "scale", "distance",
                    "user location", "follow", "gps"]
         ),
         "origamiMapPins": PatchGuide(
-            "The pins an imported Origami Map View shows over its map, one row per pin in view: it reads Annotations as Origami does and places each pin from the region the Map View reports, so the pins follow every pan and zoom, with or without a picture of the map. Its rows repeat the map’s Pin view. Tapping a pin selects it: its callout shows its title and subtitle, and it is drawn over the map’s other pins. Tapping the map away from the pins deselects it.",
+            "The pins an imported Origami Map View shows over its map, one row per pin in view: it reads Annotations as Origami does and places each pin from the region the Map View reports, so the pins follow every pan, zoom and turn, upright, with or without a picture of the map. Its rows repeat the map’s Pin view. Tapping a pin selects it: its callout shows its title and subtitle, and it is drawn over the map’s other pins. Tapping the map away from the pins deselects it.",
             tip: "Connect Parse JSON to Annotations. Each entry needs a text id and numeric latitude and longitude. Each map draws its first 100 visible pins in array order. Connect Selected to show more about the pin that was tapped.",
             inputs: [
                 "annotations": "An array of pins. An entry that isn’t an object, has an empty or repeated id, a latitude or longitude that isn’t a finite number, a title or subtitle that isn’t text, or an image that is empty or isn’t text is skipped. Latitude is held to −90…90 and longitude to −180…180.",
@@ -62,6 +65,7 @@ extension PatchGuide {
                 "pinTapped": "The Pin view’s Tap, one row per pin drawn: selects the pin that was tapped.",
                 "mapTapped": "The map’s Tap: a tap away from the pins deselects.",
                 "mapDoubleTapped": "The map’s double Tap: it zooms the map and also deselects.",
+                "rotation": "The Map View’s Map Rotation: the pins move with the turned map and stay upright. 0 for a map that isn’t turned.",
             ],
             outputs: [
                 "pinX": "Where the pin sits in the map, from the left.", "pinY": "From the top.",

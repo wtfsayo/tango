@@ -44,6 +44,8 @@ public enum DeviceEffect: Sendable, Equatable {
     /// or goes away.
     case origamiSound(OrigamiSoundPlayer, OrigamiSound)
     case capturePhoto
+    /// A still for one imported Camera row, not the native Camera's shared Photo.
+    case captureImage(UUID, CameraFacing)
     /// The capture quality imported Origami Camera patches now ask for (0 Low, 1 Medium,
     /// 2 High, 3 Full, unchecked), or nil when none does: sent when it changes. It
     /// configures a camera the prototype already runs; it never starts one.
@@ -53,7 +55,10 @@ public enum DeviceEffect: Sendable, Equatable {
     /// running camera switches to it; it never starts one.
     case cameraFacing(CameraFacing?)
     case mouseCursor(index: Int, image: String, size: Size2)
-    case snapshot(layer: String, name: String)
+    /// A Snapshot row's capture of `layer` (empty: the root, Origami's empty layer path) at
+    /// the repetition its row or copy names. The host keeps the picture as
+    /// `OrigamiSnapshot.name(for: request)` and answers `Runtime.receiveSnapshot`.
+    case snapshot(layer: String, instance: Int = 0, request: UUID)
     case freezeImage(source: String, name: String)
     case mapSnapshot(id: String, name: String, center: Point2, span: Point2, size: Size2, showPOI: Bool)
     /// An imported Map View's picture of its map (`OrigamiMapViewRequest`).
@@ -152,10 +157,19 @@ public struct EvalContext {
     public var script: String?
     var scriptNode: NodeID?
     var scriptRow = 0
+    /// The node, copy and row being evaluated: what keys a row's host pictures.
+    var mediaPath = OrigamiMediaPath()
+    /// The host's answer to the request this row's Snapshot waits on, once it came.
+    var snapshotResult: (request: UUID, succeeded: Bool)?
+    /// Set by the patch when it took `snapshotResult`.
+    var tookSnapshotResult = false
     var base64Resources: OrigamiBase64Resources?
     /// The camera the player's session runs, as it reports `camera.facing`; nil while it
     /// reports none. Set for imported Camera Streams only.
     var runningCamera: CameraFacing?
+    var cameraImage: String?
+    /// Pan translation stays continuous when fingers join or lift.
+    var mapPanTranslation = false
     /// Things to ask the player to do, such as a haptic tap. Append to request one.
     public var effects: [DeviceEffect] = []
     /// Web requests an extension's script asks for. The runtime passes them to its host.

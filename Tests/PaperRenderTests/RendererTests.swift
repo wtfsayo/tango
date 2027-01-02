@@ -45,13 +45,12 @@ import PaperModel
             video.set(.video, .text(source))
             renderer.render(ResolvedLayer(Layer(kind: .screen, children: [video, image])))
             let host = try #require(renderer.layer(for: video.id))
-            let picture = try #require(host.sublayers?.first)
             #expect(host.backgroundColor == nil)
-            #expect(picture.sublayers?.first?.isHidden == true)
+            #expect(host.sublayers?.allSatisfy { $0.isHidden } == true)
             if source.isEmpty {
-                #expect(picture.contents == nil)
+                #expect(host.contents == nil)
             } else {
-                #expect(picture.contents as AnyObject? === frame)
+                #expect(renderer.videoFrame(layer: video.id, source: source) === frame)
             }
             #expect(renderer.layer(for: image.id)?.backgroundColor == nil)
         }

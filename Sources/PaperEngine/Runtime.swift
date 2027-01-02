@@ -279,6 +279,39 @@ public final class Runtime {
     private var cameraRequestUnsent = false
     /// The camera the player's session runs, as it last reported `camera.facing`.
     private var runningCamera: CameraFacing?
+    /// Replies wait only until the next evaluation. A removed, disabled or superseded
+    /// row no longer holds the matching request, even if its index is reused.
+    private var cameraImages: [UUID: String] = [:]
+
+    package func receiveCameraImage(_ request: UUID, name: String) {
+        cameraImages[request] = name
+        needsFrame = true
+    }
+
+    /// The host's answers to Snapshot requests (`DeviceEffect.snapshot`): whether it kept a
+    /// picture as `OrigamiSnapshot.name(for:)`. Like `cameraImages`, they wait only until the
+    /// next evaluation: the row still waiting on one takes it, and one that no row waits on
+    /// any more (replaced, removed, restarted) is dropped with its picture.
+    private var snapshotResults: [UUID: Bool] = [:]
+    private var droppedSnapshots: [String] = []
+
+    package func receiveSnapshot(_ request: UUID, succeeded: Bool) {
+        snapshotResults[request] = succeeded
+        needsFrame = true
+    }
+
+    /// The pictures of answers no row took, for the host to let go of.
+    package func takeDroppedSnapshots() -> [String] {
+        defer { droppedSnapshots.removeAll() }
+        return droppedSnapshots
+    }
+
+    private func dropSnapshotResults() {
+        for (request, succeeded) in snapshotResults where succeeded {
+            droppedSnapshots.append(OrigamiSnapshot.name(for: request))
+        }
+        snapshotResults.removeAll(keepingCapacity: true)
+    }
 
     /// The visible player presents the system picker and answers with the selected picture's name.
     public var pickPhoto: ((UUID) -> Void)?
@@ -631,6 +664,11 @@ public final class Runtime {
         case sceneRead(LayerID)
         case drag3D(LayerID)
         case scroll(LayerID)
+        /// An imported Origami Scroll whose Content Layer is cabled: each row scrolls the layer
+        /// that row of the input names as of the patch's last run (`cabledTargets`), follows
+        /// touches there and measures it and its parent from the last layout, as
+        /// ScrollPatch.cpp reads the layer path its port holds every frame.
+        case cabledScroll(slot: Int)
         case textInput(LayerID, parent: LayerID?)
         case swipe(LayerID)
         case pinch(LayerID)
@@ -639,7 +677,7 @@ public final class Runtime {
         case pan(LayerID)
         case rotation(LayerID)
         case hover(LayerID)
-        case origamiHover(LayerID)
+        case origamiHover(LayerID?)
         /// An imported Origami Gesture (`OrigamiGesture`): each row follows its own touch.
         /// `attached` is the view it is attached to while its Layer input has no cable; nil
         /// reads each row's layer from that input, where an empty name is the whole prototype.
@@ -655,6 +693,8 @@ public final class Runtime {
         case cabledLayerInfo(slot: Int)
         /// Reads where a video's playhead was at the end of the previous frame.
         case videoTime(LayerID)
+        /// Video Info reads the editable Layer input, whether literal or cabled.
+        case origamiVideoInfo
         /// Shows a screen (`navigation`); nil when what it is attached to is not one.
         case navigate(LayerID?)
         case navigateBack
@@ -772,6 +812,10 @@ public final class Runtime {
         var scale = SIMD3<Double>(1, 1, 1)
         /// Layer Info's parent in the imported hierarchy, not a layout wrapper.
         var parent: LayerID?
+        /// That parent's size, and the padding the layer's own layout takes across and down:
+        /// the viewport and edge padding of a Scroll whose Content Layer is cabled.
+        var parentWidth = 0.0, parentHeight = 0.0
+        var paddingX = 0.0, paddingY = 0.0
         /// Whether the layer was in the last layout.
         var enabled = false
     }
@@ -829,6 +873,14 @@ public final class Runtime {
         let repeating: [(node: Int, slot: Int)]
     }
 
+    private struct CopyContext {
+        let body: Int
+        let index: Int
+        let id: Int
+        /// Index in the layout, which concatenates every outer copy's children.
+        let instance: Int
+    }
+
     /// Patches of one body that sit next to each other in the order and run once per copy,
     /// copy after copy. Only plain patches do: views, gestures and the like run once a frame
     /// with a row per repetition, and each copy reads its own row of them.
@@ -850,7 +902,8 @@ public final class Runtime {
         var copy = 0
         var frames: [CopyFrame] = []
         var wholes: [[[Value]]] = []
-        var outer: (body: Int, index: Int, id: Int)?
+        var outer: CopyContext?
+        var firstInstance = 0
 
         init(body: Int, members: [Int], touched: [Int], sliced: [Int], children: [UUID]) {
             self.body = body
@@ -875,7 +928,7 @@ public final class Runtime {
     /// The copies of each body in the copy that is running (or at the top level).
     private var copyFrames: [UUID: [CopyFrame]] = [:]
     /// The body and copy running now.
-    private var copyContext: (body: Int, index: Int, id: Int)?
+    private var copyContext: CopyContext?
 
     /// Imported cables whose readers have already run by the time the source writes.
     private var feedback: [(reader: Int, slot: Int, source: Int, output: Int)] = []
@@ -949,8 +1002,15 @@ public final class Runtime {
     }
     /// The patch that stands for each scroll view in the arena: the first that scrolls it.
     private var scrollOwners: [LayerID: Int] = [:]
+    /// Imported Scrolls whose Content Layer is cabled, by their place in `nodes`. Each stands
+    /// in the arena for the copies its rows named when it last ran, unless a scroll above owns them.
+    private var cabledScrolls: [Int] = []
     /// The Pan cable identifies the editable view even after copying or reopening it.
     private var mapOwners: [LayerID: Int] = [:]
+    /// Pinches whose Rotation turns an imported Map View (they also begin on a turn alone),
+    /// and the Map Views that move by their Pan's Translation, by node index.
+    private var mapTurners: Set<Int> = []
+    private var mapTranslations: Set<Int> = []
     /// Screen-to-view probes wired to a Map View's local coordinate basis.
     private var mapProbes: [Int: LayerID] = [:]
     /// Map Pins patch → the map supplying its bounds and the direct child it positions.
@@ -1059,7 +1119,7 @@ public final class Runtime {
     private var fieldCaret = OrigamiFieldCaret()
 
     /// Whether any patch listens for a pointer that is not touching.
-    public var usesHover: Bool { !hoverLayers.isEmpty || !sceneHoverLayers.isEmpty || !origamiHoverReaders.isEmpty || usesMouse }
+    public var usesHover: Bool { !hoverLayers.isEmpty || !sceneHoverLayers.isEmpty || usesOrigamiHover || usesMouse }
 
     public private(set) var usesMouse = false
 
@@ -1083,6 +1143,10 @@ public final class Runtime {
     private var origamiGestureTouches = OrigamiGestureTouches()
     /// The imported Gestures, by index.
     private var origamiGestureReaders: [Int] = []
+    /// The imported Interactions an imported Drag follows its finger with (their Down
+    /// cabled into an Origami Drag Position), by index: Origami builds Drag on Gesture,
+    /// which takes a held finger back when turned on again.
+    private var origamiDragTouches: Set<Int> = []
     private var gestureFrame: [OrigamiGesture.Touch] = []
     private var gestureMouse: OrigamiGesture.Touch?
     /// The touches Virtual Touch patches make, which land as fingers do a frame later.
@@ -1095,12 +1159,17 @@ public final class Runtime {
     }
     private var hovered: ResolvedLayer.Hit?
     // Origami observes each hit independently, without competing with native Hover.
-    private var origamiHoverReaders: [(index: Int, layer: LayerID)] = []
+    private var usesOrigamiHover = false
     private var origamiHoverHits: Set<ResolvedLayer.Hit> = []
+    private var origamiHoverObserved: Set<ResolvedLayer.Hit> = []
 
-    private func origamiHoverPosition(_ layer: LayerID, copies: Int, row: Int, enabled: [Value]) -> Point2? {
+    private func origamiHoverPosition(_ attached: LayerID?, targets: [LayerID?]?, row: Int, enabled: [Value]) -> Point2? {
         guard let hoverPoint, !enabled.isEmpty, enabled[row % enabled.count].boolValue,
-              origamiHoverHits.contains(.init(layer: layer, instance: row % copies)) else { return nil }
+              let layer = attached ?? targets?[row] else { return nil }
+        let copies = max(instanceCounts[layer] ?? 0, 1)
+        let hit = ResolvedLayer.Hit(layer: layer, instance: row % copies)
+        origamiHoverObserved.insert(hit)
+        guard origamiHoverHits.contains(hit) else { return nil }
         return hoverPoint - origamiPointerOrigin
     }
     private var sceneHovered: ResolvedLayer.Hit?
@@ -1218,6 +1287,10 @@ public final class Runtime {
         for (a, b) in zip(old.graph.nodes, new.graph.nodes) where a != b {
             guard a.id == b.id, a.kind == b.kind, !shapedByValues.contains(a.kind),
                   a.kind != PatchKind.picker || a.inputs["options"] == b.inputs["options"] else { return nil }
+            // Adding or removing an override changes a static attachment into a live
+            // reader or back. Editing the override itself still takes the fast path.
+            if a.readsAttachedLayer || a.kind == "scroll" || (a.layerID != nil && (a.kind == "origamiHover" || a.kind == "origamiGesture")),
+               (a.inputs[OrigamiLayerTarget.port] == nil) != (b.inputs[OrigamiLayerTarget.port] == nil) { return nil }
             var plain = a
             plain.inputs = b.inputs
             guard plain == b else { return nil }
@@ -1328,6 +1401,8 @@ public final class Runtime {
         }
         effects = []
         pendingDeviceEvents = []
+        cameraImages = [:]
+        dropSnapshotResults()
         hardwareRequests = [:]
         soundPlayback = []
         soundMeteringRequests = []
@@ -1525,6 +1600,8 @@ public final class Runtime {
                 role = .layerSize(layer)
             } else if node.kind == "origamiLayerInfo", let layer = node.layerID {
                 role = .origamiLayerInfo(layer)
+            } else if node.kind == "origamiVideoInfo" {
+                role = .origamiVideoInfo
             } else if node.kind == PatchKind.videoTime, let layer = node.layerID {
                 role = .videoTime(layer)
             } else if node.kind == PatchKind.navigate {
@@ -1550,12 +1627,13 @@ public final class Runtime {
                 role = .rotation(layer)
             } else if node.kind == "hover", let layer = node.layerID {
                 role = .hover(layer)
-            } else if node.kind == "origamiHover", let layer = node.layerID {
-                role = .origamiHover(layer)
+            } else if node.kind == "origamiHover" {
+                role = .origamiHover(node.inputs[OrigamiLayerTarget.port] == nil ? node.layerID : nil)
             } else if node.kind == StandardPatches.origamiGesture.kind,
                       let layer = ports.inputs.firstIndex(where: { $0.id == OrigamiLayerTarget.port }),
                       let enabled = ports.inputs.firstIndex(where: { $0.id == "enabled" }) {
-                role = .origamiGesture(attached: node.layerID, layer: layer, enabled: enabled)
+                let attached = node.inputs[OrigamiLayerTarget.port] == nil ? node.layerID : nil
+                role = .origamiGesture(attached: attached, layer: layer, enabled: enabled)
             } else if node.kind == "photoLibrary" {
                 role = .photoLibrary
             } else if let kind = OrigamiPhotoKind(rawValue: node.kind) {
@@ -1637,17 +1715,27 @@ public final class Runtime {
                 return .literal(registry.literal(for: port, of: node))
             }
 
-            // A cable into an imported Interaction's or Layer Info's Layer picks the layer each
-            // frame, whatever view the patch is attached to: in Origami, a cable overrides
-            // the port's stored layer.
-            let readsLayer = node.kind == PatchKind.interaction ? node.origamiInteraction == true : node.kind == "origamiLayerInfo"
-            if readsLayer, let slot = ports.inputs.firstIndex(where: { $0.id == OrigamiLayerTarget.port }),
-               case .cable = sources[slot] {
-                role = node.kind == PatchKind.interaction
-                    ? .cabledInteraction(slot: slot, observesDescendants: node.observesDescendantTouches == true)
-                    : .cabledLayerInfo(slot: slot)
+            // Both a cable and an edited Layer override the original attachment.
+            if node.readsAttachedLayer || node.kind == "scroll",
+               let slot = ports.inputs.firstIndex(where: { $0.id == OrigamiLayerTarget.port }) {
+                let live: Bool
+                switch sources[slot] {
+                case .cable: live = true
+                case .literal: live = node.inputs[OrigamiLayerTarget.port] != nil
+                }
+                if live {
+                    switch node.kind {
+                    case "scroll": role = .cabledScroll(slot: slot)
+                    case PatchKind.interaction:
+                        role = .cabledInteraction(slot: slot, observesDescendants: node.observesDescendantTouches == true)
+                    default: role = .cabledLayerInfo(slot: slot)
+                    }
+                }
             }
-            // So does a cable into a Gesture's Layer.
+            if case .origamiHover = role, case .cable = sources[1] {
+                role = .origamiHover(nil)
+            }
+            // A cable also overrides a Gesture's attached layer.
             if case let .origamiGesture(_?, layer, enabled) = role, case .cable = sources[layer] {
                 role = .origamiGesture(attached: nil, layer: layer, enabled: enabled)
             }
@@ -1710,7 +1798,7 @@ public final class Runtime {
             switch node.role {
             case let .interaction(id, _, _), let .scenePick(id), let .sceneRead(id), let .drag3D(id),
                  let .textInput(id, _), let .swipe(id), let .tap(id), let .longPress(id),
-                 let .pan(id), let .pinch(id), let .rotation(id), let .hover(id), let .origamiHover(id),
+                 let .pan(id), let .pinch(id), let .rotation(id), let .hover(id), let .origamiHover(id?),
                  // Each copy of a repeated scroll view scrolls by itself.
                  let .view(id, _, true), let .scroll(id): id
             case let .origamiGesture(attached?, _, _): attached
@@ -1719,16 +1807,21 @@ public final class Runtime {
         })
         var cabledNodes: Set<NodeID> = []
         var cabledReader = false
+        var readsVideoInfo = false
         for node in nodes {
             switch node.role {
-            case .cabledInteraction, .origamiGesture(nil, _, _): cabledNodes.insert(node.id)
-            case .cabledLayerInfo:
+            case .cabledInteraction, .origamiGesture(nil, _, _), .origamiHover(nil): cabledNodes.insert(node.id)
+            case .origamiVideoInfo:
+                // A literal edit can also pick a different repeated layer without recompiling.
+                readsVideoInfo = true
+                if case .cable = node.sources[0] { cabledNodes.insert(node.id) }
+            case .cabledLayerInfo, .cabledScroll:
                 cabledNodes.insert(node.id)
                 cabledReader = true
             default: break
             }
         }
-        hasCabledTargets = !cabledNodes.isEmpty
+        hasCabledTargets = !cabledNodes.isEmpty || readsVideoInfo
         // An edit keeps what a cabled Interaction observes until it runs again, as it keeps a
         // finger it is following.
         cabledTargets = keepingState ? cabledTargets.filter { cabledNodes.contains($0.key) } : [:]
@@ -1758,7 +1851,7 @@ public final class Runtime {
             default: nil
             }
         })
-        // A cabled Layer Info may name any layer, or the root, from one frame to the next.
+        // A cabled Layer Info or Scroll may name any layer, or the root, from one frame to the next.
         if cabledReader {
             framedLayers.formUnion(layersByID.keys)
             framedLayers.insert(resolved.id)
@@ -1766,6 +1859,8 @@ public final class Runtime {
         laidOut = frames(in: resolved)
         scrollOwners = [:]
         mapOwners.removeAll(keepingCapacity: true)
+        mapTurners.removeAll(keepingCapacity: true)
+        mapTranslations.removeAll(keepingCapacity: true)
         mapProbes.removeAll(keepingCapacity: true)
         mapPinLayers.removeAll(keepingCapacity: true)
         // Follow the editable cables rather than names or saved IDs. A consumer of
@@ -1780,6 +1875,7 @@ public final class Runtime {
         }
         scrollViewports = [:]
         shownScrollViews = nil
+        cabledScrolls = []
         navigateNodes = [:]
         frameSources.removeAll(keepingCapacity: true)
         for (index, node) in nodes.enumerated() {
@@ -1790,9 +1886,17 @@ public final class Runtime {
                let slot = node.ports.inputs.firstIndex(where: { $0.id == "panning" }),
                case let .cable(source, _) = node.sources[slot], case let .pan(layer) = nodes[source].role {
                 mapOwners[layer] = index
-                for (slot, port) in node.ports.inputs.enumerated() where ["origin", "unitX", "unitY"].contains(port.id) {
-                    if case let .cable(probe, _) = node.sources[slot], nodes[probe].kind == "origamiConvertPosition" {
-                        mapProbes[probe] = layer
+                for (slot, port) in node.ports.inputs.enumerated() {
+                    guard case let .cable(source, output) = node.sources[slot] else { continue }
+                    let from = nodes[source].ports.outputs.indices.contains(output) ? nodes[source].ports.outputs[output].id : ""
+                    switch port.id {
+                    case "origin", "unitX", "unitY":
+                        if nodes[source].kind == "origamiConvertPosition" { mapProbes[source] = layer }
+                    case "pinchRotation":
+                        if case .pinch = nodes[source].role, from == "rotation" { mapTurners.insert(source) }
+                    case "panTranslation":
+                        if case .pan = nodes[source].role, from == "translation" { mapTranslations.insert(index) }
+                    default: break
                     }
                 }
             }
@@ -1808,6 +1912,8 @@ public final class Runtime {
                     scrollViewports[layer] = viewport
                     break
                 }
+            case .cabledScroll:
+                cabledScrolls.append(index)
             case let .navigate(layer):
                 if let layer { navigateNodes[layer, default: []].append(index) }
             default: break
@@ -1901,8 +2007,9 @@ public final class Runtime {
             }
         }
         if !keepingState || !usesTrackpad { device["trackpad.touches"] = nil }
-        origamiHoverReaders.removeAll(keepingCapacity: true)
+        usesOrigamiHover = false
         origamiGestureReaders.removeAll(keepingCapacity: true)
+        origamiDragTouches.removeAll(keepingCapacity: true)
         hoverLayers.removeAll(keepingCapacity: true)
         usesMouse = false
         for (index, node) in nodes.enumerated() {
@@ -1910,8 +2017,16 @@ public final class Runtime {
             case .origamiMouse: usesMouse = true
             case .origamiGesture: origamiGestureReaders.append(index)
             case let .hover(layer): hoverLayers.insert(layer)
-            case let .origamiHover(layer): origamiHoverReaders.append((index, layer))
+            case .origamiHover: usesOrigamiHover = true
             default: break
+            }
+            if node.kind == "origamiDragPosition", let slot = node.ports.inputs.firstIndex(where: { $0.id == "down" }),
+               case let .cable(writer, output) = node.sources[slot],
+               nodes[writer].ports.outputs.indices.contains(output), nodes[writer].ports.outputs[output].id == "down" {
+                switch nodes[writer].role {
+                case .interaction(_, _, true), .cabledInteraction: origamiDragTouches.insert(writer)
+                default: break
+                }
             }
         }
 
@@ -2067,7 +2182,19 @@ public final class Runtime {
     // Scroll eligibility and direction belong to the copy under the finger, not the first loop row.
     // An imported Origami Scroll also names its viewport, where it stands among the views under the finger.
     private func scrollTarget(_ hit: ResolvedLayer.Hit) -> (owner: Int, horizontal: Bool, threshold: Double?, viewport: LayerID?)? {
-        guard let owner = scrollOwners[hit.layer] else { return nil }
+        let owner: Int
+        let viewport: LayerID?
+        if let known = scrollOwners[hit.layer] {
+            owner = known
+            viewport = scrollViewports[hit.layer]
+        } else if let cabled = cabledScrolls.first(where: { namedLastRun($0, hit) }) {
+            // A cabled Content Layer scrolls inside its parent as the last layout had it.
+            owner = cabled
+            let frames = laidOut[hit.layer] ?? []
+            viewport = frames.indices.contains(hit.instance) ? frames[hit.instance].parent : nil
+        } else {
+            return nil
+        }
         if case .view = nodes[owner].role {
             return (owner, shownScrollView(hit.layer, instance: hit.instance)?.value(.axis).textValue == "Horizontal", nil, nil)
         }
@@ -2082,7 +2209,7 @@ public final class Runtime {
         } else {
             locked = true
         }
-        return (owner, y <= 0 && x > 0, locked ? 8 : 0, scrollViewports[hit.layer])
+        return (owner, y <= 0 && x > 0, locked ? 8 : 0, viewport)
     }
 
     private func touchTargets() -> TouchTargets {
@@ -2126,9 +2253,10 @@ public final class Runtime {
         return targets
     }
 
-    /// The layers an imported Interaction or Layer Info whose Layer input is cabled observed
-    /// or read when it last ran, one per row, nil for a name that matched no layer. Nil for a
-    /// patch whose Layer is not cabled, or that has not run.
+    /// The layers an imported Interaction, Layer Info or Scroll whose Layer input is cabled
+    /// observed, read or scrolled when it last ran, one per row, nil for a name that matched
+    /// no layer (and, for a Scroll, the root). Nil for a patch whose Layer is not cabled, or
+    /// that has not run.
     public func cabledLayers(of node: NodeID) -> [LayerID?]? { cabledTargets[node] }
 
     package func scriptOrigin(_ node: NodeID) -> (component: ComponentID, patch: NodeID)? {
@@ -2140,6 +2268,12 @@ public final class Runtime {
     /// when it last ran.
     private func observes(_ owner: Int, _ hit: ResolvedLayer.Hit) -> Bool {
         guard case .cabledInteraction = nodes[owner].role else { return true }
+        return namedLastRun(owner, hit)
+    }
+
+    /// Whether the row of a patch whose Layer input is cabled for this copy named the copy's
+    /// layer when the patch last ran.
+    private func namedLastRun(_ owner: Int, _ hit: ResolvedLayer.Hit) -> Bool {
         let targets = cabledTargets[nodes[owner].id] ?? []
         return targets.indices.contains(hit.instance) && targets[hit.instance] == hit.layer
     }
@@ -2149,14 +2283,15 @@ public final class Runtime {
         let layer = hit.layer
         return nodes.indices.contains { index in
             switch nodes[index].role {
-            case .view(layer, _, true), .scroll(layer):
-                // A finger at rest on it leaves no speed; a flick, a bounce or a page settling does.
-                guard states[index].indices.contains(hit.instance),
-                      let state = states[index][hit.instance] as? ScrollState else { return false }
-                if let physics = state.origami { return physics.isMoving }
-                return max(abs(state.velocity), abs(state.velocityX), abs(state.velocityY)) > Runtime.caughtScrollSpeed
+            case .view(layer, _, true), .scroll(layer): break
+            case .cabledScroll where namedLastRun(index, hit): break
             default: return false
             }
+            // A finger at rest on it leaves no speed; a flick, a bounce or a page settling does.
+            guard states[index].indices.contains(hit.instance),
+                  let state = states[index][hit.instance] as? ScrollState else { return false }
+            if let physics = state.origami { return physics.isMoving }
+            return max(abs(state.velocity), abs(state.velocityX), abs(state.velocityY)) > Runtime.caughtScrollSpeed
         }
     }
 
@@ -2188,6 +2323,7 @@ public final class Runtime {
         options.directionalLock = value("directionalLock")?.boolValue ?? false
         options.handoff = value("handoff")?.boolValue ?? false
         options.moving = value("moving")?.boolValue ?? false
+        options.beginsOnTurn = mapTurners.contains(index)
         return options
     }
 
@@ -2348,6 +2484,31 @@ public final class Runtime {
             return a == b ? $0.offset < $1.offset : a > b
         }.map(\.element)
         arena.begin(id: id, at: point, time: time, candidates: candidates)
+        if !origamiDragTouches.isEmpty { parkTurnedOffDrags(id, hits: hits, targets: targets, observed: gestureLayers) }
+    }
+
+    /// A turned-off imported Drag is no touch target: the finger goes to what is behind it.
+    /// Its Gesture still takes a held finger once turned on when the layers the finger came
+    /// down on (the topmost interactive one and the interactive ones it is in) include its
+    /// own, or any finger with no layer, Origami's empty path (`GesturePatch.cpp`,
+    /// `Touch::doesHit`). Each such copy is told of the finger.
+    private func parkTurnedOffDrags(_ id: Int, hits: ArraySlice<ResolvedLayer.Hit>, targets: TouchTargets,
+                                    observed: Set<ResolvedLayer.Hit>) {
+        var path: (ResolvedLayer.Hit?, [ResolvedLayer.Hit])?
+        var dormant: [GestureArena.Candidate] = []
+        for hit in hits {
+            for listener in targets.gestures[hit.layer] ?? [] where listener.kind == .origamiTouch
+                && origamiDragTouches.contains(listener.owner)
+                && setting(listener.owner, 0, instance: hit.instance)?.boolValue != true && observes(listener.owner, hit) {
+                if hit.layer != resolved.id {
+                    let layers = path ?? gestureHits(hits, targets: targets, observed: observed)
+                    path = layers
+                    guard hit == layers.0 || layers.1.contains(hit) else { continue }
+                }
+                dormant.append(gestureCandidate(listener.owner, hit, .origamiTouch))
+            }
+        }
+        if !dormant.isEmpty { arena.park(id: id, candidates: dormant) }
     }
 
     /// Origami's Text Input reports Enter Pressed without resigning. A background
@@ -2603,9 +2764,10 @@ public final class Runtime {
         // What is under a still pointer can change as layers move, so this is asked every frame.
         if !picks.isEmpty { picks.removeAll(keepingCapacity: true) }
         if !origamiHoverHits.isEmpty { origamiHoverHits.removeAll(keepingCapacity: true) }
+        if !origamiHoverObserved.isEmpty { origamiHoverObserved.removeAll(keepingCapacity: true) }
         if let hoverPoint, usesHover {
             let hits = resolved.hits(at: hoverPoint, options: .touch)
-            if !origamiHoverReaders.isEmpty { origamiHoverHits.formUnion(hits) }
+            if usesOrigamiHover { origamiHoverHits.formUnion(hits) }
             hovered = hits.first { hoverLayers.contains($0.layer) }
             sceneHovered = hits.first { sceneHoverLayers.contains($0.layer) }
         } else {
@@ -2691,10 +2853,8 @@ public final class Runtime {
         // at whether the frames are of the camera it names.
         var reportedCamera: CameraFacing?
         if case let .number(facing)? = device["camera.facing"] { reportedCamera = OrigamiCameraStream.facing(facing) }
-        if reportedCamera != runningCamera {
-            runningCamera = reportedCamera
-            for index in origamiCameraStreams { wantsFrame[index] = true }
-        }
+        let cameraChanged = reportedCamera != runningCamera || !cameraImages.isEmpty
+        runningCamera = reportedCamera
         browserChrome = nil
         // Keep only requests whose component copies still run this frame.
         waitingCopies.removeAll(keepingCapacity: true)
@@ -2745,6 +2905,10 @@ public final class Runtime {
         // Patches in imported bodies that run once per copy go through their copies in turn
         // (`planCopies`); every other patch runs once, in order.
         let program = copyProgram
+        // Joined component inputs lose the boundaries of loops passed inside
+        // each copy. Check those conversions against the new layout separately.
+        var conversionCopies: [Int: [(copy: Int, inputs: [[Value]], rows: [[Value]])]] = [:]
+        var conversionPaths = OrigamiSpatialConversion.Lookup()
         copyContext = nil
         var step = 0
         evaluation: while true {
@@ -2802,13 +2966,22 @@ public final class Runtime {
                         driven[layer, default: [:]][port.id] = inputs[slot]
                     }
                 }
+                if let driver = videoDrivers[layer] {
+                    let clock: Int
+                    switch driver {
+                    case let .clock(index, _, _), let .scrub(index, _): clock = index
+                    }
+                    if outputs[clock].count > 1 {
+                        trimVideoFeedback(layer: layer, view: index, clock: clock, inputs: inputs, driven: &driven)
+                    }
+                }
                 if scrolls {
                     // Each copy of a repeated scroll view scrolls by itself, with what its
                     // own row of each input brings.
                     let count = max(instanceCounts[layer] ?? 0, 1)
                     let properties = Runtime.scrollViewSettings
                     let slots = properties.map { property in node.ports.inputs.firstIndex { $0.id == property.rawValue } }
-                    runScrolls(at: index, layer: layer, count: count) { row, state, finger in
+                    runScrolls(at: index, count: count, layer: { _ in layer }) { row, state, finger in
                         // How far it can move comes from the last layout: content longer
                         // than the view scrolls by the difference.
                         let shown = shownScrollView(layer, instance: row)
@@ -2857,15 +3030,10 @@ public final class Runtime {
             case let .scroll(layer):
                 // One row per copy of the layer it scrolls, each from its own row of the inputs.
                 let ports = node.ports.inputs
-                runScrolls(at: index, layer: layer, count: max(instanceCounts[layer] ?? 0, 1)) { row, state, finger in
+                runScrolls(at: index, count: max(instanceCounts[layer] ?? 0, 1), layer: { _ in layer }) { row, state, finger in
                     let single = zip(inputs, ports).map { loop, port in loop.isEmpty ? port.defaultValue : loop[row % loop.count] }
                     if single.count > 9, !single[9].boolValue {
-                        state.velocity = 0
-                        state.velocityX = 0
-                        state.velocityY = 0
-                        state.grab = nil
-                        state.jumpTarget = nil
-                        state.origami?.disable()
+                        stopScrolling(&state)
                         return (false, [])
                     } else if single.count > 11, single[5].numberValue >= 0, single[6].numberValue >= 0 {
                         return origamiScrollStep(&state, finger: finger, single: single, dt: dt)
@@ -2873,6 +3041,50 @@ public final class Runtime {
                         // Only the first four slots match Scroll View. The rest configure Origami, not physics.
                         return scrollStep(&state, finger: finger, inputs: single.prefix(4), dt: dt)
                     }
+                }
+            case let .cabledScroll(slot):
+                // Each row scrolls the layer its row of Content Layer names this frame
+                // (ScrollPatch.cpp, `layerPatchIndexPathFromLoop`); an empty path, the root
+                // here, or a name that matches no layer scrolls nothing.
+                let root = resolved.id
+                let targets = rowTargets(inputs[slot]) { max(self.instanceCounts[$0] ?? 0, 1) }.map { $0 == root ? nil : $0 }
+                let before = cabledTargets[node.id] ?? []
+                // A row that now names another layer, or none, lets go of the finger it followed.
+                for (row, previous) in before.enumerated() {
+                    guard let previous, row >= targets.count || targets[row] != previous else { continue }
+                    arena.disableInteraction(owner: index, hit: .init(layer: previous, instance: row))
+                }
+                cabledTargets[node.id] = targets
+                let ports = node.ports.inputs
+                runScrolls(at: index, count: targets.count, layer: { targets[$0] }) { row, state, finger in
+                    // ...and stops moving: the new layer starts at rest where the row was, with
+                    // the page it was on, as a Scroll switched off and on again does.
+                    if row < before.count, before[row] != targets[row] { stopScrolling(&state) }
+                    var single = zip(inputs, ports).map { loop, port in loop.isEmpty ? port.defaultValue : loop[row % loop.count] }
+                    if !single[9].boolValue {
+                        stopScrolling(&state)
+                        return (false, [])
+                    }
+                    // A layer that is not there, or was not in the last layout, keeps the
+                    // outputs where they were, as Origami's Scroll skips it.
+                    guard let target = targets[row], let frames = laidOut[target],
+                          frames.indices.contains(row), frames[row].enabled else {
+                        stopScrolling(&state)
+                        return (false, [])
+                    }
+                    let frame = frames[row]
+                    // The geometry is that layer's, measured every frame: its size, its anchor,
+                    // the padding of its own layout and its parent's size (ScrollPatch.cpp
+                    // reads `layerInfo.size`, `relativeTo`, Yoga's padding and the parent's
+                    // size). A parent with no width or height, or none, leaves it at rest.
+                    single[7] = .number(frame.parentWidth)
+                    single[8] = .number(frame.parentHeight)
+                    single[10] = .number(frame.width)
+                    single[11] = .number(frame.height)
+                    single[12] = .size(Size2(width: frame.paddingX, height: frame.paddingY))
+                    single[13] = .point(Point2(x: frame.anchorX, y: frame.anchorY))
+                    single[14] = .bool(true)
+                    return origamiScrollStep(&state, finger: finger, single: single, dt: dt)
                 }
             case let .layerSize(layer):
                 outputs[index] = sizeRows(of: layer)
@@ -2884,6 +3096,10 @@ public final class Runtime {
                 outputs[index] = layerInfoRows(of: targets, firstFrame: frameCount == 1)
             case let .videoTime(layer):
                 outputs[index] = videoRows(of: layer, asking: frameCount)
+            case .origamiVideoInfo:
+                let targets = rowTargets(inputs[0]) { max(self.instanceCounts[$0] ?? 0, 1) }
+                if case .cable = node.sources[0] { cabledTargets[node.id] = targets }
+                outputs[index] = videoInfoRows(targets: targets, asking: frameCount)
             case let .navigate(layer):
                 // Inputs: go, style, response, origamiTiming, edgeSwipe, material, startsPresented.
                 let edgeSwipe = inputs.count > 4 ? (inputs[4].first?.boolValue ?? true) : true
@@ -3048,13 +3264,22 @@ public final class Runtime {
                 outputs[index] = rows
             case let .origamiHover(layer):
                 let enabled = inputs[0]
-                let copies = max(instanceCounts[layer] ?? 0, 1)
-                let count = max(copies, enabled.count)
+                let targets: [LayerID?]?
+                let count: Int
+                if let layer {
+                    targets = nil
+                    count = max(instanceCounts[layer] ?? 0, 1, enabled.count)
+                } else {
+                    let rows = rowTargets(inputs[1]) { max(self.instanceCounts[$0] ?? 0, 1) }
+                    cabledTargets[node.id] = rows
+                    targets = rows
+                    count = rows.count
+                }
                 if outputs[index].count != count {
                     outputs[index] = Array(repeating: [.bool(false), .point(.zero)], count: count)
                 }
                 for row in 0..<count {
-                    let position = origamiHoverPosition(layer, copies: copies, row: row, enabled: enabled)
+                    let position = origamiHoverPosition(layer, targets: targets, row: row, enabled: enabled)
                     outputs[index][row][0] = .bool(position != nil)
                     outputs[index][row][1] = .point(position ?? .zero)
                 }
@@ -3362,7 +3587,11 @@ public final class Runtime {
                     break
                 }
                 if node.kind == "origamiConvertPosition" {
-                    outputs[index] = spatialConversionRows(inputs, at: index, firstFrame: frameCount == 1)
+                    outputs[index] = spatialConversionRows(inputs, at: index, paths: &conversionPaths,
+                                                           firstFrame: frameCount == 1, copy: copyContext?.instance)
+                    if let copy = copyContext?.instance, !stillActive, frameCount > 1 {
+                        conversionCopies[index, default: []].append((copy, inputs, outputs[index]))
+                    }
                     // The first frame has no laid-out tree, so the next frame is asked for.
                     wantsFrame[index] = frameCount == 1
                     break
@@ -3387,7 +3616,7 @@ public final class Runtime {
                 } ?? false
                 if !mapScroll.isEmpty, let deltas = mapScroll[index] {
                     for (instance, delta) in deltas {
-                        if let copyContext, copyContext.index != instance { continue }
+                        if let copyContext, copyContext.instance != instance { continue }
                         let row = copyContext == nil ? instance : 0
                         guard states[index].indices.contains(row), var map = states[index][row] as? OrigamiMapView.State else { continue }
                         map.wheel = delta
@@ -3411,6 +3640,8 @@ public final class Runtime {
                     }
                 }
                 if wantsFrame[index] || pulsed || forced || lastInputs[index] != inputs ||
+                    (cameraChanged && node.kind == "origamiCameraStream") ||
+                    (!snapshotResults.isEmpty && node.kind == OrigamiSnapshot.kind) ||
                     (!scriptReplies.isEmpty && scriptReplies[ScriptTarget(node: node.id, copy: copyContext?.id)] != nil) {
                     evaluate(definition, at: index, inputs: inputs, dt: dt, triggerForcedDirty: forced)
                 }
@@ -3468,6 +3699,9 @@ public final class Runtime {
                 stillActive = true
             }
         }
+
+        if !cameraImages.isEmpty { cameraImages.removeAll(keepingCapacity: true) }
+        if !snapshotResults.isEmpty { dropSnapshotResults() }
 
         // Which camera, at what Quality, follows the inputs every Camera Stream saw this
         // frame: the camera first, so a switch starts with the Quality that follows it.
@@ -3611,6 +3845,7 @@ public final class Runtime {
             tree.setSceneInputs(inputs.filter { !$0.value.isEmpty })
         }
         let previousHoverView = stillActive ? nil : sceneHovered.flatMap { resolved.sceneView($0) }
+        let previousPointerOrigin = origamiPointerOrigin
         resolved = tree.laidOut()
         // Morph blends the two screens view by view, from where layout put each.
         if let move = navigation.move, move.style == .morph, navigation.hasPages, !showsEveryScreen {
@@ -3675,7 +3910,7 @@ public final class Runtime {
         if !sceneFrames.isEmpty { sceneFrames.removeAll(keepingCapacity: true) }
         // Like frame outputs, scene queries read the last displayed pose. A
         // camera or object cable may have changed it on this final tick.
-        if !stillActive, let hoverPoint, !sceneHoverLayers.isEmpty || !origamiHoverReaders.isEmpty {
+        if !stillActive, let hoverPoint, !sceneHoverLayers.isEmpty || !origamiHoverObserved.isEmpty {
             let hits = resolved.hits(at: hoverPoint)
             if !sceneHoverLayers.isEmpty {
                 let next = hits.first { sceneHoverLayers.contains($0.layer) }
@@ -3689,30 +3924,39 @@ public final class Runtime {
             }
             // A single layout change can move a view under a stationary pointer.
             // Wake only for a change an enabled row will actually report.
-            if !stillActive, !origamiHoverReaders.isEmpty {
-                origamiHoverHits.removeAll(keepingCapacity: true)
-                origamiHoverHits.formUnion(hits)
-                for (index, layer) in origamiHoverReaders {
-                    guard let enabled = lastInputs[index]?.first else { continue }
-                    let copies = max(instanceCounts[layer] ?? 0, 1)
-                    stillActive = outputs[index].indices.contains { row in
-                        let position = origamiHoverPosition(layer, copies: copies, row: row, enabled: enabled)
-                        return outputs[index][row][0] != .bool(position != nil) || outputs[index][row][1] != .point(position ?? .zero)
-                    }
-                    if stillActive { break }
+            if !stillActive, !origamiHoverObserved.isEmpty {
+                // A repeated local body combines its outputs, not its individual target
+                // loops. Compare hits observed during evaluation, across all copies.
+                if previousPointerOrigin != origamiPointerOrigin {
+                    origamiHoverHits.formUnion(hits)
+                } else {
+                    origamiHoverHits.formSymmetricDifference(hits)
                 }
+                stillActive = !origamiHoverHits.isDisjoint(with: origamiHoverObserved)
             }
         }
         for (index, node) in nodes.enumerated() where !stillActive {
             if case let .sceneRead(layer) = node.role, let inputs = lastInputs[index],
                sceneRows(index, layer, inputs) != outputs[index] { stillActive = true }
         }
+        conversionPaths = OrigamiSpatialConversion.Lookup()
         for (index, node) in nodes.enumerated() where !stillActive && node.kind == "origamiConvertPosition" {
-            if let inputs = lastInputs[index], spatialConversionRows(inputs, at: index) != outputs[index] { stillActive = true }
+            if let copies = conversionCopies[index] {
+                stillActive = copies.contains { spatialConversionRows($0.inputs, at: index, paths: &conversionPaths, copy: $0.copy) != $0.rows }
+            } else if let inputs = lastInputs[index], spatialConversionRows(inputs, at: index, paths: &conversionPaths) != outputs[index] {
+                stillActive = true
+            }
         }
         // Video Time patches report where each video was at the end of this frame.
         for (index, node) in nodes.enumerated() where !stillActive {
-            if case let .videoTime(layer) = node.role, videoRows(of: layer, asking: frameCount + 1) != outputs[index] { stillActive = true }
+            switch node.role {
+            case let .videoTime(layer):
+                stillActive = videoRows(of: layer, asking: frameCount + 1) != outputs[index]
+            case .origamiVideoInfo:
+                let targets = cabledTargets[node.id] ?? rowTargets(lastInputs[index]?[0] ?? []) { max(instanceCounts[$0] ?? 0, 1) }
+                stillActive = frameCount == 1 || videoInfoRows(targets: targets, asking: frameCount + 1) != outputs[index]
+            default: break
+            }
         }
         // View Size patches and views' frame outputs report this frame's layout on the next
         // one. Only a frame that changed asks for that frame, so a still prototype idles.
@@ -3796,7 +4040,7 @@ public final class Runtime {
         var found: [LayerID: [(copy: Int, frame: LaidOutFrame)]] = [:]
         // Not a number would never equal last frame's and keep the prototype awake.
         func finite(_ value: Double) -> Double { value.isFinite ? value : 0 }
-        func walk(_ node: ResolvedLayer, parent: LayerID?, inLayout: Bool) {
+        func walk(_ node: ResolvedLayer, parent: LayerID?, parentSize: Size2, inLayout: Bool) {
             if framedLayers.contains(node.id) {
                 let position = node.position
                 let size = node.size
@@ -3807,7 +4051,11 @@ public final class Runtime {
                     x: finite(position.x), y: finite(position.y), width: finite(size.width), height: finite(size.height),
                     layerX: finite(layerPosition.x), layerY: finite(layerPosition.y),
                     anchorX: finite(layerAnchor.x), anchorY: finite(layerAnchor.y),
-                    scale: SIMD3(finite(scale.x), finite(scale.y), finite(scale.z)), parent: parent, enabled: true
+                    scale: SIMD3(finite(scale.x), finite(scale.y), finite(scale.z)), parent: parent,
+                    parentWidth: finite(parentSize.width), parentHeight: finite(parentSize.height),
+                    paddingX: finite(node.value(.paddingLeft).numberValue + node.value(.paddingRight).numberValue),
+                    paddingY: finite(node.value(.paddingTop).numberValue + node.value(.paddingBottom).numberValue),
+                    enabled: true
                 )))
             }
             guard !node.children.isEmpty else { return }
@@ -3815,12 +4063,14 @@ public final class Runtime {
             // Root children have an empty parent path. A screen's internal sublayer
             // container and the group Tango inserts around mask siblings aren't
             // public parents; they still determine the children's layout.
-            let childParent = node.id == tree.id || node.isScreenContent || node.isMaskGroup ? parent : node.id
+            let passesParent = node.id == tree.id || node.isScreenContent || node.isMaskGroup
+            let childParent = passesParent ? parent : node.id
+            let childParentSize = passesParent ? parentSize : node.size
             for child in node.children {
-                walk(child, parent: childParent, inLayout: arranges && child.takesPartInLayout)
+                walk(child, parent: childParent, parentSize: childParentSize, inLayout: arranges && child.takesPartInLayout)
             }
         }
-        walk(tree, parent: nil, inLayout: false)
+        walk(tree, parent: nil, parentSize: .zero, inLayout: false)
         // Row k is copy k: a copy left out (`visible` off) gives a row of zeros, so the
         // rows after it stay with their own copies.
         return found.mapValues { copies in
@@ -3906,6 +4156,33 @@ public final class Runtime {
             row[slot + 2] = .number(frame.width)
             row[slot + 3] = .number(frame.height)
             return row
+        }
+    }
+
+    /// Video Time reports the previous layout. Its rows must not keep removed copies
+    /// alive through the view's own Scrub or Clock. Other views and controls can repeat it.
+    private func trimVideoFeedback(layer: LayerID, view: Int, clock: Int, inputs: [[Value]],
+                                   driven: inout [LayerID: [String: [Value]]]) {
+        guard let controls = lastInputs[clock] else { return }
+        var count = 1
+        var readsSelf = false
+        for (slot, source) in nodes[clock].sources.enumerated() {
+            if case let .cable(reader, _) = source, case .videoTime(layer) = nodes[reader].role,
+               ["playerTime", "duration"].contains(nodes[clock].ports.inputs[slot].id) {
+                readsSelf = true
+            } else {
+                count = max(count, controls[slot].count)
+            }
+        }
+        guard readsSelf else { return }
+        let node = nodes[view]
+        for (slot, source) in node.sources.enumerated() {
+            if case .cable(clock, _) = source { continue }
+            count = max(count, inputs[slot].count)
+        }
+        for (slot, source) in node.sources.enumerated() where inputs[slot].count > count {
+            guard case .cable(clock, _) = source else { continue }
+            driven[layer]?[node.ports.inputs[slot].id] = Array(inputs[slot].prefix(count))
         }
     }
 
@@ -4037,6 +4314,46 @@ public final class Runtime {
         return moving
     }
 
+    /// VideoInfoPatch reads copy k of the layer named by row k. Walk once even when
+    /// every row names a different view. Missing copies keep their unknown-time row.
+    private func videoInfoRows(targets: [LayerID?], asking frame: Int) -> [[Value]] {
+        var rows = Array(repeating: [Value.number(0), .number(0)], count: targets.count)
+        guard frame > 1 else { return rows }
+        func walk(_ node: ResolvedLayer) {
+            let row = node.instance
+            if node.kind == .video, row < targets.count, targets[row] == node.id {
+                let source = node.value(.video).textValue
+                if VideoStream.isSource(source) {
+                    if node.value(.visible).boolValue, let reading = videoStreamReading?(node) {
+                        rows[row] = [.number(reading.duration), .number(reading.time)]
+                    }
+                } else {
+                    let state = videos[ResolvedLayer.Hit(layer: node.id, instance: row)]
+                    let timing = videoTiming(node, source: source, state: state, asking: frame)
+                    rows[row] = [.number(timing.duration), .number(timing.time)]
+                }
+            }
+            node.children.forEach(walk)
+        }
+        walk(resolved)
+        return rows
+    }
+
+    private func videoTiming(_ node: ResolvedLayer, source: String, state: VideoState?, asking frame: Int)
+        -> (known: Bool, duration: Double, time: Double) {
+        let known = !node.origamiTransform || node.kind != .video
+            || state.map { $0.shown == source && $0.shownFrame <= frame - 2 } == true
+        let duration = node.kind.hasPlayhead && known ? videoDuration(of: source) ?? 0 : 0
+        switch videoDrivers[node.id] {
+        case .scrub, .clock(_, _, true):
+            if node.kind == .video, let videoPlayerTime {
+                return (known, duration, known ? videoPlayerTime(node) : 0)
+            }
+        default: break
+        }
+        return (known, duration, node.playhead?.time ?? 0)
+    }
+
     /// Output rows of a Video Time patch, one per repetition of the video, for the patch's
     /// turn in frame `frame`: where the playhead was when the frame before it ended.
     private func videoRows(of layer: LayerID, asking frame: Int) -> [[Value]] {
@@ -4057,9 +4374,7 @@ public final class Runtime {
                 // render's reading reaches the engine on the next frame
                 // (`requestsHaveFinishedForFrame:`). So they show two frames after the file
                 // first does, however soon Tango knows them.
-                let known = !node.origamiTransform || node.kind != .video
-                    || state.map { $0.shown == source && $0.shownFrame <= frame - 2 } == true
-                let duration = node.kind.hasPlayhead && known ? videoDuration(of: source) ?? 0 : 0
+                let (known, duration, time) = videoTiming(node, source: source, state: state, asking: frame)
                 let size: Size2
                 if !node.kind.hasPlayhead {
                     size = .zero
@@ -4067,17 +4382,6 @@ public final class Runtime {
                     size = origamiStreamSize(source, playing: node.value(.playing).boolValue)
                 } else {
                     size = known ? videoSize(of: source) ?? .zero : .zero
-                }
-                let time: Double
-                let readsPlayer: Bool
-                switch videoDrivers[layer] {
-                case .scrub, .clock(_, _, true): readsPlayer = true
-                default: readsPlayer = false
-                }
-                if readsPlayer, node.kind == .video, let videoPlayerTime {
-                    time = known ? videoPlayerTime(node) : 0
-                } else {
-                    time = node.playhead?.time ?? 0
                 }
                 let ended = state?.endedFrame == frame - 1
                 rows.append([
@@ -4255,6 +4559,9 @@ public final class Runtime {
             nextCopyID += 1
             run.frames.append(CopyFrame(id: nextCopyID))
         }
+        // Child counts can differ between outer copies. Accumulate the preceding
+        // runs, starting over at the first outer copy of each frame.
+        run.firstInstance = (copyContext?.instance ?? 0) == 0 ? 0 : run.firstInstance + run.count
         run.count = count
         run.copy = 0
         run.outer = copyContext
@@ -4282,7 +4589,7 @@ public final class Runtime {
             }
         }
         let id = run.frames[run.copy].id
-        copyContext = (run.body, run.copy, id)
+        copyContext = CopyContext(body: run.body, index: run.copy, id: id, instance: run.firstInstance + run.copy)
         if !waitingCopies.isEmpty { waitingCopies.remove(id) }
     }
 
@@ -4437,13 +4744,14 @@ public final class Runtime {
         return values
     }
 
-    private func spatialConversionRows(_ inputs: [[Value]], at index: Int, firstFrame: Bool = false) -> [[Value]] {
+    private func spatialConversionRows(_ inputs: [[Value]], at index: Int, paths: inout OrigamiSpatialConversion.Lookup,
+                                       firstFrame: Bool = false, copy: Int? = nil) -> [[Value]] {
         if !firstFrame, let layer = mapProbes[index], (instanceCounts[layer] ?? 0) > 1,
            inputs[0].allSatisfy({ $0.textValue.isEmpty }),
            inputs[3].allSatisfy({ UUID(uuidString: $0.textValue) == layer }) {
-            return OrigamiSpatialConversion.mapProbeRows(inputs, layer: layer, copy: copyContext?.index, in: resolved)
+            return OrigamiSpatialConversion.mapProbeRows(inputs, layer: layer, copy: copy, in: resolved)
         }
-        return OrigamiSpatialConversion.rows(inputs, in: resolved, firstFrame: firstFrame)
+        return paths.rows(inputs, in: resolved, firstFrame: firstFrame, copy: copy)
     }
 
     private func evaluate(_ definition: PatchDefinition, at index: Int, inputs: [[Value]], dt: Double, triggerForcedDirty: Bool = false) {
@@ -4512,6 +4820,7 @@ public final class Runtime {
         }
 
         let running = nodes[index].kind == "origamiCameraStream" ? runningCamera : nil
+        let translates = !mapTranslations.isEmpty && mapTranslations.contains(index)
         var wants = false
         for row in 0..<count {
             var context = EvalContext(
@@ -4526,10 +4835,20 @@ public final class Runtime {
             context.script = nodes[index].script
             context.scriptNode = node
             context.scriptRow = row
+            context.mediaPath = OrigamiMediaPath(node: node, copyID: copyContext?.id, copyIndex: copyContext?.instance, row: row)
             context.base64Resources = base64Resources
             context.runningCamera = running
+            if !cameraImages.isEmpty, let capture = context.state as? OrigamiCameraStream.Capture {
+                context.cameraImage = cameraImages[capture.id]
+            }
+            context.mapPanTranslation = translates
+            if !snapshotResults.isEmpty, let pending = context.state as? OrigamiSnapshot.Request,
+               let succeeded = snapshotResults[pending.id] {
+                context.snapshotResult = (pending.id, succeeded)
+            }
             context.replies = arrived.filter { $0.row == row }.map(\.reply)
             definition.evaluate(&context)
+            if context.tookSnapshotResult, let taken = context.snapshotResult { snapshotResults[taken.request] = nil }
             effects.append(contentsOf: context.effects)
             for asked in context.requests { send(asked, for: definition, node: node, row: row) }
             // A patch hands back one value per output it was compiled with, whatever it did
@@ -4840,11 +5159,18 @@ public final class Runtime {
             }
             let hit = ResolvedLayer.Hit(layer: layer, instance: row)
             guard !enabled.isEmpty, enabled[row % enabled.count].boolValue else {
-                if origami { arena.disableInteraction(owner: index, hit: hit) }
+                if origamiDragTouches.contains(index) {
+                    arena.suspendInteraction(owner: index, hit: hit)
+                } else if origami {
+                    arena.disableInteraction(owner: index, hit: hit)
+                }
                 rows[row] = defaults
                 continue
             }
+            // An imported Drag turned on again takes back a finger still held on its layer.
             let reading = arena.reading(owner: index, hit: hit)
+                ?? (origamiDragTouches.contains(index) && arena.resumeInteraction(owner: index, hit: hit)
+                    ? arena.reading(owner: index, hit: hit) : nil)
             rows[row][1] = .pulse(reading?.tapped == true)
             rows[row][5] = .pulse(reading?.doubleTapped == true)
             rows[row][6] = .pulse(reading?.longPressed == true)
@@ -5082,13 +5408,13 @@ public final class Runtime {
     /// Runs the scrolling of each of `count` copies of a scroll view for one frame: each
     /// copy keeps its own state and output row, and follows only the finger the arena gave
     /// that copy. Rows of copies that are gone are let go, so a copy that comes back
-    /// starts at rest. `step` moves one copy and gives whether it is still moving and the
+    /// starts at rest. `layer` names the layer row k scrolls, copy k of it (nil for none, which
+    /// no finger reaches). `step` moves one copy and gives whether it is still moving and the
     /// first outputs of its row.
     private func runScrolls(
-        at index: Int, layer: LayerID, count: Int,
+        at index: Int, count: Int, layer: (_ row: Int) -> LayerID?,
         _ step: (_ row: Int, _ state: inout ScrollState, _ finger: GestureArena.Reading?) -> (moving: Bool, values: [Value])
     ) {
-        let owner = scrollOwners[layer] ?? index
         // The standalone Scroll's two axis offsets would overwrite a view's frame X/Y.
         let scrollSlots = nodes[index].frameSlot ?? nodes[index].ports.outputs.count
         var rowStates = states[index]
@@ -5098,7 +5424,9 @@ public final class Runtime {
         var moving = false
         for row in 0..<count {
             var state = row < rowStates.count ? rowStates[row] as? ScrollState ?? ScrollState() : ScrollState()
-            let finger = arena.reading(owner: owner, hit: ResolvedLayer.Hit(layer: layer, instance: row))
+            let finger = layer(row).flatMap { target in
+                arena.reading(owner: scrollOwners[target] ?? index, hit: ResolvedLayer.Hit(layer: target, instance: row))
+            }
             let result = step(row, &state, finger)
             if result.moving { moving = true }
             if row < rowStates.count { rowStates[row] = state } else { rowStates.append(state) }
@@ -5108,6 +5436,17 @@ public final class Runtime {
         states[index] = rowStates
         outputs[index] = rows
         wantsFrame[index] = moving
+    }
+
+    /// A Scroll switched off, or one whose Content Layer changed: it keeps where it is and its
+    /// page, and lets go of its finger and its speed, rubber band and jump.
+    private func stopScrolling(_ state: inout ScrollState) {
+        state.velocity = 0
+        state.velocityX = 0
+        state.velocityY = 0
+        state.grab = nil
+        state.jumpTarget = nil
+        state.origami?.disable()
     }
 
     /// A copy of a scroll view that is not in the layout: it stays where it was, at rest.

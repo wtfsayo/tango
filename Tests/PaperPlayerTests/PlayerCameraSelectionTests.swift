@@ -27,7 +27,7 @@ import PaperModel
         init(report: @escaping (String, Value) -> Void) { self.report = report }
 
         var camera: PlayerDevice.Camera {
-            .init(start: { self.start() }, stop: { self.stop() }, capture: { self.capture() },
+            .init(start: { self.start() }, stop: { self.stop() }, capture: { self.capture($0) },
                   facing: { self.setFacing($0) })
         }
 
@@ -55,9 +55,9 @@ import PaperModel
             start()
         }
 
-        func capture() {
+        func capture(_ destination: CameraPhoto) {
             nextPhoto += 1
-            selection.capturing(nextPhoto)
+            _ = selection.capturing(nextPhoto, for: destination)
         }
 
         /// A frame of session `number` arrives; one from a session let go of is dropped.
@@ -68,7 +68,7 @@ import PaperModel
 
         /// The photo `id` arrives; one a session let go of took is dropped.
         func photo(_ id: Int64) {
-            if selection.took(id) { photos.append(id) }
+            if selection.took(id) != nil { photos.append(id) }
         }
     }
 
@@ -80,7 +80,7 @@ import PaperModel
         var heard: [String] = []
         let device = PlayerDevice(
             report: { _, _ in }, appearance: { ("Test iPhone", false, 3) }, haptic: { _ in }, sound: { _, _ in },
-            camera: .init(start: { heard.append("start") }, stop: { heard.append("stop") }, capture: { heard.append("capture") },
+            camera: .init(start: { heard.append("start") }, stop: { heard.append("stop") }, capture: { _ in heard.append("capture") },
                           facing: { heard.append("facing \($0.map { "\($0)" } ?? "none")") })
         )
         // Kept before the camera runs, so it starts with it; asking never starts it.
@@ -105,7 +105,7 @@ import PaperModel
         let automatic = selection.request(nil)
         #expect(!rear && !automatic)
         let first = selection.advance()
-        selection.capturing(7)
+        _ = selection.capturing(7, for: .native)
         let switched = selection.request(.front)
         let repeated = selection.request(.front)
         #expect(switched && !repeated)
@@ -113,14 +113,55 @@ import PaperModel
         let second = selection.advance()
         #expect(!selection.isCurrent(first) && selection.isCurrent(second))
         let stale = selection.took(7)
-        #expect(!stale)
-        selection.capturing(8)
+        #expect(stale == nil)
+        let image = CameraPhoto.image(UUID(), .front)
+        _ = selection.capturing(8, for: image)
+        _ = selection.capturing(9, for: .native)
+        let wrongCamera = selection.capturing(10, for: .image(UUID(), .rear))
+        #expect(!wrongCamera)
+        let native = selection.took(9)
+        #expect(native == .native)
         let current = selection.took(8)
         let duplicate = selection.took(8)
-        #expect(current && !duplicate)
+        #expect(current == image && duplicate == nil)
         let restored = selection.request(nil)
         #expect(restored)
         #expect(selection.facing == .rear)
+    }
+
+    @Test func thePhoneReturnsEachStillToItsShutter() throws {
+        var graph = Graph()
+        let shutter = graph.add(PatchNode(kind: "keyboard", inputs: ["key": .text("s")]))
+        let camera = graph.add(PatchNode(kind: "camera"))
+        let stream = graph.add(PatchNode(kind: "origamiCameraStream", inputs: ["enable": .bool(true)]))
+        graph.connect(from: .init(node: shutter, port: "pressed"), to: .init(node: stream, port: "capture"))
+        let runtime = Runtime(document: try reopened(Document(graph: graph)))
+        let phone = SimulatedCamera { runtime.setDevice($0, $1) }
+        let device = PlayerDevice(report: { runtime.setDevice($0, $1) }, appearance: { ("Phone", false, 3) },
+                                  haptic: { _ in }, sound: { _, _ in }, camera: phone.camera)
+        func frame() {
+            runtime.tick(dt: 1 / 60)
+            for effect in runtime.takeEffects() { device.perform(effect) }
+            device.sync(runtime.capabilities)
+        }
+        frame()
+        runtime.send(.keyDown("s"))
+        frame()
+        device.perform(.capturePhoto)
+        let image = PortRef(node: stream, port: "image")
+        let photo = PortRef(node: camera, port: "photo")
+        let second = phone.selection.took(2)
+        let native = try #require(second)
+        native.publish("capture:2", to: runtime)
+        frame()
+        #expect(runtime.outputValue(photo) == .text("capture:2"))
+        #expect(runtime.outputValue(image) == .text(""))
+        let first = phone.selection.took(1)
+        let imported = try #require(first)
+        imported.publish("capture:1", to: runtime)
+        frame()
+        #expect(runtime.outputValue(photo) == .text("capture:2"))
+        #expect(runtime.outputValue(image) == .text("capture:1"))
     }
 
     /// From the saved document to the simulated phone: a Camera edited from Rear to Front

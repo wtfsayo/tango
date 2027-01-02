@@ -189,7 +189,9 @@ package struct OrigamiOrigin: Codable, Hashable, Sendable {
 public struct PatchNode: Codable, Identifiable, Hashable, Sendable {
     public var id: NodeID
     /// Registry key of the patch definition.
-    public var kind: String
+    public var kind: String {
+        didSet { if kind != oldValue { origamiInputOptions = nil } }
+    }
     /// Location in the Patch Editor.
     public var position: Point2
     /// A name given by the author; nil shows the definition's name.
@@ -197,7 +199,11 @@ public struct PatchNode: Codable, Identifiable, Hashable, Sendable {
     /// Literal values for inputs that have no cable, keyed by port id.
     public var inputs: [String: Value]
     /// The chosen type for patches that work on several types (Transition, If, ...).
-    public var valueType: PortType?
+    public var valueType: PortType? {
+        didSet { if valueType != oldValue { origamiInputOptions = nil } }
+    }
+    /// Labels for zero-based numeric inputs on the imported patch's original interface.
+    package var origamiInputOptions: [String: [String]]?
     /// The layer this patch is bound to: the view it is, or the view it attaches to.
     public var layerID: LayerID?
     /// Origami also delivers a child's touch to interactions on its ancestor path.

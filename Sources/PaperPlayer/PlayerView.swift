@@ -96,7 +96,9 @@ public final class PlayerView: UIView, UIKeyInput {
         let pictures = host.pictures
         let camera = PlayerCamera(
             report: { [weak runtime] key, value in runtime?.setDevice(key, value) },
-            captured: { [weak runtime] in runtime?.deviceEvent("camera.captured") },
+            captured: { [weak runtime] destination, name in
+                if let runtime { destination.publish(name, to: runtime) }
+            },
             keep: { pictures.keepPhoto($0) }
         )
         camera.onChange = { [weak self] in self?.wake() }

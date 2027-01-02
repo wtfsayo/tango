@@ -15,7 +15,81 @@ nonisolated extension OrigamiGraph {
         }
     }
     func handlesSpatial(_ source: SourcePatch) -> Bool {
-        source.prototype == "builtin.layer.convertPosition"
+        source.builtin == 7112 || (source.builtin == 0 && source.prototype == "builtin.layer.convertPosition")
+    }
+
+    // ConvertPositionPatch.h: the declaration order is not the tag order.
+    private static func conversionPort(_ port: SourcePort, input: Bool, index: Int) -> String? {
+        switch (input, port.tag) {
+        case (true, 1000), (false, 2000): return "position"
+        case (true, 1001): return "anchor"
+        case (true, 1002): return "from"
+        case (true, 1003): return "to"
+        case (true, 1004): return "toAnchor"
+        case (false, 2001): return "error"
+        case (_, 0):
+            switch (input, port.name.lowercased()) {
+            case (true, "from parent"): return "from"
+            case (true, "to parent"): return "to"
+            case (true, "anchor"): return "anchor"
+            case (true, "to anchor"): return "toAnchor"
+            case (false, "error"): return "error"
+            case (_, "position"), (false, "converted position"): return "position"
+            default:
+                if port.type == 2 { return "position" }
+                let order = input ? ["from", "position", "anchor", "to", "toAnchor"] : ["position", "error"]
+                return order.indices.contains(index) ? order[index] : nil
+            }
+        default: return nil
+        }
+    }
+
+    private func conversionParent(_ port: SourcePort) throws -> Value? {
+        // Component expansion has already remapped references from the value map.
+        let target: UInt64
+        if let id = targets[port.id] {
+            target = id
+        } else if let raw = valueTables[port.id] ?? port.defaultTable {
+            switch try buffer.scalar(raw, 0, 1) {
+            case 13:
+                guard let object = try buffer.table(raw, 10),
+                      try (4...5).contains(buffer.scalar(object, 0, 1)) else { return .text("missing") }
+                target = try buffer.scalar(object, 4, 8)
+            case 24:
+                guard let path = try buffer.table(raw, 16), let last = try buffer.vector(path, 0).last else { return nil }
+                target = try buffer.scalar(last, 0, 8)
+            default: return .text("missing")
+            }
+        } else {
+            return nil
+        }
+        return target == 0 ? nil : .text(layers[target]?.id.uuidString ?? "missing")
+    }
+
+    private func conversionPosition(_ port: SourcePort) throws -> Value? {
+        if let vector = try arrayLiteral(port) { return vector }
+        guard let value = values[port.id] ?? port.defaultValue else { return nil }
+        switch value {
+        case .point, .size:
+            let point = value.pointValue
+            return .array([.number(point.x), .number(point.y), .number(0)])
+        case .number: return .array([value, value, value])
+        case .array: return value
+        default: return nil
+        }
+    }
+
+    private static func spatialAxis(_ port: SourcePort) -> String? {
+        if port.type == 2 {
+            switch port.tag {
+            case 2: return "position"
+            case 4: return "rotation"
+            case 5: return "pivot"
+            default: break
+            }
+        }
+        let name = port.name.lowercased()
+        return ["position", "rotation", "pivot"].contains(name) ? name : nil
     }
 
     mutating func prepareSpatial() throws {
@@ -24,24 +98,24 @@ nonisolated extension OrigamiGraph {
             if handlesSpatial(source) {
                 var node = PatchNode(kind: "origamiConvertPosition", position: source.position ?? .zero,
                                      name: source.name.isEmpty ? nil : source.name)
-                for (port, name) in zip(source.inputs, ["from", "position", "anchor", "to", "toAnchor"]) {
+                for (index, port) in source.inputs.enumerated() {
+                    guard let name = Self.conversionPort(port, input: true, index: index) else { continue }
                     ports[id, default: [:]][port.id] = name
-                    if name == "from" || name == "to" {
-                        if let target = targets[port.id], target != 0 {
-                            node.inputs[name] = .text(layers[target]?.id.uuidString ?? "missing")
-                        }
-                    } else if name == "position" {
-                        if let raw = valueTables[port.id] ?? port.defaultTable,
-                           try buffer.scalar(raw, 0, 1) == 2, let vector = try buffer.field(raw, 3) {
-                            node.inputs[name] = .array([.number(try buffer.double(vector)),
-                                                        .number(try buffer.double(vector + 8)),
-                                                        .number(try buffer.double(vector + 16))])
-                        }
-                    } else if let value = values[port.id] ?? port.defaultValue {
-                        node.inputs[name] = value
+                    switch name {
+                    case "from", "to": node.inputs[name] = try conversionParent(port)
+                    case "position":
+                        // The cable adapters also need to know this is a VEC3 when
+                        // the file supplies only a tag, or an older VEC2 literal.
+                        if port.type != 2 { patches[id]?.inputs[index].type = 2 }
+                        node.inputs[name] = try conversionPosition(port)
+                    default: node.inputs[name] = values[port.id] ?? port.defaultValue
                     }
                 }
-                for (port, name) in zip(source.outputs, ["position", "error"]) { ports[id, default: [:]][port.id] = name }
+                for (index, port) in source.outputs.enumerated() {
+                    guard let name = Self.conversionPort(port, input: false, index: index) else { continue }
+                    ports[id, default: [:]][port.id] = name
+                    if name == "position", port.type != 2 { patches[id]?.outputs[index].type = 2 }
+                }
                 nodes[id] = node
             }
             guard var layer = layers[id] else { continue }
@@ -49,8 +123,7 @@ nonisolated extension OrigamiGraph {
                 if source.builtin == 7025, port.isShaderSpecific { continue }
                 if source.builtin == 7024, Self.perspectiveProperty(port.tag) != nil { continue }
                 if source.builtin == Self.view3DBuiltin, port.isScene3DSpecific { continue }
-                let name = port.name.lowercased()
-                guard ["position", "rotation", "pivot"].contains(name),
+                guard let name = Self.spatialAxis(port),
                       let raw = valueTables[port.id] ?? port.defaultTable,
                       try buffer.scalar(raw, 0, 1) == 2,
                       let vector = try buffer.field(raw, 3) else { continue }
@@ -110,14 +183,14 @@ nonisolated extension OrigamiGraph {
         for id in patchOrder {
             guard let source = patches[id] else { continue }
             if layers[id] != nil, let view = nodes[id] {
-                for port in source.inputs where ["position", "rotation", "pivot"].contains(port.name.lowercased()) {
+                for port in source.inputs {
+                    guard let name = Self.spatialAxis(port) else { continue }
                     if source.builtin == 7025, port.isShaderSpecific { continue }
                     if source.builtin == 7024, Self.perspectiveProperty(port.tag) != nil { continue }
                     if source.builtin == Self.view3DBuiltin, port.isScene3DSpecific { continue }
                     // Slider publishes Position as a Point, already mapped to the view.
                     if source.prototype == "ios.Slider", port.name == "Position", port.type == 1 { continue }
                     guard connections.contains(where: { $0.2 == id && $0.3 == port.id }) else { continue }
-                    let name = port.name.lowercased()
                     let split = PatchNode(kind: "split3D", position: .init(x: view.position.x - 300, y: view.position.y))
                     generated.append(split)
                     routedInputs[id, default: [:]][port.id] = .init(node: split.id, port: "vector")

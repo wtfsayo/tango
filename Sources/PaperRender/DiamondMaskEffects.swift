@@ -52,9 +52,14 @@ extension LayerEffectsHost {
                 "inputAVector": zero, "inputBiasVector": alpha,
             ])
             let source = effect.parameters["inputNormalizeEdges"] == .bool(true) ? image.clampedToExtent() : image
-            return source.applyingFilter("CIMaskedVariableBlur", parameters: [
+            let blurred = source.applyingFilter("CIMaskedVariableBlur", parameters: [
                 "inputMask": coverage, "inputRadius": min(pixels, 512),
             ]).cropped(to: image.extent)
+            let transparent = effect.parameters["inputNormalizeEdgesTransparent"] == .bool(true)
+            let dither = effect.parameters["inputDither"] == .bool(true)
+            guard transparent || dither else { return blurred }
+            return DiamondVariableBlurFinish.apply(blurred: blurred, source: image, coverage: coverage,
+                                                   transparent: transparent, dither: dither)
         }
 
         // Origami stores a normalized center for each channel.
@@ -74,6 +79,104 @@ extension LayerEffectsHost {
         let dx = bounded(scale * x), dy = bounded(scale * y)
         return (try? DiamondDisplacementKernel.apply(withExtent: image.extent, inputs: [image, map],
             arguments: ["scale": scale, "dx": dx, "dy": dy, "extent": CIVector(cgRect: image.extent)])) ?? image
+    }
+}
+
+/// Approximates the private CA variable blur's Normalize Transparent Edges and Dither
+/// switches, which Diamond only passes through (layer_effect_patches.cpp,
+/// VariableBlurLayerEffectPatch::evaluate). Not CA's equations.
+/// - Normalize Transparent Edges divides the blurred color by the blurred alpha, so
+///   transparency blurred in doesn't darken the edge, then takes the view's own alpha:
+///   the silhouette stays sharp and nothing spreads into clear pixels.
+/// - Dither adds a fixed 8×8 ordered pattern, at most half an 8-bit step and scaled by
+///   the mask's blur coverage. It's tied to pixel position, so it doesn't change
+///   between frames, and it never raises a premultiplied channel above alpha.
+private enum DiamondVariableBlurFinish {
+    /// The step being dithered is an 8-bit channel of encoded sRGB, not of a linear
+    /// working space. Dividing by alpha gives the same color in either.
+    private static let encoded = CGColorSpace(name: CGColorSpace.extendedSRGB)
+
+    static func apply(blurred: CIImage, source: CIImage, coverage: CIImage,
+                      transparent: Bool, dither: Bool) -> CIImage {
+        let extent = blurred.extent
+        guard !extent.isEmpty, !extent.isInfinite else { return blurred }
+        let space = encoded
+        func encode(_ image: CIImage) -> CIImage { space.flatMap { image.matchedFromWorkingSpace(to: $0) } ?? image }
+        guard let finished = try? DiamondVariableBlurFinishKernel.apply(withExtent: extent,
+            inputs: [encode(blurred), encode(source), coverage],
+            arguments: [DiamondVariableBlurFinishKernel.transparentKey: transparent,
+                        DiamondVariableBlurFinishKernel.ditherKey: dither]) else { return blurred }
+        return space.flatMap { finished.matchedToWorkingSpace(from: $0) } ?? finished
+    }
+}
+
+private nonisolated final class DiamondVariableBlurFinishKernel: CIImageProcessorKernel {
+    static let transparentKey = "transparent"
+    static let ditherKey = "dither"
+
+    /// The 8×8 Bayer matrix: neighbors differ as much as possible, so the pattern is
+    /// finer than any band it breaks up.
+    private static let bayer: [Float] = ([
+        0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26,
+        12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30, 54, 22,
+        3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25,
+        15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23, 61, 29, 53, 21,
+    ] as [Float]).map { ($0 + 0.5) / 64 - 0.5 }
+
+    override class func formatForInput(at input: Int32) -> CIFormat { .RGBAf }
+    override class var outputFormat: CIFormat { .RGBAf }
+
+    override class func roi(forInput input: Int32, arguments: [String: Any]?, outputRect: CGRect) -> CGRect { outputRect }
+
+    override class func process(with inputs: [CIImageProcessorInput]?, arguments: [String: Any]?,
+                                output: CIImageProcessorOutput) throws {
+        guard let inputs, inputs.count == 3 else { throw CocoaError(.coderInvalidValue) }
+        let transparent = (arguments?[transparentKey] as? Bool) == true
+        let dither = (arguments?[ditherKey] as? Bool) == true
+        let region = output.region
+        // Each buffer's rows run top down, from its own region.
+        func reader(_ input: CIImageProcessorInput) -> (Int, Int) -> SIMD4<Float> {
+            let pixels = input.baseAddress.assumingMemoryBound(to: SIMD4<Float>.self)
+            let stride = input.bytesPerRow / MemoryLayout<SIMD4<Float>>.stride
+            let width = Int(input.region.width.rounded()), height = Int(input.region.height.rounded())
+            let left = Int((region.minX - input.region.minX).rounded())
+            let top = Int((input.region.maxY - region.maxY).rounded())
+            return { column, row in
+                let x = column + left, y = row + top
+                guard x >= 0, y >= 0, x < width, y < height else { return .zero }
+                return pixels[y * stride + x]
+            }
+        }
+        let blurred = reader(inputs[0]), source = reader(inputs[1]), coverage = reader(inputs[2])
+        // The pattern is anchored to the image's pixel grid, not to this tile.
+        let originX = Int(region.minX.rounded()), originY = Int(region.maxY.rounded()) - 1
+        for row in 0..<Int(region.height.rounded()) {
+            let target = output.baseAddress.advanced(by: row * output.bytesPerRow).assumingMemoryBound(to: SIMD4<Float>.self)
+            for column in 0..<Int(region.width.rounded()) {
+                var pixel = blurred(column, row)
+                // Where the mask doesn't blur, the switches don't either.
+                let strength = min(max(coverage(column, row).x, 0), 1)
+                guard strength > 0 else {
+                    target[column] = pixel
+                    continue
+                }
+                if transparent {
+                    let original = source(column, row)
+                    pixel = pixel.w > 1e-6 ? SIMD4(pixel.x / pixel.w * original.w, pixel.y / pixel.w * original.w,
+                                                   pixel.z / pixel.w * original.w, original.w) : original
+                }
+                if dither {
+                    let x = (originX + column) & 7, y = (originY - row) & 7
+                    let step = bayer[y * 8 + x] * strength / 255
+                    // Premultiplied: alpha stays, and color stays between 0 and alpha
+                    // (or its own extended value, which dithering only lowers).
+                    let ceiling = max(pixel.w, 0)
+                    func dithered(_ value: Float) -> Float { min(max(value + step, 0), max(value, ceiling)) }
+                    pixel = SIMD4(dithered(pixel.x), dithered(pixel.y), dithered(pixel.z), pixel.w)
+                }
+                target[column] = pixel
+            }
+        }
     }
 }
 

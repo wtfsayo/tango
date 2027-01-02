@@ -102,6 +102,14 @@ nonisolated extension OrigamiGraph {
         }
     }
 
+    /// A local enum can have editor data but no choices. Only actual labels take
+    /// precedence over the published input; the final reader charges each expanded copy.
+    private mutating func enumSource(for input: SourcePort, inheriting published: Int) throws -> Int? {
+        guard input.type == 6 || input.type == 0 else { return nil }
+        if let local = input.enumPort, try !buffer.enumOptions(local, budget: &enumBudget).isEmpty { return local }
+        return published
+    }
+
     // Local patch and port identifiers repeat in every instance. Give each copy its
     // own namespace, keeping the outer layer ID for hit targets and the hierarchy.
     // A local logic-only instance has no layer to stand in for it: its body replaces it.
@@ -244,7 +252,15 @@ nonisolated extension OrigamiGraph {
             for (slot, ports) in [(5, instance.inputs), (6, instance.outputs)] {
                 for (offset, port) in try buffer.vector(root, slot).enumerated() {
                     let tag = try buffer.scalar(port, 1, 8)
-                    let match = tag == 0 ? (offset < ports.count ? ports[offset] : nil) : ports.first { $0.tag == tag }
+                    var match = tag == 0 ? (offset < ports.count ? ports[offset] : nil) : ports.first { $0.tag == tag }
+                    // A definition may store the editor data only on its root input.
+                    if slot == 6 {
+                        match?.enumPort = nil
+                    } else if let input = match, try buffer.field(port, 5) != nil,
+                              let info = try buffer.table(port, 3), try buffer.scalar(info, 0, 1) == 6,
+                              try buffer.scalar(info, 1, 1) == 2 {
+                        match?.enumPort = try enumSource(for: input, inheriting: port)
+                    }
                     let portID = try buffer.scalar(port, 0, 8)
                     interface[portID] = match
                     guard slot == 5 else { continue }
@@ -281,6 +297,13 @@ nonisolated extension OrigamiGraph {
                     values[input] = value
                     valueTables[input] = table
                     targets[input] = targets[outer.id]
+                    // Only the group input represents this published control. The
+                    // other consumers of its value have independent editors.
+                    if let published = outer.enumPort, let group = patches[to], group.componentRoot == id,
+                       group.inputs.count == 1, group.inputs[0].id == input, try buffer.field(published, 5) != nil {
+                        let source = try enumSource(for: group.inputs[0], inheriting: published)
+                        patches[to]?.inputs[0].enumPort = source
+                    }
                     // The instance's authored value is what the body layers should hold as
                     // their own, not the component definition's default on the value patch.
                     if let source = inner.patches[b], passesValue(source) {
@@ -309,7 +332,8 @@ nonisolated extension OrigamiGraph {
                 let value = input.map { values[$0.id] ?? $0.defaultValue } ?? output.defaultValue
                 let table = input.map { valueTables[$0.id] ?? $0.defaultTable } ?? output.defaultTable
                 let into = SourcePort(id: fresh(), name: "", defaultValue: value, defaultTable: table,
-                                      type: output.type, subtype: output.subtype)
+                                      type: output.type, subtype: output.subtype,
+                                      enumPort: output.type == 6 || output.type == 0 ? input?.enumPort : nil)
                 let from = SourcePort(id: fresh(), name: "", defaultValue: nil, defaultTable: nil, type: output.type, subtype: output.subtype)
                 let relay = fresh()
                 patches[relay] = SourcePatch(builtin: 4001, prototype: "builtin.value", name: instance.name,
@@ -333,7 +357,8 @@ nonisolated extension OrigamiGraph {
                     guard !direct.isEmpty else { continue }
                     guard patchOrder.count < 10_000, portCount <= 100_000 - 2 else { throw OrigamiImport.Error.invalidGraph }
                     let into = SourcePort(id: fresh(), name: "", defaultValue: values[outer.id] ?? outer.defaultValue,
-                                          defaultTable: valueTables[outer.id] ?? outer.defaultTable, type: outer.type, subtype: outer.subtype)
+                                          defaultTable: valueTables[outer.id] ?? outer.defaultTable, type: outer.type, subtype: outer.subtype,
+                                          enumPort: outer.enumPort)
                     let from = SourcePort(id: fresh(), name: "", defaultValue: nil, defaultTable: nil, type: outer.type, subtype: outer.subtype)
                     let boundary = fresh()
                     patches[boundary] = SourcePatch(builtin: 4001, prototype: "builtin.group.input", name: outer.name,

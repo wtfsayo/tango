@@ -79,6 +79,7 @@ public struct OrigamiMapAnnotation: Sendable, Hashable {
 /// The pins an imported Map View shows over its map (`OrigamiMapView.attach`): DRMapView's
 /// annotation views, which Tango draws as views that follow the region every frame, with
 /// no picture of the map needed, so they show offline too. Each row is one pin in view.
+/// On a turned map the pins move with it and stay upright, as MapKit's annotation views do.
 ///
 /// A tap on a pin selects it, as DRMapView's `processMapInteractionEvent:` does: each map
 /// keeps one selected pin, by `id`, which shows a callout of its title and subtitle when it
@@ -113,6 +114,8 @@ public enum OrigamiMapPins {
     static let pinTappedPort = 6
     static let mapTappedPort = 7
     static let mapDoubleTappedPort = 8
+    /// One per map, as the ports before Pin Tapped are.
+    static let rotationPort = 9
 
     /// A pin and where it is in MapKit's map points.
     struct Pin: Sendable {
@@ -147,6 +150,7 @@ public enum OrigamiMapPins {
             PortSpec("pinTapped", "Pin Tapped", .pulse),
             PortSpec("mapTapped", "Map Tapped", .pulse),
             PortSpec("mapDoubleTapped", "Map Double Tapped", .pulse),
+            PortSpec("rotation", "Map Rotation", .number),
         ],
         outputs: [
             PortSpec("pinX", "Pin X", .number),
@@ -173,7 +177,7 @@ public enum OrigamiMapPins {
     static func evaluate(_ ctx: inout LoopContext) {
         let inputs = ctx.inputs
         var state = ctx.state(as: State.self) ?? State()
-        let perMap = inputs.indices.filter { $0 < pinTappedPort }
+        let perMap = inputs.indices.filter { $0 < pinTappedPort || $0 == rotationPort }
         let count = perMap.contains { inputs[$0].isEmpty } ? 0 : perMap.reduce(1) { max($0, inputs[$1].count) }
         var selected = Array(state.selected.prefix(count))
         if selected.count < count { selected += Array(repeating: nil, count: count - selected.count) }
@@ -211,8 +215,10 @@ public enum OrigamiMapPins {
             if start < StandardPatches.loopLimit {
                 var pictures: [String: Value] = [:]
                 if case let .object(table) = value(5) { pictures = table }
+                let rotation = value(rotationPort).numberValue
                 appendRows(pins, center: value(1).pointValue, span: value(2).pointValue,
                            size: Size2(width: value(3).numberValue, height: value(4).numberValue),
+                           rotation: rotation.isFinite ? rotation : 0,
                            pictures: pictures, selected: selected[copy], to: &rows)
             }
             ranges.append(start..<rows.count)
@@ -224,12 +230,15 @@ public enum OrigamiMapPins {
         ctx.outputs = rows
     }
 
-    /// The map rect a Map View shows, from the region it reports: its middle at the visible
-    /// center's map point, as wide as its longitude span, the view's shape. Nil for no map.
-    public static func visibleRect(center: Point2, span: Point2, size: Size2) -> OrigamiMapRect? {
+    /// The map rect a Map View shows before it is turned `degrees` clockwise, from the
+    /// region it reports: its middle at the visible center's map point, the view's shape,
+    /// and the north-up rect around it turned as wide as its longitude span. Nil for no map.
+    public static func visibleRect(center: Point2, span: Point2, size: Size2, turned degrees: Double = 0) -> OrigamiMapRect? {
         guard size.width.isFinite, size.height.isFinite, size.width >= 1, size.height >= 1,
               center.x.isFinite, center.y.isFinite, span.y.isFinite, span.y > 0 else { return nil }
-        let width = span.y / 360 * OrigamiMapProjection.world
+        let around = OrigamiMapProjection.bounds(of: OrigamiMapRect(x: 0, y: 0, width: size.width, height: size.height),
+                                                 turned: degrees)
+        let width = span.y / 360 * OrigamiMapProjection.world * (size.width / around.width)
         let height = width * size.height / size.width
         return OrigamiMapRect(x: OrigamiMapProjection.x(longitude: center.y) - width / 2,
                               y: OrigamiMapProjection.y(latitude: center.x) - height / 2, width: width, height: height)
@@ -257,17 +266,14 @@ public enum OrigamiMapPins {
 
     /// One row per pin in view, in Annotations' order, the selected one last, so its pin
     /// and callout are drawn over the others.
-    static func appendRows(_ pins: [Pin], center: Point2, span: Point2, size: Size2,
+    static func appendRows(_ pins: [Pin], center: Point2, span: Point2, size: Size2, rotation: Double = 0,
                            pictures: [String: Value], selected: String? = nil, to rows: inout [[Value]]) {
-        guard !pins.isEmpty, let visible = visibleRect(center: center, span: span, size: size) else { return }
-        let world = OrigamiMapProjection.world
-        let scale = visible.width / size.width
+        guard !pins.isEmpty, let visible = visibleRect(center: center, span: span, size: size, turned: rotation) else { return }
         let end = min(rows.count + mostPins, StandardPatches.loopLimit)
         var front: [Value]?
         for pin in pins {
             // The copy of the pin nearest the middle of the view, as the map repeats east and west.
-            let x = pin.x - ((pin.x - visible.midX) / world).rounded() * world
-            let point = Point2(x: (x - visible.x) / scale, y: (pin.y - visible.y) / scale)
+            let point = OrigamiMapProjection.viewPoint(x: pin.x, y: pin.y, in: visible, size: size, turned: rotation)
             let frame: OrigamiMapRect
             if let image = pin.annotation.image {
                 let box = imageSize(image, pictures: pictures)

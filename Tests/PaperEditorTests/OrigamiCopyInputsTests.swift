@@ -74,6 +74,44 @@ import PaperModel
         #expect(inputs(store, b) == ["step": .number(1)])
     }
 
+    @Test func aViewSelectionBelongsToOneCopyEvenWhenBothStartEmpty() throws {
+        let definition = UUID()
+        for (kind, port) in [("origamiConvertPosition", "from"), ("origamiConvertPosition", "to"),
+                             ("origamiLayerInfo", "layer"), ("origamiSnapshot", "layer"), ("origamiGesture", "layer"),
+                             ("origamiHover", "layer"), ("origamiVideoInfo", "layer"), ("origamiQRDetection", "layer"),
+                             ("scroll", "layer")] {
+            let a = copy(kind, definition: definition, local: [7], path: [1, 7], inputs: [:])
+            let b = copy(kind, definition: definition, local: [7], path: [2, 7], inputs: [:])
+            let store = makeStore([a, b])
+            let video = store.addView(.video, name: "Preview")
+            let original = store.fullDocument
+            let bulk = try edit(store, ["op": "set_component_inputs", "patch": a.id.uuidString,
+                                        "inputs": [port: video.uuidString]])
+            #expect(bulk.isError && store.fullDocument == original, "\(kind).\(port)")
+            let one = try edit(store, ["op": "set_inputs", "patch": a.id.uuidString, "inputs": [port: "Preview"]])
+            #expect(!one.isError, "\(one.answer)")
+            #expect(inputs(store, a)?[port] == .text(video.uuidString))
+            #expect(inputs(store, b)?[port] == nil)
+        }
+    }
+
+    @Test func videoInfoResolvesBatchRefsAndRejectsNonVideoTargets() throws {
+        let store = makeStore([])
+        let result = AssistantToolbox(store: store).call("edit_document", input: ["operations": [
+            ["op": "add_view", "kind": "video", "ref": "clip"],
+            ["op": "add_patch", "kind": "origamiVideoInfo", "inputs": ["layer": "clip"]],
+        ]])
+        #expect(!result.isError, "\(result.text)")
+        let clip = try #require(store.fullDocument.screen.flattened.first { $0.kind == .video })
+        let reader = try #require(store.fullDocument.graph.nodes.first { $0.kind == "origamiVideoInfo" })
+        #expect(reader.inputs["layer"] == .text(clip.id.uuidString))
+        for wrong in ["screen", "unresolved"] {
+            let bad = try edit(store, ["op": "set_inputs", "patch": reader.id.uuidString, "inputs": ["layer": wrong]])
+            #expect(bad.isError)
+            #expect(inputs(store, reader)?["layer"] == .text(clip.id.uuidString))
+        }
+    }
+
     @Test func refusesAnyCopyThatDoesNotCorrespondAndChangesNothing() throws {
         let definition = UUID()
         typealias Case = (name: String, nodes: [PatchNode], connections: [Connection], operation: [String: Any])

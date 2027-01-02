@@ -101,7 +101,8 @@ import PaperModel
             runtime.send(.keyDown("s"))
             runtime.tick(dt: 1 / 60)
             #expect(runtime.outputValue(.init(node: stream, port: "stream")) == .text(expected), "\(enabled) \(camera)")
-            #expect(runtime.takeEffects().contains(.capturePhoto) == (facing != nil), "\(enabled) \(camera)")
+            let expectedCameras = facing.map { [$0] } ?? []
+            #expect(captures(runtime).map(\.facing) == expectedCameras, "\(enabled) \(camera)")
         }
     }
 
@@ -134,10 +135,88 @@ import PaperModel
 
         runtime.send(.keyDown("r"))
         runtime.tick(dt: 1 / 60)
-        #expect(!runtime.takeEffects().contains(.capturePhoto))
+        #expect(runtime.takeEffects().isEmpty)
         runtime.send(.keyDown("f"))
         runtime.tick(dt: 1 / 60)
-        #expect(runtime.takeEffects() == [.capturePhoto])
+        #expect(captures(runtime).map(\.facing) == [.front])
+    }
+
+    private func captures(_ runtime: Runtime) -> [(id: UUID, facing: CameraFacing)] {
+        runtime.takeEffects().compactMap {
+            guard case let .captureImage(id, facing) = $0 else { return nil }
+            return (id, facing)
+        }
+    }
+
+    @Test func delayedPhotosBelongToOneLiveRowAndRequest() throws {
+        for repeated in [false, true] {
+            var graph = Graph()
+            let (_, stream) = importedCamera(&graph, inputs: [:])
+            let image = PortRef(node: stream, port: "image")
+            let enabled = graph.add(PatchNode(kind: "loopOverArray", inputs: [
+                "array": .array([true, false, true, true].map(Value.bool)),
+            ], valueType: .bool))
+            let directions = graph.add(PatchNode(kind: "loopOverArray", inputs: [
+                "array": .array([0, 0, 2, 0].map(Value.number)),
+            ], valueType: .number))
+            let key = graph.add(PatchNode(kind: "keyboard", inputs: ["key": .text("s")]))
+            graph.connect(from: .init(node: key, port: "pressed"), to: .init(node: stream, port: "capture"))
+            let body = UUID()
+            if repeated { graph.update(stream) { $0.origamiBodies = [body] } }
+            for (source, port, type) in [(enabled, "enable", PortType.bool), (directions, "camera", .number)] {
+                var from = PortRef(node: source, port: "value")
+                if repeated {
+                    var input = PatchNode(kind: PatchKind.componentInput, inputs: ["loops": .text(PatchKind.repeatComponent)], valueType: type)
+                    input.origamiBodies = [body]
+                    let boundary = graph.add(input)
+                    graph.connect(from: from, to: .init(node: boundary, port: "value"))
+                    from = .init(node: boundary, port: "value")
+                }
+                graph.connect(from: from, to: .init(node: stream, port: port))
+            }
+            var document = try reopened(Document(graph: graph))
+            let runtime = Runtime(document: document)
+            runtime.tick(dt: 0)
+            func shoot() throws -> [UUID] {
+                runtime.send(.keyDown("s"))
+                runtime.tick(dt: 1 / 60)
+                let ids = captures(runtime).map(\.id)
+                runtime.send(.keyUp("s"))
+                runtime.tick(dt: 1 / 60)
+                try #require(ids.count == 2 && ids[0] != ids[1])
+                return ids
+            }
+            let first = try shoot()
+            runtime.receiveCameraImage(first[1], name: "capture:last")
+            runtime.tick(dt: 1 / 60)
+            #expect(runtime.outputValues(image) == ["", "", "", "capture:last"].map(Value.text))
+            let second = try shoot()
+            runtime.receiveCameraImage(first[0], name: "capture:stale")
+            runtime.tick(dt: 1 / 60)
+            #expect(runtime.outputValues(image) == ["", "", "", "capture:last"].map(Value.text))
+
+            document.graph.update(enabled) { $0.inputs["array"] = .array([true, true, true, false].map(Value.bool)) }
+            runtime.update(document: try reopened(document))
+            runtime.receiveCameraImage(second[1], name: "capture:disabled")
+            runtime.receiveCameraImage(second[0], name: "capture:first")
+            runtime.tick(dt: 1 / 60)
+            #expect(runtime.outputValues(image) == ["capture:first", "", "", "capture:last"].map(Value.text))
+
+            let pending = try shoot()
+            for count in [1, 4] {
+                document.graph.update(enabled) { $0.inputs["array"] = .array(Array(repeating: .bool(true), count: count)) }
+                document.graph.update(directions) { $0.inputs["array"] = .array(Array(repeating: .number(0), count: count)) }
+                runtime.update(document: try reopened(document))
+                runtime.tick(dt: 1 / 60)
+            }
+            runtime.receiveCameraImage(pending[1], name: "capture:removed")
+            runtime.tick(dt: 1 / 60)
+            #expect(runtime.outputValues(image) == ["capture:first", "", "", ""].map(Value.text))
+            runtime.restart()
+            runtime.receiveCameraImage(pending[0], name: "capture:restarted")
+            runtime.tick(dt: 1 / 60)
+            #expect(runtime.outputValues(image) == Array(repeating: Value.text(""), count: 4))
+        }
     }
 
     /// A Camera of Tango's own, or one whose frames something else reads, keeps the camera

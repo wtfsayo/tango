@@ -285,6 +285,7 @@ public struct PatchGuide: Sendable {
                 "contentPadding": "Edge padding of the scrolled content on paging axes, when kept local to this Scroll.",
                 "contentAnchor": "Anchor of the scrolled content on scrolling axes, when kept local to this Scroll.",
                 "localGeometry": "Use Content Padding and Content Anchor on this Scroll instead of the values in Settings.",
+                "layer": "The view to scroll inside its parent. A cable overrides the saved view. Choose None to stop scrolling.",
             ],
             outputs: [
                 "offset": "Legacy offset on Axis, in points.",

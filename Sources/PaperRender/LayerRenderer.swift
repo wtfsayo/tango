@@ -37,10 +37,15 @@ public final class LayerRenderer {
     private var layers: [Key: CALayer] = [:]
     /// Width of the screen being rendered: Origami's perspective divides by it.
     private var screenWidth: CGFloat = 0
-    /// Captures the first rendered instance of a view in its own coordinate space.
-    public func snapshot(layer id: LayerID) -> CGImage? {
+    /// Captures one rendered instance of a view in its own coordinate space. A view shown
+    /// once is the same at every index, as Origami's layer path of a view outside the loop is;
+    /// a repeated view with no such instance captures nothing.
+    public func snapshot(layer id: LayerID, instance: Int = 0) -> CGImage? {
+        var key = Key(id: id, instance: max(instance, 0))
+        if key.instance > 0, layers[key] == nil, layers[Key(id: id, instance: 1)] == nil {
+            key = Key(id: id, instance: 0)
+        }
         // A view drawn through its Effects is captured filtered.
-        let key = Key(id: id, instance: 0)
         guard let layer = effectHosts[key]?.wrapper ?? layers[key] else { return nil }
         finishGPUWork()
         let width = (layer.bounds.width * safeContentsScale).rounded(.up)

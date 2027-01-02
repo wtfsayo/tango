@@ -1108,6 +1108,38 @@ def printTraces : IO Unit := do
 
 end SensorDemand
 
+namespace Still
+
+-- Request numbers stand for unique IDs. The prior shared Photo output
+-- published the same reply to every reader, regardless of its request.
+def receive (active : Bool) (pending reply previous picture : Nat) : Nat :=
+  if active && pending == reply then picture else previous
+
+theorem isolated (active : Bool) (pending reply previous picture : Nat)
+    (stale : pending ≠ reply) : receive active pending reply previous picture = previous := by
+  simp [receive, stale]
+
+theorem disabled (pending reply previous picture : Nat) :
+    receive false pending reply previous picture = previous := by simp [receive]
+
+theorem delivered (request previous picture : Nat) :
+    receive true request request previous picture = picture := by simp [receive]
+
+theorem sharedPhotoWasDifferent : receive true 1 2 0 3 ≠ 3 := by decide
+
+#print axioms isolated
+#print axioms disabled
+#print axioms delivered
+#print axioms sharedPhotoWasDifferent
+
+def printTraces : IO Unit := do
+  for mask in [:4] do
+    for reply in [:5] do
+      for row in [:2] do
+        IO.println (receive (mask.testBit row) (row + 2) reply 0 1)
+
+end Still
+
 def main : IO Unit := do
   for d in [:5] do
     for mask in [:256] do
@@ -1165,3 +1197,4 @@ def main : IO Unit := do
   MapPin.printTraces
   Location.printTraces
   SensorDemand.printTraces
+  Still.printTraces

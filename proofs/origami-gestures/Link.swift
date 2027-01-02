@@ -166,6 +166,42 @@ import PaperGallery
             }
         }
         printSensorDemand()
+        printStillTraces()
+    }
+
+    static func printStillTraces() {
+        for mask in 0..<4 {
+            for reply in 0..<5 {
+                var graph = Graph()
+                let key = graph.add(PatchNode(kind: "keyboard", inputs: ["key": .text("s")]))
+                let enable = graph.add(PatchNode(kind: "loopBuilder", inputs: ["value0": .bool(true), "value1": .bool(true)], valueType: .bool, inputCount: 2))
+                let stream = graph.add(PatchNode(kind: "origamiCameraStream"))
+                graph.connect(from: .init(node: key, port: "pressed"), to: .init(node: stream, port: "capture"))
+                graph.connect(from: .init(node: enable, port: "loop"), to: .init(node: stream, port: "enable"))
+                let runtime = Runtime(document: Document(graph: graph))
+                runtime.tick(dt: 0)
+                var requests: [UUID] = []
+                for _ in 0..<2 {
+                    runtime.send(.keyDown("s"))
+                    runtime.tick(dt: 1 / 60)
+                    for case let .captureImage(id, _) in runtime.takeEffects() { requests.append(id) }
+                    runtime.send(.keyUp("s"))
+                    runtime.tick(dt: 1 / 60)
+                }
+                precondition(Set(requests).count == 4)
+                requests.append(UUID())
+                graph.update(enable) {
+                    $0.inputs["value0"] = .bool(mask & 1 != 0)
+                    $0.inputs["value1"] = .bool(mask & 2 != 0)
+                }
+                runtime.update(document: Document(graph: graph))
+                runtime.receiveCameraImage(requests[reply], name: "capture:1")
+                runtime.tick(dt: 1 / 60)
+                for value in runtime.outputValues(.init(node: stream, port: "image")) {
+                    print(value == .text("capture:1") ? 1 : 0)
+                }
+            }
+        }
     }
 
     static func printSensorDemand() {

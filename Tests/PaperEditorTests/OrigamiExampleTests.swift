@@ -102,6 +102,10 @@ struct OrigamiExampleTests {
             case "textLength": return output.port == "length" && through("text")
             case "or": return through("a") && through("b")
             case "origamiNumberToText": return output.port == "text" && through("number")
+            case "origamiFontFace":
+                let family = destination.port == LayerProperty.fontFamily.rawValue && output.port == "family"
+                let name = destination.port == "font" && output.port == "name"
+                return (family || name) && through("font")
             case "origamiReadJSON": return output.port == "value" && through("json")
             case "origamiTextCast": return through("text")
             case "makeColor": return ["red", "green", "blue", "alpha"].allSatisfy(through)

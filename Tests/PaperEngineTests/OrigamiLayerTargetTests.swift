@@ -72,6 +72,29 @@ import Testing
         #expect(press(runtime, interaction.id, at: Point2(x: 100, y: 500)) == [.bool(false)])
     }
 
+    @Test func selectingALayerRepairsUnboundReadersAndOverridesAttachments() throws {
+        let card = Self.box("Card"), other = Self.box("Other", y: 400, width: 120)
+        for attachment in [nil, card.id] as [LayerID?] {
+            let interaction = Self.importedInteraction(on: attachment)
+            let info = PatchNode(kind: "origamiLayerInfo", layerID: attachment)
+            let screen = Layer(kind: .screen, children: [card, other])
+            var document = Document(screen: screen, graph: Graph(nodes: [interaction, info]))
+            let runtime = Runtime(document: document)
+            #expect(runtime.settle(within: 1))
+            #expect(out(runtime, info.id, "enabled") == .bool(attachment != nil))
+            for layer in [other, screen, card] {
+                for id in [interaction.id, info.id] {
+                    document.graph.update(id) { $0.inputs["layer"] = .text(layer.id == screen.id ? "" : layer.id.uuidString) }
+                }
+                runtime.update(document: try Document.decode(from: document.encoded()))
+                #expect(runtime.settle(within: 1))
+                #expect(out(runtime, info.id, "size") == layer.value(.size))
+                #expect(press(runtime, interaction.id, at: Point2(x: 60, y: 450)) == [.bool(layer.id != card.id)])
+                #expect(press(runtime, interaction.id, at: Point2(x: 60, y: 100)) == [.bool(layer.id != other.id)])
+            }
+        }
+    }
+
     @Test func aCabledTargetGivesOneRowPerCopyOfTheViewItNames() {
         let row = Self.box("Row", width: 75, height: 100)
         let positions = PatchNode(kind: "loopBuilder", position: .zero,

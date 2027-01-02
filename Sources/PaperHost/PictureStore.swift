@@ -294,6 +294,13 @@ public final class PictureStore {
         return entry.picture
     }
 
+    /// Lets a kept picture go now, rather than when the store is full.
+    func forgetKept(named name: String) {
+        guard let gone = keptPictures.removeValue(forKey: name) else { return }
+        keptBytes -= gone.cost
+        keptOrder.removeAll { $0 == name }
+    }
+
     public func keep(_ picture: CGImage, named name: String, scale: Double = 1) {
         if let old = keptPictures.removeValue(forKey: name) {
             keptBytes -= old.cost

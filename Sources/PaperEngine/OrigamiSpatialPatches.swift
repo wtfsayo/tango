@@ -60,24 +60,49 @@ package enum OrigamiLayerScale {
 /// name is the root, as Origami's empty layer path is.
 package enum OrigamiLayerTarget {
     package static let port = "layer"
+
+    case screen, content, video, imageOrVideo
+
+    package func accepts(_ layer: Layer) -> Bool {
+        switch self {
+        case .screen: true
+        case .content: layer.kind != .screen
+        case .video: layer.kind == .video
+        case .imageOrVideo: layer.kind == .image || layer.kind == .video
+        }
+    }
 }
 
 extension PatchNode {
-    package mutating func remapLayerInputs(_ map: (LayerID) -> LayerID?) {
-        func remap(_ port: String) {
-            guard case let .text(value)? = inputs[port], let id = UUID(uuidString: value),
-                  let target = map(id) else { return }
-            inputs[port] = .text(target.uuidString)
-        }
+    /// Older imports stored the Layer on the patch itself. A missing attachment
+    /// on Interaction or Layer Info is unbound, not an explicit choice of Screen.
+    var readsAttachedLayer: Bool {
+        kind == "origamiLayerInfo" || (kind == PatchKind.interaction && origamiInteraction == true)
+    }
+
+    /// Built-in readers keep the same input semantics even when created outside an import.
+    package func editableLayerTarget(_ port: String) -> OrigamiLayerTarget? {
+        if kind == "origamiConvertPosition", port == "from" || port == "to" { return .screen }
+        guard port == OrigamiLayerTarget.port else { return nil }
+        if readsAttachedLayer { return .screen }
         switch kind {
-        case "origamiSnapshot", "origamiGesture":
-            remap(OrigamiLayerTarget.port)
-        case "origamiConvertPosition":
-            remap("from")
-            remap("to")
-        default:
-            if OrigamiImageDetection.Kind(rawValue: kind) != nil { remap(OrigamiLayerTarget.port) }
-            if let origamiLayerInputs { for port in origamiLayerInputs { remap(port) } }
+        case "origamiSnapshot", "origamiGesture", "origamiHover": return .screen
+        case "origamiVideoInfo": return .video
+        case "scroll": return .content
+        default: return OrigamiImageDetection.Kind(rawValue: kind) == nil ? nil : .imageOrVideo
+        }
+    }
+
+    /// A layer reference belongs to its own copy, even when its current value is empty.
+    package func referencesLayer(_ port: String) -> Bool {
+        origamiLayerInputs?.contains(port) == true || editableLayerTarget(port) != nil
+    }
+
+    package mutating func remapLayerInputs(_ map: (LayerID) -> LayerID?) {
+        for port in inputs.keys where referencesLayer(port) {
+            guard case let .text(value)? = inputs[port], let id = UUID(uuidString: value),
+                  let target = map(id) else { continue }
+            inputs[port] = .text(target.uuidString)
         }
     }
 }
@@ -137,56 +162,19 @@ public enum OrigamiSpatialConversion {
         return running
     }
 
-    private static func find(_ id: UUID, instance: Int?, in root: ResolvedLayer) -> Target? {
-        var steps: [Step] = []
-        func visit(_ layer: ResolvedLayer) -> Target? {
-            if layer.id == id, instance == nil || layer.instance == instance {
-                return Target(steps: steps, width: layer.size.width, height: layer.size.height)
-            }
-            for (index, child) in layer.children.enumerated() {
-                steps.append(Step(index: index, layer: child))
-                defer { steps.removeLast() }
-                if let result = visit(child) { return result }
-            }
-            return nil
-        }
-        return visit(root)
-    }
-    private static func maxInstance(of id: UUID, in layer: ResolvedLayer) -> Int? {
-        var result: Int?
-        func visit(_ layer: ResolvedLayer) {
-            if layer.id == id {
-                let instance = min(layer.instance, 9_999)
-                if instance > (result ?? -1) { result = instance }
-            }
-            for child in layer.children { visit(child) }
-        }
-        visit(layer)
-        return result
-    }
     private struct Matches {
-        var firstAny: Target?
         var byInstance: [Int: Target] = [:]
         var maxInstance: Int?
-        var destinationZero: Target?
-        var destinationAny: Target?
     }
-    private static func resolve(fromID: UUID?, toID: UUID?, in root: ResolvedLayer) -> Matches {
+    private static func resolve(_ id: UUID, in root: ResolvedLayer) -> Matches {
         var matches = Matches()
-        guard fromID != nil || toID != nil else { return matches }
         var steps: [Step] = []
         func visit(_ layer: ResolvedLayer) {
-            if let id = fromID, layer.id == id {
+            if layer.id == id {
                 let value = Target(steps: steps, width: layer.size.width, height: layer.size.height)
-                if matches.firstAny == nil { matches.firstAny = value }
                 if matches.byInstance[layer.instance] == nil { matches.byInstance[layer.instance] = value }
                 let instance = min(layer.instance, 9_999)
                 if instance > (matches.maxInstance ?? -1) { matches.maxInstance = instance }
-            }
-            if let id = toID, layer.id == id {
-                let value = Target(steps: steps, width: layer.size.width, height: layer.size.height)
-                if matches.destinationAny == nil { matches.destinationAny = value }
-                if layer.instance == 0, matches.destinationZero == nil { matches.destinationZero = value }
             }
             for (index, child) in layer.children.enumerated() {
                 steps.append(Step(index: index, layer: child))
@@ -223,7 +211,7 @@ public enum OrigamiSpatialConversion {
     static func mapProbeRows(_ inputs: [[Value]], layer: LayerID, copy: Int?, in root: ResolvedLayer) -> [[Value]] {
         guard !inputs.contains(where: \.isEmpty) else { return [] }
         let screen = Target(steps: [], width: root.size.width, height: root.size.height)
-        let matches = resolve(fromID: layer, toID: nil, in: root)
+        let matches = resolve(layer, in: root)
         let count = max(inputs.map(\.count).max() ?? 1, copy == nil ? (matches.maxInstance ?? 0) + 1 : 1)
         return (0..<count).map { row in
             guard let target = matches.byInstance[copy ?? row] else {
@@ -237,55 +225,57 @@ public enum OrigamiSpatialConversion {
     /// Convert Position patch does. On the first frame there is no laid-out tree yet,
     /// so every row reports the error and a zero position.
     public static func rows(_ inputs: [[Value]], in root: ResolvedLayer, firstFrame: Bool = false) -> [[Value]] {
-        let count = inputs.contains(where: \.isEmpty) ? 0 : (inputs.map(\.count).max() ?? 1)
-        guard count > 0 else { return [] }
-        let zero: [Value] = [.array([.number(0), .number(0), .number(0)]), .bool(true)]
-        if firstFrame { return Array(repeating: zero, count: count) }
-        guard inputs.count >= 5 else { return Array(repeating: zero, count: count) }
-        let screenWidth = root.size.width
-        let rootTarget = Target(steps: [], width: root.size.width, height: root.size.height)
-        if inputs[0].count == 1, inputs[3].count == 1 {
-            let fromText = inputs[0][0].textValue
-            let toText = inputs[3][0].textValue
-            let fromRoot = fromText.isEmpty
-            let toRoot = toText.isEmpty
-            let fromID = fromRoot ? nil : UUID(uuidString: fromText)
-            let toID = toRoot ? nil : UUID(uuidString: toText)
-            let matches = resolve(fromID: fromID, toID: toID, in: root)
-            var rows = count
-            if let instance = matches.maxInstance {
-                rows = max(rows, instance + 1)
-            }
-            let to: Target? = toRoot ? rootTarget : (matches.destinationZero ?? matches.destinationAny)
-            return (0..<rows).map { row in
-                let from: Target? = fromRoot ? rootTarget : (matches.byInstance[row] ?? matches.firstAny)
-                guard let from, let to else { return zero }
-                return convert(inputs.map { $0[row % $0.count] }, from: from, to: to, screenWidth: screenWidth)
-            }
-        }
-        var rows = count
-        if inputs.first?.count == 1, let id = UUID(uuidString: inputs[0][0].textValue),
-           let instance = maxInstance(of: id, in: root) {
-            rows = max(rows, instance + 1)
-        }
-        return (0..<rows).map { row in
-            convert(inputs.map { $0[row % $0.count] }, in: root, instance: row)
-        }
+        var lookup = Lookup()
+        return lookup.rows(inputs, in: root, firstFrame: firstFrame, copy: nil)
     }
+
     public static func convert(
         _ inputs: [Value], in root: ResolvedLayer, instance: Int = 0, firstFrame: Bool = false
     ) -> [Value] {
-        let zero: [Value] = [.array([.number(0), .number(0), .number(0)]), .bool(true)]
-        if firstFrame { return zero }
-        func target(_ text: String, instance: Int) -> Target? {
-            if text.isEmpty { return Target(steps: [], width: root.size.width, height: root.size.height) }
-            guard let id = UUID(uuidString: text) else { return nil }
-            return find(id, instance: instance, in: root) ?? find(id, instance: nil, in: root)
+        guard !firstFrame, inputs.count >= 5 else { return errorRow }
+        var lookup = Lookup()
+        return lookup.row(inputs, in: root, instance: instance)
+    }
+
+    private static let errorRow: [Value] = [.array([.number(0), .number(0), .number(0)]), .bool(true)]
+
+    /// Scoped to a single layout. A loop of parent IDs and conversions in separate
+    /// component copies can ask for the same paths many times in one evaluation.
+    struct Lookup {
+        private var paths: [String: Matches] = [:]
+
+        private mutating func matches(_ name: String, in root: ResolvedLayer) -> Matches {
+            if let saved = paths[name] { return saved }
+            guard let id = UUID(uuidString: name) else { return Matches() }
+            let result = resolve(id, in: root)
+            paths[name] = result
+            return result
         }
-        guard inputs.count >= 5, let from = target(inputs[0].textValue, instance: instance),
-              let to = target(inputs[3].textValue, instance: 0) else {
-            return zero
+
+        mutating func rows(_ inputs: [[Value]], in root: ResolvedLayer, firstFrame: Bool, copy: Int?) -> [[Value]] {
+            guard !inputs.contains(where: \.isEmpty) else { return [] }
+            var count = inputs.map(\.count).max() ?? 1
+            guard !firstFrame, inputs.count >= 5 else { return Array(repeating: errorRow, count: count) }
+            // A component body already runs once per copy. Expanding its source
+            // again would return N × N positions instead of one per component.
+            if copy == nil, let last = matches(inputs[0][0].textValue, in: root).maxInstance {
+                count = max(count, last + 1)
+            }
+            return (0..<count).map { index in
+                row(inputs.map { $0[index % $0.count] }, in: root, instance: copy ?? index)
+            }
         }
-        return convert(inputs, from: from, to: to, screenWidth: root.size.width)
+
+        fileprivate mutating func row(_ inputs: [Value], in root: ResolvedLayer, instance: Int) -> [Value] {
+            // A hidden copy is absent, not a request for the first surviving
+            // sibling. Only an empty path denotes the screen.
+            func target(_ name: String, copy: Int) -> Target? {
+                if name.isEmpty { return Target(steps: [], width: root.size.width, height: root.size.height) }
+                return matches(name, in: root).byInstance[copy]
+            }
+            guard let from = target(inputs[0].textValue, copy: instance),
+                  let to = target(inputs[3].textValue, copy: 0) else { return errorRow }
+            return convert(inputs, from: from, to: to, screenWidth: root.size.width)
+        }
     }
 }

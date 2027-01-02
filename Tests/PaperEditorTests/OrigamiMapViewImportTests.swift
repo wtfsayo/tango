@@ -85,7 +85,8 @@ import PaperEngine
             #expect(graph.routedOutputs[1]?[port] == PortRef(node: patch.id, port: name))
         }
         #expect(!graph.warnings.contains { $0.contains("was not imported") || $0.contains("approximated") }, "\(graph.warnings)")
-        #expect(graph.warnings.contains { $0.contains("Rotating and tilting") })
+        #expect(graph.warnings.contains { $0.contains("turn two fingers") && $0.contains("Tilting isn’t supported") })
+        #expect(!graph.warnings.contains { $0.contains("Show Compass") }, "Show Compass is off in this file")
         #expect(!graph.warnings.contains { $0.contains("doesn’t show") || $0.contains("Show Scale") }, "\(graph.warnings)")
 
         let reopened = try PaperModel.Document.decode(from: document.encoded())
@@ -157,6 +158,8 @@ import PaperEngine
         #expect(location.contains("Use Device Location") && location.contains("Follow with Heading"))
         let scale = try #require(graph.warnings.first { $0.contains("Show Scale") })
         #expect(scale.contains("top left corner") && scale.contains("Scale Units"))
+        let compass = try #require(graph.warnings.first { $0.contains("(Show Compass)") })
+        #expect(compass.contains("draws no compass") && compass.contains("Map Rotation"))
         let pinWarning = try #require(graph.warnings.first { $0.contains("draws its pins (Annotations) itself") })
         #expect(pinWarning.contains("at most 100 pins") && pinWarning.contains("Tapping a pin selects it"))
         #expect(!pinWarning.contains("selecting a pin"), "selection is shown now")
@@ -164,6 +167,44 @@ import PaperEngine
         let patch = try #require(graph.generated.first { $0.kind == OrigamiMapPins.kind })
         #expect(patch.inputs["annotations"] == pins)
         #expect(graph.routedInputs[1]?[16] == PortRef(node: patch.id, port: "annotations"))
+    }
+
+    @Test func aReopenedImportTurnsWithItsPinchAndItsPinsTurnWithIt() throws {
+        let center = OrigamiMapView.defaultCenter
+        let pins = Value.array([.object(["id": .text("a"), "latitude": .number(center.x), "longitude": .number(center.y + 0.01)])])
+        let (graph, document) = try imported(values: [13: .size(.init(width: 300, height: 200)), 16: pins])
+        let map = try #require(graph.generated.first { $0.kind == OrigamiMapView.kind })
+        let pinsPatch = try #require(graph.generated.first { $0.kind == OrigamiMapPins.kind })
+        let pinch = try #require(graph.generated.first { $0.kind == PatchKind.pinch })
+        #expect(document.graph.connections.contains {
+            $0.from == PortRef(node: pinch.id, port: "rotation") && $0.to == PortRef(node: map.id, port: "pinchRotation")
+        })
+        #expect(document.graph.connections.contains {
+            $0.from == PortRef(node: map.id, port: "rotation") && $0.to == PortRef(node: pinsPatch.id, port: "rotation")
+        })
+        #expect(document.graph.connections.contains { $0.from.port == "translation" && $0.to == PortRef(node: map.id, port: "panTranslation") })
+        let layer = try #require(graph.layers[1])
+
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: document.encoded()))
+        for _ in 0..<4 { runtime.tick(dt: 1 / 60) }
+        func out(_ port: String) -> Value? { runtime.outputValue(PortRef(node: map.id, port: port)) }
+        func pin() -> ResolvedLayer? { runtime.resolved.find(layer.id)?.children.first { $0.name == "Pin" } }
+        let drawn = try #require(runtime.resolved.find(layer.id))
+        let before = try #require(pin())
+        // The marker's point, its bottom middle, is east of the middle of the map.
+        let offset = before.origin.x + 15 - 150
+        #expect(offset > 1 && abs(before.origin.y + 30 - 100) < 1e-6)
+        #expect(out("rotation") == .number(0))
+
+        // A trackpad pinch about the middle that turns a quarter turn turns the map as far.
+        runtime.send(.pinchBegan(Point2(x: drawn.origin.x + 150, y: drawn.origin.y + 100)))
+        runtime.tick(dt: 1 / 60)
+        runtime.send(.pinchChanged(scale: 1, rotation: 90))
+        runtime.tick(dt: 1 / 60)
+        #expect(out("rotation") == .number(90) && out("regionChanged") == .pulse(true))
+        let turned = try #require(pin())
+        #expect(abs(turned.origin.x + 15 - 150) < 1e-6 && abs(turned.origin.y + 30 - 100 - offset) < 1e-6)
+        #expect(turned.rotation == 0, "the pin stays upright")
     }
 
     @Test func showScaleDrawsAnEditableScaleThatSurvivesReopening() throws {

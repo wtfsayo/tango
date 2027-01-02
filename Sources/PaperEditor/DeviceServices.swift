@@ -83,7 +83,9 @@ final class DeviceServices: NSObject {
         case let .origamiSound(player, request):
             assetSounds.perform(request, for: player, assets: assets)
         case .capturePhoto:
-            capturePhoto()
+            capturePhoto(.native)
+        case let .captureImage(request, facing):
+            capturePhoto(.image(request, facing))
         case let .cameraQuality(quality):
             setCameraQuality(quality)
         case .cameraFacing:
@@ -338,6 +340,7 @@ final class DeviceServices: NSObject {
     private lazy var tracking = LiveTracking { [weak self] key, value in self?.set(key, value) }
     private lazy var stream = CameraStream { [weak self] name in self?.set("camera.stream", .text(name)) }
     private var photoOutput: AVCapturePhotoOutput?
+    private var pendingPhotos: [Int64: CameraPhoto] = [:]
     private var photos: [String: CGImage] = [:]
     private var photoOrder: [String] = []
     private var photoCount = 0
@@ -423,6 +426,7 @@ final class DeviceServices: NSObject {
         previewLayer?.removeFromSuperlayer()
         previewLayer = nil
         photoOutput = nil
+        pendingPhotos.removeAll()
         session = nil
         cameraDevice = nil
         set("camera.available", .bool(false))
@@ -438,9 +442,12 @@ final class DeviceServices: NSObject {
         Self.cameraQueue.async { CameraQuality.apply(quality, to: captureSession, device: device) }
     }
 
-    private func capturePhoto() {
-        guard let photoOutput, session?.isRunning == true else { return }
-        photoOutput.capturePhoto(with: AVCapturePhotoSettings(), delegate: self)
+    private func capturePhoto(_ destination: CameraPhoto) {
+        guard let photoOutput, session?.isRunning == true, !cameraInterrupted,
+              let connection = photoOutput.connection(with: .video), connection.isActive, connection.isEnabled else { return }
+        let settings = AVCapturePhotoSettings()
+        pendingPhotos[settings.uniqueID] = destination
+        photoOutput.capturePhoto(with: settings, delegate: self)
     }
 
     @discardableResult
@@ -457,13 +464,12 @@ final class DeviceServices: NSObject {
         return name
     }
 
-    fileprivate func received(photo data: Data) {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+    fileprivate func received(photo data: Data?, id: Int64) {
+        guard let destination = pendingPhotos.removeValue(forKey: id), let runtime, let data,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
         else { return }
-        let name = storePhoto(image)
-        runtime?.setDevice("camera.photo", .text(name))
-        runtime?.deviceEvent("camera.captured")
+        destination.publish(storePhoto(image), to: runtime)
         onChange?()
     }
 }
@@ -509,8 +515,16 @@ extension DeviceServices: CLLocationManagerDelegate {
 }
 
 extension DeviceServices: AVCapturePhotoCaptureDelegate {
+    // A failed capture can finish without a processing callback.
+    nonisolated func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor settings: AVCaptureResolvedPhotoSettings, error: Error?) {
+        guard error != nil else { return }
+        let id = settings.uniqueID
+        Task { @MainActor [weak self] in self?.received(photo: nil, id: id) }
+    }
+
     nonisolated func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
-        guard let data = photo.fileDataRepresentation() else { return }
-        Task { @MainActor [weak self] in self?.received(photo: data) }
+        let id = photo.resolvedSettings.uniqueID
+        let data = error == nil ? photo.fileDataRepresentation() : nil
+        Task { @MainActor [weak self] in self?.received(photo: data, id: id) }
     }
 }

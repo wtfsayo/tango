@@ -13,6 +13,18 @@ public struct OrigamiTextFace {
     public let weight: Double
     public let italic: Bool
 
+    /// `fontNameFromValue` (foundation/text_attributes.cpp): a Font Name value is a face
+    /// name, or a variable font's map of its "name" and its axes, whose name is the face
+    /// (empty without one). Any other value is read as `Unstructured::asString` reads it, so
+    /// a point or a color, which Origami keeps as a map, names no face. Tango sets the face;
+    /// it keeps no axes.
+    public static func name(from value: Value) -> String {
+        if case let .object(fields) = OrigamiJSON.stored(value) {
+            return OrigamiJSON.field(fields, "name").map(OrigamiJSON.text) ?? ""
+        }
+        return OrigamiJSON.text(value)
+    }
+
     public init(_ name: String) {
         let parts = name.split(separator: "-", maxSplits: 1)
         let stem = parts.first.map(String.init) ?? ""
@@ -110,6 +122,18 @@ public struct OrigamiTextLayout {
     /// A number is the range's own, auto (-10000) included, which sets none.
     public static let inheritedSpacing = Value.text("")
 
+    /// A Text Styles range's Font Name when an imported text's Font Name is cabled: Origami
+    /// pushes a connected Font Name over every Text Attributes range
+    /// (`attributesWithConnection_`), so the range is set in the text's own face, as the
+    /// cable changes it, at the range's own size. Any face name is text, so it is not one.
+    public static let inheritedFace = Value.bool(true)
+
+    /// The text's own face at a range's size, for a range whose face is `inheritedFace`.
+    static func inherited(_ font: CTFont, size: Double) -> CTFont {
+        let size = size.isFinite ? size.clampedFinite(FontBook.sizes) : 17
+        return CTFontGetSize(font) == CGFloat(size) ? font : CTFontCreateCopyWithAttributes(font, CGFloat(size), nil, nil)
+    }
+
     public let string: NSAttributedString
     /// Each line's height when Line Height is auto (`defaultLineHeight`).
     public let lineHeight: CGFloat
@@ -132,18 +156,20 @@ public struct OrigamiTextLayout {
         // `_recomputeLineHeights`: the faces of the text's attributes when it has any, else
         // its own face.
         var faces: [(name: String, font: CTFont)] = []
+        let ownFace = family.isEmpty ? fallbackFace ?? "System" : Self.face(family: family)
         for style in styles {
             let fields = style.arrayValue
             guard fields.count == 11 else { continue }
+            if fields[2] == Self.inheritedFace {
+                faces.append((ownFace, Self.inherited(font, size: fields[3].numberValue)))
+                continue
+            }
             let face = OrigamiTextFace(fields[2].textValue)
             faces.append((fields[2].textValue, FontBook.font(family: face.family, size: fields[3].numberValue,
                                                             weight: face.weight, italic: face.italic)))
         }
         capHeight = faces.map { CTFontGetCapHeight($0.font) }.max() ?? 0
-        if faces.isEmpty {
-            let face = family.isEmpty ? fallbackFace ?? "System" : Self.face(family: family)
-            faces = [(face, font)]
-        }
+        if faces.isEmpty { faces = [(ownFace, font)] }
         lineHeight = faces.map { Self.lineHeight(face: $0.name, size: CTFontGetSize($0.font)) }.max() ?? 0
         naturalLineHeight = faces.map { Self.naturalLineHeight($0.font) }.max() ?? 0
         givenLineHeight = CGFloat(typography.lineHeight)
@@ -326,10 +352,14 @@ extension TextMeasurer {
             let length = min(result.length - start, fields[1].numberValue.whole)
             guard length > 0 else { continue }
             let range = NSRange(location: start, length: length)
-            let face = OrigamiTextFace(fields[2].textValue)
             var attributes = defaults
-            attributes[fontKey] = FontBook.font(family: face.family, size: fields[3].numberValue,
-                                                weight: face.weight, italic: face.italic)
+            if fields[2] == OrigamiTextLayout.inheritedFace {
+                attributes[fontKey] = OrigamiTextLayout.inherited(font, size: fields[3].numberValue)
+            } else {
+                let face = OrigamiTextFace(fields[2].textValue)
+                attributes[fontKey] = FontBook.font(family: face.family, size: fields[3].numberValue,
+                                                    weight: face.weight, italic: face.italic)
+            }
             if fields[8] != OrigamiTextLayout.inheritedSpacing {
                 let spacing = fields[8].numberValue
                 if spacing != -10000 { attributes[kernKey] = spacing } else { attributes.removeValue(forKey: kernKey) }

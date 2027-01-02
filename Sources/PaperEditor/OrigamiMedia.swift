@@ -9,7 +9,39 @@ nonisolated extension OrigamiGraph.SourcePort {
 nonisolated extension OrigamiGraph {
     func handlesMedia(_ source: SourcePatch) -> Bool {
         source.builtin == 7105 || isAccentColor(source) || isAudioMetering(source) || isLocation(source)
-            || isMicrophone(source) || ["builtin.camera", "builtin.snapshot"].contains(source.prototype)
+            || isMicrophone(source) || isCamera(source) || isVideoInfo(source) || isSnapshot(source)
+    }
+
+    private func isVideoInfo(_ source: SourcePatch) -> Bool {
+        source.builtin == 7101 || (source.builtin == 0 && source.prototype == "builtin.layer.videoInfo")
+    }
+
+    /// Origami's Snapshot: builtin 7109 (SNAPSHOT in builtins_generated.h), prototype builtin.snapshot.
+    private func isSnapshot(_ source: SourcePatch) -> Bool {
+        source.builtin == 7109 || source.prototype == "builtin.snapshot"
+    }
+
+    /// SnapshotPatch::Ports (LayerID 100, Sample 2; Image 12) or, untagged, by name.
+    private func snapshotPort(_ port: SourcePort, input: Bool) -> String? {
+        switch (input, port.tag, port.name) {
+        case (true, 100, _), (true, 0, "Layer"): "layer"
+        case (true, 2, _), (true, 0, "Sample"): "sample"
+        case (false, 12, _), (false, 0, "Image"): "image"
+        default: nil
+        }
+    }
+
+    private func isCamera(_ source: SourcePatch) -> Bool {
+        source.builtin == 7103 || source.prototype == "builtin.camera"
+    }
+
+    // CameraPatch in media_capture_patches.cpp. Video (11) is a recording, not a still.
+    private func cameraOutput(_ port: SourcePort) -> String? {
+        switch (port.tag, port.name) {
+        case (10, _), (0, "Stream"): "stream"
+        case (12, _), (0, "Image"): "image"
+        default: nil
+        }
     }
 
     /// Origami's Location: builtin 7113 (GPS in builtins_generated.h), prototype builtin.gps.
@@ -66,6 +98,30 @@ nonisolated extension OrigamiGraph {
             guard let source = patches[id] else { continue }
             if isAccentColor(source) {
                 try prepareAccentColor(id, source)
+                continue
+            }
+            if isVideoInfo(source) {
+                var node = PatchNode(kind: "origamiVideoInfo", position: source.position ?? .zero,
+                                     name: source.name.isEmpty ? nil : source.name)
+                if let input = source.inputs.first(where: { $0.tag == 100 || ($0.tag == 0 && $0.name == "Layer") }) {
+                    ports[id, default: [:]][input.id] = OrigamiLayerTarget.port
+                    if let target = targets[input.id], target != 0 {
+                        if let layer = layers[target] {
+                            node.inputs[OrigamiLayerTarget.port] = .text(layer.id.uuidString)
+                        } else {
+                            node.inputs[OrigamiLayerTarget.port] = .text("missing")
+                            warnings.append("“\(source.name)” names missing view \(target). Video Info keeps its cables.")
+                        }
+                    }
+                }
+                for output in source.outputs {
+                    switch (output.tag, output.name) {
+                    case (1001, _), (0, "Current Time"): ports[id, default: [:]][output.id] = "time"
+                    case (1002, _), (0, "Duration"): ports[id, default: [:]][output.id] = "duration"
+                    default: continue
+                    }
+                }
+                nodes[id] = node
                 continue
             }
             if source.builtin == 7105 {
@@ -174,7 +230,9 @@ nonisolated extension OrigamiGraph {
             let meters = isAudioMetering(source)
             let locates = isLocation(source)
             let microphone = isMicrophone(source)
-            let prototype = microphone ? "builtin.microphone" : source.prototype
+            let snapshot = isSnapshot(source)
+            let prototype = isCamera(source) ? "builtin.camera" : microphone ? "builtin.microphone"
+                : snapshot ? "builtin.snapshot" : source.prototype
             let kind: String
             switch meters ? "builtin.audioMetering" : locates ? "builtin.gps" : prototype {
             case "builtin.microphone": kind = "origamiMicrophone"
@@ -187,42 +245,47 @@ nonisolated extension OrigamiGraph {
             }
             var node = PatchNode(kind: kind, position: source.position ?? .zero, name: source.name.isEmpty ? nil : source.name)
             var mapped: [UInt64: String] = [:]
-            let inputs: [String: String]
-            let outputs: [String: String]
-            switch source.prototype {
-            case "builtin.snapshot":
-                inputs = ["Layer": "layer", "Sample": "sample"]
-                outputs = ["Image": "image"]
-                node.inputs["identity"] = .text(node.id.uuidString)
-            default:
-                inputs = [:]
-                outputs = ["Image": "photo"]
-            }
+            if snapshot { node.inputs["identity"] = .text(node.id.uuidString) }
             func mappedPort(_ port: SourcePort, input: Bool) -> String? {
                 if microphone { return microphonePort(port, input: input) }
                 if meters { return audioMeteringPort(port, input: input) }
                 if locates { return locationPort(port, input: input) }
-                return (input ? inputs : outputs)[port.name]
+                if snapshot { return snapshotPort(port, input: input) }
+                return nil
             }
             for port in source.inputs {
                 guard let name = mappedPort(port, input: true) else { continue }
                 mapped[port.id] = name
                 // Metering names a source only through its cable; its literal is the empty path.
                 if meters, name == "metering" { continue }
-                if source.prototype == "builtin.snapshot", port.name == "Layer",
-                   let target = targets[port.id], let layer = layers[target] {
-                    node.inputs[name] = .text(layer.id.uuidString)
+                if snapshot, name == "layer" {
+                    // An unwritten Layer is IDInvalid, the empty path: the root. Under a cable a
+                    // stored view is kept, so disconnecting the cable captures it again.
+                    let cabled = connections.contains { $0.2 == id && $0.3 == port.id }
+                    let stored = targets[port.id] ?? (valueTables[port.id] == nil ? 0 : nil)
+                    let title = source.name.isEmpty ? source.prototype : source.name
+                    if let stored, stored != 0, let layer = layers[stored] {
+                        node.inputs[name] = .text(layer.id.uuidString)
+                    } else if cabled {
+                        continue
+                    } else if stored == 0 {
+                        node.inputs[name] = .text("")
+                    } else {
+                        node.inputs[name] = .text("missing")
+                        warnings.append("“\(title)” captures a view that is not in the document. Its Snapshot captures nothing.")
+                    }
                 } else if let value = values[port.id] ?? port.defaultValue { node.inputs[name] = value }
             }
             for port in source.outputs {
                 if let name = mappedPort(port, input: false) { mapped[port.id] = name }
             }
-            if source.prototype == "builtin.camera" {
+            if kind == "camera" {
                 // Origami's Stream always names a stream, a placeholder while Enable is off or
                 // Camera is not 0 or 1 (CameraPatch's Ports: Enable 1, CameraType 2, Quality 5,
                 // Stream 10, in Engine/builtins/media_capture_patches.cpp). Quality reaches the
                 // player's camera through the stream's requests (`DeviceEffect.cameraQuality`).
                 var stream = PatchNode(kind: "origamiCameraStream", position: .init(x: node.position.x + 300, y: node.position.y))
+                if !source.bodies.isEmpty { stream.origamiBodies = source.bodies }
                 for port in source.inputs {
                     let name: String
                     if port.tag == 1 || (port.tag == 0 && port.name == "Enable") {
@@ -239,8 +302,9 @@ nonisolated extension OrigamiGraph {
                     routedInputs[id, default: [:]][port.id] = .init(node: stream.id, port: name)
                     if let value = values[port.id] ?? port.defaultValue { stream.inputs[name] = value }
                 }
-                for port in source.outputs where port.tag == 10 || (port.tag == 0 && port.name == "Stream") {
-                    routedOutputs[id, default: [:]][port.id] = .init(node: stream.id, port: "stream")
+                for port in source.outputs {
+                    guard let name = cameraOutput(port) else { continue }
+                    routedOutputs[id, default: [:]][port.id] = .init(node: stream.id, port: name)
                 }
                 generated.append(stream)
             }
@@ -248,8 +312,8 @@ nonisolated extension OrigamiGraph {
             ports[id] = mapped
         }
         for (from, output, to, input) in connections {
-            guard let camera = patches[from], camera.prototype == "builtin.camera",
-                  camera.outputs.contains(where: { $0.id == output && $0.name == "Stream" }),
+            guard let camera = patches[from], isCamera(camera),
+                  camera.outputs.contains(where: { $0.id == output && cameraOutput($0) == "stream" }),
                   let source = patches[to], source.builtin == 4006,
                   source.inputs.contains(where: { $0.id == input && $0.name == "Value" }),
                   var node = nodes[to] else { continue }
@@ -422,7 +486,7 @@ nonisolated extension OrigamiGraph {
     mutating func connectMedia(screen: Layer, cables: inout [Connection]) throws {
         for id in patchOrder {
             guard let source = patches[id], let node = nodes[id] else { continue }
-            let prototype = isMicrophone(source) ? "builtin.microphone" : source.prototype
+            let prototype = isCamera(source) ? "builtin.camera" : isMicrophone(source) ? "builtin.microphone" : source.prototype
             switch isAudioMetering(source) ? "builtin.audioMetering" : prototype {
             case "builtin.microphone":
                 let device = PatchNode(kind: "microphone", position: .init(x: node.position.x - 300, y: node.position.y))
@@ -447,10 +511,8 @@ nonisolated extension OrigamiGraph {
                     }
                 }
             case "builtin.camera":
-                for port in source.outputs {
-                    guard let stream = routedOutputs[id]?[port.id]?.node else { continue }
+                if let stream = routedOutputs[id]?.values.first?.node ?? routedInputs[id]?.values.first?.node {
                     cables.append(Connection(from: .init(node: node.id, port: "stream"), to: .init(node: stream, port: "frame")))
-                    break
                 }
             default: break
             }

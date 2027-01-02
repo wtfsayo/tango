@@ -289,17 +289,62 @@ import PaperModel
         #expect(native.runtime.outputValue(.init(node: native.time, port: "size")) == .size(.zero))
     }
 
-    @Test func snapshotRequestsSelectedViewOnlyOnPulse() {
+    /// SnapshotPatch.cpp: a Sample starts a request and Image keeps the last capture until
+    /// the host completes it (COMPLETED), an error empties it (ERROR), and a request replaced
+    /// by a later Sample is ignored when its answer comes late.
+    @Test func snapshotKeepsItsImageUntilTheHostCompletesTheRequest() throws {
         var graph = Graph()
-        let start = graph.add(PatchNode(kind: "startPulse"))
+        let key = graph.add(PatchNode(kind: "keyboard", inputs: ["key": .text("s")]))
         let layer = UUID().uuidString
         let snapshot = graph.add(PatchNode(kind: "origamiSnapshot", inputs: ["layer": .text(layer), "identity": .text("test")]))
-        graph.connect(from: .init(node: start, port: "pulse"), to: .init(node: snapshot, port: "sample"))
+        graph.connect(from: .init(node: key, port: "pressed"), to: .init(node: snapshot, port: "sample"))
         let runtime = Runtime(document: Document(graph: graph))
+        let image = PortRef(node: snapshot, port: "image")
         runtime.tick(dt: 0)
-        let image = runtime.outputValue(.init(node: snapshot, port: "image"))!.textValue
-        #expect(runtime.takeEffects().contains(.snapshot(layer: layer, name: image)))
+        #expect(runtime.takeEffects().isEmpty)
+
+        func sample() throws -> UUID {
+            runtime.send(.keyDown("s"))
+            runtime.tick(dt: 1 / 60)
+            let effects = runtime.takeEffects()
+            guard effects.count == 1, case let .snapshot(target, instance, request) = effects[0] else {
+                Issue.record("expected one request, got \(effects)")
+                throw CancellationError()
+            }
+            #expect(target == layer && instance == 0)
+            runtime.send(.keyUp("s"))
+            runtime.tick(dt: 1 / 60)
+            #expect(runtime.takeEffects().isEmpty)
+            return request
+        }
+
+        let first = try sample()
+        #expect(runtime.outputValue(image) == .text(""))
+        runtime.receiveSnapshot(first, succeeded: true)
         runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(image) == .text(OrigamiSnapshot.name(for: first)))
+        #expect(runtime.takeDroppedSnapshots().isEmpty)
+
+        // The previous capture stays while two more wait; the replaced one's answer is ignored.
+        let replaced = try sample()
+        let latest = try sample()
+        #expect(Set([first, replaced, latest]).count == 3)
+        #expect(runtime.outputValue(image) == .text(OrigamiSnapshot.name(for: first)))
+        runtime.receiveSnapshot(replaced, succeeded: true)
+        runtime.receiveSnapshot(latest, succeeded: true)
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(image) == .text(OrigamiSnapshot.name(for: latest)))
+        #expect(runtime.takeDroppedSnapshots() == [OrigamiSnapshot.name(for: replaced)])
+
+        // A request the host could not capture empties Image; an answer again is ignored.
+        let failed = try sample()
+        runtime.receiveSnapshot(failed, succeeded: false)
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(image) == .text(""))
+        runtime.receiveSnapshot(failed, succeeded: true)
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(image) == .text(""))
+        #expect(runtime.takeDroppedSnapshots() == [OrigamiSnapshot.name(for: failed)])
         #expect(runtime.takeEffects().isEmpty)
     }
 }

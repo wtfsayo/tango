@@ -34,6 +34,30 @@ import PaperModel
         return Setup(document: document, video: video.id, clock: clock, videoTime: time)
     }
 
+    @Test func clockReadbackCannotKeepRemovedCopiesAlive() throws {
+        var setup = make(["play": .bool(false)])
+        let view = try #require(setup.document.graph.viewNode(layer: setup.video))
+        let loop = setup.document.graph.add(PatchNode(kind: "loopOverArray",
+            inputs: ["array": .array([.number(1), .number(2), .number(3)])], valueType: .number))
+        let source = PortRef(node: loop, port: "value")
+        let rate = PortRef(node: setup.clock, port: "rate")
+        let x = PortRef(node: view.id, port: "x")
+        setup.document.graph.connect(from: source, to: x)
+        let runtime = Runtime(document: setup.document)
+        func copies() -> Int {
+            runtime.update(document: setup.document)
+            for _ in 0..<4 { runtime.tick(dt: frame) }
+            return runtime.resolved.children.filter { $0.id == setup.video }.count
+        }
+        #expect(copies() == 3)
+        setup.document.graph.disconnect(input: x)
+        setup.document.graph.connect(from: source, to: rate)
+        #expect(copies() == 3)
+        setup.document.graph.disconnect(input: rate)
+        #expect(copies() == 1)
+        #expect(runtime.outputValues(.init(node: setup.clock, port: "time")).count == 1)
+    }
+
     func set(_ runtime: Runtime, _ setup: inout Setup, _ inputs: [String: Value]) {
         setup.document.graph.update(setup.clock) { node in
             for (port, value) in inputs { node.inputs[port] = value }

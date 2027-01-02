@@ -181,6 +181,95 @@ import PaperModel
         #expect(runtime.outputValues(.init(node: native, port: "position")).contains(.point(point)))
     }
 
+    @Test(arguments: ["origamiHover", "origamiGesture"])
+    func layerOverrideSurvivesEditsReopenAndDisconnect(kind: String) throws {
+        let size = Value.size(Size2(width: 100, height: 100))
+        let left = Layer(name: "Left", kind: .view, properties: [.size: size])
+        let right = Layer(name: "Right", kind: .view, properties: [.size: size, .position: .point(.init(x: 200, y: 0))])
+        var document = Document(screen: Layer(name: "Screen", kind: .screen, children: [left, right]))
+        let reader = document.graph.add(PatchNode(kind: kind, layerID: left.id))
+        let source = document.graph.add(PatchNode(kind: "value", inputs: ["value": .text(left.id.uuidString)], valueType: .text))
+        let input = PortRef(node: reader, port: "layer")
+        let output = PortRef(node: reader, port: kind == "origamiHover" ? "hovering" : "down")
+        var runtime = Runtime(document: document)
+        let here = Point2(x: 230, y: 40)
+        func check(_ expected: Bool, at point: Point2) {
+            runtime.update(document: document)
+            #expect(runtime.settle(within: 0.1))
+            if kind == "origamiGesture" {
+                runtime.send(.touchDown(point))
+                runtime.tick(dt: 1 / 60)
+                #expect(runtime.outputValue(output) == .bool(expected))
+                runtime.send(.touchUp(point))
+                runtime.tick(dt: 1 / 60)
+            } else {
+                runtime.send(.hover(point))
+                #expect(runtime.settle(within: 0.1))
+                #expect(runtime.outputValue(output) == .bool(expected))
+            }
+        }
+        check(false, at: here)
+        document.graph.update(reader) { $0.inputs["layer"] = .text(right.id.uuidString) }
+        check(true, at: here)
+        document.graph.connect(from: .init(node: source, port: "value"), to: input)
+        check(false, at: here)
+        document = try Document.decode(from: document.encoded())
+        runtime = Runtime(document: document)
+        check(false, at: here)
+        document.graph.disconnect(input: input)
+        check(true, at: here)
+        let outside = Point2(x: 150, y: 200)
+        check(false, at: outside)
+        document.graph.update(reader) { $0.inputs["layer"] = .text("") }
+        check(true, at: outside)
+        document = try Document.decode(from: document.encoded())
+        runtime = Runtime(document: document)
+        check(true, at: outside)
+        document.graph.update(reader) { $0.inputs["layer"] = nil }
+        check(false, at: outside)
+        check(true, at: Point2(x: 30, y: 40))
+    }
+
+    @Test func cabledHoverTracksEachCopyUnderAStationaryPointer() throws {
+        let size = Value.size(Size2(width: 100, height: 100))
+        let card = Layer(name: "Card", kind: .view, properties: [.size: size])
+        let cover = Layer(name: "Cover", kind: .view, properties: [.size: size])
+        var document = Document(screen: Layer(name: "Screen", kind: .screen, children: [card, cover]))
+        let view = try #require(document.graph.viewNode(layer: card.id))
+        let visible = document.graph.add(PatchNode(kind: "loopBuilder", inputs: [
+            "value0": .bool(true), "value1": .bool(false), "value2": .bool(true),
+        ], valueType: .bool, inputCount: 3))
+        let enable = document.graph.add(PatchNode(kind: "loopBuilder", inputs: [
+            "value0": .bool(true), "value1": .bool(true), "value2": .bool(false),
+        ], valueType: .bool, inputCount: 3))
+        let target = document.graph.add(PatchNode(kind: "value", inputs: ["value": .text(card.id.uuidString)], valueType: .text))
+        let reader = document.graph.add(PatchNode(kind: "origamiHover"))
+        let native = document.graph.add(PatchNode(kind: "hover", layerID: cover.id))
+        document.graph.connect(from: .init(node: visible, port: "loop"), to: .init(node: view.id, port: "visible"))
+        document.graph.connect(from: .init(node: enable, port: "loop"), to: .init(node: reader, port: "enabled"))
+        document.graph.connect(from: .init(node: target, port: "value"), to: .init(node: reader, port: "layer"))
+        let runtime = Runtime(document: try Document.decode(from: document.encoded()))
+        let hovering = PortRef(node: reader, port: "hovering")
+        let point = Point2(x: 23, y: 45)
+        #expect(runtime.settle(within: 0.1))
+        runtime.send(.hover(point))
+        #expect(runtime.settle(within: 0.1))
+        #expect(runtime.outputValues(hovering) == [.bool(true), .bool(false), .bool(false)])
+        #expect(runtime.outputValue(.init(node: native, port: "position")) == .point(point))
+        document.graph.update(visible) { $0.inputs["value1"] = .bool(true) }
+        document.graph.update(enable) { $0.inputs["value2"] = .bool(true) }
+        runtime.update(document: document)
+        #expect(runtime.settle(within: 0.1))
+        #expect(runtime.outputValues(hovering) == [.bool(true), .bool(true), .bool(true)])
+        document.graph.update(target) { $0.inputs["value"] = .text(cover.id.uuidString) }
+        runtime.update(document: document)
+        #expect(runtime.settle(within: 0.1))
+        #expect(runtime.outputValues(hovering) == [.bool(true)])
+        runtime.send(.hover(nil))
+        #expect(runtime.settle(within: 0.1))
+        #expect(runtime.outputValues(.init(node: reader, port: "position")) == [.point(.zero)])
+    }
+
     @Test func pointerAndTouchReachTheGraph() {
         let mouse = PatchNode(kind: "origamiMouse")
         let touch = PatchNode(kind: "origamiSingleTouch")

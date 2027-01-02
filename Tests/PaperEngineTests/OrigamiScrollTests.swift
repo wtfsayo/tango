@@ -253,6 +253,22 @@ import PaperModel
         #expect(rig.velocity == .zero)
     }
 
+    /// A touch Gesture takes while it is already away from where it landed (turned on
+    /// again while held): Position does not jump, and Translation and its slop count from
+    /// there (`touchInitialGlobalPosition`).
+    @Test func aTouchTakenAwayFromWhereItLandedMeasuresFromWhereItWasTaken() throws {
+        var rig = try DragRig()
+        rig.step()
+        #expect(rig.step(down: true, Point2(x: 60, y: 50)) == .zero)
+        #expect(rig.translation == .zero)
+        #expect(rig.step(down: true, Point2(x: 63, y: 50)) == Point2(x: 3, y: 0))
+        #expect(rig.translation == .zero)
+        #expect(rig.velocity == .zero)
+        #expect(rig.step(down: true, Point2(x: 70, y: 50)) == Point2(x: 10, y: 0))
+        #expect(rig.translation == Size2(width: 10, height: 0))
+        #expect(rig.velocity == Size2(width: 420, height: 0))
+    }
+
     @Test func resetWithMomentumSpringsBackToStartAndHoldsThere() throws {
         var rig = try DragRig(settings: ["Momentum": .number(1)], start: Point2(x: 10, y: 20))
         rig.step()

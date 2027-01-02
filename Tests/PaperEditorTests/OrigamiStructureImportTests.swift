@@ -156,6 +156,7 @@ import PaperEngine
         var type: UInt64
         var literal: Literal? = nil
         var subtype: UInt64 = 0
+        var enumOptions: [Constant]? = nil
     }
 
     struct SourcePatch {
@@ -189,7 +190,10 @@ import PaperEngine
                 let vector = b.vector(ports.count)
                 b.link(b.slot(node, slot), vector)
                 for (position, port) in ports.enumerated() {
-                    let table = b.table(5, [0, 1, 3] + (port.literal == nil ? [] : [4]))
+                    var fields = [0, 1, 3]
+                    if port.literal != nil { fields.append(4) }
+                    if port.enumOptions != nil { fields.append(5) }
+                    let table = b.table(port.enumOptions == nil ? 5 : 6, fields)
                     b.link(vector + 4 + position * 4, table)
                     b.number(b.slot(table, 0), port.id, 8)
                     b.number(b.slot(table, 1), port.tag, 8)
@@ -198,6 +202,10 @@ import PaperEngine
                     if let literal = port.literal {
                         let value = literal.write(&b)
                         b.link(b.slot(table, 4), value)
+                    }
+                    if let options = port.enumOptions {
+                        let editor = write(&b, .map([("enumOptions", .array(options))]))
+                        b.link(b.slot(table, 5), editor)
                     }
                 }
             }

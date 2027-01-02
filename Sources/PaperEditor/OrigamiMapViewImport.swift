@@ -6,6 +6,7 @@ import PaperEngine
 /// layer stays an editable view that clips its map, and an `origamiMapView` patch beside it
 /// holds the region, takes Map Center, Map Span, Map Style, Show POI, Appearance and Enable
 /// (their cables included), and gives the patch's seven outputs (`OrigamiMapView.attach`).
+/// The view's Pinch turns the map as well as zooming it, through the patch's Pinch Rotation.
 /// Show Scale reaches the patch too, which draws the scale in the map's Scale view, and so
 /// does User Location, which reads the device only once Use Device Location is turned on.
 /// Annotations (its constant or its cable) reaches the `origamiMapPins` patch beside them.
@@ -69,6 +70,8 @@ nonisolated extension OrigamiGraph {
             patch.inputs["useDeviceLocation"] = .bool(false)
             var drawsScale = false
             var showsUser = false
+            // MapViewLayerPatch's Show Compass is on unless the file turns it off.
+            var showsCompass = true
             for input in source.inputs {
                 if let port = Self.mapViewInput(input) {
                     routedInputs[id, default: [:]][input.id] = .init(node: patch.id, port: port)
@@ -99,8 +102,8 @@ nonisolated extension OrigamiGraph {
                         warnings.append("Map View “\(layer.name)” doesn’t show pins \(Self.quoted(literal.onlyOrigami)) that Origami shows.")
                     }
                 case (12007, _), (0, "Show Compass"):
-                    // MapKit shows its compass only on a rotated map, and this one never rotates.
-                    break
+                    // MapKit shows its compass only on a turned map; Tango draws none.
+                    showsCompass = cabled(input) || (values[input.id] ?? input.defaultValue)?.boolValue != false
                 default:
                     continue
                 }
@@ -113,7 +116,10 @@ nonisolated extension OrigamiGraph {
             generated.append(patch)
             generated += added
             cables += attached.cables
-            warnings.append("Map View “\(layer.name)” shows a picture of its map drawn once the region settles, and moves it while you pan, scroll, pinch or double-tap. Rotating and tilting aren’t supported, and snapshots and offline viewers draw no map.")
+            warnings.append("Map View “\(layer.name)” shows a picture of its map drawn once the region settles, and moves it while you pan, scroll, pinch, turn two fingers or double-tap. Tilting isn’t supported, and snapshots and offline viewers draw no map.")
+            if showsCompass {
+                warnings.append("Map View “\(layer.name)” draws no compass (Show Compass) when it is turned. Its Map Rotation output says how far it is turned.")
+            }
             if drawsScale {
                 warnings.append("“\(layer.name)” uses Tango’s scale in the top left corner instead of MapKit’s scale. Change Scale Units or turn off Show Scale on the Map View patch.")
             }

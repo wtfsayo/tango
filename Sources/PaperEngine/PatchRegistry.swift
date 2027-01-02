@@ -47,7 +47,7 @@ public struct PatchRegistry: Sendable {
     /// Nor is a patch whose extension is missing or switched off offered.
     public var library: [PatchDefinition] {
         ordered.filter {
-            $0.kind != "scroll" && $0.kind != "origamiLayerInfo" && $0.kind != "origamiHover" && $0.kind != "origamiGesture"
+            $0.kind != "scroll"
                 && $0.kind != "origamiImageInfo" && $0.kind != StandardPatches.origamiScreenEdgeSwipe.kind
                 && $0.kind != "origamiResourceInfo" && $0.kind != "origamiOptionSwitch"
                 && $0.kind != "origamiHapticPlayer" && $0.kind != "origamiVibrate"
@@ -119,9 +119,19 @@ public struct PatchRegistry: Sendable {
             return node.origamiScript?.ports ?? Script.interface(of: node.script ?? "").ports
         }
         guard let definition = definitions[node.kind] else { return NodePorts() }
+        func applyEnumOptions(to inputs: inout [Port]) {
+            guard let labels = node.origamiInputOptions else { return }
+            for index in inputs.indices {
+                let port = inputs[index]
+                guard port.type == .number, port.options.isEmpty, let options = labels[port.id] else { continue }
+                inputs[index] = Port(id: port.id, name: port.name, type: port.type, defaultValue: port.defaultValue, options: options)
+            }
+        }
         if let math = node.origamiArithmetic, OrigamiArithmetic.Operation(rawValue: node.kind) != nil,
            let variable = definition.variableInputs {
-            return math.ports(count: inputCount(for: node, variable))
+            var ports = math.ports(count: inputCount(for: node, variable))
+            applyEnumOptions(to: &ports.inputs)
+            return ports
         }
         let generic = valueType(for: node)
         func resolve(_ spec: PortSpec) -> Port {
@@ -176,6 +186,7 @@ public struct PatchRegistry: Sendable {
             inputs.append(Port(id: "spellcheck", name: "Enable Spellcheck", type: .bool, defaultValue: .bool(false)))
             outputs.append(Port(id: "keyboardHeight", name: "Keyboard Height", type: .number, defaultValue: .number(0)))
         }
+        applyEnumOptions(to: &inputs)
         return NodePorts(inputs: inputs, outputs: outputs)
     }
 
@@ -239,7 +250,14 @@ public struct PatchRegistry: Sendable {
 
     /// The literal an unconnected input currently holds.
     public func literal(for port: Port, of node: PatchNode) -> Value {
-        node.inputs[port.id]?.coerced(to: port.type) ?? port.defaultValue
+        if let value = node.inputs[port.id]?.coerced(to: port.type) { return value }
+        if port.id == OrigamiLayerTarget.port {
+            if node.readsAttachedLayer { return .text(node.layerID?.uuidString ?? "missing") }
+            if node.kind == "origamiHover" || node.kind == "origamiGesture" || node.kind == "scroll", let attached = node.layerID {
+                return .text(attached.uuidString)
+            }
+        }
+        return port.defaultValue
     }
 
     /// How tall a patch that is not a view is drawn, for finding room beside it.

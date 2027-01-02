@@ -1,6 +1,22 @@
 import Foundation
 import PaperModel
 
+/// The destination retained with a photo's AVFoundation settings ID until its callback.
+package enum CameraPhoto: Sendable, Equatable {
+    case native
+    case image(UUID, CameraFacing)
+
+    package func publish(_ name: String, to runtime: Runtime) {
+        switch self {
+        case .native:
+            runtime.setDevice("camera.photo", .text(name))
+            runtime.deviceEvent("camera.captured")
+        case let .image(request, _):
+            runtime.receiveCameraImage(request, name: name)
+        }
+    }
+}
+
 /// An imported Origami Camera patch's Stream. Origami's Stream is never empty: it names the
 /// live feed while Enable is on and Camera is 0 or 1, and otherwise a placeholder stream
 /// (`CameraPatch::evaluate` in xplat/diamond/Engine/Engine/builtins/media_capture_patches.cpp;
@@ -39,11 +55,10 @@ enum OrigamiCameraStream {
         return frame.isEmpty ? live : frame
     }
 
-    /// Whether an item's Capture Image takes a photo: only an enabled item naming a camera
-    /// (`CameraPatch::evaluate`), and never with the other camera than the one it names.
-    static func captures(enabled: Bool, camera: Double, running: CameraFacing?) -> Bool {
-        guard enabled, let facing = facing(camera) else { return false }
-        return running == nil || running == facing
+    /// The request belongs to the row's state slot, including inside a repeated component.
+    struct Capture: Sendable {
+        let id = UUID()
+        let facing: CameraFacing
     }
 
     /// What the Camera patches ask of the player's camera: which one, and its Quality.
@@ -177,6 +192,44 @@ public enum OrigamiVideoFillStyle {
     }
 }
 
+/// An imported Origami Snapshot (builtin 7109).
+public enum OrigamiSnapshot {
+    public static let kind = "origamiSnapshot"
+
+    /// The request a row waits on: one per Sample, so every capture has a picture of its own
+    /// and a row that was dropped and made again never names an earlier row's picture.
+    struct Request: Sendable {
+        let id = UUID()
+    }
+
+    /// The name the host keeps a completed request's picture under.
+    public static func name(for request: UUID) -> String { "ai:snapshot:\(request.uuidString)" }
+}
+
+/// Where a patch's row runs, as Origami's patch index path keys a row's host work
+/// (SnapshotPatch.cpp: `PatchIndexPathSharedAsyncPromiseKey(ctx.patchIndexPathAtLoopIndex(loopIndex))`):
+/// the node (each component instance has its own), the component copy, and the row. Rows
+/// and copies that share an Identity literal still name their own pictures and requests.
+package struct OrigamiMediaPath: Sendable, Hashable {
+    var node: NodeID?
+    /// The copy's `CopyFrame` ID, unique while it lives, and its position in the run.
+    var copyID: Int?
+    var copyIndex: Int?
+    var row = 0
+
+    /// `identity` with the path after it.
+    func key(_ identity: String) -> String {
+        var key = identity
+        if let node { key += "/\(node.uuidString)" }
+        if let copyID { key += "/c\(copyID)" }
+        return key + "/r\(row)"
+    }
+
+    /// Which repetition of a view this row names: its copy's inside a component copy, its
+    /// row otherwise. A view shown once is the same at every index (`LayerRenderer.snapshot`).
+    var instance: Int { copyIndex ?? row }
+}
+
 extension StandardPatches {
     struct OrigamiSliderState: Sendable {
         var value: Double
@@ -198,6 +251,12 @@ extension StandardPatches {
 
     static let origamiMedia: [PatchDefinition] = [
         VideoStream.definition,
+        PatchDefinition(
+            kind: "origamiVideoInfo", name: "Video Info", category: .media,
+            summary: "Reads a video’s duration and current time from the previous frame.",
+            inputs: [PortSpec(OrigamiLayerTarget.port, "Layer", .text, .text(""))],
+            outputs: [PortSpec("duration", "Duration", .number), PortSpec("time", "Current Time", .number)]
+        ),
         OrigamiKeyframes1.definition,
         PatchDefinition(
             kind: "origamiCameraSample", name: "Sample Camera", category: .media,
@@ -210,9 +269,7 @@ extension StandardPatches {
                 // Sample and Hold keeps the stream itself; a placeholder has no frame to freeze.
                 ctx.outputs[0] = .text(ctx.text(0))
             } else if ctx.bool(1), !ctx.text(0).isEmpty {
-                let count = (ctx.state(as: Int.self) ?? 0) + 1
-                ctx.state = count
-                let name = "ai:camera-sample:\(ctx.text(3)):\(count)"
+                let name = "ai:camera-sample:\(ctx.mediaPath.key(ctx.text(3))):\(UUID().uuidString)"
                 ctx.effects.append(.freezeImage(source: ctx.text(0), name: name))
                 ctx.outputs[0] = .text(name)
             } else if ctx.bool(1) || ctx.pulse(2) {
@@ -226,12 +283,28 @@ extension StandardPatches {
                      PortSpec("frame", "Live Stream", .text), PortSpec("capture", "Capture Image", .pulse),
                      // CameraPatch's Quality defaults to Medium (media_capture_patches.cpp).
                      PortSpec("quality", "Quality", .number, .number(1))],
-            outputs: [PortSpec("stream", "Stream", .text)]
+            outputs: [PortSpec("stream", "Stream", .text), PortSpec("image", "Image", .text)]
         ) { ctx in
             let running = ctx.runningCamera
             ctx.outputs[0] = .text(OrigamiCameraStream.stream(enabled: ctx.bool(0), camera: ctx.number(1), frame: ctx.text(2), running: running))
-            if ctx.pulse(3), OrigamiCameraStream.captures(enabled: ctx.bool(0), camera: ctx.number(1), running: running) {
-                ctx.effects.append(.capturePhoto)
+            // Like CameraPatch's imageID_, the last successful still survives disabling
+            // and subsequent requests. Only a pending request can be cancelled.
+            guard ctx.bool(0), let facing = OrigamiCameraStream.facing(ctx.number(1)), running == nil || running == facing else {
+                ctx.state = nil
+                return
+            }
+            if let capture = ctx.state as? OrigamiCameraStream.Capture {
+                if capture.facing != facing {
+                    ctx.state = nil
+                } else if let name = ctx.cameraImage {
+                    ctx.outputs[1] = .text(name)
+                    ctx.state = nil
+                }
+            }
+            if ctx.pulse(3) {
+                let capture = OrigamiCameraStream.Capture(facing: facing)
+                ctx.state = capture
+                ctx.effects.append(.captureImage(capture.id, facing))
             }
         },
         PatchDefinition(
@@ -259,27 +332,34 @@ extension StandardPatches {
                      PortSpec("showPOI", "Show POI", .bool, .bool(true)), PortSpec("identity", "Identity", .text)],
             outputs: [PortSpec("image", "Image", .text)]
         ) { ctx in
-            let count = (ctx.state(as: Int.self) ?? 0) + 1
-            ctx.state = count
-            let id = ctx.text(5)
-            let name = "ai:map:\(id):\(count)"
+            // Cancellation follows the row. Pictures must outlive a restart or row reuse.
+            let id = ctx.mediaPath.key(ctx.text(5))
+            let name = "ai:map:\(id):\(UUID().uuidString)"
             ctx.outputs[0] = .text(name)
             ctx.effects.append(.mapSnapshot(id: id, name: name, center: ctx.point(0), span: ctx.point(1),
                                             size: .init(width: ctx.number(2), height: ctx.number(3)), showPOI: ctx.bool(4)))
         },
         PatchDefinition(
-            kind: "origamiSnapshot", name: "Snapshot", category: .media,
+            kind: OrigamiSnapshot.kind, name: "Snapshot", category: .media,
             summary: "Captures the selected view when Sample pulses.",
             inputs: [PortSpec("layer", "Layer", .text), PortSpec("sample", "Sample", .pulse),
                      PortSpec("identity", "Identity", .text)],
             outputs: [PortSpec("image", "Image", .text)]
         ) { ctx in
-            guard ctx.pulse(1), !ctx.text(0).isEmpty else { return }
-            let count = (ctx.state(as: Int.self) ?? 0) + 1
-            ctx.state = count
-            let name = "ai:snapshot:\(ctx.text(2)):\(count)"
-            ctx.outputs[0] = .text(name)
-            ctx.effects.append(.snapshot(layer: ctx.text(0), name: name))
+            // SnapshotPatch.cpp: each loop index requests on its own Sample, cancelling the
+            // request it still waited on, and captures the layer its Layer loop names at that
+            // index (`layerPatchIndexPathFromLoop`); an empty Layer is the root. Image keeps the
+            // last capture until the host completes the request (COMPLETED), and an error
+            // (ERROR) empties it. An answer to a request the row no longer waits on is ignored.
+            if ctx.pulse(1) {
+                let request = OrigamiSnapshot.Request()
+                ctx.state = request
+                ctx.effects.append(.snapshot(layer: ctx.text(0), instance: ctx.mediaPath.instance, request: request.id))
+            } else if let result = ctx.snapshotResult {
+                ctx.outputs[0] = .text(result.succeeded ? OrigamiSnapshot.name(for: result.request) : "")
+                ctx.state = nil
+                ctx.tookSnapshotResult = true
+            }
         },
         PatchDefinition(
             kind: "origamiSlider", name: "Slider", category: .input,

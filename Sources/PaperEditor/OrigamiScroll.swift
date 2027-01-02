@@ -3,6 +3,22 @@ import PaperModel
 import PaperEngine
 
 nonisolated extension OrigamiGraph {
+    // ScrollPatch.h: the same port names drive binding, geometry and cable routing.
+    static func scrollPortName(_ tag: UInt64) -> String? {
+        switch tag {
+        case 1: "Enable"
+        case 100: "Content Layer"
+        case 1000: "X"
+        case 1001: "Y"
+        case 1010: "Scroll X"
+        case 1011: "Scroll Y"
+        case 1020: "Page X"
+        case 1021: "Page Y"
+        case 1050: "Settings"
+        default: nil
+        }
+    }
+
     func handlesScroll(_ source: SourcePatch) -> Bool {
         source.prototype == "builtin.layer.scroll.settings" || source.prototype == "origami.DragSettings"
             || source.prototype == "com.facebook.jonathanhammond.jonhammondsystem.Scrollaway2"
@@ -91,7 +107,10 @@ nonisolated extension OrigamiGraph {
                     }
                 }
                 nodes[id] = updated
+                // A cabled Content Layer is measured, with its parent, from the layer it names
+                // each frame; the sizes of the layer the file stores would be the wrong ones.
                 if let contentInput = source.inputs.first(where: { $0.name == "Content Layer" }),
+                   !connections.contains(where: { $0.2 == id && $0.3 == contentInput.id }),
                    let target = targets[contentInput.id], let content = layers[target],
                    let parent = parents[content.id], let viewport = viewNodes[parent] {
                     for (from, to) in [("frameWidth", "viewportWidth"), ("frameHeight", "viewportHeight")] {

@@ -156,6 +156,32 @@ import Testing
         #expect(first == [[.array([.number(0), .number(0), .number(0)]), .bool(true)]])
     }
 
+    @Test func aMissingSourceRowOrDestinationZeroCannotBorrowAnotherCopy() {
+        let a = Layer(name: "A", kind: .view)
+        let b = Layer(name: "B", kind: .view)
+        let screen = Layer(name: "Screen", kind: .screen, children: [a, b])
+        let root = ResolvedLayer(screen, loops: [
+            a.id: [.visible: [.bool(true), .bool(false), .bool(true)],
+                   .position: [10, 20, 30].map { .point(Point2(x: $0, y: 0)) }],
+            b.id: [.visible: [.bool(false), .bool(true)]],
+        ])
+        let zero: Value = .array([.number(0), .number(0), .number(0)])
+        let source = Value.text(a.id.uuidString)
+        var inputs: [[Value]] = [[source], [zero], [.point(.zero)], [.text("")], [.point(.zero)]]
+        let rows = OrigamiSpatialConversion.rows(inputs, in: root)
+        #expect(rows.map { $0[1] } == [.bool(false), .bool(true), .bool(false)])
+        #expect(rows.map { $0[0].arrayValue[0] } == [.number(10), .number(0), .number(30)])
+
+        // A cabled list of IDs still loops with the first layer. Each row
+        // resolves its own pair, always using destination index zero.
+        inputs[0] = [source, .text(b.id.uuidString)]
+        inputs[3] = [.text(b.id.uuidString), source]
+        let alternate = OrigamiSpatialConversion.rows(inputs, in: root)
+        #expect(alternate == [[zero, .bool(true)],
+                              [.array([.number(-10), .number(0), .number(0)]), .bool(false)],
+                              [zero, .bool(true)]])
+    }
+
     @Test func conversionUsesFirstInstanceOfRepeatedDestination() {
         var source = Layer(name: "Source", kind: .view)
         source.set(.size, .size(Size2(width: 10, height: 10)))

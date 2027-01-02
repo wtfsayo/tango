@@ -4,7 +4,7 @@ extension PatchGuide {
             "Follows one touch from press to release: the first that lands on the attached view or anything inside it, or with no view the first anywhere. It keeps following that finger after it slides off the view and ignores other fingers until it lifts; a finger already on the view then takes over in the same frame. Turning Enable off lets go of the touch without a Tap and stops the view catching touches for this patch.",
             tip: "Add Translation to a card’s resting position so it follows the finger, and hold Velocity from the frame before release to throw it with a spring.",
             inputs: [
-                "layer": "The view whose touches are followed, by its ID; a cable picks it each frame. Empty follows a touch anywhere.",
+                "layer": "Choose a view, or Screen to follow a touch anywhere. A cable overrides the choice while connected.",
                 "enabled": "When off, every output is off or zero and the view stops catching touches for this patch.",
             ],
             outputs: [

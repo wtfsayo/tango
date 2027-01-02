@@ -3,12 +3,35 @@ import PaperEngine
 import PaperModel
 
 nonisolated extension OrigamiFlatbuffer {
+    /// FlatBuffers may share vectors and strings. Bound expanded work, not just file size.
+    struct EnumBudget {
+        var entries = 100_000
+        var bytes = 16 * 1024 * 1024
+    }
+
     /// PortEditorData stores enum labels in the port's editorData map, not TypeInfoF.
-    func scriptOptions(_ port: Int) throws -> [String] {
+    func enumOptions(_ port: Int, budget: inout EnumBudget) throws -> [String] {
         guard let editor = try table(port, 5) else { return [] }
-        for entry in try vector(editor, 1) where try string(entry, 0) == "enumOptions" {
-            guard let value = try table(entry, 1), let array = try table(value, 2) else { return [] }
-            return try vector(array, 0).map { try string($0, 5) ?? "" }
+        func entries(_ table: Int, _ slot: Int) throws -> [Int] {
+            let items = try vector(table, slot)
+            guard items.count <= budget.entries else { throw OrigamiImport.Error.invalidGraph }
+            budget.entries -= items.count
+            return items
+        }
+        func text(_ table: Int, _ slot: Int) throws -> String? {
+            let value = try string(table, slot, limit: min(Self.stringLimit, budget.bytes))
+            budget.bytes -= value?.utf8.count ?? 0
+            return value
+        }
+        for entry in try entries(editor, 1) where try text(entry, 0) == "enumOptions" {
+            guard let value = try table(entry, 1), try scalar(value, 0, 1) == 2,
+                  let array = try table(value, 2) else { return [] }
+            var labels: [String] = []
+            for item in try entries(array, 0) {
+                guard try scalar(item, 0, 1) == 6, let label = try text(item, 5) else { return [] }
+                labels.append(label)
+            }
+            return labels
         }
         return []
     }
@@ -30,7 +53,7 @@ nonisolated extension OrigamiGraph.SourcePort {
         }
     }
 
-    func scriptSlot(id: String, buffer: OrigamiFlatbuffer) throws -> OrigamiScript.Slot? {
+    func scriptSlot(id: String, buffer: OrigamiFlatbuffer, budget: inout OrigamiFlatbuffer.EnumBudget) throws -> OrigamiScript.Slot? {
         guard let type = scriptType else { return nil }
         let initial: Value
         if type == .pulse {
@@ -51,7 +74,8 @@ nonisolated extension OrigamiGraph.SourcePort {
         } else {
             initial = defaultValue?.coerced(to: type) ?? Value.defaultValue(for: type)
         }
-        return .init(id: id, name: name, type: type, defaultValue: initial, options: scriptOptions)
+        let options = try enumPort.map { try buffer.enumOptions($0, budget: &budget) } ?? []
+        return .init(id: id, name: name, type: type, defaultValue: initial, options: options)
     }
 }
 
@@ -102,7 +126,7 @@ nonisolated extension OrigamiGraph {
                 for (index, port) in ports.enumerated() {
                     let key = port.tag != 0 && !repeated.contains(port.tag) ? String(port.tag) : (input ? "input" : "output") + String(index)
                     guard port.id != hidden.id, mapped[port.id] == nil,
-                          let slot = try port.scriptSlot(id: key, buffer: buffer) else {
+                          let slot = try port.scriptSlot(id: key, buffer: buffer, budget: &enumBudget) else {
                         warnings.append("“\(name)” (patch \(id)) has an unsupported or ambiguous script port \(port.id) (type \(port.type.map(String.init) ?? "unknown")). The patch was omitted.")
                         return nil
                     }

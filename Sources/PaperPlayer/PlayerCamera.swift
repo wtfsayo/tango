@@ -103,8 +103,7 @@ final class SessionWatch {
 final class PlayerCamera: NSObject {
     /// Hands a value to the runtime, as `PlayerDevice` does.
     private let report: (String, Value) -> Void
-    /// A photo arrived, as the `camera.captured` pulse.
-    private let captured: () -> Void
+    private let captured: (CameraPhoto, String) -> Void
     /// Keeps a photo and names it. The host's `PictureStore` keeps them, so a prototype
     /// closed and opened again (a new view on the same host) still shows its photos.
     private let keep: (CGImage) -> String
@@ -137,7 +136,7 @@ final class PlayerCamera: NSObject {
     /// The live picture, for Camera views. nil until the camera is set up.
     private(set) var previewLayer: AVCaptureVideoPreviewLayer?
 
-    init(report: @escaping (String, Value) -> Void, captured: @escaping () -> Void, keep: @escaping (CGImage) -> String) {
+    init(report: @escaping (String, Value) -> Void, captured: @escaping (CameraPhoto, String) -> Void, keep: @escaping (CGImage) -> String) {
         self.report = report
         self.captured = captured
         self.keep = keep
@@ -232,7 +231,7 @@ final class PlayerCamera: NSObject {
         setAvailable(false)
     }
 
-    func capture() {
+    func capture(_ destination: CameraPhoto) {
         // Only a running session with a live picture takes one: AVFoundation stops the app
         // when asked for a photo with no active video connection.
         guard isAvailable, let photoOutput, session?.isRunning == true,
@@ -241,7 +240,7 @@ final class PlayerCamera: NSObject {
         // The player is held upright: the photo is too.
         if connection.isVideoRotationAngleSupported(90) { connection.videoRotationAngle = 90 }
         let settings = AVCapturePhotoSettings()
-        selection.capturing(settings.uniqueID)
+        guard selection.capturing(settings.uniqueID, for: destination) else { return }
         photoOutput.capturePhoto(with: settings, delegate: self)
     }
 
@@ -268,20 +267,26 @@ final class PlayerCamera: NSObject {
         onChange?()
     }
 
-    fileprivate func received(photo data: Data, id: Int64) {
+    fileprivate func received(photo data: Data?, id: Int64) {
         // A photo a session taken down since took (the camera switched or stopped) is not reported.
-        guard selection.took(id) else { return }
+        guard let destination = selection.took(id), let data else { return }
         // Decoded upright: a phone's photo is stored turned, with its orientation written.
         guard let image = PictureStore.decode(data) else { return }
-        report("camera.photo", .text(keep(image)))
-        captured()
+        captured(destination, keep(image))
         onChange?()
     }
 }
 
 extension PlayerCamera: AVCapturePhotoCaptureDelegate {
+    // A failed capture can finish without a processing callback.
+    nonisolated func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor settings: AVCaptureResolvedPhotoSettings, error: Error?) {
+        guard error != nil else { return }
+        let id = settings.uniqueID
+        Task { @MainActor [weak self] in self?.received(photo: nil, id: id) }
+    }
+
     nonisolated func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
-        guard let data = photo.fileDataRepresentation() else { return }
+        let data = error == nil ? photo.fileDataRepresentation() : nil
         let id = photo.resolvedSettings.uniqueID
         Task { @MainActor [weak self] in self?.received(photo: data, id: id) }
     }

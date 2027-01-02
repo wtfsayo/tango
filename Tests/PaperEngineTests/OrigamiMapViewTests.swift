@@ -65,6 +65,41 @@ import Testing
         return Point2(x: OrigamiMapProjection.latitude(y: y), y: longitude)
     }
 
+    /// A turn of `rotation` degrees, and the map points a point of the view covers, from the
+    /// span of the north-up area around the turned view.
+    static func turn(_ rotation: Double, span: Point2) -> (cos: Double, sin: Double, perPoint: Double) {
+        let angle = rotation * .pi / 180, c = cos(angle), s = sin(angle)
+        return (c, s, span.y / 360 * OrigamiMapProjection.world / (size.width * abs(c) + size.height * abs(s)))
+    }
+
+    /// The latitude and longitude under a point of a view turned `rotation` degrees
+    /// clockwise, from the region it reports.
+    static func coordinate(at point: Point2, center: Point2, span: Point2, rotation: Double) -> Point2 {
+        let (c, s, perPoint) = turn(rotation, span: span)
+        let dx = point.x - size.width / 2, dy = point.y - size.height / 2
+        let x = OrigamiMapProjection.x(longitude: center.y) + (c * dx + s * dy) * perPoint
+        let y = OrigamiMapProjection.y(latitude: center.x) + (c * dy - s * dx) * perPoint
+        return Point2(x: OrigamiMapProjection.latitude(y: y), y: OrigamiMapProjection.longitude(x: x))
+    }
+
+    /// Where a latitude and longitude is in a view turned `rotation` degrees clockwise.
+    static func point(of coordinate: Point2, center: Point2, span: Point2, rotation: Double) -> Point2 {
+        let (c, s, perPoint) = turn(rotation, span: span)
+        let world = OrigamiMapProjection.world
+        var dx = OrigamiMapProjection.x(longitude: coordinate.y) - OrigamiMapProjection.x(longitude: center.y)
+        dx -= (dx / world).rounded() * world
+        let ux = dx / perPoint
+        let uy = (OrigamiMapProjection.y(latitude: coordinate.x) - OrigamiMapProjection.y(latitude: center.x)) / perPoint
+        return Point2(x: size.width / 2 + c * ux - s * uy, y: size.height / 2 + s * ux + c * uy)
+    }
+
+    /// One place on the Earth: longitudes a whole turn apart are the same.
+    static func same(_ a: Point2, _ b: Point2, _ tolerance: Double = 1e-9) -> Bool {
+        var dy = a.y - b.y
+        dy -= (dy / 360).rounded() * 360
+        return abs(a.x - b.x) < tolerance && abs(dy) < tolerance
+    }
+
     func drag(_ map: Map, from start: Point2, to end: Point2, frames: Int, pulses: inout Int) {
         for step in 1...frames {
             let t = Double(step) / Double(frames)
@@ -274,6 +309,301 @@ import Testing
         }
         #expect(abs(final.y - target.y) < 1e-9 && abs(final.x - target.x) < 1e-9)
         #expect(map.requests().count == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func aTurningPinchRotatesTheMapAboutTheFingersAndEverythingOnItFollows(repeated: Bool) throws {
+        var map = make(["showScale": .bool(true), "userLocationMode": .number(1), "useDeviceLocation": .bool(true)])
+        var corner = Self.corner
+        if repeated {
+            var document = map.document
+            let view = try #require(document.graph.viewNode(layer: map.layer))
+            corner.y = 350
+            let positions = document.graph.add(PatchNode(kind: "loopBuilder",
+                inputs: ["value0": .number(Self.corner.y), "value1": .number(corner.y)], valueType: .number, inputCount: 2))
+            document.graph.connect(from: .init(node: positions, port: "loop"), to: .init(node: view.id, port: "y"))
+            let reopened = try Document.decode(from: document.encoded())
+            map = Map(document: reopened, runtime: Runtime(document: reopened), patch: map.patch, layer: map.layer)
+            for _ in 0..<4 { map.runtime.tick(dt: frame) }
+        }
+        let row = repeated ? 1 : 0
+        func values(_ port: String) -> [Value] { map.runtime.outputValues(.init(node: map.patch, port: port)) }
+        func value(_ port: String) -> Value { values(port)[row] }
+        func region() -> (center: Point2, span: Point2, rotation: Double) {
+            (value("visibleCenter").pointValue, value("visibleSpan").pointValue, value("rotation").numberValue)
+        }
+        try #require(values("visibleCenter").count == row + 1)
+        let other = (center: values("visibleCenter")[0], span: values("visibleSpan")[0])
+        let start = region()
+        #expect(start.rotation == 0)
+        let fix = Self.coordinate(at: Point2(x: 210, y: 70), center: start.center, span: start.span, rotation: 0)
+        Self.locate(map.runtime, fix)
+        for _ in 0..<2 { map.runtime.tick(dt: frame) }
+        _ = map.requests()
+
+        /// The location dot and the scale agree with the region and the turn the map reports.
+        func expectAgreement(sourceLocation: SourceLocation = #_sourceLocation) throws {
+            let (center, span, rotation) = region()
+            let half = OrigamiMapView.userDotSize / 2
+            let dot = Point2(x: value("userX").numberValue + half, y: value("userY").numberValue + half)
+            #expect(value("showsUserLocation") == .bool(true), sourceLocation: sourceLocation)
+            #expect(Self.near(dot, Self.point(of: fix, center: center, span: span, rotation: rotation), 1e-6),
+                    sourceLocation: sourceLocation)
+            let copy = Self.copies(of: map.layer, in: map.runtime.resolved)[row]
+            let ring = try #require(copy.children.first { $0.name == "User Location" }, sourceLocation: sourceLocation)
+            #expect(ring.rotation == 0 && Self.near(ring.origin + Point2(x: half, y: half), dot, 1e-6),
+                    "the dot stays upright on the fix", sourceLocation: sourceLocation)
+            // The scale measures what a point of the view covers, which a turn doesn't change.
+            let perPoint = Self.turn(rotation, span: span).perPoint * 2 * .pi * 6_378_137 * cos(center.x * .pi / 180)
+                / OrigamiMapProjection.world
+            let meters = value("scaleDistance").numberValue
+            #expect(value("showsScale") == .bool(true) && abs(value("scaleWidth").numberValue * perPoint - meters) < 1e-9 * meters,
+                    sourceLocation: sourceLocation)
+        }
+        try expectAgreement()
+        let before = Self.turn(0, span: start.span).perPoint
+        let anchor = Point2(x: 60, y: 50)
+        let under = Self.coordinate(at: anchor, center: start.center, span: start.span, rotation: 0)
+        map.runtime.send(.pinchBegan(corner + anchor))
+        map.runtime.tick(dt: frame)
+        // A trackpad's turn, which the host has already recognized, counts from its first
+        // degree, past whole turns and back, about the fingers.
+        for (scale, turned, expected) in [(1.0, 4.0, 4.0), (1.5, 35, 35), (1.5, 400, 40), (1.5, -100, 260)] {
+            map.runtime.send(.pinchChanged(scale: scale, rotation: turned))
+            map.runtime.tick(dt: frame)
+            #expect(values("regionChanged") == (repeated ? [.pulse(false), .pulse(true)] : [.pulse(true)]))
+            let (center, span, rotation) = region()
+            #expect(abs(rotation - expected) < 1e-9)
+            #expect(Self.same(Self.coordinate(at: anchor, center: center, span: span, rotation: rotation), under))
+            #expect(abs(Self.turn(rotation, span: span).perPoint - before / scale) < 1e-9 * before)
+            try expectAgreement()
+            if repeated {
+                #expect(values("rotation")[0] == .number(0))
+                #expect(values("visibleCenter")[0] == other.center && values("visibleSpan")[0] == other.span)
+            }
+        }
+        map.runtime.send(.pinchEnded)
+        #expect(map.runtime.settle(within: 2))
+
+        // One picture, north up, of the area around the turned view, at that area's size.
+        let requests = map.requests()
+        try #require(requests.count == 1)
+        let request = requests[0]
+        let (center, span, rotation) = region()
+        let (c, s, _) = Self.turn(rotation, span: span)
+        let around = Size2(width: 300 * abs(c) + 200 * abs(s), height: 300 * abs(s) + 200 * abs(c))
+        #expect(abs(request.size.width - around.width) < 1e-6 && abs(request.size.height - around.height) < 1e-6)
+        let drawn = OrigamiMapProjection.region(of: request.rect)
+        #expect(Self.same(drawn.center, center, 1e-12) && abs(drawn.span.y - span.y) < 1e-12 && abs(drawn.span.x - span.x) < 1e-12)
+        map.runtime.pictureMetadata = {
+            $0 == request.name ? PictureMetadata(size: Size2(width: around.width * 2, height: around.height * 2), scale: 2) : nil
+        }
+        map.runtime.setNeedsFrame()
+        for _ in 0..<2 { map.runtime.tick(dt: frame) }
+        #expect(value("image") == .text(request.name) && value("loading") == .bool(false))
+        // It is turned with the map about the middle of the view.
+        let shown = try #require(Self.copies(of: map.layer, in: map.runtime.resolved)[row].children.first { $0.name == "Map" })
+        #expect(abs(shown.rotation - 260) < 1e-9)
+        #expect(abs(shown.size.width - around.width) < 1e-6 && abs(shown.size.height - around.height) < 1e-6)
+        #expect(Self.near(shown.origin + Point2(x: shown.size.width / 2, y: shown.size.height / 2), Point2(x: 150, y: 100), 1e-6))
+
+        // A double tap centers on the place tapped and zooms in 2×, keeping the turn.
+        let tapped = Point2(x: 240, y: 30)
+        let target = Self.coordinate(at: tapped, center: center, span: span, rotation: rotation)
+        for _ in 0..<2 {
+            map.runtime.send(.touchBegan(id: 0, corner + tapped))
+            map.runtime.tick(dt: frame)
+            map.runtime.send(.touchEnded(id: 0, corner + tapped))
+            map.runtime.tick(dt: frame)
+        }
+        #expect(map.runtime.settle(within: 2))
+        let final = region()
+        #expect(Self.same(final.center, target) && abs(final.rotation - 260) < 1e-9)
+        #expect(abs(final.span.y - span.y / 2) < 1e-9)
+        try expectAgreement()
+        #expect(map.requests().count == 1)
+    }
+
+    @Test func twoFingersPanZoomAndTurnTheMapAboutThePlaceBetweenThem() throws {
+        let map = make()
+        _ = map.requests()
+        let nodes = map.document.graph.nodes
+        let pan = try #require(nodes.first { $0.kind == PatchKind.pan && $0.layerID == map.layer }).id
+        let pinch = try #require(nodes.first { $0.kind == PatchKind.pinch && $0.layerID == map.layer }).id
+        func gesture(_ node: NodeID, _ port: String) -> Value { map.runtime.outputValue(PortRef(node: node, port: port)) ?? .number(.nan) }
+        // The fingers move together, spread apart and turn a sixth of a turn clockwise.
+        func fingers(_ t: Double) -> (Point2, Point2, Point2) {
+            let middle = Self.middle + Point2(x: 40 * t, y: -30 * t)
+            let angle = t * .pi / 3, reach = 50 + 40 * t
+            let arm = Point2(x: cos(angle) * reach, y: sin(angle) * reach)
+            return (middle - arm, middle + arm, middle)
+        }
+        let (first, second, _) = fingers(0)
+        map.runtime.send(.touchBegan(id: 0, first))
+        map.runtime.send(.touchBegan(id: 1, second))
+        map.runtime.tick(dt: frame)
+        var held: Point2?, scale = 1.0, perPoint = 0.0
+        var checked = 0, pulses = 0
+        var last = first
+        var lastSecond = second
+        for step in 1...60 {
+            let (a, b, middle) = fingers(Double(step) / 60)
+            (last, lastSecond) = (a, b)
+            map.runtime.send(.touchChanged(id: 0, a))
+            map.runtime.send(.touchChanged(id: 1, b))
+            map.runtime.tick(dt: frame)
+            if map.out("regionChanged").pulseValue { pulses += 1 }
+            // From when the map both pans and pinches, the place between the fingers stays under them.
+            guard gesture(pan, "panning").boolValue, gesture(pinch, "pinching").boolValue else { continue }
+            let center = map.out("visibleCenter").pointValue, span = map.out("visibleSpan").pointValue
+            let rotation = map.out("rotation").numberValue
+            let under = Self.coordinate(at: middle - Self.corner, center: center, span: span, rotation: rotation)
+            if let held {
+                #expect(Self.same(under, held), "step \(step)")
+                checked += 1
+            } else {
+                held = under
+                scale = gesture(pinch, "scale").numberValue
+                perPoint = Self.turn(rotation, span: span).perPoint
+            }
+        }
+        #expect(checked > 30 && pulses > 30)
+        // The map's Pinch counts its turn from the 5° slop since both fingers came down, and
+        // the map turns by all of it: the slop is waited for once.
+        let turned = gesture(pinch, "rotation").numberValue
+        #expect(abs(turned - (60 - GestureMetrics.rotationSlop)) < 1e-6)
+        let rotation = map.out("rotation").numberValue
+        #expect(abs(rotation - turned) < 1e-9)
+        let zoomed = Self.turn(rotation, span: map.out("visibleSpan").pointValue).perPoint
+        #expect(abs(zoomed - perPoint * scale / gesture(pinch, "scale").numberValue) < 1e-9 * perPoint)
+        #expect(map.requests().isEmpty, "no picture while the fingers move")
+
+        // One finger lifts: the pinch ends, the map doesn't jump, and it follows the finger left.
+        let before = map.out("visibleCenter")
+        map.runtime.send(.touchEnded(id: 1, lastSecond))
+        map.runtime.tick(dt: frame)
+        #expect(!gesture(pinch, "pinching").boolValue && gesture(pan, "panning").boolValue)
+        #expect(map.out("visibleCenter") == before && map.out("rotation") == .number(rotation))
+        let span = map.out("visibleSpan").pointValue
+        let under = Self.coordinate(at: last - Self.corner, center: before.pointValue, span: span, rotation: rotation)
+        var finger = last
+        for step in 1...10 {
+            finger = last + Point2(x: 3 * Double(step), y: 4 * Double(step))
+            map.runtime.send(.touchChanged(id: 0, finger))
+            map.runtime.tick(dt: frame)
+            let moved = Self.coordinate(at: finger - Self.corner, center: map.out("visibleCenter").pointValue,
+                                        span: map.out("visibleSpan").pointValue, rotation: map.out("rotation").numberValue)
+            #expect(Self.same(moved, under), "one finger, step \(step)")
+        }
+
+        // Lifted, the map coasts without turning and asks for one picture where it stops.
+        map.runtime.send(.touchEnded(id: 0, finger))
+        #expect(map.runtime.settle(within: 5))
+        #expect(map.out("rotation") == .number(rotation))
+        #expect(map.requests().count == 1)
+    }
+
+    @Test func aTwistAloneTurnsTheMapFromItsFirstDegreeWithoutZoomingOrMoving() throws {
+        let map = make()
+        let pinch = try #require(map.document.graph.nodes.first { $0.kind == PatchKind.pinch && $0.layerID == map.layer }).id
+        func gesture(_ port: String) -> Value { map.runtime.outputValue(PortRef(node: pinch, port: port)) ?? .number(.nan) }
+        // Two fingers 120 points apart turn about the middle of the map, never spreading.
+        func fingers(_ degrees: Double) -> (Point2, Point2) {
+            let arm = Point2(x: cos(degrees * .pi / 180) * 60, y: sin(degrees * .pi / 180) * 60)
+            return (Self.middle - arm, Self.middle + arm)
+        }
+        let start = fingers(0)
+        map.runtime.send(.touchBegan(id: 0, start.0))
+        map.runtime.send(.touchBegan(id: 1, start.1))
+        map.runtime.tick(dt: frame)
+        let center = map.out("visibleCenter").pointValue
+        let perPoint = Self.turn(0, span: map.out("visibleSpan").pointValue).perPoint
+        var first: Double?
+        var last = start
+        for step in 1...40 {
+            let degrees = 1.5 * Double(step)
+            last = fingers(degrees)
+            map.runtime.send(.touchChanged(id: 0, last.0))
+            map.runtime.send(.touchChanged(id: 1, last.1))
+            map.runtime.tick(dt: frame)
+            let rotation = map.out("rotation").numberValue
+            guard degrees > GestureMetrics.rotationSlop else {
+                #expect(!gesture("pinching").boolValue && rotation == 0, "within the slop, step \(step)")
+                continue
+            }
+            #expect(gesture("pinching").boolValue, "a turn alone begins the map's Pinch, step \(step)")
+            #expect(abs(gesture("rotation").numberValue - (degrees - GestureMetrics.rotationSlop)) < 1e-6)
+            #expect(abs(rotation - (degrees - GestureMetrics.rotationSlop)) < 1e-6)
+            if first == nil { first = rotation }
+            let span = map.out("visibleSpan").pointValue
+            #expect(Self.same(map.out("visibleCenter").pointValue, center), "turned about the fingers, step \(step)")
+            #expect(abs(Self.turn(rotation, span: span).perPoint - perPoint) < 1e-9 * perPoint, "no zoom, step \(step)")
+        }
+        // The frame the Pinch began already turned the map by what it had past the slop.
+        #expect(abs((first ?? 0) - 1) < 1e-6)
+
+        // Lifting one finger leaves the map as it is.
+        let turned = map.out("rotation"), held = map.out("visibleCenter")
+        map.runtime.send(.touchEnded(id: 1, last.1))
+        map.runtime.tick(dt: frame)
+        #expect(!gesture("pinching").boolValue)
+        #expect(map.out("rotation") == turned && map.out("visibleCenter") == held)
+        map.runtime.send(.touchEnded(id: 0, last.0))
+        #expect(map.runtime.settle(within: 2))
+        #expect(map.out("rotation") == turned && map.out("visibleCenter") == held)
+    }
+
+    @Test func aMapSavedWithoutTheRotationCableStillZoomsAboutTheFingersAndNeverTurns() throws {
+        let map = make()
+        var document = map.document
+        // As a map imported before it turned: no Pinch Rotation, and nothing reads Map Rotation.
+        for cable in document.graph.connections
+        where ["pinchRotation", "panTranslation"].contains(cable.to.port) || (cable.from.node == map.patch && cable.from.port == "rotation") {
+            document.graph.disconnect(input: cable.to)
+        }
+        let reopened = try Document.decode(from: document.encoded())
+        #expect(!reopened.graph.connections.contains { $0.to.port == "pinchRotation" })
+        let runtime = Runtime(document: reopened)
+        let old = Map(document: reopened, runtime: runtime, patch: map.patch, layer: map.layer)
+        for _ in 0..<4 { runtime.tick(dt: frame) }
+        _ = old.requests()
+        let center = old.out("visibleCenter").pointValue, span = old.out("visibleSpan").pointValue
+        let anchor = Point2(x: 50, y: 50)
+        let under = Self.coordinate(at: anchor, center: center, span: span)
+        runtime.send(.pinchBegan(Self.corner + anchor))
+        runtime.tick(dt: frame)
+        runtime.send(.pinchChanged(scale: 2, rotation: 40))
+        runtime.tick(dt: frame)
+        #expect(old.out("rotation") == .number(0) && old.out("regionChanged") == .pulse(true))
+        let zoomed = old.out("visibleSpan").pointValue
+        #expect(abs(zoomed.y - span.y / 2) < 1e-9)
+        let still = Self.coordinate(at: anchor, center: old.out("visibleCenter").pointValue, span: zoomed)
+        #expect(Self.near(still, under))
+        runtime.send(.pinchEnded)
+        #expect(runtime.settle(within: 2))
+        let requests = old.requests()
+        try #require(requests.count == 1)
+        #expect(requests[0].size == Self.size)
+        runtime.pictureMetadata = { $0 == requests[0].name ? PictureMetadata(size: Size2(width: 600, height: 400), scale: 2) : nil }
+        runtime.setNeedsFrame()
+        for _ in 0..<2 { runtime.tick(dt: frame) }
+        let shown = try #require(runtime.resolved.find(map.layer)?.children.first { $0.name == "Map" })
+        #expect(shown.rotation == 0 && abs(shown.size.width - 300) < 1e-6 && abs(shown.origin.x) < 1e-6)
+
+        // Its Pinch, cabled to no map's Pinch Rotation, is an ordinary one: a turn alone doesn't begin it.
+        let pinch = try #require(reopened.graph.nodes.first { $0.kind == PatchKind.pinch && $0.layerID == map.layer }).id
+        runtime.send(.touchBegan(id: 0, Self.middle - Point2(x: 60, y: 0)))
+        runtime.send(.touchBegan(id: 1, Self.middle + Point2(x: 60, y: 0)))
+        runtime.tick(dt: frame)
+        for step in 1...20 {
+            let angle = Double(step) * 1.5 * .pi / 180
+            let arm = Point2(x: cos(angle) * 60, y: sin(angle) * 60)
+            runtime.send(.touchChanged(id: 0, Self.middle - arm))
+            runtime.send(.touchChanged(id: 1, Self.middle + arm))
+            runtime.tick(dt: frame)
+        }
+        #expect(runtime.outputValue(PortRef(node: pinch, port: "pinching"))?.boolValue == false)
+        #expect(old.out("rotation") == .number(0))
     }
 
     @Test func mapCenterAppliesOnlyWhenItChangesAndEnableStartsOver() {

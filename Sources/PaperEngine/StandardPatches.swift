@@ -14,7 +14,7 @@ enum StandardPatches {
         let services = loops + data + [webSocket] + ai + media + device + HardwarePatches.all + controls + utility
         let interactions = motionPhysics + motionComposition + collectionOperators + particlePatches
         let imported = origamiPresentation + [origamiScreenEdgeSwipe] + origamiSpatial + origamiScroll + origamiSignals + [origamiTouches, origamiVirtualTouch, origamiGesture] + origamiShapes + origamiMedia + origamiDevice
-            + [origamiImageInfo, origamiResourceInfo, origamiTextInputInfo] + origamiAnimation + origamiColor + origamiGradient + origamiTextOperations + [origamiTextSize]
+            + [origamiImageInfo, origamiResourceInfo, origamiTextInputInfo] + origamiAnimation + origamiColor + origamiGradient + origamiTextOperations + [origamiTextSize, origamiFontFace]
             + origamiStructure + origamiBase64 + [origamiNetworkRequest, origamiOpenURL, origamiSpeechSynthesis, origamiMapView, origamiMapPins]
             + origamiWebSocket + origamiBluetooth
             + [origamiQRDetection, origamiFaceDetection, origamiHandDetection, origamiSaliencyDetection] + origamiPhotoLibrary
@@ -113,6 +113,8 @@ enum StandardPatches {
                 PortSpec("contentPadding", "Content Padding", .size),
                 PortSpec("contentAnchor", "Content Anchor", .point),
                 PortSpec("localGeometry", "Local Geometry", .bool, .bool(false)),
+                // Origami's Content Layer: a cable names the layer each frame (`OrigamiLayerTarget`).
+                PortSpec(OrigamiLayerTarget.port, "Content Layer", .text, .text("")),
             ],
             outputs: [
                 PortSpec("offset", "Offset", .number),

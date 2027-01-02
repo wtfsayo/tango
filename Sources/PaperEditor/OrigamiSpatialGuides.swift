@@ -7,7 +7,7 @@ extension PatchGuide {
                       "mask": "Rounded corners as bits 1, 2, 4 and 8."], tags: ["origami", "corners", "radius"]),
         "origamiLayerInfo": PatchGuide(
             "Read where an imported view was in the previous layout, one row per copy. The first frame, and a view that was not there, report the defaults.",
-            inputs: ["layer": "A view ID from a cable, such as another Layer Info's Parent, reads that view instead of the attached one; empty reads the screen."],
+            inputs: ["layer": "Choose a view or Screen. A cable, such as another Layer Info’s Parent, overrides that choice."],
             outputs: ["enabled": "On when the view was in the last layout.",
                       "position": "Top-left a layout parent gave it, or its own position otherwise.",
                       "size": "Its laid-out width and height.",

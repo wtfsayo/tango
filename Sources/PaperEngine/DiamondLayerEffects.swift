@@ -125,7 +125,7 @@ extension LayerEffect {
             switch drawing {
             case nil: "Builds Origami’s \(name) value. Tango keeps the settings but does not draw this filter."
             case .distanceField: "Tango approximates the shape from the view’s alpha. Fill paints the inside, Stroke follows the edge, and Fill Stroke does both. Inverts Shape swaps inside and outside within the view."
-            case .variableBlur: "Tango varies blur by mask alpha, up to 512 pixels. Normalize Edges extends edge pixels. Tango saves Normalize Transparent Edges and Dither but doesn’t apply them."
+            case .variableBlur: "Tango varies blur by mask alpha, up to 512 pixels. Normalize Edges extends edge pixels. Normalize Transparent Edges keeps the view’s own outline and stops clear pixels from darkening the blur. Dither adds a fixed, faint pattern where the mask blurs, to break up banding. Tango approximates all three."
             case .displacement: "Tango samples the view at the mask’s red and green values minus Offset, scaled by Amount in points. Transparent pixels leave it unchanged."
             case .chromaticMap: "Tango shifts red by Offset in points and blue the opposite way. Amount (0–1) and mask opacity control the blend. Green stays in place."
             case .curves: "Tango approximates Curves with evenly spaced samples from 0 to 1. Use [1, 0] to invert a channel or [] to leave it unchanged."
@@ -195,8 +195,8 @@ extension LayerEffect {
                 Diamond(4047, "VariableBlur", "Variable Blur", [
                     Input(1103, "radius", "Radius", .number(10), "", "Blur radius stored in points."), mask,
                     Input(1112, "normalizeEdges", "Normalize Edges", .bool(false), "inputNormalizeEdges", "Adds the edge normalization flag when on."),
-                    Input(1113, "normalizeEdgesTransparent", "Normalize Transparent Edges", .bool(false), "inputNormalizeEdgesTransparent", "Adds the transparent edge normalization flag when on."),
-                    Input(1114, "dither", "Dither", .bool(false), "inputDither", "Adds the dithering flag when on."),
+                    Input(1113, "normalizeEdgesTransparent", "Normalize Transparent Edges", .bool(false), "inputNormalizeEdgesTransparent", "When on, the blur keeps the view’s outline and clear pixels don’t darken its colors."),
+                    Input(1114, "dither", "Dither", .bool(false), "inputDither", "When on, adds a faint fixed pattern where the mask blurs, to reduce banding."),
                 ]),
                 Diamond(4048, "DistanceField", "Distance Field", [
                     Input(1115, "renderMode", "Render Mode", .number(0), "renderMode", "0 for Fill, 1 for Stroke, 2 for Fill Stroke."),

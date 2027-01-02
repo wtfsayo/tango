@@ -10,7 +10,7 @@ import PaperModel
         var heard: [String] = []
         let device = PlayerDevice(
             report: { _, _ in }, appearance: { ("Test iPhone", false, 3) }, haptic: { _ in }, sound: { _, _ in },
-            camera: .init(start: { heard.append("start") }, stop: { heard.append("stop") }, capture: { heard.append("capture") },
+            camera: .init(start: { heard.append("start") }, stop: { heard.append("stop") }, capture: { _ in heard.append("capture") },
                           quality: { heard.append("quality \($0.map(String.init) ?? "none")") })
         )
         // Kept before the camera runs, so it starts configured; asking never starts it.

@@ -102,6 +102,8 @@ import UniformTypeIdentifiers
         let frame = CGRect(x: 0, y: 0, width: 72, height: 24)
         host.layout(in: frame, fills: true, backingScale: 2)
         host.step(frames: 1, of: 0)
+        // The capture reaches Image once the host has completed it, a frame later.
+        host.step(frames: 1, of: 0)
         host.layout(in: frame, fills: true, backingScale: 1)
         let result = try #require(host.renderer.snapshot(layer: tiled.id))
         #expect(pixel(result, 26, 12) == .yellow && pixel(result, 36, 12) == .green)

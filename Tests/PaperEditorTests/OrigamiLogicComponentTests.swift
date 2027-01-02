@@ -62,6 +62,9 @@ import PaperEngine
             return file
         }
 
+        /// An empty list writes the enum subtype without editor data.
+        var enumLabels: [UInt64: [String]] = [:]
+
         /// PortF entries with tag 0, so instances match definition ports by position. `modes`
         /// gives each port its own PortLoopBehavior, in place of `loop` for all of them.
         mutating func ports(_ entries: [PortEntry], in patch: Int, field: Int, loop: UInt64 = 0, modes: [UInt64]? = nil,
@@ -69,7 +72,10 @@ import PaperEngine
             let list = vector(entries.count)
             link(slot(patch, field), list)
             for (index, entry) in entries.enumerated() {
-                let port = table(7, entry.value == nil ? [0, 2, 3, 6] : [0, 2, 3, 4, 6])
+                let labels = enumLabels[entry.id]
+                var fields = entry.value == nil ? [0, 2, 3, 6] : [0, 2, 3, 4, 6]
+                if labels?.isEmpty == false { fields.append(5) }
+                let port = table(7, fields)
                 number(slot(port, 6), modes?[index] ?? loop, 1)
                 place(port, in: list, at: index)
                 number(slot(port, 0), entry.id, 8)
@@ -78,6 +84,19 @@ import PaperEngine
                 let info = table(4, maximum == nil ? [0, 1] : [0, 1, 3])
                 link(slot(port, 3), info)
                 number(slot(info, 0), entry.type, 1)
+                if let labels {
+                    number(slot(info, 1), 2, 1)
+                    if !labels.isEmpty {
+                        let entries = editorArray("enumOptions", count: labels.count, at: slot(port, 5))
+                        for (index, label) in labels.enumerated() {
+                            let item = table(6, [0, 5])
+                            place(item, in: entries, at: index)
+                            number(slot(item, 0), 6, 1)
+                            let text = string(label)
+                            link(slot(item, 5), text)
+                        }
+                    }
+                }
                 if let maximum {
                     let limit = table(2, [0, 1])
                     link(slot(info, 3), limit)
@@ -130,22 +149,29 @@ import PaperEngine
             }
         }
 
-        /// The editor data's "position", in grid units.
-        mutating func position(_ point: Point2, of patch: Int) {
-            let editor = table(2, [1])
-            link(slot(patch, 8), editor)
+        mutating func editorArray(_ name: String, count: Int, at location: Int) -> Int {
+            let editor = table(2, [0, 1])
+            number(slot(editor, 0), 1, 1)
+            link(location, editor)
             let entries = vector(1)
             link(slot(editor, 1), entries)
             let entry = table(2, [0, 1])
             place(entry, in: entries, at: 0)
-            let key = string("position")
+            let key = string(name)
             link(slot(entry, 0), key)
-            let value = table(3, [2])
+            let value = table(3, [0, 2])
+            number(slot(value, 0), 2, 1)
             link(slot(entry, 1), value)
             let array = table(1, [0])
             link(slot(value, 2), array)
-            let pair = vector(2)
-            link(slot(array, 0), pair)
+            let items = vector(count)
+            link(slot(array, 0), items)
+            return items
+        }
+
+        /// The editor data's "position", in grid units.
+        mutating func position(_ point: Point2, of patch: Int) {
+            let pair = editorArray("position", count: 2, at: slot(patch, 8))
             for (index, coordinate) in [point.x, point.y].enumerated() {
                 let item = table(4, [3])
                 place(item, in: pair, at: index)
@@ -342,6 +368,75 @@ import PaperEngine
 
     private func value(_ id: UInt64, in graph: OrigamiGraph, _ runtime: Runtime) -> Value? {
         graph.nodes[id].flatMap { runtime.outputValue(PortRef(node: $0.id, port: "value")) }
+    }
+
+    @Test func publishedEnumChoicesStayOnTheirEditableInputsAfterReopening() throws {
+        var b = Builder()
+        b.enumLabels = [
+            11: [], 101: ["Muted", "Loud"], 15: ["Output only"], 17: ["Idle only"],
+            12: ["Left", "Right"], 111: [],
+            13: ["Slow", "Fast"], 103: ["Definition only"],
+            14: ["Outer"], 141: ["Near", "Far"],
+        ]
+        let file = b.file()
+        let root = b.container(0, prototype: "", kind: 1, count: 2, cables: [(10, 17, 20, 21)])
+        b.link(b.slot(file, 4), root.patch)
+        b.place(b.patch(10, builtin: 0, prototype: "test.Modes", name: "Modes",
+                        inputs: [(11, "Volume", 6, 0), (12, "Side", 6, 0), (13, "Speed", 6, 1), (14, "Depth", 6, 0)],
+                        outputs: [(15, "Echo", 6, nil), (16, "Observed", 6, nil), (17, "Idle", 6, 1)], instance: true),
+                in: root.subpatches, at: 0)
+        b.place(b.patch(20, builtin: 4001, prototype: "builtin.value", name: "Sink",
+                        inputs: [(21, "", 6, nil)], outputs: [(22, "", 6, nil)]), in: root.subpatches, at: 1)
+        b.definitions([("test.Modes", { b in
+            let body = b.container(100, prototype: "test.Modes", kind: 2,
+                                   inputs: [(101, "Volume", 6, nil), (102, "Side", 6, nil), (103, "Speed", 6, nil), (104, "Depth", 6, nil)],
+                                   outputs: [(105, "Echo", 6, nil), (106, "Observed", 6, nil), (107, "Idle", 6, nil)],
+                                   count: 4, cables: [(100, 101, 100, 105), (100, 102, 110, 111), (110, 112, 120, 121),
+                                                      (120, 122, 100, 106), (100, 103, 130, 131), (100, 104, 140, 141)],
+                                   modes: [1, 1, 2, 1])
+            for (index, name) in ["Side", "Observed", "Speed reader", "Depth"].enumerated() {
+                let id = UInt64(110 + index * 10)
+                let prototype = index == 0 || index == 3 ? "builtin.group.input" : "builtin.value"
+                b.place(b.patch(id, builtin: 4001, prototype: prototype, name: name,
+                                inputs: [(id + 1, "", 6, nil)], outputs: [(id + 2, "", 6, nil)]),
+                        in: body.subpatches, at: index)
+            }
+            return body.patch
+        })], in: file)
+        let (document, _, graph, _) = try load(b.data)
+        let echo = try #require(graph.routedOutputs[10]?[15])
+        let observed = try #require(graph.routedOutputs[10]?[16])
+        let idle = try #require(graph.routedOutputs[10]?[17])
+        let store = DocumentStore(package: .init(document: document))
+        func choices(_ node: PatchNode) -> [String]? {
+            store.registry.ports(for: node).input("value")?.options
+        }
+        func control(_ name: String) throws -> PatchNode {
+            try #require(document.graph.nodes.first { $0.kind == PatchKind.componentInput && $0.name == name })
+        }
+        let relay = try #require(document.graph.node(echo.node))
+        let side = try control("Side"), speed = try control("Speed")
+        #expect(choices(relay) == ["Muted", "Loud"])
+        #expect(choices(side) == ["Left", "Right"])
+        #expect(choices(speed) == ["Slow", "Fast"])
+        #expect(speed.inputs["loops"] == .text(PatchKind.repeatComponent))
+        #expect(try choices(control("Depth")) == ["Near", "Far"])
+        let ordinary = try #require(document.graph.node(observed.node))
+        let constant = try #require(document.graph.node(idle.node))
+        let reader = try #require(document.graph.nodes.first { $0.name == "Speed reader" })
+        #expect(choices(ordinary) == [])
+        #expect(choices(constant) == [])
+        #expect(choices(reader) == [])
+
+        store.setLiteral(.number(1), node: relay.id, port: "value")
+        store.setLiteral(.number(1), node: side.id, port: "value")
+        let edited = try PaperModel.Document.decode(from: store.document.encoded())
+        let editedRelay = try #require(edited.graph.node(relay.id))
+        #expect(choices(editedRelay) == ["Muted", "Loud"])
+        let runtime = Runtime(document: edited)
+        runtime.tick(dt: 0)
+        #expect(runtime.outputValue(echo) == .number(1))
+        #expect(runtime.outputValue(observed) == .number(1))
     }
 
     @Test func firstEnabledRootReplacesTheInstanceAfterReopening() throws {

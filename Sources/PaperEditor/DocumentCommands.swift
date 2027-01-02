@@ -931,6 +931,7 @@ extension DocumentStore {
         var node = PatchNode(kind: kind, position: PatchGrid.snap(position ?? freeSpot(inLevel: level)))
         node.home = level
         if kind == PatchKind.javascript { node.script = Script.template }
+        if kind == "origamiLayerInfo" { node.inputs[OrigamiLayerTarget.port] = .text("") }
         apply("Add Patch") { $0.graph.add(node) }
         return node.id
     }

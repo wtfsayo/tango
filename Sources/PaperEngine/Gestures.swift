@@ -99,6 +99,10 @@ public struct GestureArena: Sendable {
         /// For a Pan: what it drives is still moving, so a finger that lands catches it at
         /// once, without leaving the tap slop first.
         public var moving = false
+        /// For a Pinch that turns an imported Map View: it also begins once the fingers turn
+        /// past the rotation slop without spreading, and its Rotation stays 0 until they have
+        /// turned that far since both came down, then counts from there, as a Rotation's does.
+        var beginsOnTurn = false
         public init() {}
     }
 
@@ -259,6 +263,8 @@ public struct GestureArena: Sendable {
         /// Degrees the fingers have turned since both were down.
         var turned = 0.0
         var baseTurn = 0.0
+        /// A Pinch that `beginsOnTurn` has turned past the rotation slop.
+        var turning = false
         var lastScale = 1.0
         var lastRotation = 0.0
 
@@ -294,6 +300,9 @@ public struct GestureArena: Sendable {
     /// When each raw touch last saw a tap, for telling a double tap. Kept by recognizer:
     /// two Interactions on one view each count their own.
     private var lastTaps: [Key: Double] = [:]
+    /// Fingers still down that a turned-off imported Drag's copy takes once it is turned on
+    /// again (`suspendInteraction`, `park`, `resumeInteraction`), by that copy's recognizer.
+    private var parked: [Key: Parked] = [:]
     /// The fingers that have moved since the recognizers last looked.
     private var moved: Set<Int> = []
     /// Called only for actual ownership changes; nil adds no tracing work.
@@ -365,6 +374,13 @@ public struct GestureArena: Sendable {
         }
         order.removeAll { recognizers[$0] == nil }
         touches = touches.filter(\.value.isDown)
+        if !parked.isEmpty {
+            parked = parked.compactMapValues { held in
+                var held = held
+                held.touches.removeAll { touches[$0] == nil }
+                return held.touches.isEmpty ? nil : held
+            }
+        }
     }
 
     /// Moves time on: speeds are measured, long presses begin, taps stop waiting.
@@ -474,9 +490,14 @@ public struct GestureArena: Sendable {
         for (key, time) in lastTaps {
             if let owner = new(key.owner) { taps[Key(owner: owner, hit: key.hit)] = time }
         }
+        var held: [Key: Parked] = [:]
+        for (key, fingers) in parked {
+            if let owner = new(key.owner) { held[Key(owner: owner, hit: key.hit)] = fingers }
+        }
         recognizers = renamed
         order = kept
         lastTaps = taps
+        parked = held
     }
 
     /// Forgets everything, as when the prototype restarts.
@@ -499,6 +520,8 @@ public struct GestureArena: Sendable {
 
         for (depth, candidate) in candidates.enumerated() {
             let key = Key(owner: candidate.owner, hit: candidate.hit)
+            // It follows this finger now, not one it was kept from while turned off.
+            parked[key] = nil
             var recognizer = recognizers[key] ?? Recognizer(key: key, kind: candidate.kind, depth: depth)
             let finished = recognizer.state == .ended || recognizer.state == .failed
             if finished, recognizer.touches.isEmpty || recognizer.indirect {
@@ -703,9 +726,15 @@ public struct GestureArena: Sendable {
                 if recognizer.state == .possible {
                     if recognizer.kind == .pinch {
                         let change = spread - recognizer.originSpread
-                        guard abs(change) > GestureMetrics.pinchSlop else { break }
-                        recognizer.baseSpread = max(recognizer.originSpread + (change > 0 ? 1 : -1) * GestureMetrics.pinchSlop, 1)
-                        recognizer.baseTurn = recognizer.turned
+                        if abs(change) > GestureMetrics.pinchSlop {
+                            recognizer.baseSpread = max(recognizer.originSpread + (change > 0 ? 1 : -1) * GestureMetrics.pinchSlop, 1)
+                            if !recognizer.coordination.beginsOnTurn { recognizer.baseTurn = recognizer.turned }
+                        } else {
+                            // A turn alone begins it, its Scale counting from where the fingers were.
+                            guard recognizer.coordination.beginsOnTurn, abs(recognizer.turned) > GestureMetrics.rotationSlop
+                            else { break }
+                            recognizer.baseSpread = max(recognizer.originSpread, 1)
+                        }
                     } else {
                         guard abs(recognizer.turned) > GestureMetrics.rotationSlop else { break }
                         recognizer.baseTurn = (recognizer.turned > 0 ? 1 : -1) * GestureMetrics.rotationSlop
@@ -934,6 +963,76 @@ public struct GestureArena: Sendable {
         order.removeAll { $0 == key }
     }
 
+    /// A finger a turned-off imported Drag's copy would take back once turned on again.
+    private struct Parked: Sendable {
+        /// In the order they came down or were let go.
+        var touches: [Int]
+        var identity: UUID?
+        var coordination: Coordination
+        var depth: Int
+    }
+
+    /// Turning off an imported Drag's copy lets go of its finger, as `disableInteraction`
+    /// does. Origami's Gesture, which the Drag follows its finger with, forgets the touch
+    /// (`GesturePatch.cpp`: `isDirtyAtLoopIndex(Enable)` clears its state) but takes it
+    /// again when turned on while it is still down, as the touch still names the layer it
+    /// came down on (`Touch::doesHit`), so the finger is kept for `resumeInteraction`.
+    mutating func suspendInteraction(owner: Int, hit: Hit) {
+        let key = Key(owner: owner, hit: hit)
+        if let recognizer = recognizers[key], recognizer.kind == .origamiTouch, recognizer.state == .active,
+           let id = recognizer.touches.first, let touch = touches[id], touch.isDown, !touch.wasTaken {
+            var held = parked[key] ?? Parked(touches: [], identity: recognizer.identity,
+                                             coordination: recognizer.coordination, depth: recognizer.depth)
+            if !held.touches.contains(id) { held.touches.append(id) }
+            parked[key] = held
+        }
+        disableInteraction(owner: owner, hit: hit)
+    }
+
+    /// A finger came down on the layers of turned-off imported Drags' copies (`candidates`,
+    /// the deepest view's first): none of them takes it now, and each may once turned on.
+    mutating func park(id: Int, candidates: [Candidate]) {
+        guard touches[id]?.isDown == true else { return }
+        for (depth, candidate) in candidates.enumerated() {
+            let key = Key(owner: candidate.owner, hit: candidate.hit)
+            var held = parked[key] ?? Parked(touches: [], identity: candidate.identity,
+                                             coordination: candidate.coordination, depth: depth)
+            if !held.touches.contains(id) { held.touches.append(id) }
+            parked[key] = held
+        }
+    }
+
+    /// An imported Drag's copy turned on with no finger: it takes the first finger still
+    /// down, in touch-down order, that it was kept from, as Origami's Gesture takes the
+    /// first touch whose layers include its own. It follows that finger from where it is
+    /// now. Returns whether it took one.
+    mutating func resumeInteraction(owner: Int, hit: Hit) -> Bool {
+        guard !parked.isEmpty else { return false }
+        let key = Key(owner: owner, hit: hit)
+        guard recognizers[key] == nil, let held = parked.removeValue(forKey: key) else { return false }
+        var waiting: TouchPoint?
+        for id in held.touches {
+            guard let touch = touches[id], touch.isDown, !touch.wasTaken else { continue }
+            if waiting.map({ touch.downTime < $0.downTime }) ?? true { waiting = touch }
+        }
+        guard let touch = waiting else { return false }
+        var recognizer = Recognizer(key: key, kind: .origamiTouch, depth: held.depth)
+        recognizer.identity = held.identity
+        recognizer.coordination = held.coordination
+        recognizer.lastTouch = touch.id
+        recognizer.state = .active
+        recognizer.touches = [touch.id]
+        recognizer.reading.isActive = true
+        recognizer.reading.translation = finite(touch.current - touch.start)
+        recognizer.reading.position = touch.current
+        recognizer.reading.receivedTouchPosition = true
+        touches[touch.id]?.isTracked = true
+        recognizers[key] = recognizer
+        insert(key, depth: held.depth)
+        emit(.began, recognizer)
+        return true
+    }
+
     /// A finger was taken away without lifting: the host lost it. Nothing it was doing
     /// counts as done.
     public mutating func cancel(id: Int) {
@@ -1060,6 +1159,7 @@ public struct GestureArena: Sendable {
                 recognizer.originSpread = spread
                 recognizer.lastAngle = angle
                 recognizer.turned = 0
+                recognizer.turning = false
             }
         case .swipe:
             recognizer.touches.append(id)
@@ -1194,6 +1294,15 @@ public struct GestureArena: Sendable {
     private func measure(_ recognizer: inout Recognizer, spread: Double, center: Point2) {
         if recognizer.kind == .pinch {
             recognizer.reading.scale = (spread / max(recognizer.baseSpread, 1)).clampedFinite
+        }
+        if recognizer.kind == .pinch, recognizer.coordination.beginsOnTurn {
+            if !recognizer.turning, abs(recognizer.turned) > GestureMetrics.rotationSlop {
+                recognizer.turning = true
+                recognizer.baseTurn = (recognizer.turned > 0 ? 1 : -1) * GestureMetrics.rotationSlop
+            }
+            recognizer.reading.rotation = recognizer.turning ? recognizer.turned - recognizer.baseTurn : 0
+            recognizer.reading.position = center
+            return
         }
         recognizer.reading.rotation = recognizer.turned - recognizer.baseTurn
         recognizer.reading.position = center

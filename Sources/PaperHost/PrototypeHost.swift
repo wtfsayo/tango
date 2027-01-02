@@ -636,6 +636,8 @@ public final class PrototypeHost {
             if playsSound && isOnScreen && !isStopped { speechPlayers.sync(runtime: runtime) }
         }
         profiler?.tickMS = (CACurrentMediaTime() - start) * 1000
+        // A capture whose row no longer waited on it (replaced, removed, restarted) is shown nowhere.
+        for name in runtime.takeDroppedSnapshots() { pictures.forgetKept(named: name) }
         for effect in runtime.takeEffects() {
             switch effect {
             case .origamiHaptic where !isOnScreen:
@@ -643,13 +645,16 @@ public final class PrototypeHost {
             // Off screen the player's sounds were stopped; none starts until it is back.
             case .origamiSound where !isOnScreen:
                 break
-            case let .snapshot(layer, name):
+            case let .snapshot(layer, instance, request):
                 renderCurrent()
-                if let id = UUID(uuidString: layer), let image = renderer.snapshot(layer: id) {
-                    pictures.keep(image, named: name, scale: Double(renderer.contentsScale))
-                    // Image Info read this name before the host captured its pixels.
-                    runtime.setNeedsFrame()
+                // An empty Layer is Origami's empty layer path, the root. A view that cannot be
+                // captured is the request's error: the row's Image empties, and nothing is kept.
+                let id = layer.isEmpty ? runtime.resolved.id : UUID(uuidString: layer)
+                let image = id.flatMap { renderer.snapshot(layer: $0, instance: instance) }
+                if let image {
+                    pictures.keep(image, named: OrigamiSnapshot.name(for: request), scale: Double(renderer.contentsScale))
                 }
+                runtime.receiveSnapshot(request, succeeded: image != nil)
             case let .freezeImage(source, name):
                 if let image = pictures.picture(named: source, assets: assets, registry: registry) {
                     let scale = runtime.resolved.origamiImageScales?[source] ?? renderer.imageScaleProvider?(source) ?? 1

@@ -2407,6 +2407,15 @@ public struct AssistantToolbox {
         for (key, raw) in inputs.sorted(by: { $0.key < $1.key }) {
             let (input, literalValue) = try literal(raw, for: key, of: patch)
             var value = literalValue
+            if let target = patch.editableLayerTarget(input.id), !value.textValue.isEmpty {
+                let view = try layerID(value.textValue, batch)
+                guard let layer = store.document.layer(view), target.accepts(layer) else {
+                    if target == .content { throw Problem("Content Layer needs a view inside the screen. Use its name, ID or ref.") }
+                    let needed = target == .video ? "a video" : "an image or video"
+                    throw Problem("\(input.name) needs \(needed) view. Use its name, ID or ref.")
+                }
+                value = .text(view == store.document.screen.id ? "" : view.uuidString)
+            }
             if patch.isCoordinatedGesture, input.id == "requireFailure", !value.textValue.isEmpty {
                 let dependency = try nodeID(value.textValue, batch)
                 guard dependency != id, try node(dependency).isCoordinatedGesture else {
@@ -2486,7 +2495,7 @@ public struct AssistantToolbox {
             throw Problem("\(store.title(for: copy)) (\(copy.id.uuidString)) is a copy of \(title) with a different kind or types. Nothing was changed; use set_inputs on each.")
         }
         // A reference to another patch or a view belongs to one copy and is not a literal.
-        var excluded = Set(patch.origamiLayerInputs ?? [])
+        var excluded: Set<String> = []
         if patch.isCoordinatedGesture { excluded.insert("requireFailure") }
         if patch.kind == PatchKind.picker { excluded.insert("options") }
         var values: [String: Value] = [:]
@@ -2500,7 +2509,7 @@ public struct AssistantToolbox {
                 chosen = parsed
             }
             guard let chosen else { continue }
-            guard !excluded.contains(chosen.port.id), copies.allSatisfy({ !($0.origamiLayerInputs ?? []).contains(chosen.port.id) }) else {
+            guard !excluded.contains(chosen.port.id), copies.allSatisfy({ !$0.referencesLayer(chosen.port.id) }) else {
                 throw Problem("\"\(key)\" of \(title) refers to a view or patch of its own copy, so it cannot be set on every copy. Nothing was changed; use set_inputs on each.")
             }
             guard values[chosen.port.id] == nil else {

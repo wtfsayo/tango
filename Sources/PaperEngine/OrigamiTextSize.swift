@@ -172,4 +172,28 @@ extension StandardPatches {
         ctx.outputs[0] = .size(size)
         ctx.state = TextSizeMeasured(row: row, size: size)
     }
+
+    /// An Origami Font Name as a cable carries it (`TextConfiguratorHelper::updateValue`'s
+    /// `fontNameFromValue`), split the way an imported text keeps its face
+    /// (`OrigamiTextFace`): the import puts it on a cable into a text's or a field's Font Name,
+    /// whose Family, Weight and Italic it drives, and on one carrying a variable font's value
+    /// into a Text Size or a Text Style, which take Font Name.
+    static let origamiFontFace = PatchDefinition(
+        kind: "origamiFontFace", name: "Font Face", category: .data,
+        summary: "Reads an Origami font name, or a variable font's value, as a text view's family, weight and italic.",
+        inputs: [PortSpec("font", "Font", .json, .text("System-Regular"))],
+        outputs: [
+            PortSpec("name", "Font Name", .text, .text("System-Regular")),
+            PortSpec("family", "Family", .text),
+            PortSpec("weight", "Weight", .number, .number(400)),
+            PortSpec("italic", "Italic", .bool),
+        ]
+    ) { ctx in
+        let name = OrigamiTextFace.name(from: ctx.inputs[0])
+        let face = OrigamiTextFace(name)
+        ctx.outputs[0] = .text(name)
+        ctx.outputs[1] = .text(face.family)
+        ctx.outputs[2] = .number(face.weight)
+        ctx.outputs[3] = .bool(face.italic)
+    }
 }

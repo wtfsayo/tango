@@ -11,8 +11,8 @@ struct CameraSelection {
     private(set) var requested: CameraFacing?
     /// The session started last, or let go of; 0 before any.
     private(set) var session = 0
-    /// Each photo asked for (by its settings' unique id) and the session asked.
-    private var photos: [Int64: Int] = [:]
+    /// Only the current session's photos, by their settings' unique IDs.
+    private var photos: [Int64: CameraPhoto] = [:]
 
     /// The camera a session starts with now.
     var facing: CameraFacing { requested ?? .rear }
@@ -36,8 +36,12 @@ struct CameraSelection {
     func isCurrent(_ session: Int) -> Bool { session == self.session }
 
     /// The current session is asked for the photo `id`.
-    mutating func capturing(_ id: Int64) { photos[id] = session }
+    mutating func capturing(_ id: Int64, for destination: CameraPhoto) -> Bool {
+        if case let .image(_, camera) = destination, camera != facing { return false }
+        photos[id] = destination
+        return true
+    }
 
-    /// The photo `id` arrived: true only when the session that took it is still current.
-    mutating func took(_ id: Int64) -> Bool { photos.removeValue(forKey: id) == session }
+    /// A stopped session or a duplicate callback no longer has a destination.
+    mutating func took(_ id: Int64) -> CameraPhoto? { photos.removeValue(forKey: id) }
 }
