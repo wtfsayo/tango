@@ -11,9 +11,16 @@ def taps (previous : Option Window) (tap : Bool) (now delay : Nat) : Option Wind
   | some ⟨many, some last⟩ => if last + delay ≤ now then (none, if many then 2 else 1) else (pending, 0)
   | _ => (pending, 0)
 
-def hold (previous : Option Nat) (down : Bool) (now delay : Nat) : Option Nat × Bool :=
-  let start := previous.getD now
-  (if down then some start else none, down && decide (start + delay ≤ now))
+structure Hold where
+  start : Nat
+  fired : Bool
+  deriving DecidableEq
+
+def hold (previous : Option Hold) (down : Bool) (now delay : Nat) : Option Hold × Bool :=
+  if !down then (none, false) else
+    let s := previous.getD ⟨now, false⟩
+    let fired := s.fired || decide (s.start + delay ≤ now)
+    (some ⟨s.start, fired⟩, fired)
 
 theorem tapRestarts (s : Option Window) (now d : Nat) :
     taps s true now d = (some ⟨s.isSome, none⟩, 0) := by rfl
@@ -27,10 +34,19 @@ theorem expiresOnce (b : Bool) (last now d t : Nat) (due : last + d ≤ now) :
     out.2 = (if b then 2 else 1) ∧ taps out.1 false t d = (none, 0) := by
   simp [taps, due]
 
-theorem releaseCancels (s : Option Nat) (now d : Nat) : hold s false now d = (none, false) := by rfl
+theorem releaseCancels (s : Option Hold) (now d : Nat) : hold s false now d = (none, false) := by rfl
 
 theorem holdThreshold (start now d : Nat) :
-    (hold (some start) true now d).2 = true ↔ start + d ≤ now := by simp [hold]
+    (hold (some ⟨start, false⟩) true now d).2 = true ↔ start + d ≤ now := by simp [hold]
+
+theorem heldUntilRelease (start now d : Nat) :
+    hold (some ⟨start, true⟩) true now d = (some ⟨start, true⟩, true) := by rfl
+
+def oldHeld (start now d : Nat) : Bool := decide (start + d ≤ now)
+
+theorem increasingDelayUsedToCancel :
+    oldHeld 0 1 1 = true ∧ oldHeld 0 2 4 = false ∧
+    (hold (hold (hold none true 0 1).1 true 1 1).1 true 2 4).2 = true := by decide
 
 theorem reachable : taps (taps (taps none true 0 2).1 false 1 2).1 false 3 2 = (none, 1) := by decide
 
@@ -39,6 +55,8 @@ theorem reachable : taps (taps (taps none true 0 2).1 false 1 2).1 false 3 2 = (
 #print axioms expiresOnce
 #print axioms releaseCancels
 #print axioms holdThreshold
+#print axioms heldUntilRelease
+#print axioms increasingDelayUsedToCancel
 #print axioms reachable
 
 -- One upward drag, starting at rest and staying inside the available scroll range.
@@ -1522,12 +1540,13 @@ def printTraces : IO Unit := do
 end ResourceLookup
 
 def main : IO Unit := do
-  for d in [:5] do
+  for schedule in [:6] do
     for mask in [:256] do
       let mut w := none
       let mut h := none
       for t in [:12] do
         let pressed := mask.testBit t
+        let d := if schedule < 5 then schedule else if t < 2 then 1 else 4
         let (next, result) := taps w pressed t d
         let (start, held) := hold h pressed t d
         w := next

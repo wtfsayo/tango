@@ -1753,10 +1753,11 @@ public struct AssistantToolbox {
                 return value
             }
             let pop = kind == "origamiPopSwitch" && operation["view"] != nil
+            let signal = operation["view"] == nil ? nil : DocumentStore.TouchSignal(rawValue: kind)
             let viewRef = try helperRef("view_ref", allowed: addsView)
             let gestureRef = try helperRef("gesture_ref", allowed: pop)
             let settingsRef = try helperRef("settings_ref", allowed: kind == "scroll")
-            let interactionRef = try helperRef("interaction_ref", allowed: pop || (kind == "origamiDragPosition" && operation["view"] != nil), other: gestureRef)
+            let interactionRef = try helperRef("interaction_ref", allowed: pop || signal != nil || (kind == "origamiDragPosition" && operation["view"] != nil), other: gestureRef)
             if kind == PatchKind.view || kind == PatchKind.layerProperty || kind == PatchKind.component {
                 throw Problem("A view is already a patch. Add one with add_view, and connect to it with {to: <view>, input: <property>}.")
             } else if kind == "scroll" {
@@ -1772,6 +1773,19 @@ public struct AssistantToolbox {
                 for helper in store.document.graph.nodes.dropFirst(start) { batch.homed.insert(helper.id) }
                 batch.placementWarnings.append(contentsOf: added.warnings)
                 focus(on: content, batch)
+            } else if let signal {
+                let layer = try layerID(operation["view"], batch)
+                guard operation["inside"] == nil else { throw Problem("\(signal.title) goes with its view. Omit inside.") }
+                if let inputs = operation["inputs"] as? [String: Any], inputs.keys.contains(where: { $0.lowercased() == signal.port }) {
+                    throw Problem("The view supplies \(signal.port). Omit that input or add \(signal.title) without a view.")
+                }
+                guard let added = store.addTouchSignal(signal, for: layer, select: false) else {
+                    throw Problem("Choose a view inside the screen for \(signal.title).")
+                }
+                id = added.output
+                if let interactionRef { batch.bind(interactionRef, to: added.interaction, in: \.nodes) }
+                batch.homed.insert(id)
+                focus(on: layer, batch)
             } else if pop {
                 let layer = try layerID(operation["view"], batch)
                 guard operation["inside"] == nil else { throw Problem("Pop Switch goes with its view. Omit inside.") }

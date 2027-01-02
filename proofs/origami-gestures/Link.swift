@@ -9,23 +9,26 @@ import PaperGallery
     static func main() {
         let taps = StandardPatches.origamiSignals.first { $0.kind == "origamiDoubleTap" }!
         let hold = StandardPatches.origamiSignals.first { $0.kind == "origamiLongPress" }!
-        for d in 0..<5 {
-            let delay = Value.number(Double(d) / 8)
+        for schedule in 0..<6 {
             for mask in 0..<256 {
                 var window: (any Sendable)?, start: (any Sendable)?
+                var held = Value.bool(false)
                 for tick in 0..<12 {
                     let pressed = mask & (1 << tick) != 0
+                    let d = schedule < 5 ? schedule : (tick < 2 ? 1 : 4)
+                    let delay = Value.number(Double(d) / 8)
                     let now = Double(tick) / 8
                     var a = EvalContext(inputs: [.pulse(pressed), delay], outputs: [.pulse(false), .pulse(false)],
                                         state: window, dt: 0.125, time: now, valueType: .number)
-                    var b = EvalContext(inputs: [.bool(pressed), delay], outputs: [.bool(false)],
+                    var b = EvalContext(inputs: [.bool(pressed), delay], outputs: [held],
                                         state: start, dt: 0.125, time: now, valueType: .number)
                     taps.evaluate(&a)
                     hold.evaluate(&b)
                     window = a.state
                     start = b.state
+                    held = b.outputs[0]
                     print((a.outputs[0] == .pulse(true) ? 4 : 0) + (a.outputs[1] == .pulse(true) ? 2 : 0)
-                          + (b.outputs[0] == .bool(true) ? 1 : 0))
+                          + (held.boolValue ? 1 : 0))
                 }
             }
         }

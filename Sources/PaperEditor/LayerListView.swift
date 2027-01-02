@@ -326,6 +326,16 @@ struct LayerRow: View {
         }
     }
 
+    private func touchSignal(_ signal: DocumentStore.TouchSignal, icon: String) -> some View {
+        Button(signal.title, systemImage: icon) { store.addTouchSignal(signal, for: layer.id) }
+    }
+
+    @ViewBuilder private var touchSignals: some View {
+        touchSignal(.tapSequence, icon: "hand.tap")
+        touchSignal(.delayedHold, icon: "timer")
+        touchSignal(.peekPop, icon: "hand.point.up.braille")
+    }
+
     private var scrollMenu: some View {
         Menu("Scroll", systemImage: "scroll") {
             Button("Vertical") { addScroll(.off, .free) }
@@ -429,6 +439,8 @@ struct LayerRow: View {
                     Divider()
                     Button("Tap", systemImage: "hand.point.up.left") { store.addTouchPatch(PatchKind.tap, for: layer.id) }
                     Button("Long Press", systemImage: "hand.raised") { store.addTouchPatch(PatchKind.longPress, for: layer.id) }
+                    touchSignals
+                    Divider()
                     Button("Pan", systemImage: "arrow.up.and.down.and.arrow.left.and.right") { store.addTouchPatch(PatchKind.pan, for: layer.id) }
                     Button("Drag", systemImage: "hand.draw.fill", action: addDrag)
                     scrollMenu
@@ -519,6 +531,8 @@ struct LayerRow: View {
                     Divider()
                     Button("Tap") { store.addTouchPatch(PatchKind.tap, for: layer.id) }
                     Button("Long Press") { store.addTouchPatch(PatchKind.longPress, for: layer.id) }
+                    touchSignals
+                    Divider()
                     Button("Pan") { store.addTouchPatch(PatchKind.pan, for: layer.id) }
                     Button("Drag", action: addDrag)
                     scrollMenu

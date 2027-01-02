@@ -1035,6 +1035,51 @@ extension DocumentStore {
         addTouchPatch(PatchKind.interaction, for: layer, at: position)
     }
 
+    enum TouchSignal: String {
+        case tapSequence = "origamiDoubleTap"
+        case delayedHold = "origamiLongPress"
+        case peekPop = "origamiPeekPop"
+
+        var port: String {
+            switch self {
+            case .tapSequence: "tap"
+            case .delayedHold: "down"
+            case .peekPop: "force"
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .tapSequence: "Tap Sequence"
+            case .delayedHold: "Delayed Hold"
+            case .peekPop: "Peek Pop"
+            }
+        }
+    }
+
+    @discardableResult
+    func addTouchSignal(_ signal: TouchSignal, for layer: LayerID, select: Bool = true) -> (output: NodeID, interaction: NodeID)? {
+        guard let target = document.layer(layer), target.kind != .screen,
+              let view = document.graph.viewNode(layer: layer), let parent = document.screen.parent(of: layer) else { return nil }
+        let home = parent.id == document.screen.id ? nil : parent.id
+        let spot = freeSpot(inLevel: home)
+        var touch = PatchNode.interaction(on: layer, position: spot)
+        touch.origamiInteraction = true
+        touch.observesDescendantTouches = true
+        var output = PatchNode(kind: signal.rawValue, position: spot + Point2(x: 312, y: 0))
+        output.home = home
+        apply("Add \(signal.title)") { document in
+            document.graph.add(touch)
+            document.graph.add(output)
+            document.graph.connect(from: .init(node: touch.id, port: signal.port), to: .init(node: output.id, port: signal.port))
+        }
+        if select {
+            revealInGraph(output.id)
+            selectedNodes = [view.id, touch.id, output.id]
+        }
+        return (output.id, touch.id)
+    }
+
     struct ViewDrag {
         let view: NodeID
         let interaction: NodeID

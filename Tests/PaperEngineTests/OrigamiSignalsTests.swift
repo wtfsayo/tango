@@ -33,18 +33,23 @@ import PaperModel
     @Test func earlyReleaseCancelsThePendingHold() throws {
         let hold = try definition("origamiLongPress")
         var state: (any Sendable)?
-        func step(_ time: Double, down: Bool) -> Value {
-            var context = EvalContext(inputs: [.bool(down), .number(0.25)], outputs: [.bool(false)],
+        var held = Value.bool(false)
+        func step(_ time: Double, down: Bool, delay: Double = 0.25) -> Value {
+            var context = EvalContext(inputs: [.bool(down), .number(delay)], outputs: [held],
                                       state: state, dt: 1 / 60, time: time, valueType: .number)
             hold.evaluate(&context)
             state = context.state
-            return context.outputs[0]
+            held = context.outputs[0]
+            return held
         }
         #expect(step(0, down: true) == .bool(false))
         #expect(step(0.2, down: false) == .bool(false))
         #expect(step(0.5, down: true) == .bool(false))
         #expect(step(0.75, down: true) == .bool(true))
+        #expect(step(0.78, down: true, delay: 1) == .bool(true))
         #expect(step(0.8, down: false) == .bool(false))
+        #expect(step(0.85, down: true, delay: 1) == .bool(false))
+        #expect(step(1, down: true, delay: 0.125) == .bool(true))
     }
 
     @Test func sampleTracksUntilReleaseAndResetsWhileIdle() throws {

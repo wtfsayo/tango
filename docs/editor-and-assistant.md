@@ -782,7 +782,11 @@ For horizontal pages, use `{"op":"add_patch","kind":"scroll","view":"Strip","inp
 
 **iOS System Colors** gives you 28 colors in light and dark variants. Choose Appearance directly or connect Appearance from **Origami Device Info** to follow the preview device.
 
-Add **Peek Pop** from the Patch Library. From **Touches**, use **Value at Index** and **Value for Key** to read the first touch’s `force`, then connect it to **Force**. Press past **Peek Force** to preview and past **Pop Force** to open. Use **Peek Progress** and **Popped Progress** to animate the two stages. Releasing ends the preview. **Popped** stays on until **Reset** turns on.
+Choose **Touch → Peek Pop** on a view to connect its **Force** to **Peek Pop**. Press past **Peek Force** to preview and past **Pop Force** to open. Use **Peek Progress** and **Popped Progress** to animate the two stages. Releasing ends the preview. **Popped** stays on until **Reset** turns on.
+
+**Touch → Tap Sequence** waits for a pause before reporting a single tap or two or more taps. **Touch → Delayed Hold** turns on after an uninterrupted press and turns off on release. Edit **Delay** on either patch to change the timing.
+
+Each command adds an editable **Interaction** and a cable. With `add_patch`, use `{"kind":"origamiPeekPop","view":"Card","ref":"preview","interaction_ref":"press"}`. Use `origamiDoubleTap` for Tap Sequence or `origamiLongPress` for Delayed Hold. The view supplies Force, Tap or Down, so leave that input out of `inputs`. Omit `view` and `interaction_ref`, or add the patch from the Patch Library, to supply your own signal.
 
 The Inspector and Patch Editor respect an imported number input’s minimum and maximum when you type or scrub, including on JavaScript and Math Expression patches. Hover over the input name in the Inspector to see the limits. `get_document` reports them as `min` and `max` in the patch’s `input_metadata`, alongside any menu `options`. These limits don’t change saved numbers, cable values or edits made with `set_inputs`.
 

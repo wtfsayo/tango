@@ -113,7 +113,9 @@ extension StandardPatches {
             outputs: [PortSpec("held", "Long Press", .bool)]
         ) { ctx in
             let start = ctx.state(as: Double.self) ?? ctx.time
-            let held = ctx.bool(0) && start + max(0, ctx.number(1)) <= ctx.time
+            // DelayPatch (When Increasing) consumes the pending rise once it fires.
+            // Changing Delay afterward cannot turn a held press off.
+            let held = ctx.bool(0) && (ctx.outputs[0].boolValue || start + max(0, ctx.number(1)) <= ctx.time)
             ctx.state = ctx.bool(0) ? start : nil
             ctx.outputs[0] = .bool(held)
             ctx.wantsNextFrame = ctx.bool(0) && !held

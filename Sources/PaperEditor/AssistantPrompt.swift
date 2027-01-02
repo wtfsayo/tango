@@ -419,7 +419,9 @@ public enum AssistantPrompt {
         If layout, a cable or a published port controls placement, the drag reports movement without moving the view. \
         Use `origamiPopSwitch` with `view` and no `inside` for a wired Swipe X; connect its Value to the property to move. \
         Give its Gesture selector a `gesture_ref`, then use `set_inputs` on that ref with `{"value":"Swipe Y"}` to change direction. \
-        With either wired gesture, `interaction_ref` names the generated Interaction. \
+        With `view` and no `inside`, `origamiDoubleTap`, `origamiLongPress` and `origamiPeekPop` get Tap, Down and Force respectively from the view. \
+        Omit the wired input. Omit `view` for a standalone patch. \
+        For these gestures, Drag and Pop Switch, `interaction_ref` names the generated Interaction. \
         Use `scroll` with `view` naming the content, not its parent, and no `inside`. Give `inputs` \
         `modeX` (default Off), `modeY` (default Free) and `enabled` as needed. Off, Free and Paging \
         choose which axes to wire at creation. Use `settings_ref` to edit the attached Scroll Settings. \
