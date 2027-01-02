@@ -24,7 +24,7 @@ import PaperModel
     /// presents it again and the B key goes back. Detail's content is its own layer, as
     /// the importer makes it, so it slides inside the screen, and holds a button at its
     /// left edge.
-    func screens(edgeSwipe: Bool = true, startsPresented: Bool = false) -> Screens {
+    func screens(edgeSwipe: Bool = true, startsPresented: Bool = false, style: Navigation.Style = .push) -> Screens {
         let open = Layer(name: "Open", kind: .view, properties: [
             .position: .point(Point2(x: 87.5, y: 243.5)), .size: .size(Size2(width: 200, height: 60)),
         ])
@@ -47,7 +47,7 @@ import PaperModel
         let presentKey = PatchNode(kind: "keyboard", inputs: ["key": .text("p")])
         let backKey = PatchNode(kind: "keyboard", inputs: ["key": .text("b")])
         let inputs: [String: Value] = [
-            "style": .text("Push"), "origamiTiming": .bool(true), "edgeSwipe": .bool(edgeSwipe),
+            "style": .text(style.rawValue), "origamiTiming": .bool(true), "edgeSwipe": .bool(edgeSwipe),
         ]
         let go = PatchNode(kind: PatchKind.navigate, inputs: inputs, layerID: detail.id)
         let again = PatchNode(kind: PatchKind.navigate, inputs: inputs, layerID: detail.id)
@@ -290,6 +290,43 @@ import PaperModel
             runtime.tick(dt: frame)
             #expect(runtime.outputValue(down)?.boolValue == true)
         }
+    }
+
+    @Test func presentingAnInitiallyVisibleScreenEnablesItsContentWithoutMakingModalsSwipeable() {
+        for style in [Navigation.Style.push, .modal] {
+            let made = screens(startsPresented: true, style: style)
+            let runtime = made.runtime
+            let down = PortRef(node: made.homeTouch, port: "down")
+            runtime.send(.touchBegan(id: 1, Point2(x: 12, y: 335)))
+            runtime.tick(dt: frame)
+            #expect(runtime.outputValue(down) == .bool(true))
+            runtime.send(.touchEnded(id: 1, Point2(x: 12, y: 335)))
+            runtime.tick(dt: frame)
+            press(runtime, "p")
+            runtime.send(.touchBegan(id: 2, Point2(x: 12, y: 335)))
+            runtime.tick(dt: frame)
+            #expect(runtime.outputValue(down) == .bool(false))
+            for x in [20.0, 200, 320] {
+                runtime.send(.touchChanged(id: 2, Point2(x: x, y: 335)))
+                runtime.tick(dt: frame)
+            }
+            #expect((sample(made).progress < 1) == (style == .push))
+        }
+    }
+
+    @Test func aPresentedModalBlocksTouchesBehindItButNotItsOwnButton() {
+        let made = screens(style: .modal)
+        let runtime = made.runtime
+        tap(runtime, 187.5, 273.5)
+        rest(runtime)
+        #expect(runtime.navigation.current == made.detail)
+        runtime.send(.touchBegan(id: 1, Point2(x: 12, y: 335)))
+        runtime.tick(dt: frame)
+        #expect(runtime.outputValue(.init(node: made.homeTouch, port: "down")) == .bool(false))
+        runtime.send(.touchEnded(id: 1, Point2(x: 12, y: 335)))
+        runtime.tick(dt: frame)
+        tap(runtime, 6, 530)
+        #expect(runtime.outputValue(.init(node: made.edgeTap, port: "tapped")) == .pulse(true))
     }
 
     // MARK: Interruptions

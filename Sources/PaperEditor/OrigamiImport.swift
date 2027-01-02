@@ -347,6 +347,10 @@ nonisolated struct OrigamiGraph {
             if depth > 1, layer.isPage {
                 layer.page = nil
                 layer.set(.size, viewport)
+                // Nested screens use ordinary view placement, just like their live X Offset cable.
+                if let offset = layer.properties.removeValue(forKey: .pageOffsetX) {
+                    layer.set(.position, .point(.init(x: offset.numberValue, y: 0)))
+                }
                 if let decorations = nestedPushLayers.removeValue(forKey: layer.id) {
                     layer.children.insert(contentsOf: decorations, at: 0)
                 }
@@ -767,13 +771,8 @@ nonisolated struct OrigamiGraph {
         // the screen is out) and, on ios.Screen, X Offset (−0.3 × (screen width × Progress)).
         // material.Screen reports Previous Screen Scale (1 → 0.85 under Push, 1 otherwise).
         func screenOutput(_ port: SourcePort, from source: SourcePatch) -> String? {
-            switch port.tag {
-            case 1001: return "progress"
-            case 1002: return "showing"
-            case 1003: return source.prototype == "material.Screen" ? "previousScreenScale" : "xOffset"
-            default: break
-            }
-            switch port.name.lowercased().filter({ $0.isLetter || $0.isNumber }) {
+            let name = ScreenPrototype(rawValue: source.prototype)?.outputName(port.tag) ?? port.name
+            switch name.lowercased().filter({ $0.isLetter || $0.isNumber }) {
             case "previousscreenscale" where source.prototype == "material.Screen": return "previousScreenScale"
             case "progress": return "progress"
             case "presented": return "showing"
@@ -788,7 +787,7 @@ nonisolated struct OrigamiGraph {
             let origin = node.position
             let used = connected[id] ?? []
             if !pages.contains(layer.id) {
-                guard ["ios.Screen", "desktop.Screen", "material.Screen"].contains(source.prototype) else { continue }
+                guard ScreenPrototype(rawValue: source.prototype) != nil else { continue }
                 // Nested screens are ordinary views in their parent's layout, not entries
                 // on the device's navigation stack.
                 if nestedViewport == nil {
@@ -826,11 +825,11 @@ nonisolated struct OrigamiGraph {
                 show.inputs["edgeSwipe"] = .bool(false)
             }
             let back = PatchNode(kind: PatchKind.navigateBack, position: .init(x: origin.x - 336, y: origin.y + 252))
-            var usesShow = false, usesBack = false
+            var usesBack = false
             for port in source.inputs where port.name == "Present" || port.name == "Dismiss" {
                 guard used.contains(port.id) else { continue }
                 let present = port.name == "Present"
-                if present { usesShow = true } else { usesBack = true }
+                if !present { usesBack = true }
                 routedInputs[id, default: [:]][port.id] = .init(node: present ? show.id : back.id, port: "go")
             }
             // A cabled Start State is read as the prototype starts (ios.Screen and
@@ -876,7 +875,6 @@ nonisolated struct OrigamiGraph {
             }
             for port in source.outputs {
                 guard let name = screenOutput(port, from: source) else { continue }
-                if used.contains(port.id) { usesShow = true }
                 if name == "previousScreenScale" {
                     let scale = PatchNode(kind: "transition",
                                           position: .init(x: origin.x - 672, y: origin.y + 72),
@@ -894,7 +892,6 @@ nonisolated struct OrigamiGraph {
             }
             if let edge = source.inputs.first(where: { $0.name == "Edge Swipe" }) {
                 if used.contains(edge.id) {
-                    usesShow = true
                     routedInputs[id, default: [:]][edge.id] = .init(node: show.id, port: "edgeSwipe")
                 } else {
                     show.inputs["edgeSwipe"] = .bool(setting("Edge Swipe", on: id)?.boolValue ?? true)
@@ -915,9 +912,6 @@ nonisolated struct OrigamiGraph {
                                          to: .init(node: backdrop.id, port: "progress")))
                 cables.append(Connection(from: .init(node: backdrop.id, port: "value"),
                                          to: .init(node: pushBackground, port: LayerProperty.opacity.rawValue)))
-            }
-            if usesShow || usesBack {
-                warnings.append("“\(layer.name)” uses the \(style.rawValue) transition. Dismiss goes back one screen.")
             }
         }
     }
@@ -1520,19 +1514,59 @@ nonisolated struct OrigamiGraph {
         }
     }
 
+    // Published tags are stable within a Screen definition, not across libraries.
+    // Resolve them before either layer properties or navigation consults the labels.
+    private enum ScreenPrototype: String {
+        case ios = "ios.Screen", desktop = "desktop.Screen", material = "material.Screen"
+
+        func outputName(_ tag: UInt64) -> String? {
+            switch tag {
+            case 1001: "Progress"
+            case 1002: "Presented"
+            case 1003 where self == .ios: "X Offset"
+            case 1003 where self == .material: "Previous Screen Scale"
+            default: nil
+            }
+        }
+
+        func inputName(_ tag: UInt64) -> String? {
+            switch tag {
+            case 1: "Enable"
+            case 6: "Background"
+            case 41: "Stack"
+            case 101: "Present"
+            case 102: "Dismiss"
+            case 103: self == .desktop ? "Start State" : "Transition"
+            case 104 where self == .ios: "Edge Swipe"
+            case 104 where self == .material: "Start State"
+            case 105 where self == .ios: "Start State"
+            case 105 where self == .material: "Scale"
+            case 106 where self == .ios: "X Offset"
+            case 401: "Direction"
+            case 403: "Alignment"
+            case 406: "Padding"
+            case 407: "Spacing"
+            case 408: "Layout"
+            case 417: "Cap & Baseline"
+            default: nil
+            }
+        }
+    }
+
     /// The patch list is flat. Only a top-level artboard can supply the preview's backdrop.
     private func screenBackground(_ root: Int) throws -> ColorValue? {
         guard let hierarchy = try buffer.table(root, 3) else { return nil }
         let top = Set(try buffer.vector(hierarchy, 1).map { try buffer.scalar($0, 0, 8) })
-        var screen: Int?
+        var screen: (Int, ScreenPrototype)?
         for patch in try buffer.vector(root, 9) where top.contains(try buffer.scalar(patch, 0, 8)) {
-            let prototype = try buffer.string(patch, 2)
-            guard prototype == "ios.Screen" || prototype == "desktop.Screen" || prototype == "material.Screen" else { continue }
+            guard let prototype = try ScreenPrototype(rawValue: buffer.string(patch, 2) ?? "") else { continue }
             guard screen == nil else { return nil }
-            screen = patch
+            screen = (patch, prototype)
         }
-        guard let screen else { return nil }
-        for port in try buffer.vector(screen, 5) where try buffer.string(port, 2) == "Background" {
+        guard let (patch, prototype) = screen else { return nil }
+        for port in try buffer.vector(patch, 5) {
+            let name = try prototype.inputName(buffer.scalar(port, 1, 8)) ?? buffer.string(port, 2)
+            guard name == "Background" else { continue }
             let id = try buffer.scalar(port, 0, 8)
             if case let .color(color)? = values[id] { return color }
         }
@@ -1555,6 +1589,7 @@ nonisolated struct OrigamiGraph {
             default: storedBuiltin
             }
             let arithmetic = (1000...1003).contains(builtin) || (builtin == 0 && prototype.hasPrefix("builtin.math."))
+            let screen = ScreenPrototype(rawValue: prototype)
             var valueBounds: ClosedRange<Double>?
             func readPorts(_ index: Int) throws -> [SourcePort] {
                 try buffer.vector(table, index).enumerated().map { position, port in
@@ -1606,7 +1641,9 @@ nonisolated struct OrigamiGraph {
                     }
                     let textLayer = builtin == 7002 || builtin == 7010 || prototype == "ios.TextField"
                     let name: String?
-                    if builtin == 7502 {
+                    if let screen {
+                        name = index == 5 ? screen.inputName(tag) : screen.outputName(tag)
+                    } else if builtin == 7502 {
                         name = Self.scrollPortName(tag)
                     } else if builtin == 0, prototype == "origami.PopSwitch" {
                         name = (index == 5 ? PopSwitchWiring.inputNames : PopSwitchWiring.outputNames)[tag]
@@ -1808,8 +1845,9 @@ nonisolated struct OrigamiGraph {
                 default: kind = .view
                 }
                 let name = source.name.isEmpty ? kind.displayName : source.name
-                let materialScreen = source.prototype == "material.Screen"
-                let page = source.prototype == "ios.Screen" || source.prototype == "desktop.Screen" || materialScreen
+                let screen = ScreenPrototype(rawValue: source.prototype)
+                let materialScreen = screen == .material
+                let page = screen != nil
                 var layer = page ? Layer.newPage(name: name) : Layer(name: name, kind: kind)
                 // Origami gives every layer perspective from the screen width; Tango's own
                 // views keep their affine transform, so only imported ones ask for it.
@@ -2094,6 +2132,7 @@ nonisolated struct OrigamiGraph {
                     let property: LayerProperty?
                     switch name {
                     case "position": property = .position
+                    case "x offset" where screen == .ios: property = .pageOffsetX
                     case "size": property = .size
                     case "anchor": property = .anchor
                     case "opacity": property = .opacity

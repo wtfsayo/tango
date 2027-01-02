@@ -307,7 +307,7 @@ enum StandardPatches {
             kind: PatchKind.navigateBack,
             name: "Navigate Back",
             category: .state,
-            summary: "Goes back to the screen that was showing before, the way the one on top arrived, in reverse.",
+            summary: "Closes the top screen, or the paired screen when imported from a Dismiss input.",
             inputs: [
                 PortSpec("go", "Go", .pulse),
                 PortSpec("response", "Response", .number, .number(Navigation.defaultResponse)),

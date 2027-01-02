@@ -712,6 +712,8 @@ public final class Runtime {
         /// Shows a screen (`navigation`); nil when what it is attached to is not one.
         case navigate(LayerID?)
         case navigateBack
+        /// A paired Dismiss remains scoped even if the Navigate loses its layer.
+        case dismiss(LayerID?)
         /// Outputs come from the player's hardware; the definition may also ask for effects.
         case device(PatchDefinition, keys: [String])
         case photoLibrary
@@ -1570,7 +1572,11 @@ public final class Runtime {
             visited.insert(id)
             order.append(id)
         }
-        for node in graph.nodes { visit(node.id) }
+        var dismissOwners: [NodeID: NodeID] = [:]
+        for node in graph.nodes {
+            if let back = dismissal(of: node.id) { dismissOwners[back] = node.id }
+            visit(node.id)
+        }
 
         layersByID = Dictionary(expanded.screen.flattened.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         cloneLayers = expanded.screen.containsClone ? expanded.screen.flattened.filter(\.isClone).map(\.id) : []
@@ -1633,7 +1639,11 @@ public final class Runtime {
             } else if node.kind == PatchKind.navigate {
                 role = .navigate(node.layerID)
             } else if node.kind == PatchKind.navigateBack {
-                role = .navigateBack
+                if let owner = dismissOwners[id] {
+                    role = .dismiss(byID[owner]?.layerID)
+                } else {
+                    role = .navigateBack
+                }
             } else if node.kind == "textInput", let layer = node.layerID {
                 role = .textInput(layer, parent: node.origamiTextInput == true ? expanded.screen.parent(of: layer)?.id : nil)
                 if node.origamiTextInput == true, incoming[id]?.contains(where: { $0.to.port == "text" }) == true {
@@ -3163,37 +3173,38 @@ public final class Runtime {
                         stillActive = true
                     }
                     if inputs[0].contains(where: \.pulseValue) {
-                        var previousPages: [LayerID] = []
-                        if imported, style == .replace {
-                            previousPages = Array(Set(navigation.stack.map(\.page) + navigation.transitioningPages))
-                        }
                         navigation.go(to: layer, style: style, response: inputs[2].first?.numberValue ?? Navigation.defaultResponse,
                                       origamiTiming: origamiTiming, edgeSwipe: edgeSwipe, material: material,
                                       source: node.id)
                         if imported, navigation.stepTriggered(dt: dt) { stillActive = true }
-                        if imported {
-                            refreshNavigateOutputs(for: layer, before: index)
-                            for page in previousPages where page != layer {
-                                refreshNavigateOutputs(for: page, before: index)
-                            }
-                        }
+                        if imported { refreshNavigateOutputs(for: layer, before: index) }
                         stillActive = true
                     }
                     navigation.setEdgeSwipe(edgeSwipe, for: layer, from: node.id)
                 }
                 outputs[index] = navigateOutput(layer: layer, imported: imported)
-            case .navigateBack:
+            case .navigateBack, .dismiss:
                 // Inputs: go, response. Outputs: can go back, arrived.
                 if inputs[0].contains(where: \.pulseValue) {
-                    let leaving = navigation.current
-                    let imported = leaving.map(navigation.isOrigamiTimed) ?? false
-                    navigation.back(response: inputs[1].first?.numberValue ?? Navigation.defaultResponse)
+                    let response = inputs[1].first?.numberValue ?? Navigation.defaultResponse
+                    let imported: LayerID?
+                    if case let .dismiss(owner) = node.role {
+                        imported = owner
+                        if let owner { navigation.dismissImported(owner, response: response) }
+                    } else {
+                        imported = navigation.current.flatMap { navigation.isOrigamiTimed($0) ? $0 : nil }
+                        navigation.back(response: response)
+                    }
                     if navigation.stepTriggered(dt: dt) { stillActive = true }
-                    if imported, let leaving = leaving { refreshNavigateOutputs(for: leaving, before: index) }
+                    if let imported { refreshNavigateOutputs(for: imported, before: index) }
                     stillActive = true
                 }
                 var wentBack = false
-                if case .wentBack = navigation.event { wentBack = true }
+                if case let .dismiss(owner) = node.role {
+                    wentBack = owner.map(navigation.dismissed.contains) ?? false
+                } else if case .wentBack = navigation.event {
+                    wentBack = true
+                }
                 outputs[index] = [[.bool(navigation.canGoBack), .pulse(wentBack)]]
             case let .textInput(layer, parent):
                 var count: Int?
@@ -3834,11 +3845,20 @@ public final class Runtime {
         if navigation.hasPages, !showsEveryScreen {
             // Presentation order can differ from the layer list after a second push.
             let drawn = navigation.drawnStack
-            for entry in drawn.dropFirst() { tree.bringPageToFront(entry.page) }
+            let moving = navigation.movingOrder
+            if let moving {
+                for entry in moving.dropFirst() { tree.bringPageToFront(entry.page) }
+            } else {
+                for entry in drawn.dropFirst() { tree.bringPageToFront(entry.page) }
+            }
             if let front = navigation.front { tree.bringPageToFront(front) }
             // A sheet and any screens pushed over it cover the tab bar too.
             var covering = navigation.pages.filter(navigation.coversEverything)
-            if let sheet = drawn.firstIndex(where: { $0.style == .modal }) {
+            if let moving, let sheet = moving.firstIndex(where: { covering.contains($0.page) }) {
+                for entry in moving[sheet...].dropFirst() where !covering.contains(entry.page) {
+                    covering.append(entry.page)
+                }
+            } else if let sheet = drawn.firstIndex(where: { $0.style == .modal }) {
                 for entry in drawn[sheet...].dropFirst() where entry.style != .modal {
                     covering.append(entry.page)
                 }

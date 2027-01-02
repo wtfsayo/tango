@@ -485,11 +485,11 @@ public struct PatchGuide: Sendable {
 
     static let state: [String: PatchGuide] = [
         "navigate": PatchGuide(
-            "Attached to one of the prototype's screens, it shows that screen. A pulse into Go brings it in over the one showing, and the one it covered is remembered so Navigate Back can return to it. Only one screen is there at a time; while one gives way to another both are. Drawing an arrow from a view to a screen on the Canvas makes one of these with a Tap cabled into Go. A pushed screen can also be dragged back from the left edge unless Edge Swipe is off; a modal is never swiped away.",
+            "Draw an arrow from a view to a screen on the Canvas to connect Tap to Go. Navigate Back returns to the previous screen unless the transition cleared the history.",
             tip: "Cable a button's Tap into Go to open a detail screen, and the detail's back button into a Navigate Back.",
             inputs: [
-                "go": "A pulse shows this patch's screen. Nothing happens if it is already showing.",
-                "style": "How the screen arrives: Push from the right, Modal up from the bottom, Fade, Instant, which changes at once and leaves nothing to go back to (tabs), or Morph, in which a view with the same name on both screens moves and changes from one to the other while the rest crossfades.",
+                "go": "A pulse shows this screen. On an imported iOS Push or Modal screen, it also enables touches on the content.",
+                "style": "Push slides in from the right. Modal rises from the bottom. Fade crossfades. Instant switches at once and clears the history unless Origami Timing or Material is on. Morph moves matching views between screens and crossfades the rest.",
                 "response": "How long the move takes to settle, in seconds, as a Spring Animation's Response.",
                 "origamiTiming": "Use Origami’s screen springs instead of Response for Push and Modal, including the return trip.",
                 "edgeSwipe": "On by default. While on, a pushed screen can be dragged back from the left edge; off locks that swipe, as on a checkout step. A modal never swipes back.",
@@ -505,15 +505,15 @@ public struct PatchGuide: Sendable {
             tags: ["screen", "flow", "push", "present", "modal", "sheet", "segue", "route", "navigation", "navigationstack", "navigate", "go to", "link", "transition", "tab", "page", "router", "fade", "cross dissolve", "smart animate", "magic move", "shared element", "hero", "morph", "matched geometry", "swipe back", "edge swipe"]
         ),
         "navigateBack": PatchGuide(
-            "Goes back to the screen that was showing before the one on top. The screen leaves the way it arrived, in reverse: a pushed one slides out to the right, a modal one drops away. A screen that is still arriving turns round where it is.",
+            "A pushed screen slides out to the right. A modal drops away. If the screen is still arriving, it reverses direction where it is.",
             tip: "Cable the Navigation Bar's Back output, or a close button's Tap, into Go.",
             inputs: [
-                "go": "A pulse goes back one screen. Nothing happens on the first screen.",
+                "go": "A pulse goes back one screen. When paired with an imported screen’s Dismiss input, it closes only that screen, even under another one. The first screen stays in place.",
                 "response": "How long the move takes to settle, in seconds.",
             ],
             outputs: [
                 "canGoBack": "On while there is a screen to go back to.",
-                "arrived": "Pulses when the screen gone back to is in place.",
+                "arrived": "Pulses when the previous screen is back in place. For a paired Dismiss, it pulses when that screen finishes leaving.",
             ],
             tags: ["back", "pop", "dismiss", "close", "return", "navigation", "unwind", "screen", "flow", "previous"]
         ),

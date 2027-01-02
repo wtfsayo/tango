@@ -296,6 +296,9 @@ public struct Navigation: Sendable, Equatable {
     public private(set) var stack: [Entry] = []
     public private(set) var move: Move?
     public private(set) var event: Event?
+    /// The global Back event names its destination. Paired Dismiss outputs also
+    /// need to know which screen finished leaving, even for simultaneous exits.
+    private(set) var dismissed: Set<LayerID> = []
     private var springs: [LayerID: ScreenSpring] = [:]
     /// Origami's iOS screen spring snaps to its target but keeps the last velocity
     /// until Present or Dismiss wakes it again (BouncyPatch.cpp).
@@ -303,8 +306,8 @@ public struct Navigation: Sendable, Equatable {
     /// The page whose spring the public `move` mirrors, when it is an imported one.
     private var springMove: LayerID?
     private var nextRank = 0
-    /// Imported ios.Screen Push screens that have been presented, and the pointer their
-    /// edge swipes read.
+    /// Presented iOS screens share a pointer. Both styles listen for touches,
+    /// but only Push can turn one into an edge swipe.
     private var edges: [LayerID: EdgeDrag] = [:]
     private var pointer = EdgePointer()
     /// The frame clock the Reset Delay reads, and each screen's edge state as the current
@@ -368,6 +371,7 @@ public struct Navigation: Sendable, Equatable {
         guard pages.contains(page) else { return }
         move = nil
         event = nil
+        dismissed.removeAll()
         springs.removeAll()
         restVelocity.removeAll()
         springMove = nil
@@ -506,10 +510,12 @@ public struct Navigation: Sendable, Equatable {
     ) {
         guard pages.contains(page), let from = current else { return }
         navigated.insert(page)
-        guard from != page else {
+        let imported = (origamiTiming || material) && (style == .push || style == .modal || style == .replace)
+        guard from != page, !imported || !presented(of: page) else {
             // Present on a shown ios.Screen changes no spring, but still resets its edge
             // swipe and turns Dismissed by Dragging off.
-            if edges[page] != nil, stack.last?.origamiTiming == true, stack.last?.style == .push {
+            if let entry = stack.last(where: { $0.page == page }),
+               entry.origamiTiming, !entry.material, entry.style == .push || entry.style == .modal {
                 pulseEdge(page, present: true)
             }
             return
@@ -543,16 +549,15 @@ public struct Navigation: Sendable, Equatable {
             springMove = page
             move = Move(over: page, under: from, style: style, back: false, shown: spring.progress,
                         velocity: spring.velocity, response: safeResponse, origamiTiming: true, material: material)
-            if style == .push && !material { pulseEdge(page, present: true) }
+            if !material { pulseEdge(page, present: true) }
             return
         }
-        if material, style == .replace {
-            // material.Screen None switches in place with no motion. The screen beneath
-            // stays on the stack so Dismiss can switch straight back to it.
+        if imported, style == .replace {
+            // None and desktop Instant switch this screen only, even when another
+            // screen is moving. A new Instant presentation supersedes its own exit.
             if let existing = move, !existing.origamiTiming { finish() }
-            let rank = nextRank
-            nextRank += 1
-            stack.append(Entry(page: page, style: .replace, edgeSwipe: false, source: source, rank: rank, material: true))
+            if springs.removeValue(forKey: page) != nil { syncMoveWithSprings() }
+            presentAtRest(page, style: style, origamiTiming: origamiTiming, material: material, source: source)
             event = .arrived(page)
             fresh = true
             return
@@ -578,24 +583,13 @@ public struct Navigation: Sendable, Equatable {
     /// Goes back to the screen before. One that is still arriving turns round where it is.
     public mutating func back(response: Double = Navigation.defaultResponse) {
         guard stack.count > 1 else { return }
-        if let top = stack.last { navigated.insert(top.page) }
-        let safeResponse = response.isFinite ? max(response, 0.01) : Navigation.defaultResponse
         let top = stack[stack.count - 1]
-        if top.style == .replace, top.material || top.origamiTiming {
-            // material.Screen None, and an imported screen with no transition that started
-            // presented, leave at once, uncovering the screen beneath.
-            finish()
-            stack.removeLast()
-            guard let to = current else { return }
-            event = .wentBack(to: to)
-            fresh = true
+        if top.origamiTiming || (top.material && top.style == .replace) {
+            dismissImported(at: stack.count - 1, response: response)
             return
         }
-        if top.origamiTiming {
-            leaveImported(at: stack.count - 1, response: safeResponse)
-            if edges[top.page] != nil { pulseEdge(top.page, dismiss: true) }
-            return
-        }
+        navigated.insert(top.page)
+        let safeResponse = response.isFinite ? max(response, 0.01) : Navigation.defaultResponse
         if var turning = move, !turning.back {
             turning.back = true
             turning.dragging = false
@@ -612,11 +606,36 @@ public struct Navigation: Sendable, Equatable {
                     response: safeResponse, origamiTiming: leaving.origamiTiming)
     }
 
-    /// An imported screen leaves the stack and its own spring takes it away: Navigate
-    /// Back on the top one, or Presented turning off after an ios.Screen edge swipe.
+    /// Dismiss is a screen input, not a request to pop whichever page is on top.
+    /// Once the page leaves the stack, another pulse cannot restart its exit.
+    mutating func dismissImported(_ page: LayerID, response: Double) {
+        guard let index = stack.lastIndex(where: { $0.page == page }), index > 0,
+              stack[index].origamiTiming || stack[index].material else { return }
+        dismissImported(at: index, response: response)
+    }
+
+    private mutating func dismissImported(at index: Int, response: Double) {
+        let page = stack[index].page
+        navigated.insert(page)
+        leaveImported(at: index, response: response.isFinite ? max(response, 0.01) : Navigation.defaultResponse)
+        if edges[page] != nil { pulseEdge(page, dismiss: true) }
+    }
+
+    /// Keep the departing screen's rank and motion, but uncover the new neighbour
+    /// beneath any other transition. Otherwise a longer spring can show it again.
     private mutating func leaveImported(at index: Int, response: Double) {
         let top = stack.remove(at: index)
         let to = index > 0 ? stack[index - 1].page : top.page
+        for page in springs.keys where springs[page]?.under == top.page {
+            springs[page]?.under = to
+        }
+        if move?.under == top.page { move?.under = to }
+        if top.style == .replace {
+            dismissed.insert(top.page)
+            event = .wentBack(to: current ?? to)
+            fresh = true
+            return
+        }
         let rest = restVelocity.removeValue(forKey: top.page)
         var spring = springs[top.page] ?? ScreenSpring(
             progress: 1, velocity: top.material ? 0 : rest ?? 0, target: 0, style: top.style, under: to, rank: top.rank)
@@ -635,6 +654,8 @@ public struct Navigation: Sendable, Equatable {
             spring.material = state
         }
         springs[top.page] = spring
+        // An independent exit must not replace a native move above this screen.
+        if let move, !move.origamiTiming { return }
         springMove = top.page
         move = Move(over: top.page, under: to, style: top.style, back: true, shown: spring.progress,
                     velocity: spring.velocity, response: response, origamiTiming: true, material: top.material)
@@ -700,7 +721,7 @@ public struct Navigation: Sendable, Equatable {
         return wants
     }
 
-    /// A Present or Dismiss reached an imported Push screen during the patches: its edge
+    /// A Present or Dismiss reached an imported iOS screen during the patches: its edge
     /// swipe takes this frame again with the pulse, as its graph sees both in one frame.
     private mutating func pulseEdge(_ page: LayerID, present: Bool = false, dismiss: Bool = false) {
         if let start = edgeStarts[page] {
@@ -794,7 +815,10 @@ public struct Navigation: Sendable, Equatable {
         // themselves ended a moment ago is reported on the next frame.
         let kept = fresh
         fresh = false
-        if !kept { event = nil }
+        if !kept {
+            event = nil
+            dismissed.removeAll(keepingCapacity: true)
+        }
         let edgesMoving = advanceEdges(dt: dt)
         let springsMoving = stepSprings(dt: dt, onlyNew: false)
         let moveMoving = stepActiveMove(dt: dt)
@@ -805,6 +829,8 @@ public struct Navigation: Sendable, Equatable {
     /// their Progress reads this frame's value, after their edge swipes take the pointer.
     /// The runtime calls this before the patches.
     mutating func beginTick(dt: Double) -> Bool {
+        // An Instant Dismiss already reported completion at its patch's turn.
+        dismissed.removeAll(keepingCapacity: true)
         let edgesMoving = advanceEdges(dt: dt)
         let springsMoving = stepSprings(dt: dt, onlyNew: false)
         return edgesMoving || springsMoving
@@ -837,7 +863,8 @@ public struct Navigation: Sendable, Equatable {
                 || spring.material?.isFinite == false {
                 springs.removeValue(forKey: page)
                 restVelocity[page] = nil
-                event = target == 0 ? .wentBack(to: spring.under ?? page) : .arrived(page)
+                if target == 0 { dismissed.insert(page) }
+                event = target == 0 ? .wentBack(to: current ?? spring.under ?? page) : .arrived(page)
                 wants = true
                 continue
             }
@@ -861,7 +888,8 @@ public struct Navigation: Sendable, Equatable {
             if settled {
                 springs.removeValue(forKey: page)
                 restVelocity[page] = spring.material == nil && spring.velocity.isFinite ? spring.velocity : nil
-                event = target == 0 ? .wentBack(to: spring.under ?? page) : .arrived(page)
+                if target == 0 { dismissed.insert(page) }
+                event = target == 0 ? .wentBack(to: current ?? spring.under ?? page) : .arrived(page)
             } else {
                 springs[page] = spring
             }
@@ -1124,8 +1152,19 @@ public struct Navigation: Sendable, Equatable {
         return stack.last?.page == page && (stack.last?.origamiTiming == true || stack.last?.material == true)
     }
 
-    /// Screens whose own imported spring is still moving.
-    var transitioningPages: [LayerID] { Array(springs.keys) }
+    /// Include departing screens in presentation order until they finish moving.
+    /// In particular, a modal dismissed underneath a push must not cover that push.
+    var movingOrder: [(page: LayerID, rank: Int)]? {
+        guard let top = stack.last, springs.values.contains(where: {
+            $0.target == 0 && ($0.rank < top.rank || springs.count > 1)
+        }) else { return nil }
+        var order = stack.map { (page: $0.page, rank: $0.rank) }
+        for (page, spring) in springs where spring.target == 0 {
+            order.append((page, spring.rank))
+        }
+        order.sort { $0.rank < $1.rank }
+        return order
+    }
 
     /// How much of a screen is in place, from 0 to 1: what a Navigate patch reports.
     public func presence(of page: LayerID) -> Double {

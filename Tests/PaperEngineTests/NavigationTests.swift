@@ -510,6 +510,145 @@ import PaperFixtures
         #expect(out(runtime, unpaired.reader, "value") == .number(1))
     }
 
+    /// Buttons outside the pages can still send a hidden screen its own pulses.
+    private struct ScreenControls {
+        let present: NodeID
+        let dismiss: NodeID
+        let navigate: NodeID
+        let back: NodeID
+        let progress: NodeID
+
+        init(_ graph: inout Graph, page: LayerID, style: Navigation.Style, material: Bool = false) {
+            progress = graph.add(PatchNode(kind: "value", valueType: .number))
+            present = graph.add(PatchNode(kind: PatchKind.button))
+            dismiss = graph.add(PatchNode(kind: PatchKind.button))
+            back = graph.add(PatchNode(kind: PatchKind.navigateBack))
+            var show = PatchNode(kind: PatchKind.navigate, inputs: [
+                "style": .text(style.rawValue), "origamiTiming": .bool(true), "material": .bool(material),
+            ], layerID: page)
+            show.origamiDismiss = back
+            navigate = graph.add(show)
+            graph.connect(from: .init(node: present, port: "pressed"), to: .init(node: navigate, port: "go"))
+            graph.connect(from: .init(node: dismiss, port: "pressed"), to: .init(node: back, port: "go"))
+            graph.connect(from: .init(node: navigate, port: "progress"), to: .init(node: progress, port: "value"))
+        }
+    }
+
+    private func reopenedScreens(middle: Navigation.Style, material: Bool = false) throws
+        -> (Runtime, [LayerID], ScreenControls, ScreenControls) {
+        let pages = ["Home", "Detail", "Cover"].map { Layer.newPage(name: $0) }
+        let screen = Layer(name: "Screen", kind: .screen, properties: [.size: .size(size)], children: pages)
+        var graph = Graph()
+        let detail = ScreenControls(&graph, page: pages[1].id, style: middle, material: material)
+        let cover = ScreenControls(&graph, page: pages[2].id, style: .push)
+        let saved = try PaperModel.Document(screen: screen, graph: graph).encoded()
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: saved))
+        runtime.tick(dt: frame)
+        return (runtime, pages.map(\.id), detail, cover)
+    }
+
+    private func press(_ runtime: Runtime, _ button: NodeID) {
+        runtime.press(control: button)
+        runtime.tick(dt: frame)
+    }
+
+    @Test func dismissBeneathAnArrivingPushKeepsBothScreensMovingIndependently() throws {
+        let (runtime, pages, detail, cover) = try reopenedScreens(middle: .modal)
+        press(runtime, detail.present)
+        rest(runtime)
+        press(runtime, cover.present)
+        press(runtime, detail.present)
+        #expect(runtime.navigation.stack.map(\.page) == pages)
+        let arriving = out(runtime, cover.navigate, "progress").numberValue
+        press(runtime, detail.dismiss)
+        #expect(runtime.navigation.current == pages[2])
+        #expect(runtime.resolved.children.map(\.id) == pages)
+        #expect(out(runtime, detail.navigate, "showing") == .bool(false))
+        #expect(out(runtime, cover.navigate, "showing") == .bool(true))
+        #expect(out(runtime, cover.navigate, "progress").numberValue > arriving)
+        let leaving = out(runtime, detail.progress, "value").numberValue
+        #expect(leaving > 0 && leaving < 1)
+        #expect(out(runtime, detail.navigate, "xOffset") == .number(-Navigation.parallax * (size.width * leaving)))
+        press(runtime, detail.dismiss)
+        #expect(out(runtime, detail.progress, "value").numberValue < leaving)
+        #expect(runtime.navigation.current == pages[2])
+        rest(runtime)
+        #expect(runtime.resolved.children.map(\.id) == [pages[0], pages[2]])
+        #expect(out(runtime, detail.progress, "value") == .number(0))
+        press(runtime, detail.dismiss)
+        #expect(runtime.navigation.current == pages[2])
+        press(runtime, cover.dismiss)
+        rest(runtime)
+        #expect(runtime.resolved.children.map(\.id) == [pages[0]])
+    }
+
+    @Test(arguments: [false, true])
+    func importedInstantIsDismissibleEvenWhileAnotherScreenMoves(material: Bool) throws {
+        let (runtime, pages, detail, cover) = try reopenedScreens(middle: .replace, material: material)
+        press(runtime, detail.present)
+        #expect(runtime.resolved.children.map(\.id) == [pages[1]])
+        #expect(runtime.navigation.canGoBack)
+        press(runtime, cover.present)
+        press(runtime, detail.dismiss)
+        #expect(runtime.navigation.current == pages[2])
+        #expect(out(runtime, detail.progress, "value") == .number(0))
+        #expect(out(runtime, detail.navigate, "showing") == .bool(false))
+        #expect(out(runtime, detail.back, "arrived") == .pulse(true))
+        #expect(out(runtime, cover.back, "arrived") == .pulse(false))
+        #expect(runtime.resolved.children.map(\.id) == [pages[0], pages[2]])
+        let progress = out(runtime, cover.progress, "value").numberValue
+        #expect(progress > 0 && progress < 1)
+        press(runtime, detail.dismiss)
+        #expect(out(runtime, cover.progress, "value").numberValue > progress)
+        #expect(out(runtime, detail.back, "arrived") == .pulse(false))
+        press(runtime, cover.dismiss)
+        rest(runtime)
+        #expect(runtime.navigation.current == pages[0])
+        press(runtime, detail.present)
+        press(runtime, detail.dismiss)
+        #expect(runtime.resolved.children.map(\.id) == [pages[0]])
+    }
+
+    @Test func aMaterialDismissCanRepeatUnderASettledScreenWithoutRestartingItsExit() throws {
+        let (runtime, pages, detail, cover) = try reopenedScreens(middle: .modal, material: true)
+        press(runtime, detail.present)
+        rest(runtime)
+        press(runtime, cover.present)
+        rest(runtime)
+        for _ in 0..<20 {
+            press(runtime, detail.dismiss)
+            #expect(runtime.navigation.current == pages[2])
+            #expect(out(runtime, cover.navigate, "showing") == .bool(true))
+            #expect(out(runtime, cover.progress, "value") == .number(1))
+            #expect(out(runtime, cover.back, "arrived") == .pulse(false))
+        }
+        #expect(out(runtime, detail.progress, "value") == .number(0))
+        #expect(runtime.resolved.children.map(\.id) == [pages[0], pages[2]])
+    }
+
+    @Test func aRewiredDismissTargetsItsNewPageAndCanInterruptAnArrival() throws {
+        let (runtime, pages, detail, cover) = try reopenedScreens(middle: .push)
+        press(runtime, cover.present)
+        press(runtime, detail.dismiss)
+        #expect(runtime.navigation.current == pages[2])
+        var edited = runtime.document
+        edited.graph.update(detail.navigate) { $0.origamiDismiss = cover.back }
+        edited.graph.update(cover.navigate) { $0.origamiDismiss = detail.back }
+        runtime.update(document: edited)
+        press(runtime, cover.dismiss)
+        #expect(runtime.navigation.current == pages[2])
+        press(runtime, detail.dismiss)
+        #expect(runtime.navigation.current == pages[0])
+        #expect(out(runtime, cover.navigate, "showing") == .bool(false))
+        let interrupted = out(runtime, cover.progress, "value").numberValue
+        #expect(interrupted > 0 && interrupted < 1)
+        press(runtime, cover.present)
+        #expect(out(runtime, cover.navigate, "showing") == .bool(true))
+        #expect(out(runtime, cover.progress, "value").numberValue > interrupted)
+        rest(runtime)
+        #expect(runtime.navigation.stack.map(\.page) == [pages[0], pages[2]])
+    }
+
     @Test func aDismissThatReadsItsOwnScreenMakesNoCycle() {
         // Going back on arrival reads the Navigate: ordering the Navigate Back first would
         // turn that cable into one that reads the last frame. The pairing is then ignored.

@@ -890,9 +890,11 @@ With Direction Locking on, an imported Scroll starts moving when the finger trav
 
 The seven [recording editions](../Examples/Origami/) are editable adaptations of the [Origami welcome examples](https://github.com/facebookincubator/origami-oss/tree/main/Apps/Diamond/WelcomeWindowAssets/WelcomeWindowExternal), copyright Meta Platforms, Inc. and affiliates, under the [Apache License 2.0](../LICENSE-Origami). They use colors sampled from the recordings and, in Layer Padding, shorter rows and no extra bottom padding on the cells. Import the original files instead to keep their authored values.
 
-Origami’s mobile and desktop artboards become screens. Edit the background, padding and layout on the screen’s **Sublayer Placeholder**. Present and Dismiss move that content inside the screen. The area behind the artboards is black, as in Origami’s Viewer. Imported labels use Origami’s line heights, even when a missing face draws in the system font.
+Origami’s mobile and desktop artboards become screens. Edit the background, padding and layout on the screen’s **Sublayer Placeholder**. The area behind the artboards is black, as in Origami’s Viewer. Imported labels use Origami’s line heights, even when a missing face draws in the system font.
 
-On an imported iOS Push screen, **Present** enables the content’s Interaction. Buttons on that screen still respond, but touches no longer reach buttons behind it. With **Edge Swipe** on, move right from within 30 pt of the left edge. The first movement starts the swipe. Release past halfway or flick right to dismiss; otherwise the screen returns.
+**Present** shows a screen once. **Dismiss** closes that screen, even under another screen. Repeating Dismiss won’t close a different screen. An imported **Instant** transition keeps the screen underneath, unlike Tango’s default Instant transition.
+
+On an imported iOS Push or Modal screen, **Present** enables the content’s Interaction. Buttons on that screen still respond, but touches no longer reach buttons behind it. On Push screens with **Edge Swipe** on, move right from within 30 pt of the left edge. The first movement starts the swipe. Release past halfway or flick right to dismiss; otherwise the screen returns.
 
 A nested iOS Push screen can also dismiss this way without taking its parent off the stack. Cable **Edge Swipe** to turn the gesture on or off while the prototype runs. Modal screens ignore it.
 

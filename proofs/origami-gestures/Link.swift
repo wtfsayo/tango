@@ -327,6 +327,41 @@ import PaperGallery
         for kind in 0..<4 {
             for count in 0...8 { printGradient(kind, count) }
         }
+        printScreenStacks()
+    }
+
+    private static func printScreenStacks() {
+        let pages = (0...2).map { Layer.newPage(name: "Page \($0)") }
+        let screen = Layer(kind: .screen, children: pages)
+        let keys = ["a", "b", "c", "d"]
+        for style in ["Instant", "Push", "Modal"] {
+            var graph = Graph()
+            for i in 1...2 {
+                let back = PatchNode(kind: PatchKind.navigateBack)
+                var show = PatchNode(kind: PatchKind.navigate, inputs: [
+                    "style": .text(style), "origamiTiming": .bool(true),
+                ], layerID: pages[i].id)
+                show.origamiDismiss = back.id
+                for (j, patch) in [show, back].enumerated() {
+                    let key = keys[(i - 1) * 2 + j]
+                    let input = graph.add(PatchNode(kind: "keyboard", inputs: ["key": .text(key)]))
+                    let target = graph.add(patch)
+                    graph.connect(from: .init(node: input, port: "pressed"), to: .init(node: target, port: "go"))
+                }
+            }
+            let document = Document(screen: screen, graph: graph)
+            for a in keys { for b in keys { for c in keys {
+                let runtime = Runtime(document: document)
+                runtime.tick(dt: 0)
+                for key in [a, b, c] {
+                    runtime.send(.keyDown(key))
+                    runtime.tick(dt: 1 / 60)
+                    print(runtime.navigation.stack.map { entry in pages.firstIndex { $0.id == entry.page }! })
+                    runtime.send(.keyUp(key))
+                    runtime.tick(dt: 1 / 60)
+                }
+            } } }
+        }
     }
 
     private static func printGradient(_ kind: Int, _ count: Int) {

@@ -1724,6 +1724,55 @@ def printTraces : IO Unit := do
 
 end StoredGradient
 
+namespace ScreenStack
+
+-- The initial page stays put. Only the imported pages above it are in this list.
+def present (page : Nat) (stack : List Nat) : List Nat :=
+  if page ∈ stack then stack else stack ++ [page]
+
+def dismiss (page : Nat) : List Nat → List Nat
+  | [] => []
+  | p :: rest => if p = page then rest else p :: dismiss page rest
+
+theorem noDuplicate (page : Nat) (s : List Nat) (h : page ∈ s) : present page s = s := by
+  simp [present, h]
+
+theorem keepsAbove (page : Nat) (below above : List Nat) (h : page ∉ below) :
+    dismiss page (below ++ page :: above) = below ++ above := by
+  induction below with
+  | nil => simp [dismiss]
+  | cons p ps ih =>
+    simp only [List.mem_cons, not_or] at h
+    simp [dismiss, Ne.symm h.1, ih h.2]
+
+theorem absent (page : Nat) (s : List Nat) (h : page ∉ s) : dismiss page s = s := by
+  induction s with
+  | nil => rfl
+  | cons p ps ih =>
+    simp only [List.mem_cons, not_or] at h
+    simp [dismiss, Ne.symm h.1, ih h.2]
+
+theorem oldBackClosedWrongPage :
+    [1, 2].dropLast ≠ dismiss 1 [1, 2] ∧ [2].dropLast ≠ dismiss 1 [2] := by decide
+
+#print axioms noDuplicate
+#print axioms keepsAbove
+#print axioms absent
+#print axioms oldBackClosedWrongPage
+
+def printTraces : IO Unit := do
+  for _ in [:3] do
+    for a in [:4] do
+      for b in [:4] do
+        for c in [:4] do
+          let mut s : List Nat := []
+          for event in [a, b, c] do
+            let page := event / 2 + 1
+            s := if event % 2 = 0 then present page s else dismiss page s
+            IO.println (0 :: s)
+
+end ScreenStack
+
 def main : IO Unit := do
   for schedule in [:6] do
     for mask in [:256] do
@@ -1798,3 +1847,4 @@ def main : IO Unit := do
   Movie.printTraces
   ChildSample.printTraces
   StoredGradient.printTraces
+  ScreenStack.printTraces

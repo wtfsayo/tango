@@ -668,8 +668,8 @@ import PaperEngine
         #expect(quietHome.0 == 1 && quietHome.1 && abs(quietHome.2 + Navigation.parallax * 375) < 1e-9)
         #expect(quietDetail.0 == 0 && !quietDetail.1 && quietDetail.2 == 0)
 
-        // A Present pulse moves the same bindings to the second page.
-        var (wired, wiredScreen, _, _) = makeGraph()
+        // Instant presents Detail without pulsing Home's Dismiss.
+        var (wired, wiredScreen, home, detail) = makeGraph()
         var wiredCables: [Connection] = []
         wired.attachNavigation(to: wiredScreen, cables: &wiredCables)
         let go = try #require(wired.routedInputs[2]?[21])
@@ -678,7 +678,8 @@ import PaperEngine
         let wiredRuntime = Runtime(document: Document(screen: wiredScreen, graph: Graph(nodes: Array(wired.nodes.values) + wired.generated, connections: wiredCables)))
         wiredRuntime.tick(dt: 1.0 / 60)
         let wiredHome = try values(wiredRuntime, wired, 1), wiredDetail = try values(wiredRuntime, wired, 2)
-        #expect(wiredHome.0 == 0 && !wiredHome.1 && wiredHome.2 == 0)
+        #expect(wiredRuntime.navigation.stack.map(\.page) == [home.id, detail.id])
+        #expect(wiredHome == quietHome)
         #expect(wiredDetail.0 == 1 && wiredDetail.1 && abs(wiredDetail.2 + Navigation.parallax * 375) < 1e-9)
     }
 
