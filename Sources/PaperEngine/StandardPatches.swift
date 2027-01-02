@@ -14,7 +14,7 @@ enum StandardPatches {
         let services = loops + data + [webSocket] + ai + media + device + HardwarePatches.all + controls + utility
         let interactions = motionPhysics + motionComposition + collectionOperators + particlePatches
             + [origamiArcTransition, origamiHitArea, origamiGridLayout, origamiMaterial2EaseCurves,
-               origamiMaterial3EaseCurves, origamiIOSSystemColors]
+               origamiMaterial3EaseCurves, origamiIOSSystemColors, origamiSettingsJSON]
         let imported = origamiPresentation + [origamiScreenEdgeSwipe] + origamiSpatial + origamiScroll + origamiSignals + [origamiTouches, origamiVirtualTouch, origamiGesture] + origamiShapes + origamiMedia + origamiDevice
             + [origamiImageInfo, origamiResourceInfo, origamiTextInputInfo] + origamiAnimation + origamiColor + origamiGradient + origamiTextOperations + [origamiTextSize, origamiFontFace]
             + origamiStructure + origamiBase64 + [origamiNetworkRequest, origamiOpenURL, origamiSpeechSynthesis, origamiMapView, origamiMapPins]

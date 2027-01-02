@@ -412,11 +412,14 @@ public enum AssistantPrompt {
         containing view and `port` the published name
         - `open_view` {view} shows the person the inside of that view in the graph ("screen" \
         for the top level). It changes nothing in the document.
-        - `add_patch` {kind, ref?, name?, type?, inputs?, view?, view_ref?, inside?, input_count?, script?}. \
+        - `add_patch` {kind, ref?, name?, type?, inputs?, view?, view_ref?, gesture_ref?, interaction_ref?, inside?, input_count?, script?}. \
         `origamiHitArea` and `origamiMapView` create a view. Give it a separate `view_ref` to \
         attach an interaction or set properties on that view in the same batch. \
         Use `origamiDragPosition` with `view` and no `inside` to wire a drag from the view’s current position. \
         If layout, a cable or a published port controls placement, the drag reports movement without moving the view. \
+        Use `origamiPopSwitch` with `view` and no `inside` for a wired Swipe X; connect its Value to the property to move. \
+        Give its Gesture selector a `gesture_ref`, then use `set_inputs` on that ref with `{"value":"Swipe Y"}` to change direction. \
+        With either wired gesture, `interaction_ref` names the generated Interaction. \
         `view` is required for interaction, tap, longPress, pan, swipe, pinch, rotation, hover, \
         layerSize, scenePick, sceneObject, project3D, unproject3D, surfaceSample, drag3D, videoTime, textInput and navigate (whose view is the screen it shows). \
         `inside` is the view whose level the patch is kept in.

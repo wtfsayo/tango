@@ -780,7 +780,13 @@ Add **Peek Pop** from the Patch Library. From **Touches**, use **Value at Index*
 
 The Inspector and Patch Editor respect an imported number input’s minimum and maximum when you type or scrub. Hover over the input name in the Inspector to see the limits. `get_document` reports them as `min` and `max` in the patch’s `input_metadata`, alongside any menu `options`. These limits don’t change saved numbers, cable values or edits made with `set_inputs`.
 
-On an imported **Pop Switch**, change **Gesture** to switch between horizontal or vertical swipes, two-finger gestures and None. The switch’s **Interaction** sets the layer and enables swipes. Swipe distance follows the first finger across the screen, even over a scaled view. Two-finger gestures work anywhere, independently of that layer and its Enable setting.
+Choose **Touch → Pop Switch** on a view to add a horizontal swipe that springs to one of two stops. Connect **Value** to the property you want to move, or **Progress** to a Transition. The command leaves the view’s existing cables alone. Adding **Pop Switch** from the Patch Library gives you the switch without gesture wiring.
+
+On a wired or imported **Pop Switch**, change **Gesture** to choose None, Swipe X, Swipe Y, Pinch Scale, Pinch Rotate, Pinch X or Pinch Y. The switch’s **Interaction** sets the layer and enables swipes. Swipe distance follows the first finger across the screen, even over a scaled view. Two-finger gestures work anywhere, independently of that layer and its Enable setting.
+
+With `add_patch`, use `{"kind":"origamiPopSwitch","view":"Card","ref":"pop","gesture_ref":"mode","interaction_ref":"touch"}`. Then `{"op":"set_inputs","patch":"mode","inputs":{"value":"Swipe Y"}}` switches to vertical swipes. Both helper refs are optional. Drag also accepts `interaction_ref` so you can wire Enable on both patches in the same batch.
+
+**Priority Option Switch** picks the lowest-numbered option when several inputs pulse together. Tango’s regular Option Switch picks the highest. **Origami Progress** uses Origami’s cutoff for nearly equal endpoints. **Vibrate** requests one vibration per pulse on a supported phone and does nothing on a Mac.
 
 An imported Interaction, Drag, or draggable Pop Switch can follow a touch that starts on a child with its own Interaction. For example, in Interaction Drag, pressing the square changes its opacity and dragging it moves it. An Interaction with no layer selected listens across the screen. If the file names a missing layer instead, the patch keeps its cables but needs a new target. Native Tango interactions still receive touches only on the frontmost listening view.
 
@@ -883,6 +889,8 @@ Tap Sequence distinguishes single and double taps after the last tap’s delay. 
 Option Picker and Loop Builder accept up to 100 choices and inputs respectively. Imported loops hold up to 1,000 rows. Loop Filter reads one count per input row, repeating short lists of counts and ignoring extra counts. Loop Select wraps indices in either direction. Loop Over Array starts the index at zero for each array. Vector to Color and Color to Vector carry all four channels in the import’s color space.
 
 A JSON output can feed a lookup and a typed input at the same time. **JSON to Value** reads a number, text, color, boolean, point or size without changing the original JSON. Points and sizes use X and Y or the first two array items. Nonempty strings, even “false”, and all arrays and objects count as true.
+
+**Settings JSON** packs an index into `Foo` and a color into `Bar`. Connect a loop to either input to get one object per row. `Bar` stores red, green, blue and alpha as `X`, `Y`, `Z` and `W`, like an imported four-channel color. Newer Origami Color ports also store gradient stops.
 
 An Origami Point set to Size imports as Make Size. Edit Width and Height separately, or connect a patch to either input. Auto, Grow and Percent control layout on the receiving view. **Text to Value** reads “25%” as 0.25 and sends Percent to the sizing input. Remove the percent sign and the view switches to Fixed. A Point set to Position imports as Make Point.
 

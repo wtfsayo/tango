@@ -1369,6 +1369,50 @@ def printTraces : IO Unit := do
 
 end Sizing
 
+namespace Settings
+
+-- Half-unit channels, before any display color conversion.
+def encode (r g b a : Nat) := [("X", r), ("Y", g), ("Z", b), ("W", a)]
+
+theorem channels (r g b a : Nat) :
+    (encode r g b a).map Prod.snd = [r, g, b, a] := rfl
+
+theorem oldWriterAddedFields (r g b a : Nat) (extra : List (String × Nat)) (h : extra ≠ []) :
+    encode r g b a ++ extra ≠ encode r g b a := by
+  simp [h]
+
+def select (prev : Nat) : List Bool → Nat
+  | [] => prev
+  | true :: _ => 0
+  | false :: rest => if rest.contains true then 1 + select prev rest else prev
+
+theorem firstWins (prev n : Nat) (rest : List Bool) :
+    select prev (List.replicate n false ++ true :: rest) = n := by
+  induction n with
+  | zero => simp [select]
+  | succ n ih => simp [List.replicate_succ, select, ih, Nat.add_comm]
+
+theorem holds (prev n : Nat) : select prev (List.replicate n false) = prev := by
+  cases n <;> simp [List.replicate_succ, select]
+
+#print axioms channels
+#print axioms oldWriterAddedFields
+#print axioms firstWins
+#print axioms holds
+
+def printTraces : IO Unit := do
+  for r in [:3] do
+    for g in [:3] do
+      for b in [:3] do
+        for a in [:3] do
+          let pairs := encode r g b a
+          IO.println s!"{pairs.length} {r} {g} {b} {a}"
+  for prev in [:5] do
+    for mask in [:32] do
+      IO.println (select prev ((List.range 5).map fun bit => mask.testBit bit))
+
+end Settings
+
 def main : IO Unit := do
   for d in [:5] do
     for mask in [:256] do
@@ -1433,3 +1477,4 @@ def main : IO Unit := do
   InputLimits.printTraces
   Authored.printTraces
   Sizing.printTraces
+  Settings.printTraces

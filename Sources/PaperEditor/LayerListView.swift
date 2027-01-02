@@ -402,6 +402,7 @@ struct LayerRow: View {
                     Button("Long Press", systemImage: "hand.raised") { store.addTouchPatch(PatchKind.longPress, for: layer.id) }
                     Button("Pan", systemImage: "arrow.up.and.down.and.arrow.left.and.right") { store.addTouchPatch(PatchKind.pan, for: layer.id) }
                     Button("Drag", systemImage: "hand.draw.fill") { dragWarning = store.addDrag(for: layer.id)?.warning }
+                    Button("Pop Switch", systemImage: "switch.2") { store.addPopSwitch(for: layer.id) }
                     Button("Swipe", systemImage: "hand.draw") { store.addTouchPatch(PatchKind.swipe, for: layer.id) }
                     Button("Pinch", systemImage: "arrow.up.left.and.arrow.down.right") { store.addTouchPatch(PatchKind.pinch, for: layer.id) }
                     Button("Rotation", systemImage: "rotate.right") { store.addTouchPatch(PatchKind.rotation, for: layer.id) }
@@ -490,6 +491,7 @@ struct LayerRow: View {
                     Button("Long Press") { store.addTouchPatch(PatchKind.longPress, for: layer.id) }
                     Button("Pan") { store.addTouchPatch(PatchKind.pan, for: layer.id) }
                     Button("Drag") { dragWarning = store.addDrag(for: layer.id)?.warning }
+                    Button("Pop Switch") { store.addPopSwitch(for: layer.id) }
                     Button("Swipe") { store.addTouchPatch(PatchKind.swipe, for: layer.id) }
                     Button("Pinch") { store.addTouchPatch(PatchKind.pinch, for: layer.id) }
                     Button("Rotation") { store.addTouchPatch(PatchKind.rotation, for: layer.id) }

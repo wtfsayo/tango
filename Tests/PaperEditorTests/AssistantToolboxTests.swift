@@ -30,6 +30,45 @@ import PaperModel
         (try? JSONSerialization.jsonObject(with: Data(result.text.utf8))) as? [String: Any] ?? [:]
     }
 
+    @Test func wiredGesturesPublishEditableHelpersAndRollBackFailedRefs() throws {
+        let store = DocumentStore()
+        let result = AssistantToolbox(store: store).call("edit_document", input: ["operations": [
+            ["op": "add_view", "kind": "view", "ref": "card"],
+            ["op": "add_patch", "kind": "origamiPopSwitch", "view": "card", "gesture_ref": "card"],
+            ["op": "add_patch", "kind": "origamiPopSwitch", "view": "card", "gesture_ref": "same", "interaction_ref": "same"],
+            ["op": "add_patch", "kind": "origamiPopSwitch", "view": "card", "ref": "bad",
+             "gesture_ref": "mode", "interaction_ref": "touch", "inputs": ["unknown": 1]],
+            ["op": "add_patch", "kind": "origamiPopSwitch", "view": "card", "ref": "pop",
+             "gesture_ref": "mode", "interaction_ref": "touch", "inputs": ["end": 42]],
+            ["op": "set_inputs", "patch": "mode", "inputs": ["value": "Swipe Y"]],
+            ["op": "set_inputs", "patch": "touch", "inputs": ["enabled": false]],
+            ["op": "add_patch", "kind": "origamiDragPosition", "view": "card", "ref": "drag", "interaction_ref": "pan"],
+            ["op": "set_inputs", "patch": "pan", "inputs": ["enabled": false]],
+            ["op": "add_patch", "kind": "origamiPopSwitch", "gesture_ref": "standalone"],
+            ["op": "connect", "from": "pop", "output": "progress", "to": "card", "input": "opacity"],
+        ] as [[String: Any]]])
+        let reply = parsed(result)
+        let errors = try #require(reply["errors"] as? [[String: Any]], "\(result.text)")
+        #expect(errors.compactMap { $0["index"] as? Int } == [1, 2, 3, 9], "\(result.text)")
+        let refs = try #require(reply["created"] as? [String: String])
+        #expect(Set(refs.keys) == ["card", "pop", "mode", "touch", "drag", "pan"])
+        let document = try PaperModel.Document.decode(from: store.document.encoded())
+        func patch(_ ref: String) throws -> PatchNode {
+            try #require(document.graph.nodes.first { AssistantToolbox.short($0.id) == refs[ref] })
+        }
+        let pop = try patch("pop"), mode = try patch("mode")
+        #expect(pop.inputs["end"] == .number(42))
+        #expect(mode.inputs["value"] == .number(2))
+        let card = try #require(document.screen.children.first)
+        let view = try #require(document.graph.viewNode(layer: card.id))
+        #expect(document.graph.connection(into: .init(node: view.id, port: "opacity"))?.from == .init(node: pop.id, port: "progress"))
+        for ref in ["touch", "pan"] {
+            let interaction = try patch(ref)
+            #expect(interaction.layerID == card.id && interaction.inputs["enabled"] == .bool(false))
+        }
+        #expect(document.graph.nodes.filter { $0.kind == "origamiPopSwitch" }.count == 1)
+    }
+
     @Test func aBatchBuildsAWorkingInteraction() throws {
         let store = DocumentStore()
         let result = AssistantToolbox(store: store).call("edit_document", input: ["operations": Self.cardBatch])

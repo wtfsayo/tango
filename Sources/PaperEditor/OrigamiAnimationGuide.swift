@@ -10,7 +10,7 @@ extension PatchGuide {
             outputs: ["value": "The springing value."], tags: ["pop", "bouncy", "spring", "origami", "physics"]),
         "origamiPopSwitch": PatchGuide(
             "Drags between two stops, then springs to the one chosen by where it was released and how fast it was moving. Moving past either stop slows the drag and picks that stop; Flip, Turn On and Turn Off switch without a drag. Set both stops to the same value to drag freely and return to the start.",
-            tip: "Connect Interaction Down to Hold and the X part of Drag to Drag. Connect a button’s Tap to Turn On or Turn Off.",
+            tip: "Choose Touch → Pop Switch on a view to wire a horizontal swipe. Change Gesture to use another direction or a pinch. Connect Value to the property you want to move.",
             inputs: ["start": "Value when off.", "end": "Value when on. It can be less than Start Value.",
                      "flip": "Switch to the other state.", "turnOn": "Select End Value.", "turnOff": "Select Start Value.",
                      "hold": "Follow the drag while on; releasing chooses a stop.", "drag": "Gesture value; its per-frame change moves Value.",

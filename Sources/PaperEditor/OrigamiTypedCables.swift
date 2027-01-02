@@ -2,20 +2,27 @@ import PaperEngine
 import PaperModel
 
 nonisolated extension OrigamiGraph {
-    // Keep the original JSON output for untyped consumers. A typed reader is
-    // shared only by cables from that output requesting the same conversion.
-    mutating func jsonCable(_ output: PortRef, as type: PortType, at origin: Point2,
-                            readers: inout [PortRef: [PortType: PortRef]], cables: inout [Connection]) -> PortRef? {
-        if let reader = readers[output]?[type] { return reader }
+    nonisolated struct JSONConversion: Hashable {
+        let output: PortRef
+        let type: PortType
+        let vectorColor: Bool
+    }
+
+    // The same JSON output can feed both a VEC4 and a COLOR reader.
+    mutating func jsonCable(_ output: PortRef, as type: PortType, target: SourcePort?, at origin: Point2,
+                            readers: inout [JSONConversion: PortRef], cables: inout [Connection]) -> PortRef? {
+        let key = JSONConversion(output: output, type: type, vectorColor: type == .color && target?.type == 3 && target?.subtype == 4)
+        if let reader = readers[key] { return reader }
         guard PatchRegistry.standard.definition("origamiReadJSON")?.genericTypes.contains(type) == true else { return nil }
         var read = PatchNode(kind: "origamiReadJSON", position: .init(x: origin.x - 288, y: origin.y), valueType: type)
+        if key.vectorColor { read.origamiJSONVectorSpace = sourceProfile == .displayP3 ? .displayP3 : .sRGB }
         if type == .color, sourceProfile == .displayP3 {
             read.inputs["colorSpace"] = .text(OrigamiColorSpace.displayP3.rawValue)
         }
         generated.append(read)
         cables.append(.init(from: output, to: .init(node: read.id, port: "json")))
         let reader = PortRef(node: read.id, port: "value")
-        readers[output, default: [:]][type] = reader
+        readers[key] = reader
         return reader
     }
 

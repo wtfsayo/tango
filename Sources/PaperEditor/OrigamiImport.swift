@@ -365,7 +365,7 @@ nonisolated struct OrigamiGraph {
         connections.sort { inputRank[$0.3, default: .max] < inputRank[$1.3, default: .max] }
         var risingEdges: [PortRef: PortRef] = [:]
         var colorComponents: [PortRef: PortRef] = [:]
-        var jsonReaders: [PortRef: [PortType: PortRef]] = [:]
+        var jsonReaders: [JSONConversion: PortRef] = [:]
         var fontFaces: [PortRef: NodeID] = [:]
         for (fromPatch, fromPort, toPatch, toPort) in connections {
             let gradient = gradientCable(fromPatch, fromPort, toPatch, toPort)
@@ -401,7 +401,7 @@ nonisolated struct OrigamiGraph {
                 // The same published Drawing output feeds both PATH and UNSTRUCTURED inputs.
                 output = .init(node: output.node, port: "structure")
             } else if left == .json, sourcePort?.isJSONValue == true,
-                      let converted = jsonCable(output, as: right, at: origin, readers: &jsonReaders, cables: &cables) {
+                      let converted = jsonCable(output, as: right, target: targetPort, at: origin, readers: &jsonReaders, cables: &cables) {
                 output = converted
             } else if left == .text, sourcePort?.type == 7, right == .bool {
                 // Image IDs are asset names here. Only the invalid ID has an empty name.
@@ -607,7 +607,8 @@ nonisolated struct OrigamiGraph {
                     ports[id]?[port.id].map { PortRef(node: node.id, port: $0) }
                 }
                 guard let target, let input = types[target.node]?.input(target.port), input.type == .number else { continue }
-                if let table = port.enumPort, input.options.isEmpty {
+                // A Pop Switch selector starts with stock choices, but the file can name them itself.
+                if let table = port.enumPort, input.options.isEmpty || (source.prototype == "origami.PopSwitch" && port.name == "Gesture") {
                     let labels = try buffer.enumOptions(table, budget: &enumBudget)
                     if !labels.isEmpty { options[target.node, default: [:]][target.port] = labels }
                 }
@@ -1296,7 +1297,7 @@ nonisolated struct OrigamiGraph {
         }
         index(screen)
         let views = layerViews()
-        var switchInputs: (axes: NodeID, twoFinger: NodeID)?
+        var switchInputs: PopSwitchWiring.Global?
         for id in patchOrder {
             guard let source = patches[id], var node = nodes[id] else { continue }
             if source.builtin == 5002, let size = source.outputs.first(where: { $0.name == "Screen Size" }) {
@@ -1329,63 +1330,31 @@ nonisolated struct OrigamiGraph {
                 continue
             }
             if node.kind == "origamiPopSwitch" {
-                let x = node.position.x, y = node.position.y
-                // origami.PopSwitch.diamond measures swipes with Global First Touch.
-                // Only Down comes from Interaction, never its layer-local position.
-                if switchInputs == nil {
-                    let first = PatchNode(kind: "origamiSingleTouch", position: .init(x: x - 936, y: y - 216))
-                    let axes = PatchNode(kind: "splitPoint", position: .init(x: x - 624, y: y - 216))
-                    let fingers = PatchNode(kind: "origamiTwoFinger", position: .init(x: x - 624, y: y), layerID: screen.id)
-                    generated += [first, axes, fingers]
-                    cables.append(.init(from: .init(node: first.id, port: "location"), to: .init(node: axes.id, port: "point")))
-                    switchInputs = (axes.id, fingers.id)
-                }
-                let inputs = switchInputs!
-                // Even switches initially on the same layer can be retargeted independently.
+                let global = switchInputs ?? PopSwitchWiring.Global(at: node.position, screen: screen.id,
+                                                                   nodes: &generated, cables: &cables)
+                switchInputs = global
                 let target = source.inputs.first { $0.name == "Layer" }
                 let reference = target.flatMap { targets[$0.id] ?? (valueTables[$0.id] == nil ? 0 : nil) }
                 let layer = reference.flatMap { $0 == 0 ? screen.id : layers[$0]?.id }
-                var touch = PatchNode(kind: PatchKind.interaction, position: .init(x: x - 624, y: y + 288), layerID: layer)
-                touch.origamiInteraction = true
-                touch.observesDescendantTouches = true
+                let enable = source.inputs.first { $0.name == "Enable" }
+                let enabled = enable == nil ? nil : node.inputs.removeValue(forKey: "enabled")
+                let raw = setting("Gesture", on: id)?.numberValue ?? 1
+                let gesture = raw.isFinite ? min(max(raw.rounded(.towardZero).whole, 0), PopSwitchWiring.gestures.count - 1) : 1
+                let inputs = PopSwitchWiring.attach(to: node, global: global, layer: layer, gesture: gesture,
+                                                    enabled: enabled, nodes: &generated, cables: &cables)
                 if let target {
-                    routedInputs[id, default: [:]][target.id] = .init(node: touch.id, port: OrigamiLayerTarget.port)
+                    routedInputs[id, default: [:]][target.id] = .init(node: inputs.interaction, port: OrigamiLayerTarget.port)
                     if layer == nil, !connections.contains(where: { $0.2 == id && $0.3 == target.id }) {
                         warnings.append("“\(source.name)” has no gesture target. Swipe gestures are unbound.")
                     }
                 }
-                // Enable gates only Interaction. Two-finger modes are global.
-                if let enable = source.inputs.first(where: { $0.name == "Enable" }) {
-                    touch.inputs["enabled"] = node.inputs.removeValue(forKey: "enabled")
-                    routedInputs[id, default: [:]][enable.id] = .init(node: touch.id, port: "enabled")
+                if let enable {
+                    routedInputs[id, default: [:]][enable.id] = .init(node: inputs.interaction, port: "enabled")
                     nodes[id] = node
                 }
-                let raw = setting("Gesture", on: id)?.numberValue ?? 1
-                let gesture = raw.isFinite ? min(max(raw, 0), 6).rounded(.towardZero) : 1
-                let selector = PatchNode(kind: "origamiValueIndex", position: .init(x: x - 624, y: y - 408),
-                                         name: "Gesture", inputs: ["value": .number(gesture)])
                 if let mode = source.inputs.first(where: { $0.name == "Gesture" }) {
-                    routedInputs[id, default: [:]][mode.id] = .init(node: selector.id, port: "value")
+                    routedInputs[id, default: [:]][mode.id] = .init(node: inputs.selector, port: "value")
                 }
-                let drag = PatchNode(kind: "origamiOptionPicker", position: .init(x: x - 312, y: y - 360),
-                                     name: "Value Source", valueType: .number, inputCount: 7)
-                let hold = PatchNode(kind: "origamiOptionPicker", position: .init(x: x - 312, y: y + 72),
-                                     name: "Gesture Active", valueType: .bool, inputCount: 7)
-                generated += [touch, selector, drag, hold]
-                for picker in [drag, hold] {
-                    cables.append(.init(from: .init(node: selector.id, port: "value"), to: .init(node: picker.id, port: "option")))
-                }
-                // Option zero leaves both pickers at their defaults: no gesture.
-                for (index, axis) in ["x", "y", "scale", "rotation", "x", "y"].enumerated() {
-                    let slot = "value\(index + 1)"
-                    let swipe = index < 2
-                    cables.append(.init(from: .init(node: swipe ? inputs.axes : inputs.twoFinger, port: axis),
-                                        to: .init(node: drag.id, port: slot)))
-                    cables.append(.init(from: .init(node: swipe ? touch.id : inputs.twoFinger, port: swipe ? "down" : "active"),
-                                        to: .init(node: hold.id, port: slot)))
-                }
-                cables.append(.init(from: .init(node: drag.id, port: "value"), to: .init(node: node.id, port: "drag")))
-                cables.append(.init(from: .init(node: hold.id, port: "value"), to: .init(node: node.id, port: "hold")))
                 continue
             }
             if node.kind == "origamiHover" {
@@ -2611,7 +2580,9 @@ nonisolated struct OrigamiGraph {
                        let raw = valueTables[port.id] ?? port.defaultTable, let value = try buffer.value(raw) {
                         // Legacy color is a Float4 here. Only COLOR clamps before interpolation.
                         mutable.inputs[match.id] = OrigamiVec4.read(value)
-                    } else if input, (node.kind == "origamiCombiner" || node.kind == "origamiTransition"), match.type == .color,
+                    } else if input, match.type == .color,
+                              node.kind == "origamiCombiner" || node.kind == "origamiTransition" ||
+                              (node.kind == "value" && port.type == 3 && port.subtype == 4),
                               let literal = try arithmeticLiteral(port, type: .color) {
                         mutable.inputs[match.id] = literal
                     } else if input, !isLayer, match.type == .array || match.type == .json,

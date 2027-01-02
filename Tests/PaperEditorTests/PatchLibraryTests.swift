@@ -7,6 +7,22 @@ import PaperModel
 struct PatchLibraryTests {
     let everything = LibraryItem.views + PatchRegistry.standard.library.map(LibraryItem.patch)
 
+    @Test func origamiProgressPreservesTinyAndReversedRanges() throws {
+        let progress = try #require(PatchRegistry.standard.library.first { $0.kind == "origamiProgress" })
+        func measure(_ value: Double, _ start: Double, _ end: Double) -> Double {
+            var graph = Graph()
+            let id = graph.add(PatchNode(kind: progress.kind, inputs: [
+                "value": .number(value), "start": .number(start), "end": .number(end),
+            ]))
+            let runtime = Runtime(document: PaperModel.Document(graph: graph))
+            runtime.tick(dt: 0)
+            return runtime.outputValue(.init(node: id, port: "progress"))?.numberValue ?? .nan
+        }
+        #expect(measure(1, 0, .ulpOfOne / 2) == 0)
+        #expect(measure(.ulpOfOne, 0, .ulpOfOne) == 1)
+        #expect(measure(-2, 2, 0) == 2)
+    }
+
     @Test func everyViewAndPatchInTheLibraryHasAGuide() {
         for item in everything {
             #expect(item.guide != nil, "\(item.name) has no guide")
@@ -71,7 +87,12 @@ struct PatchLibraryTests {
         #expect(first("google fonts") == "Font")
         #expect(first("stock photo") == "Unsplash Photo")
         #expect(first("hdri") == "Poly Haven HDRI")
-        #expect(first("vibrate") == "Haptic Feedback")
+        #expect(first("vibrate") == "Vibrate")
+        #expect(top("vibrate").contains("Haptic Feedback"))
+        #expect(first("option switch") == "Option Switch")
+        #expect(first("priority option") == "Priority Option Switch")
+        #expect(first("progress") == "Progress")
+        #expect(first("origami progress") == "Origami Progress")
         #expect(LibraryItem.search("tween", in: everything).map(\.name).contains("Easing Animation"))
         #expect(LibraryItem.search("qqqzzz", in: everything).isEmpty)
         #expect(LibraryItem.search("  ", in: everything).count == everything.count)

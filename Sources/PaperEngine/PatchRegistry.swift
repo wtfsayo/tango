@@ -43,14 +43,12 @@ public struct PatchRegistry: Sendable {
 
     /// Definitions a person can insert from the Patch Library.
     /// The Scroll patch still runs in documents that have one, but a Scroll View replaced it.
-    /// Imported layers and switches keep their source behavior outside the library.
     /// Nor is a patch whose extension is missing or switched off offered.
     public var library: [PatchDefinition] {
         ordered.filter {
             $0.kind != "scroll"
                 && $0.kind != "origamiImageInfo" && $0.kind != StandardPatches.origamiScreenEdgeSwipe.kind
-                && $0.kind != "origamiOptionSwitch" && $0.kind != "origamiProgress"
-                && $0.kind != "origamiHapticPlayer" && $0.kind != "origamiVibrate"
+                && $0.kind != "origamiHapticPlayer"
                 // Its sounds come only from the Origami file it was imported from.
                 && $0.kind != "origamiSoundKit"
                 // Origami tags both patches hidden (`kEditorDataLibraryInfoTagHidden`).

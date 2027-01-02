@@ -218,7 +218,14 @@ public struct PatchNode: Codable, Identifiable, Hashable, Sendable {
     public var id: NodeID
     /// Registry key of the patch definition.
     public var kind: String {
-        didSet { if kind != oldValue { origamiInputOptions = nil; origamiInputLimits = nil; origamiTextSource = nil } }
+        didSet {
+            if kind != oldValue {
+                origamiInputOptions = nil
+                origamiInputLimits = nil
+                origamiTextSource = nil
+                origamiJSONVectorSpace = nil
+            }
+        }
     }
     /// Location in the Patch Editor.
     public var position: Point2
@@ -228,7 +235,13 @@ public struct PatchNode: Codable, Identifiable, Hashable, Sendable {
     public var inputs: [String: Value]
     /// The chosen type for patches that work on several types (Transition, If, ...).
     public var valueType: PortType? {
-        didSet { if valueType != oldValue { origamiInputOptions = nil; origamiInputLimits = nil } }
+        didSet {
+            if valueType != oldValue {
+                origamiInputOptions = nil
+                origamiInputLimits = nil
+                origamiJSONVectorSpace = nil
+            }
+        }
     }
     /// Labels for zero-based numeric inputs on the imported patch's original interface.
     package var origamiInputOptions: [String: [String]]?
@@ -256,6 +269,9 @@ public struct PatchNode: Codable, Identifiable, Hashable, Sendable {
     package var origamiArithmetic: OrigamiArithmetic?
     /// Log prints different descriptions for types sharing a Tango port, such as Index and Number.
     package var origamiLogType: OrigamiLogType?
+    /// Legacy VEC4 color ports read and write only X/Y/Z/W. COLOR ports use gradient JSON.
+    package enum JSONVectorSpace: String, Codable, Sendable { case sRGB, displayP3 }
+    package var origamiJSONVectorSpace: JSONVectorSpace?
     /// For a patch imported from inside Origami components whose published inputs each choose
     /// how a loop arriving there is handled: the copies of those components it is inside,
     /// outermost first. While a Component Input of one of them repeats it, the patches in it

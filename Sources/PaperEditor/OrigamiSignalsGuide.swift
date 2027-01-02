@@ -58,6 +58,17 @@ extension PatchGuide {
         "origamiSample": PatchGuide("Follows the input until Sample turns off.", inputs: ["value": "Signal to track.", "sample": "Track while on.", "reset": "Restore the default while not sampling."], outputs: ["value": "Last sampled value."], tags: ["hold", "sample"]),
         "origamiDelta": PatchGuide("Subtracts the last frame’s value from the current one.", inputs: ["value": "Number to track."], outputs: ["velocity": "Change per frame, initially zero."], tags: ["velocity", "delta"]),
         "origamiSwitch": PatchGuide("Flip takes priority over Turn On, and Turn On over Turn Off.", inputs: ["flip": "Toggle the current choice.", "turnOn": "Set the choice.", "turnOff": "Clear the choice."], outputs: ["on": "Current choice."], tags: ["switch", "priority"]),
+        "origamiOptionSwitch": PatchGuide(
+            "Remembers a choice among 2 to 100 options. If several inputs pulse in one frame, the lowest number wins. The regular Option Switch picks the highest.",
+            tip: "Connect Reset to Set to 0 so it wins even if a button fires at the same time.",
+            inputs: ["set": "A pulse selects this option."], outputs: ["option": "The selected number, starting at 0."],
+            tags: ["origami", "priority", "first", "selection", "index"]),
+        "origamiProgress": PatchGuide(
+            "Start gives 0 and End gives 1. Reversing the endpoints reverses the direction. A range narrower than 2.22 × 10⁻¹⁶ returns 0.",
+            tip: "Connect a drag distance here, then send Progress to a Transition to move a second view.",
+            inputs: ["value": "The number to measure.", "start": "The value at 0.", "end": "The value at 1."],
+            outputs: ["progress": "Relative position, including values below 0 and above 1."],
+            tags: ["origami", "normalize", "range", "inverse lerp", "ratio"]),
         "origamiOptionPicker": PatchGuide("Chooses a value by option, keeping the selected loop’s length as Origami does. A single option passes the selected input through; a loop of options picks each row by its option.", inputs: ["option": "Which value to output, starting at zero. Out-of-range options use the nearest end.", "value": "The values to choose from, each a literal or a loop."], outputs: ["value": "The selected value, or the selected loop."], tags: ["option", "picker", "multiplexer", "select", "loop", "case", "switch"]),
         "origamiRandom": PatchGuide("Samples a value in a range.", inputs: ["randomize": "Draw a new sample on a pulse.", "start": "First endpoint.", "end": "Second endpoint."], outputs: ["value": "Held until the next pulse."], tags: ["random", "sample"]),
         "origamiRound": PatchGuide("Rounds to a chosen decimal place.", inputs: ["value": "Number to round.", "places": "0 for integers, −1 for tens."], outputs: ["rounded": "Nearest value.", "down": "Toward negative infinity.", "up": "Toward positive infinity."], tags: ["floor", "ceil", "round"]),

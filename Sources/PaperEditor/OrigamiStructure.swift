@@ -100,9 +100,7 @@ nonisolated extension OrigamiGraph {
 
     func handlesStructure(_ source: SourcePatch) -> Bool { Self.structurePatches[source.builtin] != nil }
 
-    /// The Tango type of a variant port's TypeInfo, nil for one Tango cannot hold. Legacy
-    /// four-component colors are VEC4 with subtype 4; Tango stores either kind of color
-    /// as Origami's COLOR does.
+    /// Legacy VEC4 and modern COLOR share an editable color port, but not a JSON representation.
     private static func structureType(_ port: SourcePort) -> PortType? {
         switch port.type {
         case nil, 13?: .json
@@ -137,6 +135,9 @@ nonisolated extension OrigamiGraph {
             if let variant {
                 if let type = Self.structureType(variant) {
                     node.valueType = type
+                    if variant.type == 3, variant.subtype == 4 {
+                        node.origamiJSONVectorSpace = sourceProfile == .displayP3 ? .displayP3 : .sRGB
+                    }
                 } else {
                     node.valueType = .json
                     warnings.append("“\(source.name.isEmpty ? source.prototype : source.name)” reads its value as a type Tango’s JSON patches don’t hold; it was read as JSON.")
@@ -176,7 +177,15 @@ nonisolated extension OrigamiGraph {
                 } else if type == .json {
                     literal = try jsonLiteral(input)?.coerced(to: type)
                 } else if let table, try buffer.scalar(table, 0, 1) == 13 {
-                    literal = try jsonLiteral(input).map { OrigamiJSON.read($0, as: type) }
+                    if type == .color, let space = node.origamiJSONVectorSpace {
+                        literal = try jsonLiteral(input).map {
+                            OrigamiJSON.readVectorColor($0, in: space == .displayP3 ? .displayP3 : .sRGB)
+                        }
+                    } else {
+                        literal = try jsonLiteral(input).map { OrigamiJSON.read($0, as: type) }
+                    }
+                } else if type == .color, node.origamiJSONVectorSpace != nil {
+                    literal = try arithmeticLiteral(input, type: type)
                 } else {
                     literal = (values[input.id] ?? input.defaultValue)?.coerced(to: type)
                 }

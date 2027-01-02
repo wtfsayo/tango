@@ -154,6 +154,7 @@ public struct EvalContext {
     public let time: Double
     /// Runtime ticks are one-based, including frames with zero elapsed time.
     var frameCount = 0
+    var jsonVectorSpace: OrigamiColorSpace?
     /// The chosen type for generic patches.
     public let valueType: PortType
     /// Set to be evaluated again next frame even if no input changes.

@@ -1706,17 +1706,35 @@ public struct AssistantToolbox {
             let id: NodeID
             let addsView = kind == OrigamiMapView.kind || kind == OrigamiHitArea.kind
             var drag: DocumentStore.ViewDrag?
-            let viewRef = operation["view_ref"] == nil ? nil : try text(operation, "view_ref")
-            if let viewRef {
-                guard addsView else { throw Problem("Only Map View and Hit Area create a view with the patch.") }
-                guard viewRef != ref, viewRef != "screen", viewRef != "device", batch.created[viewRef] == nil else {
-                    throw Problem("Choose a separate, unused ref for the new view.")
+            func helperRef(_ key: String, allowed: Bool, other: String? = nil) throws -> String? {
+                guard operation[key] != nil else { return nil }
+                guard allowed else { throw Problem("This patch doesn’t create a \(key). Omit \(key).") }
+                let value = try givenName(operation, key)
+                guard value != ref, value != other, value != "screen", value != "device", batch.created[value] == nil else {
+                    throw Problem("Choose a separate, unused ref for \(key).")
                 }
+                return value
             }
+            let pop = kind == "origamiPopSwitch" && operation["view"] != nil
+            let viewRef = try helperRef("view_ref", allowed: addsView)
+            let gestureRef = try helperRef("gesture_ref", allowed: pop)
+            let interactionRef = try helperRef("interaction_ref", allowed: pop || (kind == "origamiDragPosition" && operation["view"] != nil), other: gestureRef)
             if kind == PatchKind.view || kind == PatchKind.layerProperty || kind == PatchKind.component {
                 throw Problem("A view is already a patch. Add one with add_view, and connect to it with {to: <view>, input: <property>}.")
             } else if kind == "scroll" {
                 throw Problem("Scrolling belongs to a scroll view: add_view with kind scrollView, and use its offset output.")
+            } else if pop {
+                let layer = try layerID(operation["view"], batch)
+                guard operation["inside"] == nil else { throw Problem("Pop Switch goes with its view. Omit inside.") }
+                let start = store.document.graph.nodes.count
+                guard let added = store.addPopSwitch(for: layer, select: false) else {
+                    throw Problem("Choose a view inside the screen for Pop Switch.")
+                }
+                id = added.output
+                if let gestureRef { batch.bind(gestureRef, to: added.selector, in: \.nodes) }
+                if let interactionRef { batch.bind(interactionRef, to: added.interaction, in: \.nodes) }
+                for helper in store.document.graph.nodes.dropFirst(start) { batch.homed.insert(helper.id) }
+                focus(on: layer, batch)
             } else if kind == "origamiDragPosition", let target = operation["view"] {
                 let layer = try layerID(target, batch)
                 guard operation["inside"] == nil else { throw Problem("Drag goes with its view. Omit inside.") }
@@ -1725,6 +1743,7 @@ public struct AssistantToolbox {
                 }
                 drag = added
                 id = added.position
+                if let interactionRef { batch.bind(interactionRef, to: added.interaction, in: \.nodes) }
                 focus(on: layer, batch)
             } else if DocumentStore.touchPatchKinds.contains(kind) {
                 guard operation["view"] != nil else { throw Problem("A \(kind) patch needs a \"view\" to attach to.") }
@@ -2647,10 +2666,11 @@ public struct AssistantToolbox {
             store.registry.ports(for: node).inputs.map { "\($0.id):\($0.type.rawValue)" }
         }
         let expected = signature(patch)
-        // Imported arithmetic and Log keep the Origami type they evaluate in beside the ports'.
+        // Some Origami types share a Tango port type but evaluate differently.
         func corresponds(_ copy: PatchNode) -> Bool {
             guard copy.kind == patch.kind, copy.valueType == patch.valueType, copy.inputCount == patch.inputCount else { return false }
             guard copy.origamiArithmetic == patch.origamiArithmetic, copy.origamiLogType == patch.origamiLogType,
+                  copy.origamiJSONVectorSpace == patch.origamiJSONVectorSpace,
                   copy.script == patch.script, copy.origamiScript == patch.origamiScript else { return false }
             return signature(copy) == expected
         }

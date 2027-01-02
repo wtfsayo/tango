@@ -156,7 +156,7 @@ extension StandardPatches {
             ctx.outputs[0] = .bool(prioritySwitch(ctx.outputs[0].boolValue, flip: ctx.pulse(0),
                                                   turnOn: ctx.pulse(1), turnOff: ctx.pulse(2)))
         },
-        PatchDefinition(kind: "origamiOptionSwitch", name: "Option Switch", category: .state,
+        PatchDefinition(kind: "origamiOptionSwitch", name: "Priority Option Switch", category: .state,
             summary: "Remembers the selected option. When several inputs pulse together, the first wins.",
             inputs: [PortSpec("set", "Set to", .pulse)],
             outputs: [PortSpec("option", "Option", .number)],
@@ -269,8 +269,8 @@ extension StandardPatches {
                 ctx.outputs[0] = ScalarMath.components(ctx.inputs[3], ctx.inputs[1], blend)
             }
         },
-        PatchDefinition(kind: "origamiProgress", name: "Progress", category: .math,
-            summary: "Measures a value relative to the start and end of a range.",
+        PatchDefinition(kind: "origamiProgress", name: "Origami Progress", category: .math,
+            summary: "Measures progress through a range using Origami’s cutoff for nearly equal endpoints.",
             inputs: [PortSpec("value", "Value", .number), PortSpec("start", "Start Value", .number),
                      PortSpec("end", "End Value", .number, .number(1))],
             outputs: [PortSpec("progress", "Progress", .number)]

@@ -746,6 +746,7 @@ public final class Runtime {
         let valueType: PortType
         let origamiArithmetic: OrigamiArithmetic?
         let origamiLogType: OrigamiLogType?
+        let jsonVectorSpace: OrigamiColorSpace?
         let role: Role
         let ports: NodePorts
         let sources: [Source]
@@ -775,6 +776,7 @@ public final class Runtime {
 
         init(
             id: NodeID, kind: String, valueType: PortType, origamiArithmetic: OrigamiArithmetic?, origamiLogType: OrigamiLogType?,
+            jsonVectorSpace: OrigamiColorSpace?,
             role: Role, ports: NodePorts, sources: [Source],
             pulseOutputs: [Int], script: String?, origamiScript: OrigamiScript?, repeatsLayer: LayerID?, frameSlot: Int?
         ) {
@@ -783,6 +785,7 @@ public final class Runtime {
             self.valueType = valueType
             self.origamiArithmetic = origamiArithmetic
             self.origamiLogType = origamiLogType
+            self.jsonVectorSpace = jsonVectorSpace
             self.role = role
             self.ports = ports
             self.sources = sources
@@ -1327,7 +1330,7 @@ public final class Runtime {
             }
             nodes[place.compiled] = CompiledNode(
                 id: old.id, kind: old.kind, valueType: old.valueType, origamiArithmetic: old.origamiArithmetic,
-                origamiLogType: old.origamiLogType,
+                origamiLogType: old.origamiLogType, jsonVectorSpace: old.jsonVectorSpace,
                 role: old.role, ports: old.ports, sources: sources,
                 pulseOutputs: old.pulseOutputs, script: old.script, origamiScript: old.origamiScript,
                 repeatsLayer: old.repeatsLayer, frameSlot: old.frameSlot
@@ -1773,6 +1776,7 @@ public final class Runtime {
                 valueType: registry.valueType(for: node),
                 origamiArithmetic: node.origamiArithmetic,
                 origamiLogType: node.origamiLogType,
+                jsonVectorSpace: node.origamiJSONVectorSpace.map { $0 == .displayP3 ? .displayP3 : .sRGB },
                 role: role,
                 ports: ports,
                 sources: sources,
@@ -4851,6 +4855,7 @@ public final class Runtime {
                 valueType: valueType
             )
             context.frameCount = frameCount
+            context.jsonVectorSpace = nodes[index].jsonVectorSpace
             context.script = nodes[index].script
             context.scriptNode = node
             context.scriptRow = row

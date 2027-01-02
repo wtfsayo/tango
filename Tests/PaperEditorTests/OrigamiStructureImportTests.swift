@@ -360,6 +360,49 @@ import PaperEngine
         for patch in [original, flag, other, point, size] { #expect(values(patch).isEmpty) }
     }
 
+    @Test(arguments: [OrigamiImport.SourceProfile.sRGB, .displayP3])
+    func vectorAndGradientColorsReadDifferentFieldsOfTheSameJSON(profile: OrigamiImport.SourceProfile) throws {
+        let color = Literal.json(.map([
+            ("X", .float(0.75)), ("Y", .float(0.125)), ("Z", .float(0.5)), ("W", .float(0.25)),
+            ("stops", .array([.map([("color", .string("FFFFFF"))])])),
+        ]))
+        let data = Self.file([
+            .init(id: 1, builtin: 4001, name: "Source", inputs: [.init(id: 11, tag: 1, type: 13, literal: color)],
+                  outputs: [.init(id: 12, tag: 2, type: 13)]),
+            .init(id: 2, builtin: 9007, name: "Channels", inputs: [
+                .init(id: 21, tag: 0, type: 3, literal: color, subtype: 4),
+                .init(id: 22, tag: 0, type: 3, subtype: 4),
+            ], outputs: [.init(id: 23, tag: 10, type: 13)]),
+            .init(id: 3, builtin: 9010, name: "Gradient", inputs: [
+                .init(id: 31, tag: 1, type: 11, literal: .text("c")), .init(id: 32, tag: 2, type: 30),
+            ], outputs: [.init(id: 33, tag: 100, type: 13)]),
+            .init(id: 4, builtin: 9003, name: "Read channels", inputs: [
+                .init(id: 41, tag: 1, type: 13), .init(id: 42, tag: 2, type: 11, literal: .text("c")),
+            ], outputs: [.init(id: 43, tag: 10, type: 3, subtype: 4)]),
+            .init(id: 5, builtin: 9010, name: "Envelope", inputs: [
+                .init(id: 51, tag: 1, type: 11, literal: .text("c")), .init(id: 52, tag: 2, type: 13),
+            ], outputs: [.init(id: 53, tag: 100, type: 13)]),
+        ], cables: [((1, 12), (2, 22)), ((1, 12), (3, 32)), ((1, 12), (5, 52)), ((5, 53), (4, 41))])
+        let result = try OrigamiImport.load(data, sourceProfile: profile)
+        var document = try PaperModel.Document.decode(from: result.package.document.encoded())
+        let channels = try node(document, "Channels"), gradient = try node(document, "Gradient")
+        let read = try node(document, "Read channels")
+        let runtime = Runtime(document: document)
+        runtime.tick(dt: 0)
+        let item = Value.object(["X": .number(0.75), "Y": .number(0.125), "Z": .number(0.5), "W": .number(0.25)])
+        let vector = PortRef(node: channels.id, port: "array")
+        #expect(runtime.outputValue(vector) == .array([item, item]))
+        #expect(runtime.outputValue(.init(node: gradient.id, port: "object")) == .object(["c": OrigamiJSON.stored(.color(.white))]))
+        let space: OrigamiColorSpace = profile == .displayP3 ? .displayP3 : .sRGB
+        let expected = space.color(fromSource: .init(red: 0.75, green: 0.125, blue: 0.5, alpha: 0.25))
+        #expect(runtime.outputValue(.init(node: read.id, port: "value")) == .color(expected))
+        document.graph.update(channels.id) { $0.inputs["item0"] = .color(.white) }
+        runtime.update(document: document)
+        runtime.tick(dt: 0)
+        let white = Value.object(["X": .number(1), "Y": .number(1), "Z": .number(1), "W": .number(1)])
+        #expect(runtime.outputValue(vector) == .array([white, item]))
+    }
+
     @Test func storedJSONAndLiveJSONUseTheSameSizeConversion() throws {
         let pair = Literal.json(.array([.string("75%"), .int(12)]))
         let data = Self.file([

@@ -34,6 +34,17 @@ public enum OrigamiJSON {
         }
     }
 
+    static func vectorColor(_ c: ColorValue) -> Value {
+        .object(["X": .number(c.red), "Y": .number(c.green), "Z": .number(c.blue), "W": .number(c.alpha)])
+    }
+
+    package static func readVectorColor(_ value: Value, in space: OrigamiColorSpace) -> Value {
+        let v = vector(value, 4)
+        let color = ColorValue(red: v[0].clampedFinite, green: v[1].clampedFinite,
+                               blue: v[2].clampedFinite, alpha: v[3].clampedFinite)
+        return .color(space.color(fromSource: color))
+    }
+
     /// `GradientColor(Color)` as `Unstructured`: a solid color keeps X, Y, Z and W for the
     /// legacy four-component readers, and its stop's hex leaves the alpha out.
     static func gradient(_ c: ColorValue) -> Value {
@@ -185,8 +196,7 @@ public enum OrigamiJSON {
             if case let .text(code)? = first["color"] { return OrigamiColorMath.color(hex: code) }
             return ColorValue(red: 0, green: 0, blue: 0)
         }
-        let v = vector(value, 4).map(\.clampedFinite)
-        return ColorValue(red: v[0], green: v[1], blue: v[2], alpha: v[3])
+        return readVectorColor(value, in: .sRGB).colorValue
     }
 
     /// Keys in `std::map` order: by their UTF-8 bytes.
@@ -421,6 +431,18 @@ private func sortedJSON(_ items: [Value], ascending: Bool) -> [Value] {
 
 // Origami's structure patches (Engine/builtins/structure_patches.cpp,
 // structure_formatter.cpp and DataFilePatch.cpp).
+private extension EvalContext {
+    func jsonItem(_ value: Value) -> Value {
+        guard let jsonVectorSpace, case let .color(color) = value else { return OrigamiJSON.stored(value) }
+        return OrigamiJSON.vectorColor(jsonVectorSpace.sourceComponents(of: color))
+    }
+
+    func readItem(_ value: Value) -> Value {
+        guard let jsonVectorSpace, valueType == .color else { return OrigamiJSON.read(value, as: valueType) }
+        return OrigamiJSON.readVectorColor(value, in: jsonVectorSpace)
+    }
+}
+
 extension StandardPatches {
     static let origamiStructure: [PatchDefinition] = [
         PatchDefinition(kind: "origamiJSONValue", name: "JSON Value", category: .data,
@@ -443,11 +465,13 @@ extension StandardPatches {
             outputs: [.generic("value", "Value", .number(0))],
             genericTypes: anyValue
         ) { ctx in
-            let value = OrigamiJSON.read(ctx.inputs[0], as: ctx.valueType)
-            if case let .color(color) = value {
-                ctx.outputs[0] = .color(OrigamiColorSpace(ctx.inputs[1]).color(fromSource: color))
+            if ctx.valueType == .color {
+                let space = OrigamiColorSpace(ctx.inputs[1])
+                ctx.outputs[0] = ctx.jsonVectorSpace == nil
+                    ? .color(space.color(fromSource: OrigamiJSON.color(ctx.inputs[0])))
+                    : OrigamiJSON.readVectorColor(ctx.inputs[0], in: space)
             } else {
-                ctx.outputs[0] = value
+                ctx.outputs[0] = OrigamiJSON.read(ctx.inputs[0], as: ctx.valueType)
             }
         },
         PatchDefinition(kind: "origamiValueForKey", name: "Value for Key", category: .data,
@@ -457,7 +481,7 @@ extension StandardPatches {
             genericTypes: OrigamiJSON.variantTypes
         ) { ctx in
             let found = OrigamiJSON.field(OrigamiJSON.object(ctx.inputs[0]), ctx.text(1))
-            ctx.outputs[0] = found.map { OrigamiJSON.read($0, as: ctx.valueType) } ?? OrigamiJSON.missing(as: ctx.valueType)
+            ctx.outputs[0] = found.map(ctx.readItem) ?? OrigamiJSON.missing(as: ctx.valueType)
         },
         PatchDefinition(kind: "origamiValueAtIndex", name: "Value at Index", category: .data,
             summary: "Reads one element of a JSON array, counting from 0, or the key of an object written as that number.",
@@ -472,7 +496,7 @@ extension StandardPatches {
             case let .object(fields): found = OrigamiJSON.field(fields, String(index))
             default: found = nil
             }
-            ctx.outputs[0] = found.map { OrigamiJSON.read($0, as: ctx.valueType) } ?? OrigamiJSON.missing(as: ctx.valueType)
+            ctx.outputs[0] = found.map(ctx.readItem) ?? OrigamiJSON.missing(as: ctx.valueType)
         },
         PatchDefinition(kind: "origamiJSONObject", name: "JSON Object", category: .data,
             summary: "Makes a JSON object with one key and its value. An empty key makes an empty object.",
@@ -481,7 +505,7 @@ extension StandardPatches {
             genericTypes: OrigamiJSON.variantTypes
         ) { ctx in
             let key = ctx.text(0)
-            ctx.outputs[0] = .object(key.isEmpty ? [:] : [key: OrigamiJSON.stored(ctx.inputs[1])])
+            ctx.outputs[0] = .object(key.isEmpty ? [:] : [key: ctx.jsonItem(ctx.inputs[1])])
         },
         PatchDefinition(kind: "origamiSetValueForKey", name: "Set Value for Key", category: .data,
             summary: "Copies a JSON object with one key set to a value. Anything that is not an object starts empty; an empty key changes nothing.",
@@ -492,7 +516,7 @@ extension StandardPatches {
         ) { ctx in
             var fields = OrigamiJSON.object(ctx.inputs[0])
             let key = ctx.text(1)
-            if !key.isEmpty { OrigamiJSON.set(&fields, key, OrigamiJSON.stored(ctx.inputs[2])) }
+            if !key.isEmpty { OrigamiJSON.set(&fields, key, ctx.jsonItem(ctx.inputs[2])) }
             ctx.outputs[0] = .object(fields)
         },
         PatchDefinition(kind: "origamiGetKeys", name: "Get Keys", category: .data,
@@ -545,14 +569,14 @@ extension StandardPatches {
             genericTypes: OrigamiJSON.variantTypes
         ) { ctx in
             let found = OrigamiJSON.atPath(ctx.text(1), in: ctx.inputs[0])
-            ctx.outputs[0] = found.map { OrigamiJSON.read($0, as: ctx.valueType) } ?? OrigamiJSON.missing(as: ctx.valueType)
+            ctx.outputs[0] = found.map(ctx.readItem) ?? OrigamiJSON.missing(as: ctx.valueType)
         },
         PatchDefinition(kind: "origamiJSONArray", name: "JSON Array", category: .data,
             summary: "Builds one array from the inputs in order, keeping nested arrays intact.",
             inputs: [.generic("item", "Item", OrigamiJSON.undefined)],
             outputs: [PortSpec("array", "Array", .json, .array([]))],
             genericTypes: OrigamiJSON.variantTypes, variableInputs: VariableInputs(standard: 1, range: 1...100)
-        ) { ctx in ctx.outputs[0] = .array(ctx.inputs.map(OrigamiJSON.stored)) },
+        ) { ctx in ctx.outputs[0] = .array(ctx.inputs.map(ctx.jsonItem)) },
         PatchDefinition(kind: "origamiArrayAppend", name: "Array Append", category: .data,
             summary: "Adds one item when Append turns on. Changing Array rebuilds the result from the new array.",
             inputs: [PortSpec("array", "Array", .json, .array([])), PortSpec("item", "Item", .json, OrigamiJSON.undefined),
@@ -622,7 +646,7 @@ extension StandardPatches {
             let type = ctx.valueType
             let item = type == .json ? OrigamiJSON.stored(ctx.inputs[1]) : ctx.inputs[1]
             let index = ctx.inputs[0].arrayValue.firstIndex {
-                let candidate = OrigamiJSON.read($0, as: type)
+                let candidate = ctx.readItem($0)
                 if type == .number { return OrigamiComparison.close(candidate.numberValue, item.numberValue) }
                 return OrigamiComparison.same(candidate, item, type: type)
             }

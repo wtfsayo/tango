@@ -206,10 +206,9 @@ public struct PatchGuide: Sendable {
                       origamiBase64, origamiNetworkRequest, origamiOpenURL, origamiWebSocket, origamiBluetooth, origamiSpeechSynthesis,
                       origamiQRDetection, origamiFaceDetection, origamiHandDetection, origamiSaliencyDetection, origamiPhotoLibrary,
                       origamiTextCasts, origamiVectors, origamiArithmetic, origamiComparisons, origamiTextInputInfo,
-                      origamiLayerEffects, origamiGridLayout, origamiMaterialEaseCurves, origamiIOSSystemColors] {
+                      origamiLayerEffects, origamiGridLayout, origamiMaterialEaseCurves, origamiIOSSystemColors, origamiSettingsJSON] {
             all.merge(group) { first, _ in first }
         }
-        all["origamiProgress"] = math["progress"]
         return all
     }()
 

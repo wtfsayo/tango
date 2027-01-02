@@ -229,6 +229,34 @@ import PaperGallery
                 }
             }
         }
+        let components = [0.0, 0.5, 1]
+        for r in components {
+            for g in components {
+                for b in components {
+                    for a in components {
+                        let color = ColorValue(red: r, green: g, blue: b, alpha: a)
+                        var ctx = EvalContext(inputs: [.number(1), .color(color)], outputs: [.object([:])],
+                                              state: nil, dt: 0, time: 0, valueType: .number)
+                        StandardPatches.origamiSettingsJSON.evaluate(&ctx)
+                        guard case let .object(fields) = ctx.outputs[0], case let .object(bar)? = fields["Bar"] else {
+                            fatalError("Missing Settings JSON channels")
+                        }
+                        func channel(_ key: String) -> Int { Int(exactly: bar[key]!.numberValue * 2)! }
+                        print(bar.count, channel("X"), channel("Y"), channel("Z"), channel("W"))
+                    }
+                }
+            }
+        }
+        let priority = PatchRegistry.standard.definition("origamiOptionSwitch")!
+        for prev in 0..<5 {
+            for mask in 0..<32 {
+                let pulses = (0..<5).map { Value.pulse(mask & (1 << $0) != 0) }
+                var ctx = EvalContext(inputs: pulses, outputs: [.number(Double(prev))],
+                                      state: nil, dt: 0, time: 0, valueType: .number)
+                priority.evaluate(&ctx)
+                print(Int(exactly: ctx.outputs[0].numberValue)!)
+            }
+        }
     }
 
     @MainActor static func printPointerTraces() {
