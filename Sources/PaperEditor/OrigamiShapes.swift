@@ -2,6 +2,29 @@ import Foundation
 import PaperModel
 import PaperEngine
 
+nonisolated extension OrigamiGraph.SourcePort {
+    /// Untagged layers can group Color, Width, Start and End under Stroke.
+    func strokeProperty(at index: Int, trimStart: Int?) -> LayerProperty? {
+        switch tag {
+        case 18: .strokeColor
+        case 20: .strokeWidth
+        case 21: .strokeStart
+        case 22: .strokeEnd
+        case 0:
+            switch name {
+            case "Stroke Color": .strokeColor
+            case "Color" where trimStart == index + 2: .strokeColor
+            case "Stroke Width": .strokeWidth
+            case "Width" where trimStart == index + 1: .strokeWidth
+            case "Stroke Start", "Start": .strokeStart
+            case "Stroke End", "End": .strokeEnd
+            default: nil
+            }
+        default: nil
+        }
+    }
+}
+
 nonisolated extension OrigamiGraph {
     func handlesShapes(_ source: SourcePatch) -> Bool {
         if [6000, 6002, 6003, 6004, 6101, 9004].contains(source.builtin) { return true }
@@ -39,18 +62,9 @@ nonisolated extension OrigamiGraph {
                 }
                 let start = source.inputs.firstIndex { $0.name == "Start" }
                 for (index, input) in source.inputs.enumerated() where input.outlineProperty == nil {
-                    let property: LayerProperty?
-                    switch input.name {
-                    case "Shape" where source.builtin == 7001: property = .shapePath
-                    case "Stroke Start", "Start": property = .strokeStart
-                    case "Stroke End", "End": property = .strokeEnd
-                    case "Stroke Color": property = .strokeColor
-                    case "Stroke Width": property = .strokeWidth
-                    case "Color" where start.map({ index + 2 == $0 }) == true: property = .strokeColor
-                    case "Width" where start.map({ index + 1 == $0 }) == true: property = .strokeWidth
-                    default: property = nil
-                    }
-                    guard let property else { continue }
+                    guard layer.kind == .view || layer.kind == .ellipse else { continue }
+                    let shape = source.builtin == 7001 && input.name == "Shape"
+                    guard let property = shape ? .shapePath : input.strokeProperty(at: index, trimStart: start) else { continue }
                     ports[id, default: [:]][input.id] = property.rawValue
                     if property != .shapePath, let value = (values[input.id] ?? input.defaultValue)?.coerced(to: property.type) {
                         layer.set(property, value)

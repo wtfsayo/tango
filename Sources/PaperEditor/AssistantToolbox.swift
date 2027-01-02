@@ -295,7 +295,7 @@ public struct AssistantToolbox {
                 properties["height"] = Self.coordinate(value.sizeValue.height)
             case .layout where layer.kind != .screen: break
             case .scrolls, .contentOffset: break
-            default: properties[property.rawValue] = Self.editable(value, gradient: property == .gradient)
+            default: properties[property.rawValue] = Self.editable(value, gradient: property.isGradient)
             }
         }
         if !properties.isEmpty { out["properties"] = properties }
@@ -1372,6 +1372,9 @@ public struct AssistantToolbox {
             }
             throw Problem("A \(layer.type.rawValue) has no property \"\(key)\". It has: \(layer.inputs.map(\.id).joined(separator: ", ")).")
         }
+        if match.property == .strokeGradient, !layer.applicable.contains(.strokeGradient) {
+            throw Problem("This view has no Stroke Gradient input.")
+        }
         return match
     }
 
@@ -1936,7 +1939,18 @@ public struct AssistantToolbox {
                     guard let port = published.first(where: { $0.name.lowercased() == key.lowercased() || $0.id == key }) else {
                         throw Problem("\(store.title(for: patch)) publishes no input \"\(key)\". It publishes: \(published.map(\.name).joined(separator: ", ")). Its own properties are set with set_properties.")
                     }
-                    store.setLiteral(try Self.value(raw, as: port.type, options: port.options), node: id, port: port.id)
+                    let value: Value
+                    if port.type == .json,
+                       case let target = store.document.graph.resolved(port.inner, output: false),
+                       let inner = store.document.graph.node(target.node),
+                       let mode = OrigamiJSONEditor.Gradient(kind: inner.kind, input: target.port),
+                       let input = store.registry.ports(for: inner).input(target.port) {
+                        let parsed = try Self.value(raw, as: port.type, gradient: true)
+                        value = mode == .stop ? parsed : LayerGradient.storedInput(parsed, preserving: store.literal(for: input, of: inner))
+                    } else {
+                        value = try Self.value(raw, as: port.type, options: port.options)
+                    }
+                    store.setLiteral(value, node: id, port: port.id)
                 }
                 break
             }
@@ -2440,9 +2454,9 @@ public struct AssistantToolbox {
         guard let properties = any as? [String: Any] else { return }
         for (key, raw) in properties.sorted(by: { $0.key < $1.key }) {
             let input = try input(key, for: layer)
-            let gradient = input.property == .gradient
+            let gradient = input.property.isGradient
             let value = try Self.value(raw, as: input.type, options: input.options, gradient: gradient)
-            input.set(gradient ? LayerGradient.storedInput(value, preserving: layer.properties[.gradient]) : value, on: &layer)
+            input.set(gradient ? LayerGradient.storedInput(value, preserving: layer.properties[input.property]) : value, on: &layer)
         }
     }
 

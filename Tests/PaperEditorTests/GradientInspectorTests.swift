@@ -114,6 +114,35 @@ import PaperEngine
         #expect(!undo.canUndo)
     }
 
+    @Test func publishedStrokeEditsKeepFillAndWideColorSeparate() throws {
+        let store = DocumentStore()
+        let card = store.addView(.view, name: "Card")
+        store.open(card)
+        let dot = store.addView(.ellipse, name: "Dot")
+        let wide = OrigamiColorSpace.displayP3.color(fromSource: .init(red: 1, green: 0.2, blue: 0))
+        var stroke = LayerGradient(shape: .radial, stops: [.init(position: 0, color: wide), .init(position: 1, color: .white)],
+                                   start: .init(x: 0.12345678901234567, y: 0), end: .init(x: 1, y: 0.5))
+        let fill = LayerGradient(shape: .linear, stops: [.init(position: 0, color: .black)], start: .zero, end: .zero)
+        store.setProperty(.gradient, of: dot, to: fill.value)
+        store.setProperty(.strokeGradient, of: dot, to: stroke.value)
+        let inner = try #require(store.viewNode(for: dot))
+        let port = try #require(store.publish(.init(node: inner.id, port: "strokeGradient"), output: false))
+        let outer = try #require(store.viewNode(for: card))
+        stroke.ratio = 0.5
+        let result = AssistantToolbox(store: store).call("edit_document", input: ["operations": [
+            ["op": "set_inputs", "patch": AssistantToolbox.short(outer.id), "inputs": [port: AssistantToolbox.plain(stroke.editableValue)]]
+        ] as [[String: Any]]])
+        #expect(!result.isError, "\(result.text)")
+        let saved = try PaperModel.Document.decode(from: store.document.encoded())
+        #expect(saved.layer(dot)?.value(.strokeGradient) == stroke.value)
+        #expect(saved.layer(dot)?.value(.gradient) == fill.value)
+        let field = try editor(store, outer.id, port)
+        #expect(!field.apply("[]"))
+        #expect(field.apply("{}"))
+        #expect(store.document.layer(dot)?.value(.strokeGradient) == .object([:]))
+        #expect(store.document.layer(dot)?.value(.gradient) == fill.value)
+    }
+
     @Test func graphDraftCannotOverwriteANewCableOrFollowNavigation() throws {
         let builder = PatchNode(kind: LayerGradient.builderKind, inputCount: 3)
         let relay = PatchNode(kind: LayerGradient.relayKind)

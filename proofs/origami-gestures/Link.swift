@@ -359,6 +359,21 @@ import PaperGallery
                 }
             }
         }
+        for tag: UInt64 in [0, 6, 18, 20, 21, 22, 27] {
+            for name in ["Color", "Width", "Start", "End", "Stroke Color", "Stroke Width", "Stroke Start", "Stroke End", "Fill", ""] {
+                let port = OrigamiGraph.SourcePort(id: 1, name: name, tag: tag)
+                for index in 0..<4 {
+                    for trim in [nil, 0, 1, 2, 3, 4] {
+                        print(port.strokeProperty(at: index, trimStart: trim)?.rawValue ?? "")
+                    }
+                }
+            }
+        }
+        for pulse in [false, true] {
+            var list = Layer.new(.scrollView)
+            list.set(.scrollJump, .pulse(pulse))
+            print(list.value(.scrollJump).pulseValue)
+        }
     }
 
     private static func printGradientCombinations() {

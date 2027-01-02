@@ -35,7 +35,9 @@ import PaperModel
         let exact = ColorValue(red: -0.125, green: 1.0625, blue: 0.12345678901234567, alpha: 0.375)
         var gradient = LayerGradient(shape: .radial, stops: [.init(position: 0.85, color: wide), .init(position: 0.15, color: exact)],
                                      start: .init(x: 0.12345678901234567, y: -0.125), end: .init(x: 1.25, y: 0.625), ratio: 1.5)
-        let card = Layer(name: "Card", kind: .view, properties: [.gradient: gradient.value])
+        var outline = gradient
+        outline.stops.reverse()
+        let card = Layer(name: "Card", kind: .view, properties: [.gradient: gradient.value, .strokeGradient: outline.value])
         let transition = PatchNode(kind: LayerGradient.transitionKind, inputs: ["start": gradient.value, "end": .color(wide)])
         let builder = PatchNode(kind: LayerGradient.builderKind, inputs: ["stop0": LayerGradient.stopDefault(0)])
         let document = PaperModel.Document(screen: Layer(kind: .screen, children: [card]), graph: Graph(nodes: [transition, builder]))
@@ -47,6 +49,8 @@ import PaperModel
         let views = try #require(root["children"] as? [[String: Any]])
         let properties = try #require(views.first?["properties"] as? [String: Any])
         var paint = try #require(properties["gradient"] as? [String: Any])
+        var border = try #require(properties["strokeGradient"] as? [String: Any])
+        border["ratio"] = 0.375
         let patches = try #require(read["patches"] as? [[String: Any]])
         func inputs(_ kind: String) throws -> [String: Any] {
             try #require(patches.first { $0["kind"] as? String == kind }?["inputs"] as? [String: Any])
@@ -58,7 +62,7 @@ import PaperModel
         start["end"] = [0.375, 1.125]
         end[3] = 0.25
         let result = tools.call("edit_document", input: ["operations": [
-            ["op": "set_properties", "view": "Card", "properties": ["gradient": paint]],
+            ["op": "set_properties", "view": "Card", "properties": ["gradient": paint, "strokeGradient": border]],
             ["op": "set_inputs", "patch": AssistantToolbox.short(transition.id), "inputs": ["start": start, "end": end]],
             ["op": "set_inputs", "patch": AssistantToolbox.short(builder.id), "inputs": try inputs(builder.kind)],
         ] as [[String: Any]]])
@@ -73,6 +77,7 @@ import PaperModel
             return try #require(delta["to"])
         }
         #expect(try reported("views", "properties", "gradient") as? NSDictionary == paint as NSDictionary)
+        #expect(try reported("views", "properties", "strokeGradient") as? NSDictionary == border as NSDictionary)
         #expect(try reported("patches", "inputs", "start") as? NSDictionary == start as NSDictionary)
         #expect(try reported("patches", "inputs", "end") as? [NSNumber] == end)
 
@@ -83,6 +88,8 @@ import PaperModel
         var viewGradient = gradient
         viewGradient.ratio = 0.75
         #expect(reopened.layer(card.id)?.value(.gradient) == viewGradient.value)
+        outline.ratio = 0.375
+        #expect(reopened.layer(card.id)?.value(.strokeGradient) == outline.value)
         gradient.end = .init(x: 0.375, y: 1.125)
         let edited = try #require(reopened.graph.node(transition.id))
         #expect(edited.inputs["start"] == gradient.value)

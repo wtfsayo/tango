@@ -20,6 +20,11 @@ nonisolated extension OrigamiGraph {
     /// Views whose fill Origami draws through a gradient when its color is one.
     private static let gradientKinds: Set<LayerKind> = [.view, .ellipse, .screen]
 
+    static func supportsGradientStroke(_ layer: Layer, source: SourcePatch) -> Bool {
+        // Shader layers are still plain views until applyShader runs.
+        source.builtin != 7025 && !layer.isClone && (layer.kind == .view || layer.kind == .ellipse)
+    }
+
     func gradientFillLiteral(_ raw: Int, kind: LayerKind) throws -> LayerGradient? {
         guard Self.gradientKinds.contains(kind) else { return nil }
         return try buffer.gradient(raw, space: sourceProfile == .displayP3 ? .displayP3 : .sRGB)
@@ -223,7 +228,7 @@ nonisolated extension OrigamiGraph {
         }
     }
 
-    /// The same output can feed a gradient-capable fill, another Value, and scalar colors.
+    /// The same output can feed a fill, a stroke, another Value, and scalar colors.
     func gradientCable(_ fromPatch: UInt64, _ fromPort: UInt64, _ toPatch: UInt64, _ toPort: UInt64) -> (output: PortRef, target: PortRef)? {
         guard let output = gradientOutput(fromPatch, fromPort) else { return nil }
         if let node = nodes[toPatch], let input = ports[toPatch]?[toPort] {
@@ -241,17 +246,19 @@ nonisolated extension OrigamiGraph {
                 return (output, PortRef(node: node.id, port: input))
             }
         }
-        let target: PortRef
         if let routed = routedInputs[toPatch]?[toPort] {
             // A screen's fill moves to its content container, itself a view.
             guard routed.port == LayerProperty.fill.rawValue, screenContainerViews[toPatch]?.sublayer == routed.node else { return nil }
-            target = routed
-        } else {
-            guard let view = nodes[toPatch], view.kind == PatchKind.view, ports[toPatch]?[toPort] == LayerProperty.fill.rawValue,
-                  let kind = layers[toPatch]?.kind, Self.gradientKinds.contains(kind) else { return nil }
-            target = PortRef(node: view.id, port: LayerProperty.fill.rawValue)
+            return (output, PortRef(node: routed.node, port: LayerProperty.gradient.rawValue))
         }
-        return (output, PortRef(node: target.node, port: LayerProperty.gradient.rawValue))
+        guard let view = nodes[toPatch], view.kind == PatchKind.view, let layer = layers[toPatch],
+              let input = ports[toPatch]?[toPort] else { return nil }
+        if input == LayerProperty.strokeColor.rawValue, let source = patches[toPatch],
+           Self.supportsGradientStroke(layer, source: source) {
+            return (output, PortRef(node: view.id, port: LayerProperty.strokeGradient.rawValue))
+        }
+        guard input == LayerProperty.fill.rawValue, Self.gradientKinds.contains(layer.kind) else { return nil }
+        return (output, PortRef(node: view.id, port: LayerProperty.gradient.rawValue))
     }
 
     /// Gives every Gradient Fill layer the Gradient Fill patch that paints it, taking the

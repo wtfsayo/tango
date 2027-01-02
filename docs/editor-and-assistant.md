@@ -935,6 +935,8 @@ For a whole gradient, **Edit JSON**, `get_document` and `get_changes` use `start
 
 The **Gradient** output paints a view, rectangle, ellipse or screen in place of its fill. Single-color inputs such as text color take **First Color**. A **Gradient Fill** layer becomes a view that fills its parent, with a patch for its type, positions and colors. Tango reads stop colors in the import’s color space and draws them in sRGB.
 
+Connect **Gradient** to **Stroke Gradient** on a view, shape or ellipse to paint its outline separately. Set **Stroke Width** above zero. Trim, cap and join still apply. Disconnect the cable and enter `{}` to use **Stroke Color** again. In `set_properties`, use `strokeGradient` for the outline and `gradient` for the fill.
+
 Origami’s RGB Color, HSL Color, Hex Color, Color to RGB, Color to HSL and Color to Hex import as editable patches that compute as Origami does, loops included. Their components are 0–1 fractions. An invalid hex string, such as one with a space, gives opaque black. Each patch’s **Color Space** input is set to the import’s profile. With Display P3, a built color outside sRGB is drawn clipped to sRGB, but splitting it returns the original components.
 
 Tango keeps the original Display P3 channels when you save and reopen a color or change its alpha. Editing red, green or blue replaces those channels. Color to RGB then converts the edited sRGB color back to Display P3.

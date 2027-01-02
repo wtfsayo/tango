@@ -2059,6 +2059,58 @@ def printTraces : IO Unit := do
 
 end EditableColor
 
+namespace LayerInput
+
+def stroke (tag : Nat) (name : String) (index : Nat) (trim : Option Nat) : String :=
+  match tag with
+  | 18 => "strokeColor"
+  | 20 => "strokeWidth"
+  | 21 => "strokeStart"
+  | 22 => "strokeEnd"
+  | 0 =>
+    match name with
+    | "Stroke Color" => "strokeColor"
+    | "Color" => if trim == some (index + 2) then "strokeColor" else ""
+    | "Stroke Width" => "strokeWidth"
+    | "Width" => if trim == some (index + 1) then "strokeWidth" else ""
+    | "Stroke Start" | "Start" => "strokeStart"
+    | "Stroke End" | "End" => "strokeEnd"
+    | _ => ""
+  | _ => ""
+
+theorem renamedStroke (name : String) (index : Nat) (trim : Option Nat) :
+    stroke 18 name index trim = "strokeColor" ∧ stroke 20 name index trim = "strokeWidth" ∧
+    stroke 21 name index trim = "strokeStart" ∧ stroke 22 name index trim = "strokeEnd" :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+theorem legacyColor (index : Nat) (trim : Option Nat) :
+    stroke 0 "Color" index trim = "strokeColor" ↔ trim = some (index + 2) := by
+  simp [stroke]
+
+theorem fillIsNotStroke (index : Nat) (trim : Option Nat) :
+    stroke 6 "Stroke Color" index trim = "" := rfl
+
+def storePulse (p : Bool) := if p then false else p
+theorem reopenPulse (p : Bool) : storePulse p = false := by cases p <;> rfl
+theorem oldPulseFired : (id true) ≠ storePulse true := by decide
+
+#print axioms renamedStroke
+#print axioms legacyColor
+#print axioms fillIsNotStroke
+#print axioms reopenPulse
+#print axioms oldPulseFired
+
+def printTraces : IO Unit := do
+  for tag in [0, 6, 18, 20, 21, 22, 27] do
+    for name in ["Color", "Width", "Start", "End", "Stroke Color", "Stroke Width", "Stroke Start", "Stroke End", "Fill", ""] do
+      for index in [:4] do
+        for trim in [none, some 0, some 1, some 2, some 3, some 4] do
+          IO.println (stroke tag name index trim)
+  for p in [false, true] do
+    IO.println (storePulse p)
+
+end LayerInput
+
 def main : IO Unit := do
   for schedule in [:6] do
     for mask in [:256] do
@@ -2142,3 +2194,4 @@ def main : IO Unit := do
   GradientCombine.printTraces
   StylePort.printTraces
   EditableColor.printTraces
+  LayerInput.printTraces

@@ -54,6 +54,7 @@ public struct PatchGuide: Sendable {
         "fill": "The color it is filled with. Clear lets what is behind it show through.",
         "shadowOpacity": "Multiplies the shadow color’s alpha, from 0 to 1. The view’s own opacity stays the same.",
         "gradient": "A gradient painted where the fill is, in place of it: cable a Gradient Builder's or a Gradient Fill's Gradient here. With two stops or more it is drawn as a gradient, with one it is that stop's color and with none the view is clear.",
+        "strokeGradient": "Connect a Gradient output here to paint the outline independently of the fill. Set Stroke Width above zero. Enter {} to return to Stroke Color.",
         "spacing": "The gap between neighbouring views inside it, in points.",
         "text": "The words it shows.",
         "characterSpacing": "Extra space between characters in points. Clear the field for Auto (−10000 on a cable).",

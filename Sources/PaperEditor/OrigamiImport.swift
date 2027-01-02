@@ -1980,9 +1980,17 @@ nonisolated struct OrigamiGraph {
                         if (180...186).contains(port.tag) || [188, 189, 191].contains(port.tag) { continue }
                         if kind == .text && [6, 18, 20, 32].contains(port.tag) { continue }
                     }
-                    if name == "shape" && source.builtin == 7001 || ["stroke start", "stroke end", "stroke color", "stroke width"].contains(name)
-                        || trim.map({ index == $0 - 2 && name == "color" || index == $0 - 1 && name == "width" || index == $0 || index == $0 + 1 && name == "end" }) == true { continue }
                     let raw = valueTables[port.id] ?? port.defaultTable
+                    if name == "shape" && source.builtin == 7001 { continue }
+                    if let stroke = port.strokeProperty(at: index, trimStart: trim) {
+                        // A live solid must not be covered by a stored gradient.
+                        if stroke == .strokeColor, !connectedInputs.contains(port.id),
+                           Self.supportsGradientStroke(layer, source: source),
+                           let raw, let gradient = try gradientFillLiteral(raw, kind: layer.kind) {
+                            layer.set(.strokeGradient, gradient.value)
+                        }
+                        continue
+                    }
                     if let raw, try buffer.scalar(raw, 0, 1) == 2, let vector = try buffer.field(raw, 3) {
                         if name == "scale" {
                             let x = try buffer.double(vector), y = try buffer.double(vector + 8)

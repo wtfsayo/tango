@@ -293,6 +293,16 @@ import PaperModel
         store.setLiteral(.pulse(true), node: id, port: "trigger")
         let node = try #require(store.document.graph.node(id))
         #expect(node.inputs["trigger"] != .pulse(true))
+        let list = store.addView(.scrollView, name: "List")
+        store.setProperty(.scrollJump, of: list, to: .pulse(true))
+        #expect(store.document.layer(list)?.value(.scrollJump) == .pulse(false))
+        store.setInput(ViewInput(.scrollJump), of: list, to: .pulse(true))
+        #expect(store.document.layer(list)?.value(.scrollJump) == .pulse(false))
+        let edit = AssistantToolbox(store: store).call("edit_document", input: ["operations": [
+            ["op": "set_properties", "view": "List", "properties": ["scrollJump": true]]
+        ] as [[String: Any]]])
+        #expect(!edit.isError, "\(edit.text)")
+        #expect(store.document.layer(list)?.value(.scrollJump) == .pulse(false))
         let read = try JSONDecoder().decode(PaperModel.Document.self, from: JSONEncoder().encode(store.fullDocument))
         #expect(read == store.fullDocument)
     }

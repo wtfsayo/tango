@@ -4,7 +4,7 @@ extension PatchGuide {
     static let origamiGradient: [String: PatchGuide] = [
         LayerGradient.builderKind: PatchGuide(
             "Builds a linear or radial gradient, as Origami’s Gradient Builder does. Each stop is a JSON object of a hex color (#RGB, #RRGGBB or #RRGGBBAA; anything else is opaque black) and a progress (a number, not clamped; missing is 0). Stops are kept in port order, then loop order, never sorted. A loop of stop objects on one port adds one stop for each; a JSON array adds one black stop at 0; a number or text cabled in adds none. Type, Start, End and Ratio read only their first item, and the patch always outputs one gradient.",
-            tip: "Cable Gradient into a view’s Gradient. First Color goes into any color input that takes one color, as Origami does with a gradient there.",
+            tip: "Connect Gradient to a view’s Gradient or Stroke Gradient. Use First Color for inputs that take a single color.",
             inputs: [
                 "type": "0 is Linear; any other whole number, such as 1, is Radial.",
                 "start": "Where the gradient begins, as a fraction of the view’s size (0, 0 is the top-left); the centre of a radial gradient.",

@@ -66,6 +66,7 @@ let inspectorSections: [(title: String, symbol: String, rows: [InspectorRow])] =
         .one("backgroundBlur"), .one("backgroundSaturation"), .one("backgroundBlurScale"), .one("effects"),
         .one("cornerRadius"), .one("smoothing"), .one("cornerMask"),
         .group("Stroke", ["strokeColor", "strokeWidth"], ["", "W"]),
+        .one("strokeGradient"),
         .group("Trim", ["strokeStart", "strokeEnd"], ["Start", "End"]),
         .one("lineCap"), .one("lineJoin"),
         .one("shapePath"), .one("fitShape"), .one("clips"),
@@ -1009,7 +1010,7 @@ struct PropertyEditor: View {
             LayerEffectsEditor(store: store, layer: layer)
         case .array where property == .cameraOrigin || property == .cameraRotation:
             ValueEditor(value: value, type: .array, options: [], name: property.displayName) { next, _ in set(next) }
-        case .json where property == .gradient:
+        case .json where property.isGradient:
             gradientEditor
         case .json where property == .reflectiveProps:
             OrigamiJSONEditor(value: value, commit: set)

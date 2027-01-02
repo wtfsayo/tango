@@ -200,6 +200,54 @@ import PaperRender
         }
     }
 
+    @Test func reopenedStrokeKeepsItsOwnStopsAndRespondsToColorEdits() throws {
+        for stroke in GradientFixture.Stroke.allCases {
+            let (package, warnings) = try OrigamiImport.load(GradientFixture.strokeGraph(stroke), sourceProfile: .sRGB)
+            #expect(!warnings.contains { $0.contains("first color") || $0.contains("omitted") || $0.contains("not imported") }, "\(warnings)")
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).tango")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try package.write(to: url)
+            var document = try DocumentPackage(contentsOf: url).document
+            let card = try #require(document.screen.children.first { $0.name == "Card" })
+            let expectedKind: LayerKind = stroke == .solid || stroke == .ellipse ? .ellipse : .view
+            #expect(card.kind == expectedKind)
+            let fill = try #require(LayerGradient(card.value(.gradient)))
+            #expect(fill.stops.map(\.position) == [0, 1.25, 0.75])
+            func check(_ expected: LayerGradient?, solid: ColorValue? = nil) throws {
+                let runtime = Runtime(document: document)
+                runtime.tick(dt: 0)
+                let painted = try #require(runtime.resolvedLayer(card.id))
+                #expect(LayerGradient(painted.value(.gradient)) == fill)
+                #expect(painted.value(.strokeWidth) == .number(4))
+                #expect(LayerGradient(painted.value(.strokeGradient)) == expected)
+                if let solid { #expect(painted.value(.strokeColor) == .color(solid)) }
+            }
+            switch stroke {
+            case .stored:
+                try check(LayerGradient(shape: .radial, stops: [
+                    .init(position: 0, color: Self.red), .init(position: 0.5, color: Self.green), .init(position: 1, color: Self.blue),
+                ], start: .init(x: 0.25, y: 0.5), end: .init(x: 0.75, y: 0.5), ratio: 0.5), solid: Self.red)
+            case .solid:
+                try check(nil, solid: Self.yellow)
+                let tint = try #require(document.graph.nodes.first { $0.name == "Tint" })
+                document.graph.update(tint.id) { $0.inputs["value"] = .color(Self.blue) }
+                try check(nil, solid: Self.blue)
+            case .builder, .relayed, .ellipse:
+                let builder = try #require(document.graph.nodes.first { $0.kind == LayerGradient.builderKind })
+                func gradient(_ middle: ColorValue) -> LayerGradient {
+                    LayerGradient(shape: .linear, stops: [
+                        .init(position: 0, color: Self.red), .init(position: 0.5, color: middle), .init(position: 1, color: Self.blue),
+                    ], start: .init(x: 0, y: 0.5), end: .init(x: 1, y: 0.5))
+                }
+                try check(gradient(Self.green))
+                document.graph.update(builder.id) {
+                    $0.inputs["stop1"] = .object(["color": .text("#FFFFFF"), "progress": .number(0.5)])
+                }
+                try check(gradient(.white))
+            }
+        }
+    }
+
     @Test func colorValuesRelayBothOutputsAndRemainEditableAfterSaving() throws {
         let (package, warnings) = try OrigamiImport.load(GradientFixture.graph(relays: true), sourceProfile: .sRGB)
         #expect(!warnings.contains { $0.contains("first color") || $0.contains("omitted") })
@@ -597,11 +645,19 @@ private enum GradientFixture {
         file(route: route, relays: route == .relayed || route == .solid)
     }
 
-    private static func file(route: Route?, relays: Bool) -> Data {
+    enum Stroke: CaseIterable { case stored, builder, relayed, ellipse, solid }
+
+    static func strokeGraph(_ stroke: Stroke) -> Data {
+        let route: Route? = stroke == .solid ? .solid : stroke == .stored ? .direct : nil
+        return file(route: route, relays: stroke == .solid || stroke == .relayed, stroke: stroke)
+    }
+
+    private static func file(route: Route?, relays: Bool, stroke: Stroke? = nil) -> Data {
         var b = OrigamiFixture.Builder()
         let savedState = route == .savedState
         let state = savedState || route == .solidState || route == .feedback
         let savedColor = route == .direct || route == .solid || savedState || route == .savedCombiner
+        let cardColor: UInt64 = stroke == nil ? 21 : 22
         let root = b.file(savedColor ? [3, 4] : [4])
         let graph = b.table(11, [3, 9, 10])
         b.link(b.slot(root, 4), graph)
@@ -611,7 +667,7 @@ private enum GradientFixture {
             b.link(b.slot(root, 3), map)
             b.link(b.slot(map, 0), entries)
             b.link(entries + 4, entry)
-            b.number(b.slot(entry, 0), savedState ? 81 : route == .savedCombiner ? 83 : 21, 8)
+            b.number(b.slot(entry, 0), savedState ? 81 : route == .savedCombiner ? 83 : cardColor, 8)
             b.link(b.slot(entry, 1), value(&b, .radial))
         }
         // The Backdrop is behind the Card.
@@ -649,6 +705,22 @@ private enum GradientFixture {
                 Spec(id: 37, tag: 7, name: "Opacity", type: 0, subtype: 6, literal: .number(1)),
             ], []),
         ]
+        if let stroke {
+            let shape = stroke == .stored || stroke == .relayed
+            let ellipse = stroke == .solid || stroke == .ellipse
+            let builtin: UInt64 = shape ? 7001 : ellipse ? 7015 : 7014
+            let prototype = shape ? "builtin.layer.shape" : ellipse ? "builtin.layer.ellipse" : "builtin.layer.rectangle"
+            var inputs = [
+                Spec(id: 21, tag: 0, name: "Color", type: 30, literal: .linear),
+                Spec(id: 22, tag: ellipse ? 18 : 0, name: ellipse ? "Fill" : shape ? "Color" : "Stroke Color", type: 30, literal: .solid),
+                Spec(id: 23, tag: ellipse ? 20 : 0, name: ellipse ? "" : shape ? "Width" : "Stroke Width", type: 0, literal: .number(4)),
+            ]
+            if shape {
+                inputs.append(Spec(id: 24, tag: 0, name: "Start", type: 0, literal: .number(0)))
+                inputs.append(Spec(id: 25, tag: 0, name: "End", type: 0, literal: .number(1)))
+            }
+            patches[1] = (2, builtin, prototype, "Card", inputs, [])
+        }
         if route != nil && route != .picker && route != .feedback && route != .transition && route != .combiner { patches.removeFirst() }
         if state {
             patches.append((8, 4002, "builtin.delay1", "Previous", [
@@ -766,10 +838,10 @@ private enum GradientFixture {
             cables = [((6, 65), (2, 21)), ((6, 65), (3, 36))]
             if route == .picker { cables += [((7, 74), (6, 62)), ((1, 18), (7, 73))] }
         } else if relays {
-            cables = [((5, 52), (2, 21)), ((5, 52), (3, 36)), ((4, 42), (5, 51))]
+            cables = [((5, 52), (2, cardColor)), ((5, 52), (3, 36)), ((4, 42), (5, 51))]
             if route == nil { cables.append(((1, 18), (4, 41))) }
         } else if route == nil {
-            cables = [((1, 18), (2, 21)), ((1, 18), (3, 36))]
+            cables = [((1, 18), (2, cardColor)), ((1, 18), (3, 36))]
         }
         let cableList = b.vector(cables.count)
         b.link(b.slot(graph, 10), cableList)

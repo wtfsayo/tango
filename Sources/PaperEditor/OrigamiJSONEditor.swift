@@ -9,7 +9,7 @@ struct OrigamiJSONEditor: View {
         case stop, input, view
 
         init?(kind: String, input: String) {
-            if kind == PatchKind.view, input == LayerProperty.gradient.rawValue {
+            if kind == PatchKind.view, LayerProperty(rawValue: input)?.isGradient == true {
                 self = .view
             } else if kind == LayerGradient.builderKind {
                 self = .stop
@@ -51,7 +51,7 @@ struct OrigamiJSONEditor: View {
         switch gradient {
         case .input, .view:
             guard parsed != editableValue else { return true }
-            // An empty object restores the view's solid fill.
+            // An empty object restores the solid fill or stroke.
             if gradient == .view, parsed != .object([:]) {
                 guard case let .object(fields) = parsed, case .array? = fields["stops"] else { return false }
             }
@@ -105,7 +105,7 @@ struct OrigamiJSONEditor: View {
                         Text(##"Use a hex color and a progress value, like {"color":"#FF8800","progress":0.5}."##)
                             .foregroundStyle(.secondary)
                     } else {
-                        Text(gradient == .view ? "Enter {} to use the view’s fill." : "For a solid color, enter a hex string or [red, green, blue, alpha].")
+                        Text(gradient == .view ? "Enter {} to use the solid color." : "For a solid color, enter a hex string or [red, green, blue, alpha].")
                             .foregroundStyle(.secondary)
                         Text(##"For a gradient, try {"stops":[{"position":0,"color":"#FF8800"},{"position":1,"color":"#FFFFFF"}]}."##)
                             .foregroundStyle(.secondary)

@@ -143,6 +143,148 @@ import PaperEngine
         }
     }
 
+    @Test(arguments: [LayerKind.view, .ellipse])
+    func strokeOverGradientFillSurvivesTransparentFirstStopAndReturnsToSolid(_ kind: LayerKind) throws {
+        let fill = LayerGradient(shape: .linear, stops: stops([Self.red, Self.blue], at: [0, 1]),
+                                 start: .zero, end: Point2(x: 1, y: 0))
+        var stroke = LayerGradient(shape: .linear, stops: stops([.clear, Self.green], at: [0.25, 0.75]),
+                                   start: .zero, end: Point2(x: 1, y: 0))
+        var child = view(kind, width: 100, height: 60, gradient: fill, extra: [
+            .strokeColor: .color(.white), .strokeWidth: .number(12), .strokeGradient: stroke.value,
+        ])
+        child.origamiBorderPosition = .center
+        let renderer = LayerRenderer()
+        let image = try picture(child, renderer: renderer)
+        let left = pixel(image, 2, 30), right = pixel(image, 97, 30), middle = pixel(image, 50, 30)
+        #expect(left.red > 220 && left.green < 30 && left.blue < 30)
+        #expect(right.green > 220 && right.red < 30 && right.blue < 30)
+        #expect(middle.red > 90 && middle.blue > 90 && middle.green < 30)
+
+        let layer = try #require(renderer.layer(for: child.id))
+        let border = try #require(layer.sublayers?.last as? CAShapeLayer)
+        let paint = try #require(border.sublayers?.first as? OrigamiGradientLayer)
+        let mask = try #require(paint.mask as? CAShapeLayer)
+        #expect(paint.frame == CGRect(x: -18, y: -18, width: 136, height: 96))
+        #expect(mask.path?.boundingBoxOfPath == CGRect(x: 18, y: 18, width: 100, height: 60))
+        stroke.shape = .radial
+        stroke.start = Point2(x: 0.5, y: 0.5)
+        stroke.end = Point2(x: 0.7, y: 0.5)
+        child.set(.strokeGradient, stroke.value)
+        child.set(.lineJoin, .number(1))
+        let radial = try picture(child, renderer: renderer)
+        #expect(pixel(radial, 2, 30).green > 220)
+        #expect(paint.superlayer === border && paint.mask === mask)
+        #expect(paint.frame == CGRect(x: -6, y: -6, width: 112, height: 72))
+
+        stroke.stops = stops([Self.red], at: [0])
+        child.set(.strokeGradient, stroke.value)
+        let one = try picture(child, renderer: renderer)
+        #expect(pixel(one, 97, 30).red > 220)
+        #expect(paint.superlayer == nil)
+        stroke.stops = []
+        child.set(.strokeGradient, stroke.value)
+        let empty = try picture(child, renderer: renderer)
+        #expect(pixel(empty, 97, 30).blue > 220 && pixel(empty, 97, 30).red < 30)
+        child.set(.strokeGradient, .object([:]))
+        let solid = try picture(child, renderer: renderer)
+        let edge = pixel(solid, 97, 30)
+        #expect(edge.red > 220 && edge.green > 220 && edge.blue > 220)
+        child.set(.strokeWidth, .number(0))
+        let cleared = try picture(child, renderer: renderer)
+        #expect(pixel(cleared, 97, 30).red < 30)
+        #expect(layer.sublayers?.count == 1 && layer.sublayers?.first is OrigamiGradientLayer)
+    }
+
+    @Test func nativeBorderReturnsWhenGradientIsRemoved() throws {
+        let renderer = LayerRenderer()
+        let gradient = LayerGradient(shape: .linear, stops: stops([Self.green, Self.blue], at: [0.2, 0.8]),
+                                     start: .zero, end: Point2(x: 1, y: 0))
+        var card = view(width: 80, height: 50, gradient: nil, extra: [
+            .strokeWidth: .number(8), .strokeColor: .color(.black), .strokeGradient: gradient.value,
+        ])
+        let painted = try picture(card, renderer: renderer)
+        #expect(pixel(painted, 6, 25).green > 220)
+        #expect(pixel(painted, 73, 25).blue > 220)
+        #expect(pixel(painted, 10, 25).red > 220)
+        let layer = try #require(renderer.layer(for: card.id))
+        #expect(layer.borderWidth == 0)
+        card.properties[.strokeGradient] = nil
+        let restored = try picture(card, renderer: renderer)
+        #expect(layer.borderWidth == 8 && layer.sublayers?.isEmpty != false)
+        let edge = pixel(restored, 6, 25)
+        #expect(edge.red < 30 && edge.green < 30 && edge.blue < 30)
+    }
+
+    @Test func customStrokeFollowsTrimAndMovesAboveTheFill() throws {
+        let gradient = LayerGradient(shape: .linear, stops: stops([Self.green, Self.blue], at: [0, 1]),
+                                     start: .zero, end: Point2(x: 1, y: 0))
+        var shape = view(width: 100, height: 60, gradient: nil, extra: [
+            .shapePath: .array([
+                .object(["op": .text("move"), "position": .point(Point2(x: 10, y: 15))]),
+                .object(["op": .text("line"), "position": .point(Point2(x: 90, y: 15))]),
+                .object(["op": .text("line"), "position": .point(Point2(x: 90, y: 45))]),
+                .object(["op": .text("line"), "position": .point(Point2(x: 10, y: 45))]),
+                .object(["op": .text("close")]),
+            ]),
+            .fitShape: .bool(false), .strokeGradient: gradient.value, .strokeWidth: .number(8),
+            .lineCap: .number(2), .lineJoin: .number(2), .strokeStart: .number(0.1), .strokeEnd: .number(0.25),
+        ])
+        let renderer = LayerRenderer()
+        let trimmed = try picture(shape, renderer: renderer)
+        #expect(pixel(trimmed, 44, 16).green > 100)
+        #expect(pixel(trimmed, 78, 16).red > 220)
+        let main = try #require(renderer.layer(for: shape.id) as? CAShapeLayer)
+        let paint = try #require(main.sublayers?.last as? OrigamiGradientLayer)
+        let mask = try #require(paint.mask as? CAShapeLayer)
+        #expect(mask.lineCap == .square && mask.lineJoin == .bevel)
+        #expect(mask.strokeStart == 0.1 && mask.strokeEnd == 0.25)
+        #expect(mask.path?.boundingBoxOfPath == CGRect(x: 14, y: 19, width: 80, height: 30))
+
+        shape.set(.gradient, LayerGradient(shape: .linear, stops: stops([.white, Self.red], at: [0, 1]),
+                                           start: .zero, end: Point2(x: 1, y: 0)).value)
+        shape.set(.strokeEnd, .number(1))
+        let filled = try picture(shape, renderer: renderer)
+        #expect(pixel(filled, 78, 16).blue > 150 && pixel(filled, 78, 16).red < 30)
+        #expect(paint.superlayer?.superlayer === main)
+        #expect(mask.strokeEnd == 1)
+        renderer.render(ResolvedLayer(Layer(kind: .screen)))
+        #expect(paint.superlayer == nil)
+    }
+
+    @Test func clippedContentLeavesRoomForOutsideStrokeAndInsideWidthIsLimited() throws {
+        let gradient = LayerGradient(shape: .linear, stops: stops([Self.green, Self.red], at: [0.3, 0.7]),
+                                     start: .zero, end: Point2(x: 1, y: 0))
+        var card = view(width: 60, height: 40, gradient: nil, extra: [
+            .position: .point(Point2(x: 20, y: 20)), .clips: .bool(true),
+            .lineJoin: .number(2), .strokeWidth: .number(8), .strokeGradient: gradient.value,
+        ])
+        card.origamiBorderPosition = .outside
+        let renderer = LayerRenderer()
+        renderer.contentsScale = 1
+        func draw() throws -> CGImage {
+            var screen = view(.screen, width: 100, height: 80, gradient: nil, extra: [.fill: .color(Self.blue)])
+            screen.children = [card]
+            renderer.render(ResolvedLayer(screen))
+            return try #require(renderer.snapshot(layer: screen.id))
+        }
+        let outside = try draw()
+        #expect(pixel(outside, 11, 40).blue > 220)
+        #expect(pixel(outside, 14, 40).green > 220)
+        #expect(pixel(outside, 21, 40).red > 220)
+        let layer = try #require(renderer.layer(for: card.id))
+        let paint = try #require(layer.sublayers?.last?.sublayers?.first as? OrigamiGradientLayer)
+        #expect(paint.frame == CGRect(x: -8, y: -8, width: 76, height: 56))
+        card.origamiBorderPosition = .inside
+        card.set(.strokeWidth, .number(32))
+        let inside = try draw()
+        #expect(pixel(inside, 14, 40).blue > 220)
+        #expect(pixel(inside, 21, 40).green > 220)
+        let mask = try #require(paint.mask as? CAShapeLayer)
+        #expect(mask.lineJoin == .miter && mask.lineWidth == 20)
+        #expect(paint.frame == CGRect(x: -20, y: -20, width: 100, height: 80))
+        #expect(mask.path?.boundingBoxOfPath == CGRect(x: 30, y: 30, width: 40, height: 20))
+    }
+
     /// A view without a gradient draws its fill exactly as before, and dropping a gradient
     /// gives the fill back.
     @Test func withoutAGradientTheFillIsUnchanged() throws {

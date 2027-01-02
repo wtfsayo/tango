@@ -75,9 +75,9 @@ public final class LayerRenderer {
     /// When a mask group and partial corners both clip a view, the group's mask sits in a
     /// layer the corner shape masks, so both apply.
     private var maskContainers: [Key: CALayer] = [:]
-    /// The inside border of a view whose partial corner mask is drawn with a path, since
-    /// the layer's own border cannot follow that path.
+    /// A separate outline for adjusted borders and strokes above gradient fills.
     private var borders: [Key: CAShapeLayer] = [:]
+    private var strokeGradients: [Key: OrigamiGradientLayer] = [:]
     /// For a shader view: the pictures it is drawn through. The views inside it are not on
     /// screen themselves; they are drawn into a picture the shader reads.
     private var surfaces: [Key: ShaderSurface] = [:]
@@ -446,6 +446,7 @@ public final class LayerRenderer {
             maskContainers[key] = nil
             borders[key]?.removeFromSuperlayer()
             borders[key] = nil
+            strokeGradients.removeValue(forKey: key)?.removeFromSuperlayer()
             surfaces[key] = nil
             drawings[key] = nil
             scenes[key] = nil
@@ -1203,8 +1204,17 @@ public final class LayerRenderer {
         }
 
         surfaces[key] = surface
-        let strokeWidth = visibleStrokeWidth(of: node)
-        apply(node, to: layer, strokeWidth: strokeWidth, corners: corners, outline: outline, insideCamera: insideCamera)
+        let strokes = !camera && (node.kind == .view || node.kind == .ellipse)
+        let gradient = strokes && node.shader == nil && node.hasValue(.strokeGradient)
+            ? LayerGradient(node.value(.strokeGradient)) : nil
+        let strokeColor = gradient?.firstColor ?? (strokes ? node.value(.strokeColor).colorValue : .clear)
+        // Clone Layer uses only the first color, even for a multi-stop stroke.
+        let strokeGradient = gradient?.isGradient == true && !node.isClone ? gradient : nil
+        let strokeWidth = strokes ? visibleStrokeWidth(of: node, color: strokeColor, gradient: strokeGradient) : 0
+        if !strokeGradients.isEmpty, strokeGradient == nil || strokeWidth == 0 {
+            strokeGradients.removeValue(forKey: key)?.removeFromSuperlayer()
+        }
+        apply(node, to: layer, strokeWidth: strokeWidth, strokeColor: strokeColor, corners: corners, outline: outline, insideCamera: insideCamera)
         if camera {
             let children = node.paintOrder.map { sync($0, seen: &seen, insideCamera: true) }
                 .sorted { $0.zPosition < $1.zPosition }
@@ -1222,6 +1232,7 @@ public final class LayerRenderer {
             // The view's fill and the views in it go into a picture; the layer on screen
             // shows what the shader makes of it, and keeps the corners, border and shadow.
             clippers[key] = nil
+            borders.removeValue(forKey: key)?.removeFromSuperlayer()
             drawings[key] = nil
             scenes[key] = nil
             backdrops[key] = nil
@@ -1444,10 +1455,19 @@ public final class LayerRenderer {
         }
         let host = contentHost(of: node, key: key, in: layer, strokeWidth: strokeWidth)
         if node.kind == .view || node.kind == .ellipse {
-            let drawsBorder = node.kind == .ellipse
-                ? node.origamiBorderPosition != nil && node.origamiBorderPosition != .center
-                : outline?.customPath == false && (corners.isPartial || node.origamiRectangle || node.origamiBorderPosition != nil)
-            if drawsBorder, strokeWidth > 0 {
+            let shape = layer as? CAShapeLayer
+            let centered = node.origamiBorderPosition == nil || node.origamiBorderPosition == .center
+            let followsShape = outline?.customPath == true || (node.kind == .ellipse && centered)
+                || (outline?.trimmed == true && outline?.drawsCornerPath == false && !corners.masksContent)
+            // A shape's own stroke would disappear under its gradient fill.
+            let separate = followsShape ? gradientFill != nil || !centered
+                : node.kind == .ellipse || corners.isPartial || node.origamiRectangle || node.origamiBorderPosition != nil || strokeGradient != nil
+            if strokeGradient != nil || (followsShape && separate) {
+                layer.borderWidth = 0
+                shape?.strokeColor = nil
+                shape?.lineWidth = 0
+            }
+            if separate, strokeWidth > 0 {
                 let border = borders[key] ?? {
                     let border = CAShapeLayer()
                     border.fillColor = nil
@@ -1463,15 +1483,19 @@ public final class LayerRenderer {
                 case .inside: inset = min(strokeWidth / 2, min(layer.bounds.width, layer.bounds.height) / 4)
                 case nil: inset = strokeWidth / 2
                 }
-                border.path = node.kind == .ellipse
-                    ? ellipsePath(for: node, in: layer.bounds, inset: inset)
-                    : corners.path(in: layer.bounds, inset: inset)
+                if followsShape {
+                    border.path = shape?.path
+                } else {
+                    border.path = node.kind == .ellipse
+                        ? ellipsePath(for: node, in: layer.bounds, inset: inset)
+                        : corners.path(in: layer.bounds, inset: inset)
+                }
                 // Origami casts from the border centerline, including its inside/outside adjustment.
                 if node.origamiBorderPosition != nil, layer.shadowOpacity > 0 {
                     layer.shadowPath = border.path
                 }
-                border.strokeColor = node.value(.strokeColor).colorValue.cgColor
-                border.lineWidth = node.origamiBorderPosition == .inside ? inset * 2 : strokeWidth
+                let inside = !followsShape && node.origamiBorderPosition == .inside
+                let width = inside ? inset * 2 : strokeWidth
                 if node.isClone {
                     // A Clone Layer's stroke is a plain border: its trim, cap and join are not drawn.
                     border.lineCap = .butt
@@ -1479,9 +1503,19 @@ public final class LayerRenderer {
                     border.strokeStart = 0
                     border.strokeEnd = 1
                 } else {
-                    applyStrokeStyle(node, to: border, inside: node.origamiBorderPosition == .inside)
+                    applyStrokeStyle(node, to: border, inside: inside)
                     border.strokeStart = finite(node.value(.strokeStart).numberValue).clampedFinite(0...1)
                     border.strokeEnd = finite(node.value(.strokeEnd).numberValue, or: 1).clampedFinite(0...1)
+                }
+                if let strokeGradient {
+                    border.strokeColor = nil
+                    border.lineWidth = 0
+                    let paint = gradientStroke(strokeGradient, key: key, pathLayer: border, width: width,
+                                               position: node.origamiBorderPosition ?? (followsShape ? .center : .inside))
+                    if paint.superlayer !== border { border.addSublayer(paint) }
+                } else {
+                    border.strokeColor = strokeColor.cgColor
+                    border.lineWidth = width
                 }
                 // Clip the content, never the part of a border outside the view.
                 if host === layer || node.origamiBorderPosition == nil {
@@ -1492,6 +1526,9 @@ public final class LayerRenderer {
             } else if let border = borders[key] {
                 border.removeFromSuperlayer()
                 borders[key] = nil
+            }
+            if !separate, let strokeGradient, strokeWidth > 0, let shape {
+                children.append(gradientStroke(strokeGradient, key: key, pathLayer: shape, width: strokeWidth, position: .center))
             }
         }
         let current = host.sublayers ?? []
@@ -1512,6 +1549,41 @@ public final class LayerRenderer {
             maskContainers[key] = nil
         }
         return layer
+    }
+
+    /// DRLayerPropertyConfigurator measures the gradient across the padded frame, not
+    /// the view. Move only the mask path so the stroke stays on its original centerline.
+    private func gradientStroke(_ gradient: LayerGradient, key: Key, pathLayer: CAShapeLayer,
+                                width: CGFloat, position: Layer.BorderPosition) -> OrigamiGradientLayer {
+        let paint = strokeGradients[key] ?? OrigamiGradientLayer()
+        strokeGradients[key] = paint
+        let outside: CGFloat = switch position {
+        case .inside: 0
+        case .center: width / 2
+        case .outside: width
+        }
+        let padding = finite(outside + (pathLayer.lineJoin == .miter ? width : 0))
+        paint.frame = CGRect(x: -padding, y: -padding,
+                             width: finite(pathLayer.bounds.width + 2 * padding),
+                             height: finite(pathLayer.bounds.height + 2 * padding))
+        if paint.contentsScale != safeContentsScale {
+            paint.contentsScale = safeContentsScale
+            paint.setNeedsDisplay()
+        }
+        let mask = (paint.mask as? CAShapeLayer) ?? CAShapeLayer()
+        mask.frame = paint.bounds
+        var translation = CGAffineTransform(translationX: padding, y: padding)
+        mask.path = padding == 0 ? pathLayer.path : pathLayer.path?.copy(using: &translation)
+        mask.fillColor = nil
+        mask.strokeColor = ColorValue.white.cgColor
+        mask.lineWidth = width
+        mask.lineCap = pathLayer.lineCap
+        mask.lineJoin = pathLayer.lineJoin
+        mask.strokeStart = pathLayer.strokeStart
+        mask.strokeEnd = pathLayer.strokeEnd
+        if paint.mask !== mask { paint.mask = mask }
+        paint.show(gradient)
+        return paint
     }
 
     /// The layer that draws a view's gradient, shaped as its fill: through the fill's path
@@ -1647,15 +1719,14 @@ public final class LayerRenderer {
         }
     }
 
-    private func visibleStrokeWidth(of node: ResolvedLayer) -> CGFloat {
-        guard node.kind == .view || node.kind == .ellipse else { return 0 }
+    private func visibleStrokeWidth(of node: ResolvedLayer, color: ColorValue, gradient: LayerGradient?) -> CGFloat {
         let width = max(finite(node.value(.strokeWidth).numberValue), 0)
         if node.isClone {
             // DRViewRenderer draws a clone's stroke as its layer's border, in the first color
             // at the width; of the trim, only Start equal to End with a Butt cap hides it.
             let start = finite(node.value(.strokeStart).numberValue)
             let end = finite(node.value(.strokeEnd).numberValue, or: 1)
-            guard width > 0, node.value(.strokeColor).colorValue.alpha > 0,
+            guard width > 0, color.alpha > 0,
                   abs(start - end) >= Double.ulpOfOne || ResolvedLayer.strokeCode(node.value(.lineCap)) != 0 else { return 0 }
             return width
         }
@@ -1664,7 +1735,7 @@ public final class LayerRenderer {
         // border must not create a wrapper or replace a group's composite shadow.
         let start = finite(node.value(.strokeStart).numberValue)
         let end = finite(node.value(.strokeEnd).numberValue, or: 1)
-        guard width > 0.0001, node.value(.strokeColor).colorValue.alpha > 0.01,
+        guard width > 0.0001, gradient?.stops.contains(where: { $0.color.alpha > 0.01 }) ?? (color.alpha > 0.01),
               abs(start - end) >= Double.ulpOfOne || ResolvedLayer.strokeCode(node.value(.lineCap)) != 0 else { return 0 }
         return width
     }
@@ -1759,7 +1830,8 @@ public final class LayerRenderer {
     }
 
     private func apply(
-        _ node: ResolvedLayer, to layer: CALayer, strokeWidth: CGFloat, corners: Corners, outline: ViewOutline?, insideCamera: Bool
+        _ node: ResolvedLayer, to layer: CALayer, strokeWidth: CGFloat, strokeColor: ColorValue,
+        corners: Corners, outline: ViewOutline?, insideCamera: Bool
     ) {
         let size = node.size
         let width = max(finite(size.width), 0)
@@ -1875,7 +1947,7 @@ public final class LayerRenderer {
             let separateBorder = parts.separateBorder
             let trimmed = parts.trimmed
             let fill = node.paintedFill.cgColor
-            let stroke = node.value(.strokeColor).colorValue.cgColor
+            let stroke = strokeColor.cgColor
             let drawsCornerPath = parts.drawsCornerPath
             // An imported group without a border casts from its composited alpha.
             // A separate border supplies its own adjusted path when it is installed.
@@ -1929,7 +2001,7 @@ public final class LayerRenderer {
             shape.strokeStart = finite(node.value(.strokeStart).numberValue).clampedFinite(0...1)
             shape.strokeEnd = finite(node.value(.strokeEnd).numberValue, or: 1).clampedFinite(0...1)
             let centered = node.origamiBorderPosition == nil || node.origamiBorderPosition == .center
-            shape.strokeColor = centered && strokeWidth > 0 ? node.value(.strokeColor).colorValue.cgColor : nil
+            shape.strokeColor = centered && strokeWidth > 0 ? strokeColor.cgColor : nil
             applyShadow(node, to: layer, path: path)
 
         case .text:

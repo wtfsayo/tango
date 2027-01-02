@@ -115,6 +115,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     case cloneLayer
     case cornerRadius
     case strokeColor
+    case strokeGradient
     case strokeWidth
     case strokeStart
     case strokeEnd
@@ -278,6 +279,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .cloneLayer: "Layer"
         case .cornerRadius: "Corner Radius"
         case .strokeColor: "Stroke Color"
+        case .strokeGradient: "Stroke Gradient"
         case .strokeWidth: "Stroke Width"
         case .strokeStart: "Stroke Start"
         case .strokeEnd: "Stroke End"
@@ -390,12 +392,14 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     /// their numbers: 0 Never, 1 While Editing, 2 Unless Editing, 3 Always.
     public static let clearButtonModes = ["Never", "While Editing", "Unless Editing", "Always"]
 
+    package var isGradient: Bool { self == .gradient || self == .strokeGradient }
+
     public var type: PortType {
         switch self {
         case .position, .anchor, .shadowOffset, .pivot: .point
         case .margin, .textStyles, .cornerRadii, .effects, .cameraOrigin, .cameraRotation: .array
         case .perspective, .reflectiveSmoothness, .reflectiveGaussianRadius, .reflectiveOperation: .number
-        case .gradient, .reflectiveProps: .json
+        case .gradient, .strokeGradient, .reflectiveProps: .json
         case .reflectiveTint: .color
         case .pageOffsetX, .shimmer, .shimmerWidth, .cornerMask, .shadowOpacity, .sublayerStacking: .number
         case .fitShape, .smoothing, .capBaseline: .bool
@@ -448,7 +452,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
             case .video: return .color(.black)
             default: return .color(ColorValue(white: 0.85))
             }
-        case .gradient, .reflectiveProps: return .object([:])
+        case .gradient, .strokeGradient, .reflectiveProps: return .object([:])
         case .reflectiveTint: return .color(ColorValue(white: 0.5, alpha: 0))
         case .reflectiveSmoothness: return .number(40)
         case .reflectiveGaussianRadius, .reflectiveOperation: return .number(0)
@@ -581,7 +585,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     /// The properties a type of view shows, in Inspector order. A stack, a grid and a
     /// scroll view are views with their own settings added.
     public static func properties(for type: ViewType) -> [LayerProperty] {
-        let look: [LayerProperty] = [.fill, .gradient, .backgroundBlur, .backgroundSaturation, .backgroundBlurScale, .effects, .cornerRadius, .smoothing, .cornerMask, .strokeColor, .strokeWidth, .strokeStart, .strokeEnd, .lineCap, .lineJoin, .shapePath, .fitShape, .shadowColor, .shadowOpacity, .shadowRadius, .shadowOffset, .clips, .enabled]
+        let look: [LayerProperty] = [.fill, .gradient, .backgroundBlur, .backgroundSaturation, .backgroundBlurScale, .effects, .cornerRadius, .smoothing, .cornerMask, .strokeColor, .strokeWidth, .strokeGradient, .strokeStart, .strokeEnd, .lineCap, .lineJoin, .shapePath, .fitShape, .shadowColor, .shadowOpacity, .shadowRadius, .shadowOffset, .clips, .enabled]
         let child: [LayerProperty] = [.visible, .widthMode, .heightMode, .absolute]
         switch type {
         case .screen: return [.size, .fill, .gradient, .cornerRadius, .smoothing, .layout]
@@ -589,7 +593,8 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .stack: return geometry + look + stackSettings + child
         case .scrollView: return geometry + look + stackSettings + scrollSettings + child
         case .grid: return geometry + look + gridSettings + child
-        case .shader, .custom, .scene: return geometry + look + child
+        case .shader: return geometry + look.filter { $0 != .strokeGradient } + child
+        case .custom, .scene: return geometry + look + child
         case .ellipse: return properties(for: LayerKind.ellipse)
         case .text: return properties(for: LayerKind.text)
         case .image: return properties(for: LayerKind.image)
@@ -611,10 +616,10 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .screen:
             return [.size, .fill, .gradient, .cornerRadius, .smoothing] + container
         case .view:
-            return geometry + [.fill, .gradient, .backgroundBlur, .backgroundSaturation, .backgroundBlurScale, .effects, .cornerRadius, .smoothing, .strokeColor, .strokeWidth, .strokeStart, .strokeEnd, .lineCap, .lineJoin, .shapePath, .fitShape, .cornerMask] + shadow + [.clips, .enabled]
+            return geometry + [.fill, .gradient, .backgroundBlur, .backgroundSaturation, .backgroundBlurScale, .effects, .cornerRadius, .smoothing, .strokeColor, .strokeWidth, .strokeGradient, .strokeStart, .strokeEnd, .lineCap, .lineJoin, .shapePath, .fitShape, .cornerMask] + shadow + [.clips, .enabled]
                 + container + [.scrolls] + scrollSettings + child + [.cloneLayer, .perspective, .cameraOrigin, .cameraRotation]
         case .ellipse:
-            return geometry + [.fill, .gradient, .effects, .strokeColor, .strokeWidth, .strokeStart, .strokeEnd, .lineCap, .lineJoin] + shadow + [.enabled] + child
+            return geometry + [.fill, .gradient, .effects, .strokeColor, .strokeWidth, .strokeGradient, .strokeStart, .strokeEnd, .lineCap, .lineJoin] + shadow + [.enabled] + child
         case .text:
             return geometry + [.text, .fontFamily, .fontSize, .fontWeight, .italic, .textColor, .textAlignment, .textVerticalAlignment, .singleLine, .effects, .enabled] + child
         case .image:
@@ -1030,7 +1035,8 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
 
     public mutating func set(_ property: LayerProperty, _ value: Value) {
         if let coerced = value.coerced(to: property.type) {
-            properties[property] = coerced
+            // Pulses fire on live cables, never as saved literals.
+            properties[property] = coerced.pulseValue ? .pulse(false) : coerced
         }
     }
 
@@ -1241,7 +1247,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         default: settings = []
         }
         guard kind == .screen else {
-            var all = LayerProperty.properties(for: ViewType.shader)
+            var all = LayerProperty.properties(for: type)
             all.insert(contentsOf: [.layout] + settings, at: all.count - 3)
             // An imported emitter uses the view's Image as its sprite, even when empty.
             if isOrigamiEmitter, let fill = all.firstIndex(of: .fill) {

@@ -258,8 +258,8 @@ struct SketchChanges {
             case .contentOffset, .scrolls: break
             case .layout where after.kind != .screen: break
             default:
-                note(property.rawValue, AssistantToolbox.editable(from, gradient: property == .gradient),
-                     AssistantToolbox.editable(to, gradient: property == .gradient))
+                note(property.rawValue, AssistantToolbox.editable(from, gradient: property.isGradient),
+                     AssistantToolbox.editable(to, gradient: property.isGradient))
             }
         }
         return out
