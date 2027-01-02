@@ -17,10 +17,10 @@ extension PatchGuide {
                 tags: ["ble", "gatt", "notification", "sensor"]
             ),
             "gameController": PatchGuide(
-                "Reads an extended game controller while enabled and the prototype is visible. Index selects among the first four connected controllers. A disconnected or unsupported controller reports zero and Connected off.",
+                "Reads a game controller while enabled and the prototype is visible. Index selects one of the first four controllers. Connected stays on even if the controller lacks buttons or sticks.",
                 inputs: ["enabled": "Opt in to controller input.", "index": "Zero-based controller index, from 0 to 3."],
                 outputs: [
-                    "connected": "Whether a supported controller is connected.", "name": "The controller’s reported name.",
+                    "connected": "Whether the selected controller is connected.", "name": "The controller’s reported name.",
                     "leftX": "Left stick horizontal position, −1 to 1.", "leftY": "Left stick vertical position, −1 to 1.",
                     "rightX": "Right stick horizontal position, −1 to 1.", "rightY": "Right stick vertical position, −1 to 1.",
                     "dpadX": "Directional pad horizontal position, −1 to 1.", "dpadY": "Directional pad vertical position, −1 to 1.",
@@ -35,8 +35,9 @@ extension PatchGuide {
                     "options": "Pulses once when you press Options.",
                     "acceleration": "X, Y and Z acceleration in g, excluding gravity when supported. All zeros without a sensor.",
                     "rotationRate": "X, Y and Z rotation rates in radians per second. All zeros without a gyroscope.",
+                    "touchpad": "JSON with pressed and up to two touches. Read touches.0.point.x and touches.0.point.y for the first finger. Y increases downward.",
                 ],
-                tags: ["gamepad", "joystick", "buttons", "controller"]
+                tags: ["gamepad", "joystick", "buttons", "controller", "touchpad", "dualsense", "dualshock"]
             ),
         ]
     }

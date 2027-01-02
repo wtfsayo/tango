@@ -94,6 +94,92 @@ import PaperEngine
         #expect(runtime.outputValue(.init(node: combiner.id, port: output)) == .number(58))
     }
 
+    @Test func gameControllerTagsOverrideMisleadingNamesAndKeepUntaggedFallbacks() throws {
+        let source = try imported([
+            1: .init(builtin: 5012, prototype: "builtin.gameController", name: "Game Controller", inputs: [], outputs: [
+                Port(id: 11, name: "Right Thumbstick", type: 13, tag: 219),
+                Port(id: 12, name: "Touchpad", type: 1, tag: 210),
+                Port(id: 13, name: "Home", type: 5, subtype: 1, tag: 212),
+                Port(id: 14, name: "L2", type: 0, tag: 208),
+                Port(id: 15, name: "tOuChPaD", type: 13),
+                Port(id: 16, name: "D-Pad", type: 1),
+                Port(id: 17, name: "A", type: 5, tag: 999),
+            ]),
+        ])
+        #expect(source.ports[1] == [11: "touchpad", 13: "options", 14: "rightTrigger", 15: "touchpad"])
+        let routes = try #require(source.routedOutputs[1])
+        #expect(Set(routes.keys) == [12, 16])
+    }
+
+    @Test func gameControllerCablesCarryTypedReadingsAfterReopening() throws {
+        // No port names, and not in prototype order: only the tags identify these outputs.
+        typealias Fixture = OrigamiStructureImportTests
+        let buttons: [UInt64: String] = [
+            200: "connected", 201: "a", 202: "b", 203: "x", 204: "y", 205: "leftShoulder", 206: "rightShoulder",
+            213: "leftStickButton", 214: "rightStickButton", 215: "menu", 216: "home",
+        ]
+        var channels: [(UInt64, String, UInt64, UInt64)] = [
+            (219, "Contacts", 13, 0), (211, "Right", 1, 0), (209, "Pad", 1, 0), (210, "Left", 1, 0),
+            (207, "Trigger", 0, 6), (208, "Other trigger", 0, 6), (212, "Options", 5, 1),
+            (217, "Acceleration", 2, 0), (218, "Rotation", 2, 0),
+        ]
+        for tag in buttons.keys.sorted() { channels.append((tag, buttons[tag]!, 5, 0)) }
+        var controllerPorts: [Fixture.SourcePort] = []
+        var relays: [Fixture.SourcePatch] = []
+        var cables: [((UInt64, UInt64), (UInt64, UInt64))] = []
+        for (tag, name, type, subtype) in channels {
+            let port = tag + 1000
+            controllerPorts.append(.init(id: port, tag: tag, type: type, subtype: subtype))
+            relays.append(.init(id: tag, builtin: 4001, name: name,
+                                 inputs: [.init(id: port + 100, tag: 1, type: type, subtype: subtype)],
+                                 outputs: [.init(id: port + 200, tag: 2, type: type, subtype: subtype)]))
+            cables.append(((1, port), (tag, port + 100)))
+        }
+        let source = Fixture.SourcePatch(id: 1, builtin: 5012, name: "Controller", inputs: [], outputs: controllerPorts)
+        let imported = try OrigamiImport.load(Fixture.file([source] + relays, cables: cables))
+        #expect(!imported.warnings.contains { $0.contains("omitted") })
+        let document = try PaperModel.Document.decode(from: imported.package.document.encoded())
+        let controller = try #require(document.graph.nodes.first { $0.kind == "gameController" })
+        let runtime = Runtime(document: document)
+        func reading(_ name: String) throws -> [Value] {
+            let node = try #require(document.graph.nodes.first { $0.name == name })
+            return runtime.outputValues(.init(node: node.id, port: "value"))
+        }
+        runtime.tick(dt: 0)
+        #expect(runtime.hardwareRequests[controller.id] == .controller(index: 0))
+        #expect(try reading("Contacts") == [.object(["pressed": .bool(false), "touches": .array([])])])
+        let contacts: Value = .object(["pressed": .bool(true), "touches": .array([
+            .object(["point": .object(["x": .number(0.25), "y": .number(-0.75)])]),
+            .object(["point": .object(["x": .number(-0.5), "y": .number(0.125)])]),
+        ])])
+        let readings: [String: Value] = [
+            "touchpad": contacts, "leftTrigger": .number(0.625), "rightTrigger": .number(0.375),
+            "acceleration": .array([.number(1), .number(-2), .number(3)]),
+            "rotationRate": .array([.number(4), .number(5), .number(-6)]),
+            "rightX": .number(0.75), "rightY": .number(-0.25), "dpadX": .number(-1), "dpadY": .number(1),
+            "leftX": .number(-0.5), "leftY": .number(0.125),
+        ]
+        for (key, value) in readings { runtime.setDevice(HardwareRequest.key(controller.id, key), value) }
+        runtime.deviceEvent(HardwareRequest.key(controller.id, "options"))
+        runtime.tick(dt: 0)
+        #expect(try reading("Contacts") == [contacts])
+        #expect(try reading("Right") == [.point(Point2(x: 0.75, y: -0.25))])
+        #expect(try reading("Pad") == [.point(Point2(x: -1, y: 1))])
+        #expect(try reading("Left") == [.point(Point2(x: -0.5, y: 0.125))])
+        #expect(try reading("Trigger") == [.number(0.625)])
+        #expect(try reading("Other trigger") == [.number(0.375)])
+        #expect(try reading("Acceleration") == [readings["acceleration"]!])
+        #expect(try reading("Rotation") == [readings["rotationRate"]!])
+        #expect(try reading("Options") == [.pulse(true)])
+        for key in buttons.values {
+            runtime.setDevice(HardwareRequest.key(controller.id, key), .bool(true))
+            runtime.tick(dt: 0)
+            for other in buttons.values { #expect(try reading(other) == [.bool(other == key)]) }
+            #expect(try reading("Options") == [.pulse(false)])
+            runtime.setDevice(HardwareRequest.key(controller.id, key), .bool(false))
+        }
+    }
+
     @Test func gameControllerSignalsRemainEditableAfterReopening() throws {
         let outputs = [
             Port(id: 11, name: "L1", type: 5), Port(id: 12, name: "R1", type: 5),

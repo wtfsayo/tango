@@ -1539,6 +1539,43 @@ def printTraces : IO Unit := do
 
 end ResourceLookup
 
+namespace ControllerPad
+
+abbrev Point := Int × Int
+
+def slot (p : Point) : List Point :=
+  if p = (0, 0) then [] else [(p.1, -p.2)]
+
+def readPad (pressed : Bool) (p q : Point) := (pressed, slot p ++ slot q)
+
+theorem staysOrdered (b : Bool) (p q : Point) (hp : p ≠ (0, 0)) (hq : q ≠ (0, 0)) :
+    readPad b p q = (b, [(p.1, -p.2), (q.1, -q.2)]) := by simp [readPad, slot, hp, hq]
+
+theorem releaseFirst (b : Bool) (q : Point) :
+    readPad b (0, 0) q = (b, slot q) := by simp [readPad, slot]
+
+theorem bounded (b : Bool) (p q : Point) : (readPad b p q).2.length ≤ 2 := by
+  simp only [readPad, List.length_append, slot]
+  split <;> split <;> simp
+
+theorem bothActive : readPad false (1, 0) (0, 1) = (false, [(1, 0), (0, -1)]) := by decide
+
+#print axioms staysOrdered
+#print axioms releaseFirst
+#print axioms bounded
+#print axioms bothActive
+
+def printTraces : IO Unit := do
+  for b in [false, true] do
+    for x in [(-1 : Int), 0, 1] do
+      for y in [(-1 : Int), 0, 1] do
+        for u in [(-1 : Int), 0, 1] do
+          for v in [(-1 : Int), 0, 1] do
+            let (pressed, points) := readPad b (x, y) (u, v)
+            IO.println s!"{pressed} {points}"
+
+end ControllerPad
+
 def main : IO Unit := do
   for schedule in [:6] do
     for mask in [:256] do
@@ -1608,3 +1645,4 @@ def main : IO Unit := do
   ScrollPlacement.printTraces
   GestureRows.printTraces
   ResourceLookup.printTraces
+  ControllerPad.printTraces

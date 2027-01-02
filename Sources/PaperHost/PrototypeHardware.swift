@@ -178,10 +178,10 @@ public final class PrototypeHardware: NSObject, @preconcurrency CBCentralManager
     private func refreshControllers() {
         stopControllers()
         for (index, controller) in GCController.controllers().prefix(4).enumerated() {
-            guard running.values.contains(.controller(index: index)), let pad = controller.extendedGamepad else { continue }
+            guard running.values.contains(.controller(index: index)) else { continue }
             controllers[index] = controller
             controller.handlerQueue = .main
-            pad.valueChangedHandler = { [weak self] _, _ in
+            controller.extendedGamepad?.valueChangedHandler = { [weak self] _, _ in
                 MainActor.assumeIsolated { self?.publishControllers(changed: index) }
             }
             if let motion = controller.motion {
@@ -225,16 +225,63 @@ public final class PrototypeHardware: NSObject, @preconcurrency CBCentralManager
         }
     }
 
+    nonisolated static func touchpadValue(pressed: Bool, primary: (Float, Float), secondary: (Float, Float)) -> Value {
+        var touches: [Value] = []
+        func append(_ slot: (Float, Float)) {
+            let (x, y) = slot
+            // Origami treats the exact center as a released slot and flips only touchpad Y.
+            guard x.isFinite, y.isFinite, x != 0 || y != 0 else { return }
+            touches.append(.object(["point": .object(["x": .number(Double(x)), "y": .number(-Double(y))])]))
+        }
+        append(primary)
+        append(secondary)
+        if !pressed && touches.isEmpty { return HardwarePatches.emptyTouchpad }
+        return .object(["pressed": .bool(pressed), "touches": .array(touches)])
+    }
+
+    private static func readTouchpad(_ pad: GCExtendedGamepad) -> Value {
+        func axes(_ slot: GCControllerDirectionPad?) -> (Float, Float) {
+            guard let slot else { return (0, 0) }
+            return (slot.xAxis.value, slot.yAxis.value)
+        }
+        switch pad {
+        case let sense as GCDualSenseGamepad:
+            return touchpadValue(pressed: sense.touchpadButton.isPressed,
+                                 primary: axes(sense.touchpadPrimary), secondary: axes(sense.touchpadSecondary))
+        case let shock as GCDualShockGamepad:
+            let button: GCControllerButtonInput? = shock.touchpadButton
+            return touchpadValue(pressed: button?.isPressed ?? false,
+                                 primary: axes(shock.touchpadPrimary), secondary: axes(shock.touchpadSecondary))
+        default:
+            return HardwarePatches.emptyTouchpad
+        }
+    }
+
+    // A controller without an extended profile can still report motion.
+    func clearGamepad(_ id: NodeID) {
+        heldOptions[id] = nil
+        for port in Self.controllerOutputs {
+            switch port.id {
+            case "connected", "name", "acceleration", "rotationRate": continue
+            default: publish(id, port.id, port.defaultValue)
+            }
+        }
+    }
+
     private func publishControllers(changed: Int? = nil) {
         func number(_ n: Float) -> Value { .number(n.isFinite ? Double(max(-1, min(1, n))) : 0) }
         for (id, request) in running {
             guard case let .controller(index) = request, changed == nil || changed == index else { continue }
-            guard let controller = controllers[index], let pad = controller.extendedGamepad else {
+            guard let controller = controllers[index] else {
                 clear(id, request)
                 continue
             }
             publish(id, "connected", .bool(true))
             publish(id, "name", .text(String((controller.vendorName ?? "Game Controller").prefix(128))))
+            guard let pad = controller.extendedGamepad else {
+                clearGamepad(id)
+                continue
+            }
             publish(id, "leftX", number(pad.leftThumbstick.xAxis.value)); publish(id, "leftY", number(pad.leftThumbstick.yAxis.value))
             publish(id, "rightX", number(pad.rightThumbstick.xAxis.value)); publish(id, "rightY", number(pad.rightThumbstick.yAxis.value))
             publish(id, "dpadX", number(pad.dpad.xAxis.value)); publish(id, "dpadY", number(pad.dpad.yAxis.value))
@@ -247,6 +294,7 @@ public final class PrototypeHardware: NSObject, @preconcurrency CBCentralManager
             publish(id, "rightStickButton", .bool(pad.rightThumbstickButton?.isPressed ?? false))
             publish(id, "home", .bool(pad.buttonHome?.isPressed ?? false))
             publish(id, "menu", .bool(pad.buttonMenu.isPressed))
+            publish(id, "touchpad", Self.readTouchpad(pad))
             updateOptions(id, controller: ObjectIdentifier(controller), pressed: pad.buttonOptions?.isPressed ?? false)
         }
     }

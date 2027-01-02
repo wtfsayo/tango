@@ -47,7 +47,8 @@ public enum HardwareRequest: Sendable, Equatable {
     }
 }
 
-enum HardwarePatches {
+package enum HardwarePatches {
+    package static let emptyTouchpad: Value = .object(["pressed": .bool(false), "touches": .array([])])
     private static let controllerOutputs = [
         PortSpec("connected", "Connected", .bool), PortSpec("name", "Name", .text),
         PortSpec("leftX", "Left Stick X", .number), PortSpec("leftY", "Left Stick Y", .number),
@@ -60,6 +61,7 @@ enum HardwarePatches {
         PortSpec("leftStickButton", "L3", .bool), PortSpec("rightStickButton", "R3", .bool),
         PortSpec("home", "Home", .bool), PortSpec("menu", "Menu", .bool), PortSpec("options", "Options", .pulse),
         SpatialPatches.vector("acceleration", "Acceleration"), SpatialPatches.vector("rotationRate", "Rotation Rate"),
+        PortSpec("touchpad", "Touchpad", .json, emptyTouchpad),
     ]
 
     static let all: [PatchDefinition] = [
@@ -78,7 +80,7 @@ enum HardwarePatches {
                       PortSpec("error", "Error", .text)]
         ).device(.bluetooth, outputs: ["connected", "value", "error"]),
         PatchDefinition(kind: "gameController", name: "Game Controller", category: .device,
-            summary: "Reads a connected game controller’s sticks, directional pad, buttons and motion.",
+            summary: "Reads a game controller’s buttons, sticks, directional pad, motion and touchpad.",
             inputs: [PortSpec("enabled", "Enable", .bool), PortSpec("index", "Controller Index", .number)],
             outputs: controllerOutputs
         ).device(.gameController, outputs: controllerOutputs.map(\.id)),

@@ -274,6 +274,18 @@ import PaperGallery
             let name = graph.resourceFile(main: "42.png", original: "Card.png", script: mask & 16 != 0)
             print(name == nil ? 0 : name == "42.png" ? 1 : 2)
         }
+        let axes: [Float] = [-1, 0, 1]
+        for pressed in [false, true] {
+            for x in axes { for y in axes { for u in axes { for v in axes {
+                let pad = PrototypeHardware.touchpadValue(pressed: pressed, primary: (x, y), secondary: (u, v))
+                let points = pad.value(atPath: "touches")!.arrayValue.map { touch in
+                    let a = Int(touch.value(atPath: "point.x")!.numberValue)
+                    let b = Int(touch.value(atPath: "point.y")!.numberValue)
+                    return "(\(a), \(b))"
+                }
+                print(pad.value(atPath: "pressed")!.boolValue, "[" + points.joined(separator: ", ") + "]")
+            }}}}
+        }
     }
 
     @MainActor static func printScrollPlacement() {

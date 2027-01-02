@@ -2,6 +2,34 @@ import Foundation
 import PaperModel
 import PaperEngine
 
+// GameControllerPatch.h:25–46. Only untagged ports need the prototype's display names.
+private nonisolated enum ControllerOutput {
+    case direct(String)
+    case point(String, String)
+
+    private static let outputs: [UInt64: (name: String, route: ControllerOutput)] = [
+        200: ("connected", .direct("connected")),
+        201: ("a", .direct("a")), 202: ("b", .direct("b")),
+        203: ("x", .direct("x")), 204: ("y", .direct("y")),
+        205: ("l1", .direct("leftShoulder")), 206: ("r1", .direct("rightShoulder")),
+        207: ("l2", .direct("leftTrigger")), 208: ("r2", .direct("rightTrigger")),
+        209: ("d-pad", .point("dpadX", "dpadY")),
+        210: ("left thumbstick", .point("leftX", "leftY")),
+        211: ("right thumbstick", .point("rightX", "rightY")),
+        212: ("options", .direct("options")),
+        213: ("l3", .direct("leftStickButton")), 214: ("r3", .direct("rightStickButton")),
+        215: ("menu", .direct("menu")), 216: ("home", .direct("home")),
+        217: ("acceleration", .direct("acceleration")), 218: ("rotation rate", .direct("rotationRate")),
+        219: ("touchpad", .direct("touchpad")),
+    ]
+
+    static func route(for port: OrigamiGraph.SourcePort) -> ControllerOutput? {
+        if port.tag != 0 { return outputs[port.tag]?.route }
+        let name = port.name.lowercased()
+        return outputs.values.first { $0.name == name }?.route
+    }
+}
+
 nonisolated extension OrigamiGraph {
     func handlesSignals(_ source: SourcePatch) -> Bool {
         [1010, 1012, 1018, 4016, 4017, 4023, 5001, 5011, 5012, 5015].contains(source.builtin)
@@ -98,16 +126,12 @@ nonisolated extension OrigamiGraph {
                 }
             }
             if kind == "gameController" {
-                let direct = [
-                    "connected": "connected", "a": "a", "b": "b", "x": "x", "y": "y",
-                    "l1": "leftShoulder", "r1": "rightShoulder", "l2": "leftTrigger", "r2": "rightTrigger",
-                    "l3": "leftStickButton", "r3": "rightStickButton",
-                    "home": "home", "menu": "menu", "options": "options",
-                    "acceleration": "acceleration", "rotation rate": "rotationRate",
-                ]
                 for port in source.outputs {
-                    if let output = direct[port.name.lowercased()] { mapped[port.id] = output }
-                    if ["d-pad", "left thumbstick", "right thumbstick"].contains(port.name.lowercased()) {
+                    guard let route = ControllerOutput.route(for: port) else { continue }
+                    switch route {
+                    case let .direct(output):
+                        mapped[port.id] = output
+                    case .point:
                         let point = PatchNode(kind: "makePoint", position: Point2(x: node.position.x + 300, y: node.position.y))
                         generated.append(point)
                         routedOutputs[id, default: [:]][port.id] = PortRef(node: point.id, port: "point")
@@ -123,16 +147,10 @@ nonisolated extension OrigamiGraph {
         for id in patchOrder {
             guard let source = patches[id], source.builtin == 5012, let node = nodes[id] else { continue }
             for output in source.outputs {
-                guard let point = routedOutputs[id]?[output.id] else { continue }
-                let axes: (String, String)
-                switch output.name.lowercased() {
-                case "d-pad": axes = ("dpadX", "dpadY")
-                case "left thumbstick": axes = ("leftX", "leftY")
-                case "right thumbstick": axes = ("rightX", "rightY")
-                default: continue
-                }
-                cables.append(Connection(from: .init(node: node.id, port: axes.0), to: .init(node: point.node, port: "x")))
-                cables.append(Connection(from: .init(node: node.id, port: axes.1), to: .init(node: point.node, port: "y")))
+                guard let point = routedOutputs[id]?[output.id],
+                      case let .point(x, y)? = ControllerOutput.route(for: output) else { continue }
+                cables.append(Connection(from: .init(node: node.id, port: x), to: .init(node: point.node, port: "x")))
+                cables.append(Connection(from: .init(node: node.id, port: y), to: .init(node: point.node, port: "y")))
             }
         }
     }

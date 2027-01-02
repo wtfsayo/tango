@@ -38,6 +38,8 @@ Built outside the spec: the [3D Renderer Debugger](renderer-debugger.md), [frame
 
 Interaction design: the gallery includes Detent Sheet, Swipe Card, Snap Carousel and Animated Navigation. Select a patch with a numeric output and expand **Motion** in the Inspector to trace it. The Viewer and player support bundled Lottie JSON, Particle Emitter loops, local face and hand tracking, Bluetooth reads and game controllers. Imported Bluetooth Send patches require separate approval for each device and characteristic. Hardware needs permission and a compatible device. Figma JSON and `.origami` imports create editable copies, not lossless conversions; review the warnings.
 
+Game Controller reads the touchpad on DualSense and DualShock controllers. Its **Touchpad** output reports `pressed` separately from up to two fingers in `touches`. Read `touches.0.point.x` and `touches.0.point.y` for the first active finger. Y increases downward. Without a touchpad, the output is `{"pressed":false,"touches":[]}`.
+
 Imported Map Views use MapKit pictures that update when the region settles. They support pan, pinch, two-finger rotation, double-tap, a distance scale and opt-in location tracking, but not tilt.
 
 The [Viewer](engine-and-patches.md#in-the-viewer) simulates up to ten fingers and supports left-edge swipes. Agents can move and change the pressure of each held finger separately.
