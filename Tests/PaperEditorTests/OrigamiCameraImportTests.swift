@@ -46,7 +46,7 @@ import PaperEngine
         let shutter = try #require(source.routedInputs[Self.cameraID]?[14])
         let image = try #require(source.routedOutputs[Self.cameraID]?[22])
         let stream = try #require(source.routedOutputs[Self.cameraID]?[20])
-        #expect(source.routedOutputs[Self.cameraID]?[21] == nil && source.ports[Self.cameraID]?[21] == nil)
+        #expect(source.routedOutputs[Self.cameraID]?[21] == PortRef(node: image.node, port: "video"))
         var graph = Graph(nodes: [camera] + source.generated, connections: cables)
         let key = graph.add(PatchNode(kind: "keyboard", inputs: ["key": .text("s")]))
         graph.connect(from: .init(node: key, port: "pressed"), to: shutter)
@@ -81,6 +81,45 @@ import PaperEngine
         #expect(runtime.outputValue(shown) == .text("capture:portrait"))
         #expect(runtime.outputValue(.init(node: camera.id, port: "photo")) == .text("capture:native"))
         #expect(runtime.outputValue(.init(node: camera.id, port: "captured")) == .pulse(false))
+    }
+
+    @MainActor @Test(arguments: [0, 1]) func recordCableAndFinishedMovieReachTheVideoViewAfterReopening(playback: Int64) throws {
+        let bytes = OrigamiSoundPlayerImportTests.file([
+            .init(id: 1, builtin: 4001, name: "Hold", inputs: [.init(id: 11, tag: 1, type: 5, literal: .bool(true))],
+                  outputs: [.init(id: 12, tag: 2, type: 5)]),
+            .init(id: 2, builtin: 7103, name: "Lens", inputs: [.init(id: 23, tag: 3, type: 5),
+                  .init(id: 21, tag: 1, type: 5, literal: .bool(true))], outputs: [.init(id: 24, tag: 11, type: 8)]),
+            .init(id: 3, builtin: 7007, name: "Playback", inputs: [.init(id: 31, tag: 23, type: 8),
+                  .init(id: 32, tag: 147, type: 6, literal: .integer(playback))], outputs: []),
+        ], cables: [((1, 12), (2, 23)), ((2, 24), (3, 31))])
+        let result = try OrigamiImport.load(bytes)
+        #expect(!result.warnings.contains { $0.contains("omitted") || $0.contains("not supported") }, "\(result.warnings)")
+        var document = try DocumentPackage(fileWrapper: result.package.fileWrapper()).document
+        let driver = try #require(document.graph.nodes.first { $0.name == "Hold" })
+        let layer = try #require(document.screen.children.first { $0.kind == .video })
+        let runtime = Runtime(document: document)
+        runtime.tick(dt: 0)
+        let id = try #require(runtime.cameraRecordingRequests.keys.first)
+        document.graph.update(driver.id) { $0.inputs["value"] = .bool(false) }
+        runtime.update(document: document)
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.cameraRecordingPending.contains(id))
+        runtime.receiveCameraVideo(id, name: "capture:video:clip")
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.resolved.find(layer.id)?.value(.video) == .text("capture:video:clip"))
+        #expect(try !document.encoded().contains(Data("capture:video:clip".utf8)))
+    }
+
+    @Test func legacyCameraLabelsKeepVideoSeparateFromStreamAndImage() throws {
+        var graph = cameraGraph(enabled: .bool(true))
+        graph.patches[Self.cameraID]?.inputs = [Port(id: 13, name: "Record Video", defaultValue: .bool(true), type: 5)]
+        graph.patches[Self.cameraID]?.outputs = [Port(id: 21, name: "Video"), Port(id: 22, name: "Video", tag: 99)]
+        try graph.prepareMedia()
+        let stream = try #require(graph.generated.first { $0.kind == "origamiCameraStream" })
+        #expect(stream.inputs["record"] == .bool(true))
+        #expect(graph.routedInputs[Self.cameraID]?[13] == PortRef(node: stream.id, port: "record"))
+        #expect(graph.routedOutputs[Self.cameraID]?[21] == PortRef(node: stream.id, port: "video"))
+        #expect(graph.routedOutputs[Self.cameraID]?[22] == nil)
     }
 
     /// Origami's Stream always names a stream: a Video File layer showing it reports a

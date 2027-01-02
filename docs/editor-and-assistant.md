@@ -744,7 +744,11 @@ An imported **Microphone** supplies live readings to **Audio Metering** on Mac a
 
 **Camera Stream** selects the front (0) or rear (1) camera on iPhone. If enabled rows request both, only the front camera runs. The Mac uses its single camera for both. Disable every row to release the camera unless another patch or view still needs it.
 
-Pulse **Capture Image** to take a photo. Each copy’s **Image** output keeps its own last successful result. Disabling the copy or switching cameras cancels a pending request. A new request supersedes the previous one. The Viewer keeps the five most recent photos in memory. **Record Video** isn’t imported.
+Pulse **Capture Image** to take a photo. Each copy’s **Image** output keeps its own last successful result. Disabling the copy or switching cameras cancels a pending request. A new request supersedes the previous one. The Viewer keeps the five most recent photos in memory.
+
+Turn on **Record Video** and approve recording in the live Viewer or iPhone Player. Turn off **Record Video** or **Enable** to finish. Connect **Video** to a Video view to play the last finished clip from that copy. Changing cameras or hiding the player cancels an unfinished recording. If you decline, restart the prototype to ask again.
+
+Recording uses the live camera, not the **Live Stream** cable. Each silent clip lasts up to 30 seconds, with a maximum long edge of 1,280 pixels. Up to four clips can record or finish at once. The player keeps the five latest clips in temporary files until the prototype restarts or closes. They don’t travel with the document.
 
 When a numeric patch input has a list of choices, the Inspector and agent tools use those labels. The stored value and its cables stay numeric. Tango’s built-in choices take precedence.
 

@@ -174,6 +174,7 @@ public struct EvalContext {
     /// reports none. Set for imported Camera Streams only.
     var runningCamera: CameraFacing?
     var cameraImage: String?
+    var cameraVideo: String?
     /// Pan translation stays continuous when fingers join or lift.
     var mapPanTranslation = false
     /// Things to ask the player to do, such as a haptic tap. Append to request one.

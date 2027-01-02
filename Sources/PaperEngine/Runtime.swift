@@ -283,6 +283,19 @@ public final class Runtime {
     /// Replies wait only until the next evaluation. A removed, disabled or superseded
     /// row no longer holds the matching request, even if its index is reused.
     private var cameraImages: [UUID: String] = [:]
+    private var cameraVideos: [UUID: String] = [:]
+
+    /// Rebuilt from live row slots every tick. Disappearance without a pending ID
+    /// cancels a recording rather than finalizing it.
+    package private(set) var cameraRecordingRequests: [UUID: CameraFacing] = [:]
+    package private(set) var cameraRecordingPending: Set<UUID> = []
+    package var cameraFrameName: String { device["camera.stream"]?.textValue ?? "" }
+
+    package func receiveCameraVideo(_ request: UUID, name: String) {
+        guard cameraRecordingPending.contains(request), cameraVideos[request] == nil else { return }
+        cameraVideos[request] = name
+        needsFrame = true
+    }
 
     package func receiveCameraImage(_ request: UUID, name: String) {
         cameraImages[request] = name
@@ -1411,6 +1424,9 @@ public final class Runtime {
         effects = []
         pendingDeviceEvents = []
         cameraImages = [:]
+        cameraVideos = [:]
+        cameraRecordingRequests = [:]
+        cameraRecordingPending = []
         dropSnapshotResults()
         hardwareRequests = [:]
         soundPlayback = []
@@ -2869,7 +2885,9 @@ public final class Runtime {
         // at whether the frames are of the camera it names.
         var reportedCamera: CameraFacing?
         if case let .number(facing)? = device["camera.facing"] { reportedCamera = OrigamiCameraStream.facing(facing) }
-        let cameraChanged = reportedCamera != runningCamera || !cameraImages.isEmpty
+        cameraRecordingRequests.removeAll(keepingCapacity: true)
+        cameraRecordingPending.removeAll(keepingCapacity: true)
+        let cameraChanged = reportedCamera != runningCamera || !cameraImages.isEmpty || !cameraVideos.isEmpty
         runningCamera = reportedCamera
         browserChrome = nil
         // Keep only requests whose component copies still run this frame.
@@ -3667,6 +3685,13 @@ public final class Runtime {
                     (!scriptReplies.isEmpty && scriptReplies[ScriptTarget(node: node.id, copy: copyContext?.id)] != nil) {
                     evaluate(definition, at: index, inputs: inputs, dt: dt, triggerForcedDirty: forced)
                 }
+                // Read before the next copy swaps these slots out, including on cache hits.
+                if node.kind == "origamiCameraStream" {
+                    for case let state as OrigamiCameraStream.State in states[index] {
+                        if let active = state.recording.active { cameraRecordingRequests[active.id] = active.facing }
+                        if let pending = state.recording.pending { cameraRecordingPending.insert(pending.id) }
+                    }
+                }
                 // Count actual rows even on a cache hit. Any empty input empties the patch;
                 // an enabled row with no reading yet still needs the first sample.
                 if !microphoneRequested, !microphoneReaders.isEmpty, microphoneReaders.contains(index),
@@ -3728,6 +3753,7 @@ public final class Runtime {
         }
 
         if !cameraImages.isEmpty { cameraImages.removeAll(keepingCapacity: true) }
+        if !cameraVideos.isEmpty { cameraVideos.removeAll(keepingCapacity: true) }
         if !snapshotResults.isEmpty { dropSnapshotResults() }
 
         // Which camera, at what Quality, follows the inputs every Camera Stream saw this
@@ -4866,8 +4892,9 @@ public final class Runtime {
             context.mediaPath = OrigamiMediaPath(node: node, copyID: copyContext?.id, copyIndex: copyContext?.instance, row: row)
             context.base64Resources = base64Resources
             context.runningCamera = running
-            if !cameraImages.isEmpty, let capture = context.state as? OrigamiCameraStream.Capture {
-                context.cameraImage = cameraImages[capture.id]
+            if (!cameraImages.isEmpty || !cameraVideos.isEmpty), let state = context.state as? OrigamiCameraStream.State {
+                if let image = state.image { context.cameraImage = cameraImages[image.id] }
+                if let pending = state.recording.pending { context.cameraVideo = cameraVideos[pending.id] }
             }
             context.mapPanTranslation = translates
             if !snapshotResults.isEmpty, let pending = context.state as? OrigamiSnapshot.Request,

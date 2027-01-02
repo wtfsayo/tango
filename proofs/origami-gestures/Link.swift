@@ -294,6 +294,22 @@ import PaperGallery
                 }
             }
         }
+        let cameras: [CameraFacing?] = [nil, .front, .rear]
+        for first in cameras {
+            for release in [false, true] {
+                for next in cameras {
+                    for held in [false, true] {
+                        for reply: String? in [nil, "", "clip"] {
+                            var row = OrigamiCameraStream.Recording()
+                            _ = row.step(facing: first, held: true, completion: nil)
+                            _ = row.step(facing: first, held: !release, completion: nil)
+                            let sent = row.step(facing: next, held: held, completion: reply)
+                            print(row.active != nil, row.pending != nil, sent != nil)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     @MainActor static func printScrollPlacement() {

@@ -1610,6 +1610,8 @@ nonisolated struct OrigamiGraph {
                         name = Self.scrollPortName(tag)
                     } else if builtin == 0, prototype == "origami.PopSwitch" {
                         name = (index == 5 ? PopSwitchWiring.inputNames : PopSwitchWiring.outputNames)[tag]
+                    } else if builtin == 7007, index == 5, tag == 23 {
+                        name = "Video"
                     } else {
                         name = textLayer && index == 5 && tag == 16 ? "Font Name" : nil
                     }

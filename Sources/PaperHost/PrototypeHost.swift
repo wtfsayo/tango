@@ -26,6 +26,7 @@ public final class PrototypeHost {
     /// WebSocket patches' sockets.
     public let sockets = PrototypeSockets()
     public let hardware = PrototypeHardware()
+    package let cameraClips = CameraClips()
     private let maps = OrigamiMapSnapshots()
     private let mapViews = OrigamiMapViewPictures()
     private let imageScanner = OrigamiImageScanner()
@@ -210,6 +211,7 @@ public final class PrototypeHost {
             self.imageScanner.stop(runtime: self.runtime)
             self.silenceSounds()
             self.hardware.sync([:])
+            self.cameraClips.reset()
             self.hardware.syncOrigamiBluetooth(.init(), allowsWrites: false)
             self.refreshPhotos()
             self.renderer.restartAnimatedImages()
@@ -276,6 +278,7 @@ public final class PrototypeHost {
             }
             let generated = self.runtime.base64Resources.decoded
             if generated[source] != nil { return VideoFiles.assetURL(for: source, assets: generated) }
+            if source.hasPrefix("capture:video:") { return self.cameraClips.url(named: source) }
             if let url = self.photoSource.movieURL(named: source) { return url }
             let url = VideoFiles.url(for: source, assets: self.assets)
             // A shared prototype plays only the videos it carries. One from the web is loaded
@@ -520,6 +523,7 @@ public final class PrototypeHost {
         }
         cancelRequests()
         hardware.stop()
+        cameraClips.reset()
         apple.stopAll()
         playsVideo = false
     }
@@ -744,6 +748,7 @@ public final class PrototypeHost {
             guard isOnScreen != oldValue || playsVideo != isOnScreen else { return }
             playsVideo = isOnScreen
             if !isOnScreen {
+                cameraClips.suspend()
                 imageScanner.stop(runtime: runtime)
                 silenceSounds()
             }

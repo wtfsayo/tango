@@ -39,6 +39,7 @@ nonisolated extension OrigamiGraph {
     private func cameraOutput(_ port: SourcePort) -> String? {
         switch (port.tag, port.name) {
         case (10, _), (0, "Stream"): "stream"
+        case (11, _), (0, "Video"): "video"
         case (12, _), (0, "Image"): "image"
         default: nil
         }
@@ -295,6 +296,8 @@ nonisolated extension OrigamiGraph {
                         name = "enable"
                     } else if port.tag == 2 || (port.tag == 0 && port.name == "Camera") {
                         name = "camera"
+                    } else if port.tag == 3 || (port.tag == 0 && port.name == "Record Video") {
+                        name = "record"
                     } else if port.tag == 4 || (port.tag == 0 && port.name == "Capture Image") {
                         name = "capture"
                     } else if port.tag == 5 || (port.tag == 0 && port.name == "Quality") {

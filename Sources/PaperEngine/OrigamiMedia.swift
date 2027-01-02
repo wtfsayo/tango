@@ -98,6 +98,33 @@ enum OrigamiCameraStream {
         let facing: CameraFacing
     }
 
+    /// CameraPatch keeps both the current request and the last released request.
+    /// Starting again does not preempt a clip still being finalized; releasing again does.
+    struct Recording: Sendable {
+        private(set) var active: Capture?
+        private(set) var pending: Capture?
+
+        mutating func step(facing: CameraFacing?, held: Bool, completion: String?) -> String? {
+            if active?.facing != facing { active = nil }
+            if pending?.facing != facing { pending = nil }
+            if held, let facing {
+                if active == nil { active = Capture(facing: facing) }
+            } else if let active {
+                pending = active
+                self.active = nil
+                return nil
+            }
+            guard pending != nil, let completion else { return nil }
+            pending = nil
+            return completion.isEmpty ? nil : completion
+        }
+    }
+
+    struct State: Sendable {
+        var image: Capture?
+        var recording = Recording()
+    }
+
     /// What the Camera patches ask of the player's camera: which one, and its Quality.
     struct Request: Equatable {
         var facing: CameraFacing
@@ -113,7 +140,7 @@ enum OrigamiCameraStream {
     /// are asked for it keeps the front one and lets the rear go, as `DRCaptureSession`
     /// does where several cameras cannot run at once ("Disabling the rear camera"). nil
     /// when no item asks. `inputs` are each Camera Stream's input loops in port order:
-    /// Enable, Camera, Live Stream, Capture Image, Quality.
+    /// Enable, Camera, Live Stream, Capture Image, Quality, Record Video.
     static func request(_ streams: [[[Value]]]) -> Request? {
         var front: Int?
         var rear: Int?
@@ -319,30 +346,36 @@ extension StandardPatches {
             inputs: [PortSpec("enable", "Enable", .bool), PortSpec("camera", "Camera", .number),
                      PortSpec("frame", "Live Stream", .text), PortSpec("capture", "Capture Image", .pulse),
                      // CameraPatch's Quality defaults to Medium (media_capture_patches.cpp).
-                     PortSpec("quality", "Quality", .number, .number(1))],
-            outputs: [PortSpec("stream", "Stream", .text), PortSpec("image", "Image", .text)]
+                     PortSpec("quality", "Quality", .number, .number(1)), PortSpec("record", "Record Video", .bool)],
+            outputs: [PortSpec("stream", "Stream", .text), PortSpec("image", "Image", .text),
+                      PortSpec("video", "Video", .text)]
         ) { ctx in
             let running = ctx.runningCamera
             ctx.outputs[0] = .text(OrigamiCameraStream.stream(enabled: ctx.bool(0), camera: ctx.number(1), frame: ctx.text(2), running: running))
-            // Like CameraPatch's imageID_, the last successful still survives disabling
-            // and subsequent requests. Only a pending request can be cancelled.
-            guard ctx.bool(0), let facing = OrigamiCameraStream.facing(ctx.number(1)), running == nil || running == facing else {
-                ctx.state = nil
-                return
+            var state = ctx.state as? OrigamiCameraStream.State ?? .init()
+            let requested = OrigamiCameraStream.facing(ctx.number(1))
+            let facing = running == nil || running == requested ? requested : nil
+            // Disable releases the movie but cancels a still. Neither clears a good output.
+            let held = ctx.bool(0) && ctx.inputs.indices.contains(5) && ctx.bool(5)
+            if let video = state.recording.step(facing: facing, held: held, completion: ctx.cameraVideo) {
+                ctx.outputs[2] = .text(video)
             }
-            if let capture = ctx.state as? OrigamiCameraStream.Capture {
-                if capture.facing != facing {
-                    ctx.state = nil
+            if ctx.bool(0), let facing {
+                if state.image?.facing != facing {
+                    state.image = nil
                 } else if let name = ctx.cameraImage {
                     ctx.outputs[1] = .text(name)
-                    ctx.state = nil
+                    state.image = nil
                 }
+                if ctx.pulse(3) {
+                    let capture = OrigamiCameraStream.Capture(facing: facing)
+                    state.image = capture
+                    ctx.effects.append(.captureImage(capture.id, facing))
+                }
+            } else {
+                state.image = nil
             }
-            if ctx.pulse(3) {
-                let capture = OrigamiCameraStream.Capture(facing: facing)
-                ctx.state = capture
-                ctx.effects.append(.captureImage(capture.id, facing))
-            }
+            ctx.state = state.image == nil && state.recording.active == nil && state.recording.pending == nil ? nil : state
         },
         PatchDefinition(
             kind: "origamiImageFillStyle", name: "Image Fill Style", category: .media,

@@ -1613,6 +1613,58 @@ def printTraces : IO Unit := do
 
 end TouchPort
 
+namespace Movie
+
+-- Abstraction of a row: UUID equality is reduced to whether a request is
+-- still present on this camera. Only its pending UUID can supply a reply.
+structure Row where
+  active : Option Bool
+  pending : Option Bool
+  deriving DecidableEq
+
+def step (row : Row) (facing : Option Bool) (held : Bool) (reply : Option Bool) : Row × Bool :=
+  let active := if row.active == facing then row.active else none
+  let pending := if row.pending == facing then row.pending else none
+  if !(held && facing.isSome) && active.isSome then
+    (⟨none, active⟩, false)
+  else
+    let next := if held then facing else none
+    if pending.isSome && reply.isSome then (⟨next, none⟩, reply.getD false)
+    else (⟨next, pending⟩, false)
+
+theorem releaseWins (f : Bool) (older reply : Option Bool) :
+    step ⟨some f, older⟩ (some f) false reply = (⟨none, some f⟩, false) := by
+  cases f <;> rfl
+
+theorem onlyMatchingSuccess (row : Row) (facing reply : Option Bool) (held : Bool)
+    (accepted : (step row facing held reply).2) :
+    row.pending = facing ∧ facing ≠ none ∧ reply = some true := by
+  revert accepted
+  rcases row with ⟨a, p⟩
+  cases a <;> cases p <;> cases facing <;> cases reply <;> cases held <;>
+    simp [step] <;> grind
+
+theorem deliverable : step ⟨none, some false⟩ (some false) true (some true) =
+    (⟨some false, none⟩, true) := by decide
+
+#print axioms releaseWins
+#print axioms onlyMatchingSuccess
+#print axioms deliverable
+
+def printTraces : IO Unit := do
+  let cameras := [none, some false, some true]
+  for first in cameras do
+    for release in [false, true] do
+      for next in cameras do
+        for held in [false, true] do
+          for reply in cameras do
+            let a := (step ⟨none, none⟩ first true none).1
+            let b := (step a first (!release) none).1
+            let (c, sent) := step b next held reply
+            IO.println s!"{c.active.isSome} {c.pending.isSome} {sent}"
+
+end Movie
+
 def main : IO Unit := do
   for schedule in [:6] do
     for mask in [:256] do
@@ -1684,3 +1736,4 @@ def main : IO Unit := do
   ResourceLookup.printTraces
   ControllerPad.printTraces
   TouchPort.printTraces
+  Movie.printTraces

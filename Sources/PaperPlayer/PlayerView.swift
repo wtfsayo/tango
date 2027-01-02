@@ -80,6 +80,16 @@ public final class PlayerView: UIView, UIKeyInput {
             alert.addAction(UIAlertAction(title: "Allow device input", style: .default) { _ in answer(true) })
             presenter.present(alert, animated: true)
         }
+        host.cameraClips.requestAuthorization = { [weak self] answer in
+            guard let self, self.isShowing, let presenter = self.window?.rootViewController,
+                  presenter.presentedViewController == nil else { answer(false); return }
+            let alert = UIAlertController(title: CameraClips.title, message: CameraClips.message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Don’t allow", style: .cancel) { _ in answer(false) })
+            alert.addAction(UIAlertAction(title: "Allow recording", style: .default) { [weak self] _ in
+                answer(self?.isShowing == true)
+            })
+            presenter.present(alert, animated: true)
+        }
         host.hardware.origamiBluetooth.requestWriteAuthorization = { [weak self] target, answer in
             guard let self, self.isShowing, let presenter = self.window?.rootViewController,
                   presenter.presentedViewController == nil else { answer(false); return }
@@ -196,6 +206,7 @@ public final class PlayerView: UIView, UIKeyInput {
     isolated deinit {
         link?.invalidate()
         host.hardware.isActive = false
+        host.cameraClips.suspend()
         device?.stop()
     }
 
@@ -355,6 +366,7 @@ public final class PlayerView: UIView, UIKeyInput {
         }
         lastTimestamp = link.targetTimestamp
         _ = host.step(dt: dt, waits: false)
+        host.cameraClips.sync(host, live: isShowing)
         if orientation != presentedOrientation {
             fitPresentation()
             reportSafeArea()

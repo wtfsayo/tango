@@ -235,6 +235,20 @@ public final class ViewerView: NSView {
                 answer(response == .alertFirstButtonReturn)
             }
         }
+        host.cameraClips.requestAuthorization = { [weak self] answer in
+            guard let self, self.canReviewExternalAction, let window = self.window, window.attachedSheet == nil else {
+                answer(false)
+                return
+            }
+            let alert = Self.cameraRecordingAlert()
+            alert.beginSheetModal(for: window) { [weak self, weak window] response in
+                guard let self, let window, self.window === window, self.canReviewExternalAction else {
+                    answer(false)
+                    return
+                }
+                answer(response == .alertSecondButtonReturn)
+            }
+        }
         host.hardware.origamiBluetooth.requestWriteAuthorization = { [weak self] target, answer in
             guard let self, self.canReviewExternalAction, let window = self.window, window.attachedSheet == nil else {
                 answer(false)
@@ -468,6 +482,15 @@ public final class ViewerView: NSView {
         return window.occlusionState.contains(.visible)
     }
 
+    static func cameraRecordingAlert() -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = CameraClips.title
+        alert.informativeText = CameraClips.message
+        alert.addButton(withTitle: "Don’t Allow").keyEquivalent = "\r"
+        alert.addButton(withTitle: "Allow Recording").keyEquivalent = ""
+        return alert
+    }
+
     private func syncDevice() {
         // Trackpad input belongs to the Viewer under the pointer, including a deck
         // variation that may not use the document's camera and microphone.
@@ -475,6 +498,7 @@ public final class ViewerView: NSView {
         syncTrackpad(active: visible)
         let active = usesDevice && visible
         host.hardware.isActive = active
+        if !active { host.cameraClips.suspend() }
         host.playsSound = active
         if active { services?.sync(runtime.capabilities) } else { services?.stop() }
     }
@@ -496,6 +520,7 @@ public final class ViewerView: NSView {
         if !active {
             pausedByAgent = false
             urlReview.cancel(in: self)
+            host.cameraClips.suspend()
             syncTrackpad(active: false)
             debuggerPanel?.close()
             closePhotoSheet()
@@ -985,11 +1010,13 @@ public final class ViewerView: NSView {
         // run it shows did. Otherwise time is what has passed on the display.
         store.runningPrototype(runtime) {
             if let ticks = playReplay(dt) {
+                host.cameraClips.suspend()
                 host.step(frames: ticks, of: ViewerSnapshot.frameLength, waits: waits)
             } else {
                 host.allowsBluetoothWrites = canReviewExternalAction
                 host.step(dt: dt, waits: waits)
                 host.allowsBluetoothWrites = false
+                host.cameraClips.sync(host, live: canReviewExternalAction)
                 urlReview.presentIfNeeded(in: self)
             }
         }
