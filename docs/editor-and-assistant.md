@@ -762,7 +762,13 @@ With `add_patch` or `set_inputs`, set these view inputs by name, ID or ref. Use 
 
 **Hit Area** adds a rectangle with editable position, anchor and size. Attach **Interaction** or **Hover** to the new view. Turn off **Setup Mode** to hide the red fill without disabling touches. Turn off **Enable** to remove the target from layout and hit testing. With `add_patch`, use `{"kind":"origamiHitArea","ref":"area","view_ref":"target"}` to name the patch and view separately. Use `target` as the interaction’s `view`. **Map View** also accepts `view_ref`.
 
+Choose **Touch → Drag** on a view to add an Interaction and a Drag Position patch in one undo step. Drag starts at the view’s position. If layout, a cable or a published input controls placement, Drag reports movement but leaves the view in place. For a live on/off switch, connect the same signal to both Enabled inputs.
+
+With `add_patch`, use `{"kind":"origamiDragPosition","view":"Card","ref":"drag"}`. The ref names Drag Position. Omit `view` for a standalone patch.
+
 **Arc Transition** reaches Start at 0, Middle at 0.5 and End at 1. For a jump, connect its Value to the view’s Y position and place Middle above both endpoints. Progress outside 0–1 continues the curve.
+
+**Equals Exactly (Size)** compares both the amount and the sizing mode of each axis. For example, `100%` and a fixed `1` have the same numeric value but don’t match. Imported comparisons follow cabled Option Picker choices and text conversions, including changes in individual loop rows.
 
 **Grid Layout** places repeated views in rows. Connect **Loop**’s Index to Index, then connect Position and Size to the view. Columns sets the row length. Padding sets the gap in both directions.
 
@@ -837,6 +843,8 @@ Connect a picture to the scene’s **Environment** to change the lighting and re
 **Shader** imports SKSL with supported math, numeric and color inputs, pixel coordinates and child sampling. Wire time like any other input. Compare two scalars to choose between numbers or vectors of the same type, for example `time < 1 ? tint : half4(0, 0, 1, 1)`. Combine conditions with `&&`, `||` and `!` for early returns such as `if (time < 1 && active) return tint;`.
 
 Use `if`, `else if` and `else` to return a color or change a local variable before a later return. For example, `half4 c = tint; if (active) c.r *= 0.5; return c;`. A component can appear only once on the left of an assignment. Math includes `mod`, `atan(y, x)`, `radians`, `degrees` and `inversesqrt`. Every path must return a color. Uniforms, coordinates and `const` values are read-only. Tango supports 16 levels of nested conditions and up to 128 declarations, assignments and conditions combined.
+
+For lighting, `cross` takes two three-component vectors. `reflect`, `refract` and `faceforward` accept matching scalars or vectors. The last argument to `refract` is always a scalar. Convert Index inputs with `float()` before doing math.
 
 Define up to 16 helper functions before `main`. Each takes up to four read-only arguments and returns a boolean, scalar or vector. For example, `float fade(float t) { return clamp(t, 0, 1); }`. Helpers can read uniforms and call earlier helpers. Sample child layers in `main`. Each call counts its helper’s work against the program limits, including calls to other helpers.
 

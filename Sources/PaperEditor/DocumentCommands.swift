@@ -1035,6 +1035,58 @@ extension DocumentStore {
         addTouchPatch(PatchKind.interaction, for: layer, at: position)
     }
 
+    struct ViewDrag {
+        let view: NodeID
+        let interaction: NodeID
+        let position: NodeID
+        let warning: String?
+    }
+
+    /// Touch → Drag (spec 7.2). As in OrigamiGraph.connectScroll, Down identifies
+    /// the Gesture that owns this drag. Enable is not fed back through a cycle.
+    @discardableResult
+    func addDrag(for layer: LayerID, select: Bool = true) -> ViewDrag? {
+        let current = document
+        guard let target = current.layer(layer), target.kind != .screen,
+              let view = current.graph.viewNode(layer: layer), let parent = current.screen.parent(of: layer) else { return nil }
+        let home = parent.id == current.screen.id ? nil : parent.id
+        let spot = freeSpot(inLevel: home)
+        var touch = PatchNode.interaction(on: layer, position: spot)
+        touch.origamiInteraction = true
+        touch.observesDescendantTouches = true
+        var drag = PatchNode(kind: "origamiDragPosition", position: spot + Point2(x: 300, y: 0),
+                             inputs: ["start": target.value(.position)])
+        drag.home = home
+
+        let warning: String?
+        if isPlacedByParent(layer) {
+            warning = "Layout places “\(target.name)”. Drag reports movement without moving the view."
+        } else if ["position", "x", "y"].contains(where: { port in
+            let input = PortRef(node: view.id, port: port)
+            return current.graph.connection(into: input) != nil || current.graph.publication(of: input, output: false) != nil
+        }) {
+            warning = "Position, X or Y on “\(target.name)” already has a cable or is published. Drag leaves it unchanged."
+        } else {
+            warning = nil
+        }
+
+        apply("Add Drag") { document in
+            document.graph.add(touch)
+            document.graph.add(drag)
+            for (from, to) in [("down", "down"), ("drag", "translation"), ("velocity", "velocity")] {
+                document.graph.connect(from: .init(node: touch.id, port: from), to: .init(node: drag.id, port: to))
+            }
+            if warning == nil {
+                document.graph.connect(from: .init(node: drag.id, port: "position"), to: .init(node: view.id, port: "position"))
+            }
+        }
+        if select {
+            revealInGraph(drag.id)
+            selectedNodes.formUnion([view.id, touch.id])
+        }
+        return ViewDrag(view: view.id, interaction: touch.id, position: drag.id, warning: warning)
+    }
+
     /// Adds a patch that attaches to a layer: an Interaction, a gesture, a Hover.
     @discardableResult
     public func addTouchPatch(_ kind: String, for layer: LayerID, at position: Point2? = nil) -> NodeID {

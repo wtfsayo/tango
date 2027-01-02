@@ -18,23 +18,12 @@ nonisolated extension OrigamiGraph {
     mutating func createComparison(_ source: SourcePatch, kind: String, id: UInt64, unplaced: inout Int) throws {
         let registry = PatchRegistry.standard
         var node = PatchNode(kind: kind, name: source.name.isEmpty ? nil : source.name)
-        var modes: [Value]?
         if kind == "origamiEqualsExactly", let first = source.inputs.first {
             guard let type = variantPortType(first) else {
                 warnings.append("“\(source.name.isEmpty ? "Equals Exactly" : source.name)” compares a value type Tango can’t represent and was omitted.")
                 return
             }
             node.valueType = type
-            if first.type == 16 || first.type == 17 {
-                let found = try comparisonModes(source, axes: first.type == 17 ? 2 : 1)
-                if found.modes.contains(where: { $0 != .number(0) && $0 != .array([.number(0), .number(0)]) }) {
-                    node.kind = "origamiEqualsExactlyDimension"
-                    modes = found.modes
-                    if found.unknown {
-                        warnings.append("“\(source.name.isEmpty ? "Equals Exactly" : source.name)” compares a size whose sizing mode comes from a cable; Tango treats it as fixed.")
-                    }
-                }
-            }
         }
         guard let definition = registry.definition(node.kind) else { throw OrigamiImport.Error.invalidGraph }
         guard let variable = definition.variableInputs, variable.range.contains(source.inputs.count) else {
@@ -42,7 +31,6 @@ nonisolated extension OrigamiGraph {
             return
         }
         node.inputCount = source.inputs.count
-        if let modes { node.inputs["modes"] = .array(modes) }
         if let position = source.position {
             node.position = position
         } else {
@@ -95,51 +83,5 @@ nonisolated extension OrigamiGraph {
         case 19, 20: return try buffer.value(raw)
         default: return try scalarLiteral(port, builtin: builtin)
         }
-    }
-
-    /// Each input's DimensionType per axis (Fixed 0, Auto 1, Grow 2, Percentage 3): a
-    /// constant's own, or the one a cable carries from a constant through Value and Size
-    /// patches. Tango's sizes travel as amounts, so any other source counts as Fixed.
-    private func comparisonModes(_ source: SourcePatch, axes: Int) throws -> (modes: [Value], unknown: Bool) {
-        var incoming: [UInt64: (patch: UInt64, port: UInt64)] = [:]
-        for (fromPatch, fromPort, _, toPort) in connections { incoming[toPort] = (fromPatch, fromPort) }
-        var unknown = false
-        func mode(of port: SourcePort, axis: Int, depth: Int) throws -> UInt64 {
-            guard let cable = incoming[port.id] else {
-                guard let raw = valueTables[port.id] ?? port.defaultTable else { return 0 }
-                switch try buffer.scalar(raw, 0, 1) {
-                case 16: return try buffer.table(raw, 11).map { try buffer.scalar($0, 0, 1) } ?? 0
-                case 17:
-                    let axes = try buffer.table(raw, 12)
-                    return try axes.flatMap { try buffer.table($0, axis) }.map { try buffer.scalar($0, 0, 1) } ?? 0
-                default: return 0
-                }
-            }
-            guard depth < 64, let patch = patches[cable.patch],
-                  let output = patch.outputs.first(where: { $0.id == cable.port }) else { unknown = true; return 0 }
-            // Plain numbers and points have no mode; arithmetic and Layer Info give fixed amounts.
-            if output.type.map({ $0 != 16 && $0 != 17 }) == true || patch.builtin == 7100 || (1000...1006).contains(patch.builtin) {
-                return 0
-            }
-            switch patch.builtin {
-            case 4001:
-                guard let input = patch.inputs.first else { break }
-                return try mode(of: input, axis: axis, depth: depth + 1)
-            case 8000:
-                guard let input = patch.inputs.first(where: { $0.tag == UInt64(axis + 1) })
-                        ?? (patch.inputs.indices.contains(axis) ? patch.inputs[axis] : nil) else { break }
-                return try mode(of: input, axis: axis, depth: depth + 1)
-            default: break
-            }
-            unknown = true
-            return 0
-        }
-        var result: [Value] = []
-        for port in source.inputs {
-            var modes: [Value] = []
-            for axis in 0..<axes { modes.append(.number(Double(try mode(of: port, axis: axis, depth: 0)))) }
-            result.append(axes == 1 ? modes[0] : .array(modes))
-        }
-        return (result, unknown)
     }
 }

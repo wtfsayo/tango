@@ -1,6 +1,23 @@
 import Foundation
 import PaperModel
 
+package enum OrigamiDimensionMode: UInt64, CaseIterable {
+    case fixed, auto, grow, percent
+
+    package init(raw: UInt64) {
+        self = Self(rawValue: raw) ?? .fixed
+    }
+
+    package var text: String {
+        switch self {
+        case .fixed: "Fixed"
+        case .auto: "Auto"
+        case .grow: "Grow"
+        case .percent: "Percent"
+        }
+    }
+}
+
 // Origami's ComparePatch (Engine/builtins/math_patch.h evaluateEquals, math_operators.h):
 // 2 to 100 inputs of one type, each compared with the input above it, on only when every
 // pair holds. Equals Exactly (eq_op) takes any type and uses that type's own operator==
@@ -16,13 +33,13 @@ extension StandardPatches {
                 genericTypes: [.number, .bool, .pulse, .text, .color, .point, .size, .array, .json], variableInputs: variable
             ).wholeLoop { ctx in
                 let type = ctx.valueType
-                OrigamiComparison.evaluate(&ctx, type: type) { a, b, _ in OrigamiComparison.same(a, b, type: type) }
+                OrigamiComparison.evaluate(&ctx, type: type) { a, b, _, _ in OrigamiComparison.same(a, b, type: type) }
             },
             PatchDefinition(kind: "origamiEqualsExactlyIndex", name: "Equals Exactly (Index)", category: .logic,
                 summary: "On when every input equals the one above it, as whole numbers.",
                 inputs: [PortSpec("value", "Value", .number)], outputs: [result(true)], variableInputs: variable
             ).wholeLoop { ctx in
-                OrigamiComparison.evaluate(&ctx, type: .number) { a, b, _ in OrigamiComparison.index(a) == OrigamiComparison.index(b) }
+                OrigamiComparison.evaluate(&ctx, type: .number) { a, b, _, _ in OrigamiComparison.index(a) == OrigamiComparison.index(b) }
             },
             PatchDefinition(kind: "origamiEqualsExactlyDimension", name: "Equals Exactly (Size)", category: .logic,
                 summary: "On when every size equals the one above it in both its amount and its sizing mode.",
@@ -30,9 +47,10 @@ extension StandardPatches {
                 genericTypes: [.size, .number], variableInputs: variable
             ).wholeLoop { ctx in
                 let type = ctx.valueType
-                let modes = ctx.inputs[0].first ?? .array([])
-                OrigamiComparison.evaluate(&ctx, type: type, first: 1) { a, b, input in
-                    OrigamiComparison.sameDimension(a, b, modes: modes, previous: input - 2, current: input - 1)
+                let modes = ctx.inputs[0]
+                OrigamiComparison.evaluate(&ctx, type: type, first: 1) { a, b, input, row in
+                    let current = modes.isEmpty ? .array([]) : modes[row % modes.count]
+                    return OrigamiComparison.sameDimension(a, b, modes: current, previous: input - 2, current: input - 1)
                 }
             },
         ]
@@ -48,7 +66,7 @@ extension StandardPatches {
                     category: .logic, summary: "On when every input is \(phrase) the one below it\(index ? ", as whole numbers" : "").",
                     inputs: [PortSpec("value", "Value", .number)], outputs: [result(initial)], variableInputs: variable
                 ).wholeLoop { ctx in
-                    OrigamiComparison.evaluate(&ctx, type: .number) { a, b, _ in
+                    OrigamiComparison.evaluate(&ctx, type: .number) { a, b, _, _ in
                         index ? holds(Double(OrigamiComparison.index(a)), Double(OrigamiComparison.index(b)))
                               : holds(a.numberValue, b.numberValue)
                     }
@@ -64,14 +82,14 @@ enum OrigamiComparison {
     /// EvalPatchInstance does, there is at least one row and an empty input reads
     /// nullValue() (false) converted to the compared type.
     static func evaluate(_ ctx: inout LoopContext, type: PortType, first: Int = 0,
-                         _ holds: (Value, Value, Int) -> Bool) {
+                         _ holds: (Value, Value, Int, Int) -> Bool) {
         let rows = ctx.inputs.reduce(1) { max($0, $1.count) }
         let inputs = ctx.inputs.indices
         ctx.outputs = (0..<rows).map { row in
             var previous = value(ctx, first, row: row, type: type)
             for input in inputs where input > first {
                 let current = value(ctx, input, row: row, type: type)
-                guard holds(previous, current, input) else { return [.bool(false)] }
+                guard holds(previous, current, input, row) else { return [.bool(false)] }
                 previous = current
             }
             return [.bool(true)]
@@ -146,8 +164,17 @@ enum OrigamiComparison {
         let entries = modes.arrayValue
         func mode(_ input: Int, _ axis: Int) -> Double {
             guard entries.indices.contains(input) else { return 0 }
-            if case let .array(axes) = entries[input] { return axes.indices.contains(axis) ? axes[axis].numberValue : 0 }
-            return entries[input].numberValue
+            let value: Value
+            if case let .array(axes) = entries[input] {
+                guard axes.indices.contains(axis) else { return 0 }
+                value = axes[axis]
+            } else {
+                value = entries[input]
+            }
+            if case let .text(label) = value, let mode = OrigamiDimensionMode.allCases.first(where: { $0.text == label }) {
+                return Double(mode.rawValue)
+            }
+            return value.numberValue
         }
         let amounts: [(Double, Double)]
         switch (lhs, rhs) {

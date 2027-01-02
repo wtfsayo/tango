@@ -13,12 +13,13 @@ extension PatchGuide {
             "clip": "Keep the position inside the bounds.", "min": "Smallest X and Y.", "max": "Largest X and Y.",
             "momentum": "Coast on release.", "friction": "How quickly the drag slows down.",
         ], outputs: ["settings": "Connect to Drag Position."], tags: ["drag", "bounds", "momentum"]),
-        "origamiDragPosition": PatchGuide("Accumulates movement across touches.", inputs: [
-            "enabled": "Allow the drag to move.", "start": "Position before the first drag.", "reset": "Return to Start.",
+        "origamiDragPosition": PatchGuide("Accumulates movement across touches. Touch → Drag starts at the view’s position and moves it unless layout, a cable or a published input controls placement.", inputs: [
+            "enabled": "Drive this and the Interaction’s Enabled from the same signal to release the touch when off.",
+            "start": "Position before the first drag.", "reset": "Return to Start.",
             "settings": "Clipping and momentum from Drag Settings.", "down": "Whether a finger is touching.",
             "translation": "Distance since the finger landed.", "velocity": "Release speed in points per second from the Interaction; Velocity is measured from Translation.",
         ], outputs: [
-            "position": "Current accumulated position, to whole pixels.", "enabled": "Enables the attached Interaction.",
+            "position": "Current accumulated position, to whole pixels.", "enabled": "Whether the drag is enabled.",
             "translation": "Distance dragged since the touch began, zero until it passes 4 points and on release.",
             "velocity": "Drag speed in points per second with the vertical sign flipped, zero until the touch passes 4 points and on release.",
         ], tags: ["drag", "position"]),

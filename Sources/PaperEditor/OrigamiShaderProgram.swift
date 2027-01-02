@@ -504,11 +504,30 @@ nonisolated struct OrigamiShaderProgram {
             usesMod = true
             function = "skslMod"
         case .length, .normalize:
-            guard args.count == 1, width > 1 else { throw Issue.unsupported("Expected one vector.") }
-            if word == "length" { result = 1 }
+            guard args.count == 1 else { throw Issue.unsupported("Expected one argument.") }
+            if width == 1 { function = builtin == .length ? "abs" : "sign" }
+            if builtin == .length { result = 1 }
         case .dot, .distance:
-            guard widths == [width, width], width > 1 else { throw Issue.unsupported("Expected matching vectors.") }
+            guard widths == [width, width] else { throw Issue.unsupported("Expected two matching arguments.") }
+            if width == 1 {
+                let x = args[0].text, y = args[1].text
+                return Expression(builtin == .dot ? "(\(x) * \(y))" : "abs(\(x) - \(y))", 1)
+            }
             result = 1
+        case .cross:
+            guard widths == [3, 3] else { throw Issue.unsupported("Expected two three-component vectors.") }
+        case .reflect, .refract, .faceforward:
+            var expected = [width, width]
+            if builtin == .refract { expected.append(1) }
+            if builtin == .faceforward { expected.append(width) }
+            guard widths == expected else { throw Issue.unsupported("Incompatible SKSL lighting arguments.") }
+            if width == 1 {
+                // SkSL includes scalars, Metal starts at float2. A zero second lane
+                // preserves each dot product and evaluates each operand just once.
+                let operands = args.prefix(builtin == .faceforward ? 3 : 2).map { "float2(\($0.text), 0.0f)" }
+                let eta = builtin == .refract ? ", \(args[2].text)" : ""
+                return Expression("\(function)(\(operands.joined(separator: ", "))\(eta)).x", 1)
+            }
         case .min, .max, .pow, .step, .mix, .smoothstep, .clamp:
             let count = ["min", "max", "pow", "step"].contains(word) ? 2 : 3
             guard args.count == count, widths.allSatisfy({ $0 == 1 || $0 == width }) else {
@@ -523,7 +542,8 @@ nonisolated struct OrigamiShaderProgram {
 
     private enum Builtin: String {
         case abs, acos, asin, ceil, cos, exp, exp2, floor, fract, log, log2, sign, sin, sqrt, tan
-        case inversesqrt, radians, degrees, atan, mod, length, normalize, dot, distance
+        case inversesqrt, radians, degrees, atan, mod
+        case length, normalize, dot, distance, cross, reflect, refract, faceforward
         case min, max, pow, step, mix, smoothstep, clamp
     }
 }

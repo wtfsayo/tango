@@ -212,6 +212,23 @@ import PaperGallery
                 print(Int(p.x), Int(p.y), Int(ctx.outputs[1].sizeValue.width))
             }
         }
+        let compare = PatchRegistry.standard.definition("origamiEqualsExactlyDimension")!.evaluateLoop!
+        let sizes = Array(repeating: Value.size(.zero), count: 5)
+        for w in OrigamiDimensionMode.allCases {
+            for h in OrigamiDimensionMode.allCases {
+                for x in 0..<4 {
+                    for y in 0..<4 {
+                        let target = Value.array([.number(Double(x)), .number(Double(y))])
+                        let modes: [Value] = [.array([.array([.text(w.text), .text(h.text)]), target]),
+                                              .array([.array([.text(h.text), .text(w.text)]), target])]
+                        var ctx = LoopContext(inputs: [modes, sizes, [.size(.zero)]], outputs: [], state: nil,
+                                              dt: 0, time: 0, valueType: .size)
+                        compare(&ctx)
+                        for row in ctx.outputs { print(row[0].boolValue) }
+                    }
+                }
+            }
+        }
     }
 
     @MainActor static func printPointerTraces() {

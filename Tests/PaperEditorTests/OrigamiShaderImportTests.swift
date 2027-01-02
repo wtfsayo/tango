@@ -177,6 +177,64 @@ import PaperRender
         """)
     }
 
+    @Test func lightingFollowsReopenedTimeCableAndEditedUniforms() throws {
+        try checkTimedColors("""
+        uniform float time;
+        layout(color) uniform half4 tint;
+        uniform float opacity;
+        half4 main(float2 p) {
+            float side = normalize(p.x - iResolution.x * 0.5);
+            float3 blue = float3(0, 0, 1);
+            float3 red = cross(tint.rgb, blue);
+            float3 ray = side * red;
+            float2 bent = refract(ray.xy, tint.xy, opacity);
+            if (distance(bent.x, side * opacity) > 0.001 || bent.y > -0.96) return half4(0);
+            float4 tangent = float4(ray, 0);
+            if (length(refract(tangent, float4(tint.rgb, 0), 2)) > 0.001) return half4(0);
+            if (time < opacity) return half4(faceforward(tint.rgb, -red, red), 1);
+            float3 bounce = reflect(ray, red);
+            return half4(bounce.x > 0 ? blue : red, 1);
+        }
+        """)
+    }
+
+    @Test func scalarLightingUsesSignedProductsAndFacingAfterReopening() throws {
+        try checkTimedColors("""
+        uniform float time;
+        layout(color) uniform half4 tint;
+        uniform float opacity;
+        half4 main(float2 p) {
+            float side = normalize(p.x - iResolution.x * 0.5);
+            float bounce = reflect(side, -1);
+            float transmitted = refract(-1, 1, opacity);
+            if (length(-opacity) != 0.25 || distance(-opacity, opacity) != 0.5) return half4(0);
+            if (dot(bounce, side) != -1 || transmitted != -1) return half4(0);
+            if (faceforward(1, time, 1) != -1) return half4(0);
+            if (time < opacity) return tint;
+            return faceforward(1, side, 1) > 0 ? half4(0, 0, 1, 1) : half4(1, 0, 0, 1);
+        }
+        """)
+    }
+
+    @Test func invalidLightingOverloadsStayInert() throws {
+        for expression in [
+            "cross(time, time)", "cross(p, p)", "cross(tint, tint)", "cross(tint.rgb, p)", "cross(tint.rgb)",
+            "reflect(p)", "reflect(p, time)", "reflect(time, p)", "reflect(tint, tint, tint)",
+            "refract(p, p)", "refract(p, p, p)", "refract(time, time, p)", "refract(p, tint.rgb, time)",
+            "faceforward(p, p)", "faceforward(p, p, time)", "faceforward(time, p, p)", "faceforward(p, tint.rgb, p)",
+            "length(time, time)", "normalize(true)", "dot(time, p)", "distance(p, time)", "reflect(true, true)",
+        ] {
+            try checkInert("return half4(length(\(expression)));")
+        }
+        for expression in [
+            "length(idx)", "normalize(idx)", "dot(idx, idx)", "distance(idx, idx)", "cross(idx, idx)",
+            "reflect(idx, idx)", "refract(p, p, idx)", "faceforward(idx, idx, idx)",
+        ] {
+            var program = try OrigamiShaderProgram("uniform int idx; half4 main(float2 p) { return half4(length(\(expression))); }")
+            #expect(throws: OrigamiShaderProgram.Issue.self) { try program.translate() }
+        }
+    }
+
     @Test func typedHelpersFollowReopenedTimeCableAndEditedInputs() throws {
         try checkTimedColors("""
         uniform float time;

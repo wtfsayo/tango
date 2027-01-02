@@ -14,7 +14,7 @@ extension PatchGuide {
                 tags: tags + ["==", "equals", "index", "integer"]),
             "origamiEqualsExactlyDimension": PatchGuide(
                 "On when every size equals the one above it in both its amount and its sizing mode. A fixed 100 does not equal 100 percent.",
-                inputs: ["modes": "One entry per compared value: a mode, or a mode per axis. 0 is Fixed, 1 Auto, 2 Grow and 3 Percentage; a missing entry is Fixed.",
+                inputs: ["modes": "One mode per value, or a pair for width and height. Use Fixed (0), Auto (1), Grow (2) or Percent (3). Missing entries are Fixed. A cable can change the modes for each loop row.",
                          "value": "Sizes to compare, each with the one above it."], outputs: result,
                 tags: tags + ["==", "equals", "size", "dimension", "auto", "grow"]),
         ]

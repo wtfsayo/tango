@@ -1337,6 +1337,38 @@ def printTraces : IO Unit := do
 
 end Authored
 
+namespace Sizing
+
+-- Equal amounts, decoded (width, height) mode pairs, nonempty mode loop.
+def sameMode (modes : List (Nat × Nat)) (row : Nat) (target : Nat × Nat) : Bool :=
+  let current := modes[row % modes.length]?.getD (0, 0)
+  current.1 == target.1 && current.2 == target.2
+
+theorem repeats (xs : List (Nat × Nat)) (row : Nat) (target : Nat × Nat) :
+    sameMode xs (row + xs.length) target = sameMode xs row target := by
+  simp [sameMode]
+
+theorem selected (xs : List (Nat × Nat)) (row : Nat) (target : Nat × Nat) (h : row < xs.length) :
+    sameMode xs row target = true ↔ xs[row] = target := by
+  simp [sameMode, Nat.mod_eq_of_lt h, List.getElem?_eq_getElem h, Prod.ext_iff]
+
+theorem firstRowWasWrong :
+    sameMode [(0, 0), (0, 3)] 0 (0, 0) ≠ sameMode [(0, 0), (0, 3)] 1 (0, 0) := by decide
+
+#print axioms repeats
+#print axioms selected
+#print axioms firstRowWasWrong
+
+def printTraces : IO Unit := do
+  for w in [:4] do
+    for h in [:4] do
+      for x in [:4] do
+        for y in [:4] do
+          for i in [:5] do
+            IO.println (sameMode [(w, h), (h, w)] i (x, y))
+
+end Sizing
+
 def main : IO Unit := do
   for d in [:5] do
     for mask in [:256] do
@@ -1400,3 +1432,4 @@ def main : IO Unit := do
   PointerButtons.printTraces
   InputLimits.printTraces
   Authored.printTraces
+  Sizing.printTraces

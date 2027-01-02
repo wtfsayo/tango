@@ -2,28 +2,6 @@ import Foundation
 import PaperEngine
 import PaperModel
 
-nonisolated enum OrigamiDimensionMode: Equatable, Hashable {
-    case fixed, auto, grow, percent
-
-    init(raw: UInt64) {
-        switch raw {
-        case 1: self = .auto
-        case 2: self = .grow
-        case 3: self = .percent
-        default: self = .fixed
-        }
-    }
-
-    var text: String {
-        switch self {
-        case .fixed: "Fixed"
-        case .auto: "Auto"
-        case .grow: "Grow"
-        case .percent: "Percent"
-        }
-    }
-}
-
 nonisolated struct OrigamiSourceOutput: Equatable, Hashable {
     let patch: UInt64
     let port: UInt64
@@ -70,6 +48,7 @@ nonisolated struct OrigamiDimensionModePlan {
 nonisolated struct OrigamiDimensionModes {
     var table = OrigamiDimensionModeTable()
     var plans: [UInt64: OrigamiDimensionModePlan] = [:]
+    var comparisons: [UInt64: [[Int]]] = [:]
 }
 
 nonisolated struct OrigamiDimensionModeKey: Hashable {
@@ -140,7 +119,38 @@ nonisolated extension OrigamiGraph {
                 plans.removeValue(forKey: target)
             }
         }
-        dimensionModes = OrigamiDimensionModes(table: table, plans: plans)
+        var comparisons: [UInt64: [[Int]]] = [:]
+        for id in patchOrder where nodes[id]?.kind == "origamiEqualsExactly" {
+            guard let source = patches[id], let type = source.inputs.first?.type, type == 16 || type == 17 else { continue }
+            let expressions = try source.inputs.map { input in
+                try (0..<(type == 17 ? 2 : 1)).map { axis in
+                    if let from = incoming[input.id] {
+                        return try dimensionModeExpr(patch: from.patch, port: from.port, axis: axis, incoming: incoming,
+                                                     table: &table, cache: &cache, visiting: &visiting, depth: 0)
+                    }
+                    return try literalDimensionMode(of: input, axis: axis, table: &table)
+                }
+            }
+            let axes = expressions.joined()
+            if axes.contains(where: { table.node($0) == .unknown }) {
+                warnFixedComparison(id)
+            }
+            let dynamic = axes.contains(where: table.isDynamic)
+            guard dynamic || axes.contains(where: { table.node($0) != .constant(.fixed) }) else { continue }
+            nodes[id]?.kind = "origamiEqualsExactlyDimension"
+            let modes = expressions.map { pair -> Value in
+                let values = pair.map { Value.number(Double((initialDimensionMode($0, in: table) ?? .fixed).rawValue)) }
+                return values.count == 1 ? values[0] : .array(values)
+            }
+            nodes[id]?.inputs["modes"] = .array(modes)
+            if dynamic { comparisons[id] = expressions }
+        }
+        dimensionModes = OrigamiDimensionModes(table: table, plans: plans, comparisons: comparisons)
+    }
+
+    private mutating func warnFixedComparison(_ id: UInt64) {
+        let name = nodes[id]?.name ?? "Equals Exactly"
+        warnings.append("“\(name)” couldn’t read a sizing mode. Check the Modes input before using the result.")
     }
 
     private func initialDimensionMode(_ id: Int, in table: OrigamiDimensionModeTable) -> OrigamiDimensionMode? {
@@ -349,7 +359,7 @@ nonisolated extension OrigamiGraph {
     // Companion text Option Pickers carry the selected axis mode to the view's
     // widthMode / heightMode inputs when the source Option Picker can change them.
     mutating func connectDimensionModes(cables: inout [Connection]) {
-        guard !dimensionModes.plans.isEmpty else { return }
+        guard !dimensionModes.plans.isEmpty || !dimensionModes.comparisons.isEmpty else { return }
         let table = dimensionModes.table
         var cache: [Int: PortRef] = [:]
         for plan in dimensionModes.plans.values {
@@ -369,6 +379,59 @@ nonisolated extension OrigamiGraph {
                 }
             }
         }
+        for (id, expressions) in dimensionModes.comparisons {
+            guard let target = nodes[id] else { continue }
+            let nodeCount = generated.count, cableCount = cables.count
+            if !connectComparisonModes(expressions, target: target, cables: &cables, cache: &cache) {
+                generated.removeSubrange(nodeCount...)
+                cables.removeSubrange(cableCount...)
+                cache.removeAll()
+                warnFixedComparison(id)
+            } else if let bodies = patches[id]?.bodies, !bodies.isEmpty {
+                for index in nodeCount..<generated.count { generated[index].origamiBodies = bodies }
+            }
+        }
+    }
+
+    // Pack one mode per input, or a pair when width and height differ. The same
+    // mode source can feed a layer and several comparisons without extra pickers.
+    private mutating func connectComparisonModes(
+        _ expressions: [[Int]], target: PatchNode, cables: inout [Connection], cache: inout [Int: PortRef]
+    ) -> Bool {
+        let table = dimensionModes.table
+        var list = PatchNode(kind: "origamiJSONArray", position: .init(x: target.position.x - 324, y: target.position.y),
+                             name: "Sizing Modes", valueType: .json, inputCount: expressions.count)
+        guard case let .array(defaults) = target.inputs["modes"] else { return false }
+        for (index, axes) in expressions.enumerated() {
+            let item = "item\(index)"
+            guard axes.contains(where: table.isDynamic) else {
+                list.inputs[item] = defaults[index]
+                continue
+            }
+            let point = Point2(x: list.position.x - 324, y: list.position.y + Double(index) * 180)
+            let output: PortRef
+            if axes.count == 1 || axes[0] == axes[1] {
+                guard let ref = materializeDimensionMode(axes[0], table: table, at: point, cables: &cables, cache: &cache) else { return false }
+                output = ref
+            } else {
+                var pair = PatchNode(kind: "origamiJSONArray", position: point, name: "Axis Modes", valueType: .json, inputCount: 2)
+                for (axis, mode) in axes.enumerated() {
+                    if table.isDynamic(mode) {
+                        let position = Point2(x: point.x - 324, y: point.y + Double(axis) * 90)
+                        guard let ref = materializeDimensionMode(mode, table: table, at: position, cables: &cables, cache: &cache) else { return false }
+                        cables.append(.init(from: ref, to: .init(node: pair.id, port: "item\(axis)")))
+                    } else {
+                        pair.inputs["item\(axis)"] = defaults[index].arrayValue[axis]
+                    }
+                }
+                generated.append(pair)
+                output = .init(node: pair.id, port: "array")
+            }
+            cables.append(.init(from: output, to: .init(node: list.id, port: item)))
+        }
+        generated.append(list)
+        cables.append(.init(from: .init(node: list.id, port: "array"), to: .init(node: target.id, port: "modes")))
+        return true
     }
 
     private func resolvedSourceOutput(_ source: OrigamiSourceOutput) -> PortRef? {

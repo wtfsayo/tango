@@ -882,6 +882,7 @@ public struct AssistantToolbox {
         /// The step being performed.
         var index = 0
         var newLayers: Set<LayerID> = []
+        var placementWarnings: [String] = []
         /// The screen this batch last added or put something on through a command that
         /// places it (a screen, a component, a template, a group, a touch patch): where a view
         /// given no parent goes next. The person's selection is never moved to say so.
@@ -1052,7 +1053,8 @@ public struct AssistantToolbox {
             answer["componentCopies"] = batch.copies.map { ["index": $0.index, "patches": $0.patches.map(\.uuidString)] as [String: Any] }
         }
         if !tidied.isEmpty { answer["tidied"] = tidied }
-        let warnings = staticWarnings(after: after, addedLayers: Set(addedLayers), addedNodes: Set(addedNodes))
+        let warnings = batch.placementWarnings
+            + staticWarnings(after: after, addedLayers: Set(addedLayers), addedNodes: Set(addedNodes))
         if !warnings.isEmpty { answer["warnings"] = warnings }
         return AssistantToolResult(
             text: Self.json(answer), isError: errors.count == operations.count, summary: summary
@@ -1703,6 +1705,7 @@ public struct AssistantToolbox {
             let kind = try text(operation, "kind")
             let id: NodeID
             let addsView = kind == OrigamiMapView.kind || kind == OrigamiHitArea.kind
+            var drag: DocumentStore.ViewDrag?
             let viewRef = operation["view_ref"] == nil ? nil : try text(operation, "view_ref")
             if let viewRef {
                 guard addsView else { throw Problem("Only Map View and Hit Area create a view with the patch.") }
@@ -1714,6 +1717,15 @@ public struct AssistantToolbox {
                 throw Problem("A view is already a patch. Add one with add_view, and connect to it with {to: <view>, input: <property>}.")
             } else if kind == "scroll" {
                 throw Problem("Scrolling belongs to a scroll view: add_view with kind scrollView, and use its offset output.")
+            } else if kind == "origamiDragPosition", let target = operation["view"] {
+                let layer = try layerID(target, batch)
+                guard operation["inside"] == nil else { throw Problem("Drag goes with its view. Omit inside.") }
+                guard let added = store.addDrag(for: layer, select: false) else {
+                    throw Problem("Choose a view inside the screen for Drag.")
+                }
+                drag = added
+                id = added.position
+                focus(on: layer, batch)
             } else if DocumentStore.touchPatchKinds.contains(kind) {
                 guard operation["view"] != nil else { throw Problem("A \(kind) patch needs a \"view\" to attach to.") }
                 let layer = try layerID(operation["view"], batch)
@@ -1795,6 +1807,14 @@ public struct AssistantToolbox {
                 try setScript(script, of: id)
             }
             try setInputs(operation["inputs"], of: id, batch)
+            if let drag {
+                // A stored Enable on origami.Drag initializes both halves of the gesture.
+                if let enabled = try node(id).inputs["enabled"] {
+                    store.setLiteral(enabled, node: drag.interaction, port: "enabled")
+                }
+                batch.homed.insert(id)
+                if let warning = drag.warning { batch.placementWarnings.append(warning) }
+            }
 
         case "set_source":
             let source = (operation["source"] as? String).flatMap { $0.isEmpty ? nil : $0 }

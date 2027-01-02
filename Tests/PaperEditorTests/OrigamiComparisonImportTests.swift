@@ -12,14 +12,14 @@ import PaperModel
 
     /// Sizes from a cable and from constants, colors, 3D points, sizing modes and a
     /// three-input Greater Than, as COMPARE_EQ and COMPARE_GT store them.
-    private static func file() -> Data {
+    private static func file(picker: Bool = false) -> Data {
         var b = OrigamiFixture.Builder()
         let file = b.file()
         let root = b.table(11, [9, 10])
         b.link(b.slot(file, 4), root)
-        let children = b.vector(7)
+        let children = b.vector(picker ? 9 : 7)
         b.link(b.slot(root, 9), children)
-        let cables = b.vector(2)
+        let cables = b.vector(picker ? 4 : 2)
         b.link(b.slot(root, 10), cables)
         func literal(_ value: Literal) -> Int {
             switch value {
@@ -70,6 +70,13 @@ import PaperModel
         add(6, 7, 3001, "Descending", inputs: [(71, 0, .number(3)), (72, 0, .number(2)), (73, 0, .number(1))], output: (74, 5, nil))
         OrigamiFixture.cable(&b, vector: cables, index: 0, from: (1, 12), to: (2, 21))
         OrigamiFixture.cable(&b, vector: cables, index: 1, from: (1, 12), to: (3, 31))
+        if picker {
+            add(7, 8, 4001, "Choice", inputs: [(81, 0, .number(0))], output: (82, 0, nil))
+            add(8, 9, 4000, "Pick", inputs: [(91, 6, .number(0)), (92, 17, .size(0, 100, 0, 200)),
+                                            (93, 17, .size(0, 100, 3, 200))], output: (94, 17, nil))
+            OrigamiFixture.cable(&b, vector: cables, index: 2, from: (8, 82), to: (9, 91))
+            OrigamiFixture.cable(&b, vector: cables, index: 3, from: (9, 94), to: (1, 11))
+        }
         return b.data
     }
 
@@ -109,6 +116,22 @@ import PaperModel
         }
         #expect(try results(document) == ["Same Size": .bool(false), "Taller": .bool(true), "All Red": .bool(false),
                                           "Same Point": .bool(true), "Auto Width": .bool(true), "Descending": .bool(false)])
+    }
+
+    @MainActor @Test func pickerChangesOnlyHeightModeThroughBindingAfterReopen() throws {
+        let imported = try OrigamiImport.load(Self.file(picker: true))
+        #expect(!imported.warnings.contains { $0.contains("sizing mode") || $0.contains("omitted") }, "\(imported.warnings)")
+        let store = DocumentStore(package: try DocumentPackage(fileWrapper: imported.package.fileWrapper()))
+        let choice = try #require(store.document.graph.nodes.first { $0.name == "Choice" })
+        let same = try #require(store.document.graph.nodes.first { $0.name == "Same Size" })
+        let runtime = Runtime(document: store.document)
+        for index in [0, 1, 0] {
+            store.setLiteral(.number(Double(index)), node: choice.id, port: "value")
+            runtime.update(document: try PaperModel.Document.decode(from: store.document.encoded()))
+            runtime.tick(dt: 1 / 60)
+            #expect(runtime.inputValues(.init(node: same.id, port: "value0")) == [.size(.init(width: 100, height: 200))])
+            #expect(runtime.outputValue(.init(node: same.id, port: "result")) == .bool(index == 0))
+        }
     }
 
     @Test func numericEqualityIsExactAndIndexOrderingUsesWholeNumbers() throws {

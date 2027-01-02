@@ -415,6 +415,8 @@ public enum AssistantPrompt {
         - `add_patch` {kind, ref?, name?, type?, inputs?, view?, view_ref?, inside?, input_count?, script?}. \
         `origamiHitArea` and `origamiMapView` create a view. Give it a separate `view_ref` to \
         attach an interaction or set properties on that view in the same batch. \
+        Use `origamiDragPosition` with `view` and no `inside` to wire a drag from the view’s current position. \
+        If layout, a cable or a published port controls placement, the drag reports movement without moving the view. \
         `view` is required for interaction, tap, longPress, pan, swipe, pinch, rotation, hover, \
         layerSize, scenePick, sceneObject, project3D, unproject3D, surfaceSample, drag3D, videoTime, textInput and navigate (whose view is the screen it shows). \
         `inside` is the view whose level the patch is kept in.

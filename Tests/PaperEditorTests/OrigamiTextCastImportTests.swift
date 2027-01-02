@@ -58,9 +58,26 @@ import PaperModel
         #expect(runtime.resolved.find(layer.id)?.value(.heightMode) == .text("Fixed"))
     }
 
+    @Test func equalAmountsStillCompareTheirLiveModesPerRow() throws {
+        let store = DocumentStore(package: try OrigamiImport.load(Self.fixture()).package)
+        let builder = try #require(store.document.graph.nodes.first { $0.kind == "loopBuilder" })
+        let comparison = try #require(store.document.graph.nodes.first { $0.name == "Fixed Zero" })
+        for (index, text) in ["0", "0%", "1", "0%", "0", "0"].enumerated() {
+            store.setLiteral(.text(text), node: builder.id, port: "value\(index)")
+        }
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: store.document.encoded()))
+        runtime.tick(dt: 0)
+        let result = PortRef(node: comparison.id, port: "result")
+        #expect(runtime.outputValues(result) == [true, false, false, false, true, true].map(Value.bool))
+        store.setLiteral(.text("0"), node: builder.id, port: "value1")
+        runtime.update(document: store.document)
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValues(result) == [true, true, false, false, true, true].map(Value.bool))
+    }
+
     private static func fixture() -> Data {
         var b = OrigamiFixture.Builder()
-        let (graph, patches) = OrigamiFixture.boundSizeGraph(&b, count: 11)
+        let (graph, patches) = OrigamiFixture.boundSizeGraph(&b, count: 12)
         typealias Entry = (tag: UInt64, type: UInt64, name: String, text: String?)
         func patch(_ id: UInt64, _ builtin: UInt64, _ name: String, _ inputs: [Entry], _ outputs: [Entry]) {
             let node = b.table(7, [0, 1, 4, 5, 6])
@@ -102,8 +119,9 @@ import PaperModel
         patch(50, 1000, "+", [(0, 11, "", nil), (0, 11, "", "%")], [(1, 11, "", nil)])
         patch(51, 8000, "Size", [(2, 16, "H", nil), (1, 16, "W", nil)], [(3, 17, "", nil)])
         patch(52, 4001, "Receiver", [(1, 11, "", nil)], [(2, 11, "", nil)])
+        patch(53, 3000, "Fixed Zero", [(0, 16, "", nil), (0, 16, "", nil)], [(1, 5, "", nil)])
         let edges: [(UInt64, UInt64)] = [(4461, 4550), (4461, 4551), (4461, 5250), (5260, 4650), (4461, 4750),
-                                         (4461, 4850), (4960, 5050), (5060, 5150), (5060, 5151)]
+                                         (4461, 4850), (4960, 5050), (5060, 5150), (5060, 5151), (4461, 5350)]
         let cables = b.vector(edges.count + 2)
         b.link(b.slot(graph, 10), cables)
         for (index, edge) in edges.enumerated() {
