@@ -19,6 +19,151 @@ import PaperEngine
         return graph
     }
 
+    @Test func reorderedMathPortsCarryTheRightAxesAndRoundingAfterReopening() throws {
+        typealias Fixture = OrigamiStructureImportTests
+        let data = Fixture.file([
+            .init(id: 1, builtin: 4016, name: "Curve", inputs: [
+                .init(id: 11, tag: 2, type: 6, literal: .integer(1)),
+                .init(id: 12, tag: 1, type: 0, literal: .number(0.25)),
+            ], outputs: [.init(id: 13, tag: 10, type: 0)]),
+            .init(id: 2, builtin: 1018, name: "Reverse", inputs: [
+                .init(id: 21, tag: 77, type: 0, literal: .number(10)), .init(id: 22, tag: 1, type: 0),
+            ], outputs: [.init(id: 23, tag: 99, type: 0), .init(id: 24, tag: 10, type: 0)]),
+            .init(id: 3, builtin: 1010, name: "Round", inputs: [
+                .init(id: 31, tag: 11, type: 6, literal: .integer(1)), .init(id: 32, tag: 10, type: 0),
+            ], outputs: [.init(id: 33, tag: 102, type: 0), .init(id: 34, tag: 101, type: 0)]),
+            .init(id: 4, builtin: 1012, name: "Angle", inputs: [
+                .init(id: 41, tag: 11, type: 0), .init(id: 42, tag: 12, type: 0),
+            ], outputs: [.init(id: 43, tag: 99, type: 0), .init(id: 44, tag: 101, type: 0)]),
+            .init(id: 5, builtin: 4001, name: "Degrees", inputs: [.init(id: 51, tag: 1, type: 0)],
+                  outputs: [.init(id: 52, tag: 2, type: 0)]),
+        ], cables: [((1, 13), (2, 22)), ((2, 24), (3, 32)), ((3, 33), (4, 41)), ((3, 34), (4, 42)), ((4, 44), (5, 51))])
+        let imported = try OrigamiImport.load(data)
+        #expect(!imported.warnings.contains { $0.contains("omitted") })
+        let document = try PaperModel.Document.decode(from: imported.package.document.encoded())
+        let runtime = Runtime(document: document)
+        runtime.tick(dt: 0)
+        let degrees = try #require(document.graph.nodes.first { $0.name == "Degrees" })
+        let round = try #require(document.graph.nodes.first { $0.kind == "origamiRound" })
+        #expect(runtime.outputValue(.init(node: round.id, port: "up")) == .number(1))
+        #expect(runtime.outputValue(.init(node: round.id, port: "down")) == .number(0.9))
+        // Ease in: 0.25² → reverse: 0.9375 → ceil X to 1.0, floor Y to 0.9.
+        let angle = try #require(runtime.outputValue(.init(node: degrees.id, port: "value")))
+        #expect(angle == .number(atan2(0.9, 1.0) * 180 / Double.pi))
+    }
+
+    @Test func taggedChangeDrivesCursorAndRandomAfterReopening() throws {
+        typealias Fixture = OrigamiStructureImportTests
+        let data = Fixture.file([
+            .init(id: 1, builtin: 5001, name: "Mouse", inputs: [], outputs: [.init(id: 11, tag: 101, type: 5)]),
+            .init(id: 2, builtin: 4023, name: "Change", inputs: [
+                .init(id: 21, tag: 99, type: 11, literal: .text("ignored")), .init(id: 22, tag: 1, type: 5),
+            ], outputs: [.init(id: 23, tag: 98, type: 5, subtype: 1), .init(id: 24, tag: 100, type: 5, subtype: 1)]),
+            .init(id: 3, builtin: 5015, name: "Cursor", inputs: [
+                .init(id: 31, tag: 4, type: 1, literal: .point(24, 32), subtype: 2),
+                .init(id: 32, tag: 3, type: 5, subtype: 1),
+                .init(id: 33, tag: 1, type: 6, literal: .integer(7)),
+                .init(id: 34, tag: 2, type: 7, literal: .text("pointer.png")),
+            ], outputs: []),
+            .init(id: 4, builtin: 4017, name: "Random", inputs: [
+                .init(id: 41, tag: 3, type: 0, literal: .number(8)), .init(id: 42, tag: 1, type: 5, subtype: 1),
+                .init(id: 43, tag: 2, type: 0, literal: .number(8)),
+            ], outputs: [.init(id: 44, tag: 10, type: 0)]),
+            .init(id: 5, builtin: 4001, name: "Sample", inputs: [.init(id: 51, tag: 1, type: 0)],
+                  outputs: [.init(id: 52, tag: 2, type: 0)]),
+        ], cables: [((1, 11), (2, 22)), ((2, 24), (3, 32)), ((2, 24), (4, 42)), ((4, 44), (5, 51))])
+        let imported = try OrigamiImport.load(data)
+        #expect(!imported.warnings.contains { $0.contains("omitted") })
+        let document = try PaperModel.Document.decode(from: imported.package.document.encoded())
+        #expect(document.graph.nodes.first { $0.kind == "origamiPulseOnChange" }?.valueType == .bool)
+        let sample = try #require(document.graph.nodes.first { $0.name == "Sample" })
+        let runtime = Runtime(document: document)
+        runtime.tick(dt: 0)
+        #expect(runtime.outputValue(.init(node: sample.id, port: "value")) == .number(0))
+        #expect(runtime.takeEffects().isEmpty)
+        runtime.send(.mouseButtons(.right, .init(x: 20, y: 30)))
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(.init(node: sample.id, port: "value")) == .number(8))
+        #expect(runtime.takeEffects().contains {
+            if case let .mouseCursor(index, image, size) = $0 {
+                return index == 7 && image == "pointer.png" && size == Size2(width: 24, height: 32)
+            }
+            return false
+        })
+    }
+
+    @Test func stockTapAndHoldTagsOverrideLabelsAndPreserveTimingAfterReopening() throws {
+        let source = try imported([
+            1: .init(builtin: 0, prototype: "origami.DoubleTap", name: "Taps", inputs: [
+                Port(id: 11, name: "Tap", tag: 102), Port(id: 12, name: "Delay", tag: 101),
+            ], outputs: [Port(id: 13, name: "Double Tap", tag: 1002), Port(id: 14, name: "Single Tap", tag: 1001)]),
+            2: .init(builtin: 0, prototype: "origami.LongPress", name: "Hold", inputs: [
+                Port(id: 21, name: "Down", tag: 102), Port(id: 22, name: "Delay", tag: 101),
+            ], outputs: [Port(id: 23, name: "Long Press", tag: 999), Port(id: 24, name: "", tag: 1001)]),
+        ], values: [11: .number(0.125), 21: .number(0.125)])
+        func ref(_ patch: UInt64, _ id: UInt64) throws -> PortRef {
+            let node = try #require(source.nodes[patch])
+            let key = try #require(source.ports[patch]?[id])
+            return PortRef(node: node.id, port: key)
+        }
+        var graph = Graph(nodes: Array(source.nodes.values))
+        let key = graph.add(PatchNode(kind: "keyboard", inputs: ["key": .text("a")]))
+        graph.connect(from: .init(node: key, port: "pressed"), to: try ref(1, 12))
+        graph.connect(from: .init(node: key, port: "down"), to: try ref(2, 22))
+        let single = try ref(1, 13), double = try ref(1, 14), held = try ref(2, 24)
+        let document = PaperModel.Document(graph: graph)
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: document.encoded()))
+        runtime.tick(dt: 0)
+        runtime.send(.keyDown("a"))
+        runtime.tick(dt: 0.03125)
+        runtime.tick(dt: 0.0625)
+        #expect(runtime.outputValue(held) == .bool(false))
+        runtime.tick(dt: 0.0625)
+        #expect(runtime.outputValue(held) == .bool(true))
+        #expect(runtime.outputValue(single) == .pulse(false))
+        runtime.send(.keyUp("a"))
+        runtime.tick(dt: 0.0625)
+        #expect(runtime.outputValue(held) == .bool(false))
+        #expect(runtime.outputValue(single) == .pulse(true))
+        #expect(runtime.outputValue(double) == .pulse(false))
+        for _ in 0..<2 {
+            runtime.send(.keyDown("a"))
+            runtime.tick(dt: 0.03125)
+            runtime.send(.keyUp("a"))
+            runtime.tick(dt: 0.03125)
+        }
+        runtime.tick(dt: 0.0625)
+        runtime.tick(dt: 0.0625)
+        #expect(runtime.outputValue(double) == .pulse(true))
+        #expect(runtime.outputValue(single) == .pulse(false))
+    }
+
+    @Test func legacySignalsUseNamesOrPrototypeOrderButUnknownTagsNeverClaimThem() throws {
+        let source = try imported([
+            1: .init(builtin: 1012, prototype: "", name: "Angle", inputs: [
+                Port(id: 11, name: ""), Port(id: 12, name: ""),
+            ], outputs: [Port(id: 13, name: "")]),
+            2: .init(builtin: 1012, prototype: "", name: "Sparse", inputs: [
+                Port(id: 21, name: "X"), Port(id: 22, name: "Y", tag: 999),
+            ], outputs: [Port(id: 23, name: "Angle", tag: 999)]),
+            3: .init(builtin: 5001, prototype: "", name: "Mouse", inputs: [], outputs: [
+                Port(id: 31, name: "Left", tag: 101), Port(id: 32, name: "Middle", tag: 999),
+            ]),
+            4: .init(builtin: 5011, prototype: "", name: "Buttons", inputs: [], outputs: [
+                Port(id: 41, name: "Back", tag: 999), Port(id: 42, name: "", tag: 101),
+            ]),
+        ], values: [11: .number(1), 12: .number(0), 21: .number(-1), 22: .number(1)])
+        #expect(source.ports[2] == [21: "x"])
+        #expect(source.ports[3] == [31: "right"])
+        #expect(source.ports[4] == [42: "back"])
+        let legacy = try #require(source.nodes[1])
+        let document = PaperModel.Document(graph: Graph(nodes: [legacy]))
+        let runtime = Runtime(document: try PaperModel.Document.decode(from: document.encoded()))
+        runtime.tick(dt: 0)
+        let angle = try #require(source.ports[1]?[13])
+        #expect(runtime.outputValue(.init(node: legacy.id, port: angle)) == .number(90))
+    }
+
     @Test func importedKeyboardMatchesRawKeysPerCopyAfterReopening() throws {
         let source = try imported([
             1: .init(builtin: 5004, prototype: "builtin.keyboard", name: "Keyboard",

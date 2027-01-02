@@ -1394,7 +1394,9 @@ nonisolated struct OrigamiGraph {
             }
             guard [7100, 7500, 7502].contains(source.builtin) || source.prototype == "origami.Drag" else { continue }
             let scroll = source.builtin == 7502
-            let input = source.inputs.first { $0.tag == 100 || $0.name == (scroll ? "Content Layer" : "Layer") }
+            let input = source.prototype == "origami.Drag"
+                ? source.inputs.first { $0.dragInput == "layer" }
+                : source.inputs.first { $0.tag == 100 || ($0.tag == 0 && $0.name == (scroll ? "Content Layer" : "Layer")) }
             let reference = input.flatMap { port -> UInt64? in
                 if let target = targets[port.id] { return target }
                 // An unwritten Layer defaults to the same empty path as IDInvalid.
@@ -1546,9 +1548,12 @@ nonisolated struct OrigamiGraph {
             guard id != 0, patches[id] == nil else { throw OrigamiImport.Error.invalidGraph }
             let storedBuiltin = try buffer.scalar(table, 1, 2)
             let prototype = try buffer.string(table, 2) ?? ""
-            let builtin = storedBuiltin == 0
-                ? (prototype == "builtin.layer.scroll" ? 7502 : Self.loopPrototypes[prototype] ?? 0)
-                : storedBuiltin
+            let builtin: UInt64 = switch (storedBuiltin, prototype) {
+            case (0, "builtin.layer.interaction"): 7500
+            case (0, "builtin.layer.scroll"): 7502
+            case (0, _): Self.loopPrototypes[prototype] ?? 0
+            default: storedBuiltin
+            }
             let arithmetic = (1000...1003).contains(builtin) || (builtin == 0 && prototype.hasPrefix("builtin.math."))
             var valueBounds: ClosedRange<Double>?
             func readPorts(_ index: Int) throws -> [SourcePort] {
@@ -1600,8 +1605,14 @@ nonisolated struct OrigamiGraph {
                         value = .color(sourceProfile.sRGBColor(color))
                     }
                     let textLayer = builtin == 7002 || builtin == 7010 || prototype == "ios.TextField"
-                    let name = builtin == 7502 ? Self.scrollPortName(tag)
-                        : (textLayer && index == 5 && tag == 16 ? "Font Name" : nil)
+                    let name: String?
+                    if builtin == 7502 {
+                        name = Self.scrollPortName(tag)
+                    } else if builtin == 0, prototype == "origami.PopSwitch" {
+                        name = (index == 5 ? PopSwitchWiring.inputNames : PopSwitchWiring.outputNames)[tag]
+                    } else {
+                        name = textLayer && index == 5 && tag == 16 ? "Font Name" : nil
+                    }
                     return try SourcePort(id: id, name: name ?? buffer.string(port, 2) ?? "", defaultValue: value, defaultTable: table,
                                           type: type, subtype: subtype, tag: tag,
                                           isVariant: arithmetic && buffer.arithmeticVariant(port),
@@ -1724,7 +1735,9 @@ nonisolated struct OrigamiGraph {
         var pulseCounts: [UInt64: Int] = [:]
         for (from, port, to, _) in connections where patches[to]?.builtin == 2000 {
             guard let sender = patches[from] else { continue }
-            let tap = (sender.builtin == 7500 || handlesGesture(sender)) && sender.outputs.first(where: { $0.id == port })?.name == "Tap"
+            let gesture = handlesGesture(sender)
+            let tap = (sender.builtin == 7500 || gesture)
+                && sender.outputs.first(where: { $0.id == port })?.touchOutput(gesture: gesture) == "tap"
             let delayedPulse = sender.builtin == 4002 && sender.outputs.first?.signalType == .pulse
             if tap || delayedPulse || [4005, 4008, 4021, 4023].contains(sender.builtin) { pulseCounts[to, default: 0] += 1 }
         }
@@ -2454,6 +2467,18 @@ nonisolated struct OrigamiGraph {
                     case (PatchKind.view, "positiontype"): alias = "absolute"
                     case (PatchKind.view, "xoffset"): alias = "pageOffsetX"
                     case (PatchKind.view, "styleoverride"): alias = "textStyles"
+                    case (PatchKind.interaction, _) where source.prototype == "origami.Drag":
+                        // attachInputs binds Layer; connectScroll routes the other ports through Drag Position.
+                        guard input, port.dragInput == "enabled" else { continue }
+                        alias = "enabled"
+                    case (PatchKind.interaction, _) where source.builtin == 7500 && port.tag != 0:
+                        if input {
+                            guard port.tag == 1 else { continue } // attachInputs binds Layer
+                            alias = "enabled"
+                        } else {
+                            guard let output = port.touchOutput(gesture: false) else { continue }
+                            alias = output
+                        }
                     case (PatchKind.interaction, "enable"): alias = "enabled"
                     case ("origamiTextSubstring", _), ("origamiTextPrefix", _), ("origamiTextSuffix", _),
                          ("origamiTextTransform", _), ("origamiTextReplace", _), ("origamiTextSplitByToken", _):
@@ -2488,8 +2513,6 @@ nonisolated struct OrigamiGraph {
                         case (false, 1010): alias = "position"
                         default: continue
                         }
-                    case (PatchKind.interaction, "position") where source.prototype == "origami.Drag",
-                         (PatchKind.interaction, "translation") where source.prototype == "origami.Drag": alias = "drag"
                     case ("origamiProgress", _):
                         switch (input, port.tag) {
                         case (true, 1): alias = "start"

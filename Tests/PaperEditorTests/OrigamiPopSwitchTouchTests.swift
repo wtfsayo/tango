@@ -6,6 +6,42 @@ import PaperEngine
 
 @MainActor
 @Suite struct OrigamiPopSwitchTouchTests {
+    @Test func unlabeledVerticalSwipeAndForceReachTheirOwnCablesAfterReopening() throws {
+        let data = OrigamiSoundPlayerImportTests.file([
+            .init(id: 1, builtin: 0, prototype: "origami.PopSwitch", name: "Switch", inputs: [
+                .init(id: 11, tag: 12, type: 0, literal: .number(100)),
+                .init(id: 12, tag: 1, type: 5, literal: .bool(true)),
+                .init(id: 13, tag: 10, type: 6, literal: .integer(2), subtype: 2),
+                .init(id: 14, tag: 100, type: 13, subtype: 1),
+                .init(id: 15, tag: 11, type: 0, literal: .number(0)),
+            ], outputs: [.init(id: 16, tag: 112, type: 5), .init(id: 17, tag: 110, type: 0)]),
+            .init(id: 2, builtin: 0, prototype: "builtin.layer.interaction", name: "Press", inputs: [
+                .init(id: 21, tag: 1, type: 5, literal: .bool(true)), .init(id: 22, tag: 100, type: 13, subtype: 1),
+            ], outputs: [.init(id: 23, tag: 1005, type: 0), .init(id: 24, tag: 1010, type: 1, subtype: 1)]),
+            .init(id: 3, builtin: 4001, name: "Distance", inputs: [.init(id: 31, tag: 1, type: 0)],
+                  outputs: [.init(id: 32, tag: 2, type: 0)]),
+            .init(id: 4, builtin: 4001, name: "Pressure", inputs: [.init(id: 41, tag: 1, type: 0)],
+                  outputs: [.init(id: 42, tag: 2, type: 0)]),
+        ], cables: [((1, 17), (3, 31)), ((2, 23), (4, 41))])
+        let imported = try OrigamiImport.load(data)
+        let document = try PaperModel.Document.decode(from: imported.package.document.encoded())
+        let distance = try #require(document.graph.nodes.first { $0.name == "Distance" })
+        let pressure = try #require(document.graph.nodes.first { $0.name == "Pressure" })
+        let runtime = Runtime(document: document)
+        let frame = 1.0 / 60
+        runtime.tick(dt: frame)
+        runtime.send(.touchBegan(id: 1, Point2(x: 40, y: 40)))
+        runtime.send(.touchForce(id: 1, 4.5))
+        runtime.tick(dt: frame)
+        #expect(runtime.outputValue(.init(node: pressure.id, port: "value")) == .number(4.5))
+        runtime.send(.touchChanged(id: 1, Point2(x: 65, y: 100)))
+        runtime.tick(dt: frame)
+        #expect(runtime.outputValue(.init(node: distance.id, port: "value")) == .number(60))
+        runtime.send(.touchEnded(id: 1, Point2(x: 65, y: 100)))
+        runtime.tick(dt: frame)
+        #expect(runtime.outputValue(.init(node: pressure.id, port: "value")) == .number(0))
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TANGO_ORIGAMI_SYSTEM_PATCHES"] != nil), arguments: [false, true])
     func stockGestureAndLayerFollowEditsAfterReopening(cabled: Bool) throws {
         let folder = try #require(try OrigamiFixture.stockFolders()["origami.PopSwitch"])

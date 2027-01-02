@@ -32,7 +32,7 @@ import PaperEngine
     /// A Drag on an 80 pt square at (20, 20), over an optional full-screen view behind it,
     /// imported as a file would be.
     private func imported(target: UInt64? = 99, enabled: Bool = true, wiredLayer: Bool = false,
-                          behind: Layer? = nil) throws -> Imported {
+                          behind: Layer? = nil, tagged: Bool = false) throws -> Imported {
         let square = Layer(name: "Square", kind: .view, properties: [
             .position: .point(Point2(x: 20, y: 20)),
             .size: .size(Size2(width: 80, height: 80)),
@@ -42,8 +42,8 @@ import PaperEngine
         var graph = OrigamiGraph(data: Data(), assets: [:])
         graph.layers[99] = square
         graph.patches[1] = .init(builtin: 0, prototype: "origami.Drag", name: "Drag", inputs: [
-            Port(id: 11, name: "Enable", defaultValue: .bool(enabled), type: 5),
-            Port(id: 12, name: "Layer", type: 13),
+            Port(id: 11, name: tagged ? "Layer" : "Enable", defaultValue: .bool(enabled), type: 5, tag: tagged ? 2 : 0),
+            Port(id: 12, name: tagged ? "Enable" : "Layer", type: 13, tag: tagged ? 102 : 0),
             Port(id: 13, name: "Start", defaultValue: .point(.zero), type: 1),
             Port(id: 14, name: "Reset", defaultValue: .pulse(false), type: 5),
             Port(id: 15, name: "Settings", type: 13),
@@ -93,10 +93,11 @@ import PaperEngine
         runtime.outputValues(.init(node: node.id, port: "down")).map(\.boolValue)
     }
 
-    @Test func aTurnedOffDragLeavesTheFingerToTheViewBehindAndItsPositionAtStart() throws {
+    @Test(arguments: [true, false])
+    func aTurnedOffDragLeavesTheFingerToTheViewBehindAndItsPositionAtStart(tagged: Bool) throws {
         for enabled in [false, true] {
             let back = Layer(name: "Back", kind: .view, properties: [.size: .size(Size2(width: 375, height: 667))])
-            let drag = try imported(enabled: enabled, behind: back)
+            let drag = try imported(enabled: enabled, behind: back, tagged: tagged)
             let behind = PatchNode.interaction(on: back.id)
             let runtime = try reopen(PaperModel.Document(
                 screen: drag.screen, graph: Graph(nodes: [behind] + drag.nodes, connections: drag.cables)))

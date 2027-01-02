@@ -286,6 +286,14 @@ import PaperGallery
                 print(pad.value(atPath: "pressed")!.boolValue, "[" + points.joined(separator: ", ") + "]")
             }}}}
         }
+        for gesture in [false, true] {
+            for tag: UInt64 in [0, 1001, 1002, 1003, 1004, 1005, 1010, 9999] {
+                for label in ["", "Tap", "Down", "Position", "Velocity", "Translation", "Force"] {
+                    let port = OrigamiGraph.SourcePort(id: 1, name: label, tag: tag)
+                    print(port.touchOutput(gesture: gesture) ?? "")
+                }
+            }
+        }
     }
 
     @MainActor static func printScrollPlacement() {

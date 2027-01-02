@@ -31,10 +31,59 @@ private nonisolated enum ControllerOutput {
 }
 
 nonisolated extension OrigamiGraph {
-    func handlesSignals(_ source: SourcePatch) -> Bool {
-        [1010, 1012, 1018, 4016, 4017, 4023, 5001, 5011, 5012, 5015].contains(source.builtin)
-            || isDPadUnpack(source) || isSingleTouch(source)
-            || source.prototype == "origami.DoubleTap" || source.prototype == "origami.LongPress"
+    private typealias SignalPort = (tag: UInt64, name: String, key: String)
+    private struct SignalPatch {
+        let kind: String
+        let inputs: [SignalPort]
+        let outputs: [SignalPort]
+    }
+
+    // Engine/builtins port enums, in prototype order for old files without tags or names.
+    // trig_patches.h numbers X before Y, but trig_patches.cpp publishes Y first.
+    private static let signalBuiltins: [UInt64: SignalPatch] = [
+        1010: SignalPatch(kind: "origamiRound", inputs: [(10, "value", "value"), (11, "places", "places")],
+                          outputs: [(100, "rounded", "rounded"), (101, "rounded down", "down"), (102, "rounded up", "up")]),
+        1012: SignalPatch(kind: "origamiArctangent", inputs: [(12, "y", "y"), (11, "x", "x")], outputs: [(101, "angle", "angle")]),
+        1018: SignalPatch(kind: "origamiReverseProgress", inputs: [(1, "progress", "progress")], outputs: [(10, "progress", "progress")]),
+        4016: SignalPatch(kind: "origamiCurve", inputs: [(1, "progress", "progress"), (2, "curve", "curve")],
+                          outputs: [(10, "progress", "progress")]),
+        4017: SignalPatch(kind: "origamiRandom", inputs: [(1, "randomize", "randomize"), (2, "start value", "start"), (3, "end value", "end")],
+                          outputs: [(10, "value", "value")]),
+        4023: SignalPatch(kind: "origamiPulseOnChange", inputs: [(1, "value", "value")], outputs: [(100, "changed", "changed")]),
+        5015: SignalPatch(kind: "origamiMouseCursor", inputs: [(1, "cursor", "cursor"), (2, "image", "image"),
+                                                             (3, "set", "set"), (4, "size", "size")], outputs: []),
+    ]
+
+    // Published ports in origami.origami-system/patches/origami.{DoubleTap,LongPress}.diamond/graph.
+    private static let signalComponents: [String: SignalPatch] = [
+        "origami.DoubleTap": SignalPatch(kind: "origamiDoubleTap", inputs: [(101, "tap", "tap"), (102, "delay", "delay")],
+                                         outputs: [(1001, "double tap", "doubleTap"), (1002, "single tap", "singleTap")]),
+        "origami.LongPress": SignalPatch(kind: "origamiLongPress", inputs: [(101, "down", "down"), (102, "delay", "delay")],
+                                         outputs: [(1001, "long press", "held")]),
+    ]
+
+    private func signalPatch(_ source: SourcePatch) -> SignalPatch? {
+        switch source.builtin {
+        case 5001: return SignalPatch(kind: "origamiMouse", inputs: [], outputs: [])
+        case 5011: return SignalPatch(kind: OrigamiDeviceButtons.kind, inputs: [], outputs: [])
+        case 5012: return SignalPatch(kind: "gameController", inputs: [], outputs: [])
+        default:
+            if let patch = Self.signalBuiltins[source.builtin] { return patch }
+            if source.builtin == 0, let patch = Self.signalComponents[source.prototype] { return patch }
+            if isSingleTouch(source) { return SignalPatch(kind: "origamiSingleTouch", inputs: [], outputs: []) }
+            if isDPadUnpack(source) { return SignalPatch(kind: "origamiUnpackDPad", inputs: [], outputs: []) }
+            return nil
+        }
+    }
+
+    func handlesSignals(_ source: SourcePatch) -> Bool { signalPatch(source) != nil }
+
+    private static func signalPort(_ entry: SignalPort, index: Int, in ports: [SourcePort], layout: [SignalPort]) -> SourcePort? {
+        if let tagged = ports.first(where: { $0.tag == entry.tag }) { return tagged }
+        if let named = ports.first(where: { $0.tag == 0 && $0.name.lowercased() == entry.name }) { return named }
+        guard ports.indices.contains(index), ports[index].tag == 0 else { return nil }
+        let name = ports[index].name.lowercased()
+        return layout.contains { $0.name == name } ? nil : ports[index]
     }
 
     private func isDPadUnpack(_ source: SourcePatch) -> Bool {
@@ -48,67 +97,44 @@ nonisolated extension OrigamiGraph {
 
     mutating func prepareSignals() throws {
         for id in patchOrder {
-            guard let source = patches[id], handlesSignals(source) else { continue }
-            let kind: String
-            switch source.builtin {
-            case 1010: kind = "origamiRound"
-            case 1012: kind = "origamiArctangent"
-            case 1018: kind = "origamiReverseProgress"
-            case 4016: kind = "origamiCurve"
-            case 4017: kind = "origamiRandom"
-            case 4023: kind = "origamiPulseOnChange"
-            case 5001: kind = "origamiMouse"
-            case 5011: kind = OrigamiDeviceButtons.kind
-            case 5012: kind = "gameController"
-            case 5015: kind = "origamiMouseCursor"
-            case 0 where source.prototype == "origami.DoubleTap": kind = "origamiDoubleTap"
-            case 0 where source.prototype == "origami.LongPress": kind = "origamiLongPress"
-            default: kind = isSingleTouch(source) ? "origamiSingleTouch" : "origamiUnpackDPad"
-            }
+            guard let source = patches[id], let patch = signalPatch(source) else { continue }
+            let kind = patch.kind
             var node = PatchNode(kind: kind, position: source.position ?? .zero, name: source.name.isEmpty ? nil : source.name)
             if kind == "gameController" { node.inputs["enabled"] = .bool(true) }
-            if kind == "origamiPulseOnChange", let input = source.inputs.first,
-               let type = input.signalType ?? (values[input.id] ?? input.defaultValue)?.type,
-               [.number, .bool, .text, .color, .point, .size, .array, .json].contains(type) {
-                node.valueType = type
-            }
-            let inputNames: [String]
-            let outputNames: [String]
-            switch kind {
-            case "origamiDoubleTap": inputNames = ["tap", "delay"]; outputNames = ["doubleTap", "singleTap"]
-            case "origamiLongPress": inputNames = ["down", "delay"]; outputNames = ["held"]
-            case "origamiRound": inputNames = ["value", "places"]; outputNames = ["rounded", "down", "up"]
-            case "origamiArctangent": inputNames = ["y", "x"]; outputNames = ["angle"]
-            case "origamiReverseProgress": inputNames = ["progress"]; outputNames = ["progress"]
-            case "origamiCurve": inputNames = ["progress", "curve"]; outputNames = ["progress"]
-            case "origamiRandom": inputNames = ["randomize", "start", "end"]; outputNames = ["value"]
-            case "origamiPulseOnChange": inputNames = ["value"]; outputNames = ["changed"]
-            case "origamiUnpackDPad": inputNames = ["dpad"]; outputNames = []
-            case "origamiMouseCursor": inputNames = ["cursor", "image", "set", "size"]; outputNames = []
-            default: inputNames = []; outputNames = []
-            }
             var mapped: [UInt64: String] = [:]
-            for (index, port) in source.inputs.enumerated() where index < inputNames.count {
-                let key = inputNames[index]
+            func bindInput(_ port: SourcePort, to key: String) {
                 mapped[port.id] = key
-                if let value = values[port.id] ?? port.defaultValue, key != "randomize", key != "set",
-                   let type = PatchRegistry.standard.ports(for: node).input(key)?.type,
-                   let converted = value.coerced(to: type) {
+                let value = values[port.id] ?? port.defaultValue
+                if kind == "origamiPulseOnChange", let type = port.signalType ?? value?.type,
+                   [.number, .bool, .text, .color, .point, .size, .array, .json].contains(type) {
+                    node.valueType = type
+                }
+                if let value, let type = PatchRegistry.standard.ports(for: node).input(key)?.type,
+                   type != .pulse, let converted = value.coerced(to: type) {
                     node.inputs[key] = converted
                 }
             }
-            for (index, port) in source.outputs.enumerated() where index < outputNames.count { mapped[port.id] = outputNames[index] }
+            for (index, entry) in patch.inputs.enumerated() {
+                if let port = Self.signalPort(entry, index: index, in: source.inputs, layout: patch.inputs) {
+                    bindInput(port, to: entry.key)
+                }
+            }
+            for (index, entry) in patch.outputs.enumerated() {
+                if let port = Self.signalPort(entry, index: index, in: source.outputs, layout: patch.outputs) {
+                    mapped[port.id] = entry.key
+                }
+            }
             if kind == "origamiMouse" {
                 // builtin.mouse's outputs by their tags (MousePatch.h), or by name.
                 let tags: [UInt64: String] = [100: "left", 101: "right", 102: "middle", 200: "position", 300: "scrollVelocity"]
                 let names = ["left": "left", "right": "right", "middle": "middle", "position": "position", "scroll velocity": "scrollVelocity"]
                 for port in source.outputs {
-                    if let output = tags[port.tag] ?? names[port.name.lowercased()] { mapped[port.id] = output }
+                    if let output = port.tag == 0 ? names[port.name.lowercased()] : tags[port.tag] { mapped[port.id] = output }
                 }
             }
             if kind == OrigamiDeviceButtons.kind {
                 // DeviceButtonPatch.h: Back is tag 101.
-                for port in source.outputs where port.tag == 101 || port.name.lowercased() == "back" { mapped[port.id] = "back" }
+                for port in source.outputs where port.tag == 101 || (port.tag == 0 && port.name.lowercased() == "back") { mapped[port.id] = "back" }
             }
             if kind == "origamiSingleTouch" {
                 for port in source.outputs {
@@ -120,6 +146,7 @@ nonisolated extension OrigamiGraph {
                 }
             }
             if kind == "origamiUnpackDPad" {
+                if let port = source.inputs.first { bindInput(port, to: "dpad") }
                 for port in source.outputs {
                     let name = port.name.lowercased()
                     if ["up", "down", "left", "right"].contains(name) { mapped[port.id] = name }

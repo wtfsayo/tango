@@ -35,6 +35,8 @@ import PaperEngine
         let merge = try node("Either")
         #expect(merge.kind == "mergePulses")
         #expect(document.graph.connections.contains { $0.from == PortRef(node: stored.id, port: "tap") && $0.to.node == merge.id })
+        let press = try node("Press")
+        #expect(document.graph.connections.contains { $0.from == PortRef(node: press.id, port: "tap") && $0.to.node == merge.id })
 
         document.screen.update(card.id) {
             $0.set(.anchor, .point(.zero))
@@ -80,6 +82,9 @@ import PaperEngine
         runtime.send(.touchUp(away))
         runtime.tick(dt: frame)
         #expect(out(anywhere, "tap") == .pulse(true))
+        #expect(out(merge, "pulse") == .pulse(true))
+        runtime.tick(dt: frame)
+        #expect(out(merge, "pulse") == .pulse(false))
 
         // The Broadcaster edited to hold no layer: the received Gesture follows a touch anywhere.
         let index = try #require(document.graph.nodes.firstIndex { $0.id == broadcaster.id })
@@ -154,7 +159,7 @@ import PaperEngine
         let layerPort: (UInt64, String, UInt64) -> Port = { id, name, tag in (id, name, 13, 1, tag) }
         func gesture(_ base: UInt64) -> (inputs: [Port], outputs: [Port]) {
             ([layerPort(base, "Layer", 100), (base + 1, "Enable", 5, 0, 1)],
-             [(base + 2, "Down", 5, 0, 1001), (base + 3, "Tap", 5, 1, 1002), (base + 4, "Position", 1, 1, 1010),
+             [(base + 2, "Tap", 5, 0, 1001), (base + 3, "Down", 5, 1, 1002), (base + 4, "Position", 1, 1, 1010),
               (base + 5, "Velocity", 1, 2, 1004), (base + 6, "Translation", 1, 2, 1005)])
         }
         let patches: [(id: UInt64, builtin: UInt64, prototype: String?, name: String, inputs: [Port], outputs: [Port])] = [
@@ -165,8 +170,8 @@ import PaperEngine
             (61, 7504, nil, "Anywhere", gesture(610).inputs, gesture(610).outputs),
             (62, 7504, nil, "Missing", gesture(620).inputs, gesture(620).outputs),
             (63, 7504, nil, "Received", gesture(630).inputs, gesture(630).outputs),
-            (64, 7500, nil, "Press", [layerPort(640, "Layer", 100), (641, "Enable", 5, 0, 1)],
-             [(642, "Down", 5, 0, 1001), (643, "Tap", 5, 1, 1002)]),
+            (64, 7500, nil, "Press", [(641, "Layer", 5, 0, 1), layerPort(640, "Enable", 100)],
+             [(643, "", 5, 1, 1003), (642, "Tap", 5, 0, 1001)]),
             (70, 2000, nil, "Either", [(700, "", 5, 0, 0), (701, "", 5, 0, 0)], [(702, "", 5, 0, 0)]),
         ]
         let list = b.vector(patches.count)

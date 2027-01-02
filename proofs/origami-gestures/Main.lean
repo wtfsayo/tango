@@ -1576,6 +1576,43 @@ def printTraces : IO Unit := do
 
 end ControllerPad
 
+namespace TouchPort
+
+-- Lowercased label, or an empty string for no route.
+def resolve (gesture : Bool) (tag : Nat) (label : String) : String :=
+  match tag with
+  | 1001 => "down"
+  | 1010 => "position"
+  | 1002 => if gesture then "tap" else ""
+  | 1003 => if gesture then "" else "tap"
+  | 1004 => if gesture then "velocity" else ""
+  | 1005 => if gesture then "translation" else "force"
+  | 0 => if ["down", "position", "tap"].contains label then label
+         else if gesture then (if ["velocity", "translation"].contains label then label else "")
+         else if label == "force" then label else ""
+  | _ => ""
+
+theorem tapSurvivesRename (g : Bool) (name : String) :
+    resolve g (if g then 1002 else 1003) name = "tap" := by cases g <;> rfl
+
+theorem sameTagDifferentType (name : String) :
+    resolve true 1005 name = "translation" ∧ resolve false 1005 name = "force" := by
+  constructor <;> rfl
+
+theorem nameOnlyMissesRenamedTap : ("down" : String) ≠ resolve true 1002 "down" := by decide
+
+#print axioms tapSurvivesRename
+#print axioms sameTagDifferentType
+#print axioms nameOnlyMissesRenamedTap
+
+def printTraces : IO Unit := do
+  for g in [false, true] do
+    for tag in [0, 1001, 1002, 1003, 1004, 1005, 1010, 9999] do
+      for label in ["", "tap", "down", "position", "velocity", "translation", "force"] do
+        IO.println (resolve g tag label)
+
+end TouchPort
+
 def main : IO Unit := do
   for schedule in [:6] do
     for mask in [:256] do
@@ -1646,3 +1683,4 @@ def main : IO Unit := do
   GestureRows.printTraces
   ResourceLookup.printTraces
   ControllerPad.printTraces
+  TouchPort.printTraces

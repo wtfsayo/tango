@@ -7,6 +7,13 @@ nonisolated enum PopSwitchWiring {
     static let gestures = ["None", "Swipe X", "Swipe Y", "Pinch Scale", "Pinch Rotate", "Pinch X", "Pinch Y"]
     static let outputOffset = Point2(x: 936, y: 408)
 
+    // The selector, layer binding and cable importer all read the stock published names.
+    static let inputNames: [UInt64: String] = [
+        1: "Enable", 100: "Layer", 10: "Gesture", 11: "Start Value", 12: "End Value",
+        13: "Flip", 14: "Turn On", 15: "Turn Off", 16: "Bounciness", 17: "Speed",
+    ]
+    static let outputNames: [UInt64: String] = [110: "Value", 111: "Progress", 112: "On / Off"]
+
     /// An import shares the global readers, but each switch keeps its own editable target.
     nonisolated struct Global {
         let axes: NodeID

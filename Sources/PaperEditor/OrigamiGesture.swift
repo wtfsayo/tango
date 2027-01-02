@@ -2,6 +2,29 @@ import Foundation
 import PaperModel
 import PaperEngine
 
+nonisolated extension OrigamiGraph.SourcePort {
+    // GesturePatch.h and InteractionPatch.h assign different tags to Tap,
+    // and the same tag to Translation and Force.
+    func touchOutput(gesture: Bool) -> String? {
+        switch tag {
+        case 1001: return "down"
+        case 1010: return "position"
+        case 1002 where gesture, 1003 where !gesture: return "tap"
+        case 1004 where gesture: return "velocity"
+        case 1005: return gesture ? "translation" : "force"
+        case 0:
+            let key = name.lowercased()
+            switch key {
+            case "down", "position", "tap": return key
+            case "velocity", "translation": return gesture ? key : nil
+            case "force": return gesture ? nil : key
+            default: return nil
+            }
+        default: return nil
+        }
+    }
+}
+
 /// Origami's Gesture (`builtin.layer.gesture`, builtin 7504; `Engine/builtins/GesturePatch.h`):
 /// Layer (tag 100) and Enable (tag 1) in; Down (1001), Tap (1002), Position (1010), Velocity
 /// (1004) and Translation (1005) out. It runs as `origamiGesture`, which follows one touch
@@ -30,13 +53,8 @@ nonisolated extension OrigamiGraph {
                 if port.tag == 100 || named(port, "layer") { mapped[port.id] = OrigamiLayerTarget.port }
                 else if port.tag == 1 || named(port, "enable") { mapped[port.id] = "enabled" }
             }
-            let outputs: [UInt64: String] = [1001: "down", 1002: "tap", 1010: "position", 1004: "velocity", 1005: "translation"]
             for port in source.outputs {
-                if let output = outputs[port.tag] {
-                    mapped[port.id] = output
-                } else if port.tag == 0, let output = outputs.values.first(where: { port.name.lowercased() == $0 }) {
-                    mapped[port.id] = output
-                }
+                mapped[port.id] = port.touchOutput(gesture: true)
             }
             if let enable = source.inputs.first(where: { mapped[$0.id] == "enabled" }),
                let value = (values[enable.id] ?? enable.defaultValue)?.coerced(to: .bool) {
