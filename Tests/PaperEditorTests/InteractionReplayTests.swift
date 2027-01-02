@@ -88,6 +88,58 @@ import PaperModel
         let velocity = try #require(motion.first?["velocity"] as? [Double])
         #expect(velocity.contains { abs($0) > 1 })
         #expect(motion.first?["overshoot"] is Double)
+        #expect(motion.first?["axis"] == nil)
+    }
+
+    @Test func dragPositionAndTranslationMeasureEachAxisAcrossAnEdit() throws {
+        let card = Layer(name: "Card", kind: .view, properties: [.size: .size(Size2(width: 300, height: 300))])
+        let screen = Layer(name: "Screen", kind: .screen, children: [card])
+        let store = DocumentStore(package: DocumentPackage(document: PaperModel.Document(screen: screen)))
+        let drag = try #require(store.addDrag(for: card.id))
+        let node = drag.position.uuidString
+        let input: [String: Any] = [
+            "ports": [["node": node, "port": "position"], ["node": node, "port": "translation"]],
+            "steps": [["do": "drag", "view": "Card", "by": ["x": 60, "y": -30], "seconds": 0.1]],
+            "frames": 2,
+        ]
+        let trace = try InteractionReplay.run("motion_trace", input: input, store: store, other: nil)
+        let samples = try #require(trace["samples"] as? [[String: Any]])
+        let metrics = try #require(trace["motion"] as? [[String: Any]])
+        #expect(metrics.compactMap { $0["axis"] as? String } == ["x", "y", "width", "height"])
+        #expect(metrics.compactMap { $0["port"] as? String } == ["position", "position", "translation", "translation"])
+        #expect(metrics.allSatisfy { $0["node"] as? String == node && $0["direction"] as? String == "output" })
+        #expect(metrics.allSatisfy { $0["row"] == nil && $0["instance"] == nil })
+        // Position holds on release. Translation returns to zero, so its whole excursion is overshoot.
+        #expect(metrics.compactMap { $0["overshoot"] as? Double } == [0, 0, 60, 30])
+        for (metric, speed) in zip(metrics, [600.0, -300, 600, -300]) {
+            let velocity = try #require(metric["velocity"] as? [Double])
+            let acceleration = try #require(metric["acceleration"] as? [Double])
+            #expect(velocity.count == samples.count - 1)
+            #expect(acceleration.count == samples.count - 2)
+            #expect(velocity.contains { abs($0 - speed) < 1e-6 })
+            #expect(acceleration.contains { abs($0) > 1 })
+        }
+        let times = metrics.compactMap { $0["settlingTime"] as? Double }
+        try #require(times.count == 4)
+        #expect(times[0] == times[1] && times[2] == times[3])
+        #expect(abs(times[2] - times[0] - ViewerSnapshot.frameLength) < 1e-9)
+
+        let other = DocumentStore(package: DocumentPackage(document: store.document))
+        let edit = AssistantToolbox(store: other).call("edit_document", input: ["operations": [
+            ["op": "set_inputs", "patch": node, "inputs": ["enabled": false]],
+        ]])
+        try #require(!edit.isError, "\(edit.text)")
+        let comparison = try InteractionReplay.run("compare_motion", input: input, store: store, other: other)
+        let first = try #require((comparison["first"] as? [String: Any])?["motion"] as? [[String: Any]])
+        let second = try #require((comparison["second"] as? [String: Any])?["motion"] as? [[String: Any]])
+        #expect(try JSONSerialization.data(withJSONObject: first, options: .sortedKeys) ==
+                JSONSerialization.data(withJSONObject: metrics, options: .sortedKeys))
+        #expect(second.compactMap { $0["axis"] as? String } == ["x", "y", "width", "height"])
+        for metric in second {
+            let velocity = try #require(metric["velocity"] as? [Double])
+            #expect(velocity == Array(repeating: 0.0, count: samples.count - 1))
+            #expect(metric["overshoot"] as? Double == 0)
+        }
     }
 
     /// Inside a component being edited, the Viewer runs a stand-in instance under other ids:
@@ -284,6 +336,56 @@ import PaperModel
         let motion = try #require((replayed["motion"] as? [[String: Any]])?.first)
         #expect(motion["row"] as? Int == 70)
         #expect(motion["instance"] as? [String] == [nested.second.id.uuidString, nested.inner.id.uuidString])
+    }
+
+    @Test func nestedPointLoopRequiresARepetitionOnlyForMotion() throws {
+        var graph = Graph()
+        let loop = graph.add(PatchNode(kind: "loop", inputs: ["count": .number(3)]))
+        let clock = graph.add(PatchNode(kind: "time"))
+        let point = graph.add(PatchNode(kind: "makePoint"))
+        graph.connect(from: PortRef(node: loop, port: "index"), to: PortRef(node: point, port: "x"))
+        graph.connect(from: PortRef(node: clock, port: "time"), to: PortRef(node: point, port: "y"))
+        let badge = ComponentDefinition(name: "Badge", root: Layer(name: "Badge", kind: .view), graph: graph)
+        let inner = badge.instance()
+        let card = ComponentDefinition(name: "Card", root: Layer(name: "Card", kind: .view, children: [inner]))
+        let outer = card.instance()
+        var document = PaperModel.Document(screen: Layer(name: "Screen", kind: .screen, children: [outer]))
+        document.components = [badge, card]
+        let store = DocumentStore(package: DocumentPackage(document: document))
+        let path = [outer.id.uuidString, inner.id.uuidString]
+        var port: [String: Any] = ["node": point.uuidString, "port": "point", "instance": path]
+        let all: [String: Any] = ["ports": [port], "frames": 3]
+        let watched = try InteractionReplay.run("watch_values", input: all, store: store, other: nil)
+        let sample = try #require((watched["samples"] as? [[String: Any]])?.first)
+        let report = try #require((sample["ports"] as? [[String: Any]])?.first)
+        #expect((report["values"] as? [Any])?.count == 3)
+        #expect((watched["motion"] as? [[String: Any]])?.isEmpty == true)
+        let indices: [String: Any] = ["node": loop.uuidString, "port": "index", "instance": path]
+        for watch in [port, indices] {
+            for name in ["motion_trace", "compare_motion"] {
+                do {
+                    _ = try InteractionReplay.run(name, input: ["ports": [watch], "frames": 1], store: store, other: store)
+                    Issue.record("Expected \(name) to ask for a loop row.")
+                } catch let error as AssistantToolbox.Problem {
+                    #expect(error.message.contains("3 rows") && error.message.contains("Set row"))
+                }
+            }
+        }
+
+        port["row"] = 2
+        let trace = try InteractionReplay.run("motion_trace", input: ["ports": [port], "frames": 3], store: store, other: nil)
+        let frame = try #require((trace["samples"] as? [[String: Any]])?.first)
+        let selected = try #require((frame["ports"] as? [[String: Any]])?.first)
+        #expect((firstValue(selected) as? [String: Any])?["x"] as? Double == 2)
+        let metrics = try #require(trace["motion"] as? [[String: Any]])
+        #expect(metrics.compactMap { $0["axis"] as? String } == ["x", "y"])
+        for metric in metrics {
+            #expect(metric["row"] as? Int == 2 && metric["instance"] as? [String] == path)
+            #expect(metric["node"] as? String == point.uuidString && metric["port"] as? String == "point")
+            let velocity = try #require(metric["velocity"] as? [Double])
+            let expected = metric["axis"] as? String == "x" ? 0.0 : 1.0
+            #expect(velocity.count == 2 && velocity.allSatisfy { abs($0 - expected) < 1e-9 })
+        }
     }
 
     @Test func nestedWatchRejectsBadPathsIdsAndRows() throws {

@@ -64,6 +64,7 @@ public enum AssistantProgress {
         case "disconnect": return "Removing a cable"
         case "set_properties", "change_view": return "Styling" + named("view")
         case "set_inputs": return "Setting inputs" + named("patch")
+        case "retarget_gesture": return "Retargeting" + named("patch")
         case "replace_patch": return "Replacing" + named("patch")
         case "replace_asset": return "Replacing" + named("asset")
         case "set_component_inputs": return "Setting inputs" + (op["patch"] != nil ? named("patch") : named("view"))
@@ -97,6 +98,7 @@ public enum AssistantProgress {
         case "tap": "Tapping"
         case "drag": "Dragging"
         case "down", "move", "up": "Moving a finger"
+        case "cancel": "Cancelling a touch"
         case "wait": "Waiting"
         case "type": "Typing"
         case "press": "Pressing a key"

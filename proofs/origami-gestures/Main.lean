@@ -2111,6 +2111,39 @@ def printTraces : IO Unit := do
 
 end LayerInput
 
+namespace ReplayRow
+
+-- Visible copies of one view in depth-first order; hidden rows leave holes.
+def target (requested : Option Nat) : List Nat → Option Nat
+  | [] => none
+  | row :: rows => if requested = none ∨ requested = some row then some row else target requested rows
+
+theorem exact (wanted : Nat) (rows : List Nat) :
+    target (some wanted) rows = if wanted ∈ rows then some wanted else none := by
+  induction rows with
+  | nil => simp [target]
+  | cons row rest ih =>
+    by_cases h : wanted = row
+    · simp [target, h]
+    · simp [target, h, ih]
+
+theorem first (rows : List Nat) : target none rows = rows.head? := by
+  cases rows <;> simp [target]
+
+theorem oldMissedSecond : ([0, 1] : List Nat).head? ≠ target (some 1) [0, 1] := by decide
+
+#print axioms exact
+#print axioms first
+#print axioms oldMissedSecond
+
+def printTraces : IO Unit := do
+  for mask in [:64] do
+    let rows := (List.range 6).filter fun i => mask.testBit i
+    for wanted in [none, some 0, some 1, some 2, some 3, some 4, some 5, some 6] do
+      IO.println ((target wanted rows).map (fun i => toString (10 + 40 * i)) |>.getD "missing")
+
+end ReplayRow
+
 def main : IO Unit := do
   for schedule in [:6] do
     for mask in [:256] do
@@ -2195,3 +2228,4 @@ def main : IO Unit := do
   StylePort.printTraces
   EditableColor.printTraces
   LayerInput.printTraces
+  ReplayRow.printTraces

@@ -30,6 +30,7 @@ public enum ViewerSnapshot {
         case force(Double, finger: Int = 1)
         /// That finger lifted.
         case up(finger: Int = 1)
+        case cancel(finger: Int = 1)
         case wait(Double)
         /// Types into the text field that has focus.
         case type(String)
@@ -210,12 +211,11 @@ public enum ViewerSnapshot {
                       ViewerSnapshot.forceRange.contains(value) else { return }
                 run.send(.touchForce(id: finger - 1, value))
                 run.run(ViewerSnapshot.frameLength)
-            case let .up(finger):
+            case let .up(finger), let .cancel(finger):
                 guard ViewerSnapshot.fingerNumbers.contains(finger) else { return }
                 let id = finger - 1
-                guard let point = held[id] else { return }
-                run.send(Self.ended(id, point))
-                held[id] = nil
+                guard let point = held.removeValue(forKey: id) else { return }
+                run.send(step == .cancel(finger: finger) ? .touchCancelled(id: id) : Self.ended(id, point))
                 run.fingers = Self.fingers(held)
             case let .wait(seconds):
                 run.run(seconds, shownIn: 2)
@@ -507,22 +507,35 @@ public enum ViewerSnapshot {
     /// (resolved dynamically against the prototype's current layout at the moment the step runs).
     public enum DynamicStep: Equatable {
         case concrete(Step)
-        case tapView(LayerID)
-        case dragView(from: LayerID, to: LayerID?, by: Point2, seconds: Double)
-        case downView(LayerID, finger: Int = 1)
-        case hoverView(LayerID)
-        case mouseButtonsView(MouseButtons, LayerID)
-        case mouseMoveView(LayerID, seconds: Double)
-        case scrollWheelView(dx: Double, dy: Double, at: LayerID)
-        case pinchView(LayerID, scale: Double, rotation: Double, seconds: Double, pan: Point2 = .zero)
+        case tapView(LayerID, row: Int? = nil)
+        case dragView(from: LayerID, to: LayerID?, by: Point2, seconds: Double, row: Int? = nil, toRow: Int? = nil)
+        case downView(LayerID, finger: Int = 1, row: Int? = nil)
+        case moveView(LayerID, seconds: Double, finger: Int = 1, row: Int? = nil)
+        case hoverView(LayerID, row: Int? = nil)
+        case mouseButtonsView(MouseButtons, LayerID, row: Int? = nil)
+        case mouseMoveView(LayerID, seconds: Double, row: Int? = nil)
+        case scrollWheelView(dx: Double, dy: Double, at: LayerID, row: Int? = nil)
+        case pinchView(LayerID, scale: Double, rotation: Double, seconds: Double, pan: Point2 = .zero, row: Int? = nil)
     }
 
     /// Screen-space center of `id` in `resolved`, accounting for stacks, grids, scroll offsets,
     /// and transforms. Nil if the view is hidden or not on the visible screen.
     public static func center(of id: LayerID, in resolved: ResolvedLayer) -> Point2? {
-        guard let layer = resolved.find(id), let transform = resolved.transform(toRootFrom: id) else { return nil }
-        let localCenter = CGPoint(x: layer.size.width / 2, y: layer.size.height / 2)
-        let screenPoint = localCenter.applying(transform)
+        center(of: id, row: nil, in: resolved)
+    }
+
+    static func center(of id: LayerID, row: Int?, in resolved: ResolvedLayer) -> Point2? {
+        // Size and transform must come from the same copy, including repeated ancestors.
+        func locate(_ layer: ResolvedLayer) -> CGPoint? {
+            if layer.id == id, row == nil || row == layer.instance {
+                return CGPoint(x: layer.size.width / 2, y: layer.size.height / 2)
+            }
+            for child in layer.children {
+                if let point = locate(child) { return point.applying(child.transformToParent) }
+            }
+            return nil
+        }
+        guard let screenPoint = locate(resolved) else { return nil }
         guard screenPoint.x.isFinite, screenPoint.y.isFinite else { return nil }
         return Point2(x: screenPoint.x, y: screenPoint.y)
     }
@@ -545,6 +558,7 @@ public enum ViewerSnapshot {
                     var frame: [String: Any] = [
                         "id": AssistantToolbox.short(named.id),
                         "name": layer.name,
+                        "row": layer.instance,
                         "x": Double(rect.minX).whole,
                         "y": Double(rect.minY).whole,
                         "width": Double(rect.width).whole,
@@ -623,8 +637,8 @@ public enum ViewerSnapshot {
             return builder.run.beats[cursor]
         }
 
-        private mutating func target(_ id: LayerID, in tree: ResolvedLayer) -> Point2? {
-            let point = center(of: id, in: tree)
+        private mutating func target(_ id: LayerID, row: Int?, in tree: ResolvedLayer) -> Point2? {
+            let point = center(of: id, row: row, in: tree)
             if point == nil { missing.append(id) }
             return point
         }
@@ -633,48 +647,34 @@ public enum ViewerSnapshot {
             switch dynamic {
             case let .concrete(step):
                 return step
-            case let .tapView(id):
-                guard let pt = center(of: id, in: tree) else {
-                    missing.append(id)
-                    return nil
-                }
-                return .tap(pt)
-            case let .dragView(from, to, by, seconds):
-                guard let start = center(of: from, in: tree) else {
-                    missing.append(from)
-                    return nil
-                }
+            case let .tapView(id, row):
+                return target(id, row: row, in: tree).map { .tap($0) }
+            case let .dragView(from, to, by, seconds, row, toRow):
+                guard let start = target(from, row: row, in: tree) else { return nil }
                 let end: Point2
                 if let to {
-                    guard let target = center(of: to, in: tree) else {
-                        missing.append(to)
-                        return nil
-                    }
-                    end = target
+                    guard let point = target(to, row: toRow, in: tree) else { return nil }
+                    end = point
                 } else {
                     end = Point2(x: start.x + by.x, y: start.y + by.y)
                 }
                 return .drag(from: start, to: end, seconds: seconds)
-            case let .downView(id, finger):
-                guard let pt = center(of: id, in: tree) else {
-                    missing.append(id)
-                    return nil
+            case let .downView(id, finger, row):
+                return target(id, row: row, in: tree).map { .down($0, finger: finger) }
+            case let .moveView(id, seconds, finger, row):
+                return target(id, row: row, in: tree).map { .move(to: $0, seconds: seconds, finger: finger) }
+            case let .hoverView(id, row):
+                return target(id, row: row, in: tree).map { .hover($0) }
+            case let .mouseButtonsView(buttons, id, row):
+                return target(id, row: row, in: tree).map { .mouseButtons(buttons, at: $0) }
+            case let .mouseMoveView(id, seconds, row):
+                return target(id, row: row, in: tree).map { .mouseMove(to: $0, seconds: seconds) }
+            case let .scrollWheelView(dx, dy, id, row):
+                return target(id, row: row, in: tree).map { .scrollWheel(dx: dx, dy: dy, at: $0) }
+            case let .pinchView(id, scaleFactor, rotation, seconds, pan, row):
+                return target(id, row: row, in: tree).map {
+                    .pinch(at: $0, scale: scaleFactor, rotation: rotation, seconds: seconds, pan: pan)
                 }
-                return .down(pt, finger: finger)
-            case let .hoverView(id):
-                return target(id, in: tree).map { .hover($0) }
-            case let .mouseButtonsView(buttons, id):
-                return target(id, in: tree).map { .mouseButtons(buttons, at: $0) }
-            case let .mouseMoveView(id, seconds):
-                return target(id, in: tree).map { .mouseMove(to: $0, seconds: seconds) }
-            case let .scrollWheelView(dx, dy, id):
-                return target(id, in: tree).map { .scrollWheel(dx: dx, dy: dy, at: $0) }
-            case let .pinchView(id, scaleFactor, rotation, seconds, pan):
-                guard let pt = center(of: id, in: tree) else {
-                    missing.append(id)
-                    return nil
-                }
-                return .pinch(at: pt, scale: scaleFactor, rotation: rotation, seconds: seconds, pan: pan)
             }
         }
     }

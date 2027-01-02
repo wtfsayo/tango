@@ -53,7 +53,11 @@ enum InteractionReplay {
     }
 
     private nonisolated final class Trace: @unchecked Sendable {
-        var events: [GestureArena.TraceEvent] = []
+        enum Event {
+            case recognition(GestureArena.TraceEvent)
+            case observation(Runtime.GestureObservation)
+        }
+        var events: [Event] = []
     }
 
     private static var active: [ObjectIdentifier: Recording] = [:]
@@ -110,15 +114,7 @@ enum InteractionReplay {
             guard direction == "input" || direction == "output" else {
                 throw AssistantToolbox.Problem("Direction must be input or output.")
             }
-            var row: Int?
-            if let value = item["row"] {
-                guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-                      number.doubleValue >= 0, number.doubleValue <= 1_000_000,
-                      number.doubleValue.rounded() == number.doubleValue else {
-                    throw AssistantToolbox.Problem("Row must be a whole number from 0 to 1000000.")
-                }
-                row = number.intValue
-            }
+            let row = try item["row"].map(AssistantToolbox.loopRow)
             let available = store.registry.ports(for: node)
             let ports = direction == "input" ? available.inputs : available.outputs
             guard ports.contains(where: { $0.id == port }) else {
@@ -135,8 +131,9 @@ enum InteractionReplay {
 
     private static let encoder = JSONEncoder()
 
-    private static func values(_ watches: [Watch], runtime: Runtime, bytes: inout Int) throws -> [[String: Any]] {
-        try watches.map { watch in
+    private static func values(_ watches: [Watch], runtime: Runtime, bytes: inout Int,
+                               observe: ((Int, [Value]) throws -> Void)? = nil) throws -> [[String: Any]] {
+        try watches.enumerated().map { index, watch in
             let rows: [Value]
             if let found = runtime.inspect(running: watch.running, input: watch.input, row: watch.row) {
                 if let row = watch.row {
@@ -153,6 +150,7 @@ enum InteractionReplay {
             } else {
                 throw AssistantToolbox.Problem("The watched patch does not run inside that instance: it is nested past the Viewer's limits or not running yet.")
             }
+            try observe?(index, rows)
             let encoded: [Any] = try rows.map { value in
                 if case let .pulse(firing) = value {
                     bytes += 32
@@ -176,9 +174,17 @@ enum InteractionReplay {
     }
 
     /// A fresh run of the prototype the Viewer runs, reading the ids get_document gives.
-    private static func freshRuntime(_ store: DocumentStore) -> Runtime {
+    private static func freshRuntime(_ store: DocumentStore, screen: LayerID?) -> Runtime {
         let runtime = Runtime(document: store.runtimeDocument, registry: store.runtimeRegistry)
         runtime.inspectionMap = store.runtimeInspectionMap
+        if let screen {
+            runtime.startPage = screen
+            runtime.restart()
+        }
+        // Match PrototypeHost.start and ViewerSnapshot.host: layout discovers loop copies,
+        // then each Gesture registers its hit target before the first scripted touch.
+        runtime.tick(dt: 0)
+        runtime.tick(dt: ViewerSnapshot.frameLength)
         return runtime
     }
 
@@ -186,6 +192,57 @@ enum InteractionReplay {
         guard let runtime = store.runtime else { throw AssistantToolbox.Problem("The Viewer is not running.") }
         var bytes = 0
         return ["ports": try values(watches(input, store: store), runtime: runtime, bytes: &bytes)]
+    }
+
+    /// The targeting pass and each measured run get independent copies of the same schedule.
+    private struct Schedule {
+        enum Update {
+            case device(ReplayDevice)
+            case controller(ReplayController)
+        }
+
+        private var updates: [Int: [Update]] = [:]
+        private var controllers = ReplayController.Channels()
+        private var frame = 0
+        private(set) var lastFrame = -1
+
+        init(_ raw: Any?) throws {
+            guard let raw else { return }
+            guard let list = raw as? [[String: Any]], list.count <= 256, JSONSerialization.isValidJSONObject(list),
+                  try JSONSerialization.data(withJSONObject: list).count <= 65_536 else {
+                throw AssistantToolbox.Problem("Use at most 256 stimuli and 64 KiB of finite JSON.")
+            }
+            for (index, item) in list.enumerated() {
+                guard let n = item["frame"] as? NSNumber, let number = AssistantToolbox.number(n),
+                      let target = Int(exactly: number), (0..<3600).contains(target), item.count == 2 else {
+                    throw AssistantToolbox.Problem("Stimulus \(index) needs a whole frame from 0 to 3599 and one device or controller.")
+                }
+                let update: Update
+                if let device = item["device"] as? [String: Any] {
+                    update = .device(try ReplayDevice(device))
+                } else if let controller = item["controller"] as? [String: Any] {
+                    update = .controller(try ReplayController(controller))
+                } else {
+                    throw AssistantToolbox.Problem("Stimulus \(index) needs one device or controller object.")
+                }
+                updates[target, default: []].append(update)
+                lastFrame = max(lastFrame, target)
+            }
+        }
+
+        mutating func tick(_ runtime: Runtime, dt: Double) {
+            if let events = updates[frame] {
+                for event in events {
+                    switch event {
+                    case let .device(device): device.apply(to: runtime)
+                    case let .controller(controller): controllers.set(controller)
+                    }
+                }
+            }
+            controllers.apply(to: runtime)
+            runtime.tick(dt: dt)
+            frame += 1
+        }
     }
 
     static func run(_ name: String, input: [String: Any], store: DocumentStore, other: DocumentStore?) throws -> [String: Any] {
@@ -218,6 +275,11 @@ enum InteractionReplay {
         guard ["replay_interaction", "watch_values", "motion_trace", "gesture_trace", "compare_motion"].contains(name) else {
             throw fail("Unknown interaction diagnostic.")
         }
+        let toolbox = AssistantToolbox(store: store)
+        let screen = try toolbox.startScreen(input)
+        if let screen, let other, !other.isScreen(screen) {
+            throw fail("The other variation no longer has this screen. Choose a screen in both versions.")
+        }
         let watches = try watches(input, store: store)
         let extra: Int
         if let n = input["frames"] as? NSNumber {
@@ -227,6 +289,7 @@ enum InteractionReplay {
             extra = Int(number)
         } else if input["frames"] == nil { extra = 0 }
         else { throw fail("Frames must be an integer from 0 to 3600.") }
+        let schedule = try Schedule(input["stimuli"])
         let entries: [Entry]
         if let id = input["recording"] as? String {
             guard input["steps"] == nil, let found = saved[id] else { throw fail("Recording not found or steps also supplied.") }
@@ -241,18 +304,22 @@ enum InteractionReplay {
                 throw fail("Steps must contain finite JSON and fit within 256 steps and 64 KiB.")
             }
             // Already aimed at the ids the views run under.
-            let parsed = try AssistantToolbox(store: store).interactionSteps(steps).steps
-            let resolver = freshRuntime(store)
-            resolver.tick(dt: ViewerSnapshot.frameLength)
+            let parsed = try toolbox.interactionSteps(steps).steps
+            let resolver = freshRuntime(store, screen: screen)
             var playback = ViewerSnapshot.Playback(steps: parsed, limit: 30)
+            var targeting = schedule
             var sequence: [Entry] = []
             while let beat = playback.next(in: resolver.resolved) {
                 if case let .frame(frame) = beat {
                     for event in frame.events { sequence.append(.event(event)); resolver.send(event) }
-                    for _ in 0..<frame.ticks { sequence.append(.frame(ViewerSnapshot.frameLength)); resolver.tick(dt: ViewerSnapshot.frameLength) }
+                    for _ in 0..<frame.ticks {
+                        sequence.append(.frame(ViewerSnapshot.frameLength))
+                        targeting.tick(resolver, dt: ViewerSnapshot.frameLength)
+                    }
                 }
             }
-            guard playback.missing.isEmpty else { throw fail("A targeted view was not visible.") }
+            guard playback.missing.isEmpty else { throw fail("A targeted view or loop row was not visible.") }
+            guard !playback.hasUnfinishedSteps else { throw fail("The steps exceed 30 seconds. Shorten the replay.") }
             entries = sequence
         }
         let frameCount = entries.reduce(extra) { count, entry in
@@ -262,35 +329,81 @@ enum InteractionReplay {
         guard frameCount <= 3600, frameCount * max(watches.count, 1) <= 20_000 else {
             throw fail("The run exceeds the 3600-frame or 20000 port-sample limit.")
         }
-        let first = try sample(entries, extra: extra, watches: watches, store: store)
+        guard schedule.lastFrame < frameCount else {
+            throw fail("Stimulus frame \(schedule.lastFrame) falls outside the \(frameCount) sampled frames. Increase frames.")
+        }
+        let measureMotion = name == "motion_trace" || name == "compare_motion"
+        let first = try sample(entries, extra: extra, schedule: schedule, watches: watches, store: store, screen: screen, measureMotion: measureMotion)
         if name == "compare_motion" {
             guard let other else { throw fail("A second prototype is required.") }
             let otherWatches = try self.watches(input, store: other)
             guard watches.elementsEqual(otherWatches, by: { $0.node == $1.node && $0.instance == $1.instance }) else {
                 throw fail("The selected ports must identify the same patches in both variations.")
             }
-            let second = try sample(entries, extra: extra, watches: otherWatches, store: other)
+            let second = try sample(entries, extra: extra, schedule: schedule, watches: otherWatches, store: other, screen: screen, measureMotion: true)
             return ["first": first, "second": second]
         }
         return first
     }
 
-    private static func sample(_ entries: [Entry], extra: Int, watches: [Watch], store: DocumentStore) throws -> [String: Any] {
-        let runtime = freshRuntime(store)
-        runtime.tick(dt: ViewerSnapshot.frameLength)
+    private enum Axis: String, CaseIterable {
+        case scalar, x, y, width, height
+    }
+
+    /// Keep the port's native units and the replay clock in seconds. A watch contributes
+    /// at most one repetition per frame, even if the loop grows during playback.
+    private struct Motion {
+        var channels: [Axis: [(Double, Double)]] = [:]
+
+        mutating func observe(_ rows: [Value], at time: Double, measureMotion: Bool) throws {
+            guard let value = rows.first else { return }
+            if rows.count > 1 {
+                if measureMotion, rows.contains(where: {
+                    switch $0 {
+                    case .number, .point, .size: true
+                    default: false
+                    }
+                }) {
+                    throw AssistantToolbox.Problem("A watched port has \(rows.count) rows. Set row to the repetition to measure.")
+                }
+                return
+            }
+            // Other replay tools already return scalar metrics, but don't need vector traces.
+            switch value {
+            case let .number(number):
+                channels[.scalar, default: []].append((time, number))
+            case let .point(point) where measureMotion:
+                channels[.x, default: []].append((time, point.x))
+                channels[.y, default: []].append((time, point.y))
+            case let .size(size) where measureMotion:
+                channels[.width, default: []].append((time, size.width))
+                channels[.height, default: []].append((time, size.height))
+            default: break
+            }
+        }
+    }
+
+    private static func sample(_ entries: [Entry], extra: Int, schedule: Schedule, watches: [Watch],
+                               store: DocumentStore, screen: LayerID?, measureMotion: Bool) throws -> [String: Any] {
+        var schedule = schedule
+        let runtime = freshRuntime(store, screen: screen)
         let trace = Trace()
-        runtime.gestureTrace = { event in if trace.events.count < 20_000 { trace.events.append(event) } }
+        runtime.gestureTrace = { event in if trace.events.count < 20_000 { trace.events.append(.recognition(event)) } }
+        runtime.gestureObservation = { event in if trace.events.count < 20_000 { trace.events.append(.observation(event)) } }
         var samples: [[String: Any]] = []
+        var motion = Array(repeating: Motion(), count: watches.count)
         var elapsed = 0.0
         var bytes = 0
         var traceTimes: [(Int, Double)] = []
         func frame(_ dt: Double) throws {
             guard dt.isFinite, dt >= 0, (elapsed + dt).isFinite else { throw AssistantToolbox.Problem("Recording contains an invalid frame delta.") }
-            let previousTraceCount = trace.events.count
-            runtime.tick(dt: dt)
+            schedule.tick(runtime, dt: dt)
             elapsed += dt
-            traceTimes.append(contentsOf: repeatElement((samples.count, elapsed), count: trace.events.count - previousTraceCount))
-            samples.append(["time": elapsed, "dt": dt, "ports": try values(watches, runtime: runtime, bytes: &bytes)])
+            traceTimes.append(contentsOf: repeatElement((samples.count, elapsed), count: trace.events.count - traceTimes.count))
+            let ports = try values(watches, runtime: runtime, bytes: &bytes) { index, rows in
+                try motion[index].observe(rows, at: elapsed, measureMotion: measureMotion)
+            }
+            samples.append(["time": elapsed, "dt": dt, "ports": ports])
         }
         for entry in entries {
             switch entry {
@@ -300,62 +413,65 @@ enum InteractionReplay {
         }
         for _ in 0..<extra { try frame(ViewerSnapshot.frameLength) }
         var metrics: [[String: Any]] = []
-        for (index, watch) in watches.enumerated() {
-            var points: [(Double, Double)] = []
-            for sample in samples {
-                guard let ports = sample["ports"] as? [[String: Any]],
-                      let values = ports[index]["values"] as? [Any], let value = values.first as? [String: Any],
-                      value["type"] as? String == "number", let number = value["value"] as? Double, number.isFinite,
-                      let time = sample["time"] as? Double else { continue }
-                points.append((time, number))
+        for (watch, measurement) in zip(watches, motion) {
+            for axis in Axis.allCases {
+                guard let points = measurement.channels[axis] else { continue }
+                var metric = watch.identity
+                if axis != .scalar { metric["axis"] = axis.rawValue }
+                addMetrics(points, to: &metric)
+                metrics.append(metric)
             }
-            var velocity: [Double] = [], acceleration: [Double] = []
-            if points.count > 1 {
-                for i in 1..<points.count {
-                    let dt = points[i].0 - points[i-1].0
-                    let speed = dt > 0 ? (points[i].1 - points[i-1].1) / dt : 0
-                    velocity.append(speed.isFinite ? speed : 0)
-                }
-                if velocity.count > 1 {
-                    for i in 1..<velocity.count {
-                        let dt = points[i+1].0 - points[i].0
-                        let rate = dt > 0 ? (velocity[i] - velocity[i-1]) / dt : 0
-                        acceleration.append(rate.isFinite ? rate : 0)
-                    }
-                }
-            }
-            guard let firstPoint = points.first, let lastPoint = points.last else { continue }
-            let final = lastPoint.1
-            let initial = firstPoint.1
-            let low = min(initial, final), high = max(initial, final)
-            let excess = points.map { max(0, max($0.1 - high, low - $0.1)) }.max() ?? 0
-            let overshoot = excess.isFinite ? excess : Double.greatestFiniteMagnitude
-            let range = abs(final - initial)
-            let tolerance = max((range.isFinite ? range : Double.greatestFiniteMagnitude) * 0.02, 0.001)
-            let lastOutside = points.lastIndex { abs($0.1 - final) > tolerance }
-            let settling: Double
-            if let lastOutside, lastOutside + 1 < points.count {
-                settling = points[lastOutside + 1].0
-            } else {
-                settling = firstPoint.0
-            }
-            var metric = watch.identity
-            metric["velocity"] = velocity
-            metric["acceleration"] = acceleration
-            metric["overshoot"] = overshoot
-            metric["settlingTime"] = settling
-            metrics.append(metric)
         }
         // Named as get_document names them, or listed in `runningOnly` (`EditorIDs`).
         let ids = EditorIDs(store)
         let gestures: [[String: Any]] = trace.events.enumerated().map { index, event in
-            var row: [String: Any] = ["action": String(describing: event.action), "touch": event.touchID, "instance": event.hit.instance, "frame": traceTimes[index].0, "time": traceTimes[index].1]
-            ids.write(event.owner, as: "owner", in: &row)
-            ids.write(event.hit.layer, as: "layer", in: &row)
-            if let destination = event.destination { ids.write(destination, as: "destination", in: &row) }
+            var row: [String: Any] = ["frame": traceTimes[index].0, "time": traceTimes[index].1]
+            switch event {
+            case let .recognition(event):
+                row["action"] = String(describing: event.action)
+                row["touch"] = event.touchID
+                row["instance"] = event.hit.instance
+                ids.write(event.owner, as: "owner", in: &row)
+                ids.write(event.hit.layer, as: "layer", in: &row)
+                if let destination = event.destination { ids.write(destination, as: "destination", in: &row) }
+            case let .observation(event):
+                row["action"] = event.following ? "following" : "stoppedFollowing"
+                row["contact"] = event.contact
+                row["row"] = event.row
+                ids.write(event.observer, as: "observer", in: &row)
+                if let target = event.target {
+                    ids.write(target.layer, as: "layer", in: &row)
+                    row["instance"] = target.instance
+                }
+            }
             return row
         }
         return ["samples": samples, "motion": metrics, "gestures": gestures,
                 "tree": ViewerSnapshot.frames(in: runtime.resolved, naming: ids.naming)]
+    }
+
+    private static func addMetrics(_ points: [(Double, Double)], to metric: inout [String: Any]) {
+        guard let first = points.first, let last = points.last else { return }
+        var velocity: [Double] = [], acceleration: [Double] = []
+        velocity.reserveCapacity(points.count - 1)
+        acceleration.reserveCapacity(max(0, points.count - 2))
+        for i in 1..<points.count {
+            let dt = points[i].0 - points[i - 1].0
+            let speed = dt > 0 ? (points[i].1 - points[i - 1].1) / dt : 0
+            velocity.append(speed.isFinite ? speed : 0)
+            if i > 1 {
+                let rate = dt > 0 ? (velocity[i - 1] - velocity[i - 2]) / dt : 0
+                acceleration.append(rate.isFinite ? rate : 0)
+            }
+        }
+        let low = min(first.1, last.1), high = max(first.1, last.1)
+        let excess = points.reduce(0.0) { max($0, $1.1 - high, low - $1.1) }
+        let range = abs(last.1 - first.1)
+        let tolerance = max((range.isFinite ? range : Double.greatestFiniteMagnitude) * 0.02, 0.001)
+        let lastOutside = points.lastIndex { abs($0.1 - last.1) > tolerance }
+        metric["velocity"] = velocity
+        metric["acceleration"] = acceleration
+        metric["overshoot"] = excess.isFinite ? excess : Double.greatestFiniteMagnitude
+        metric["settlingTime"] = lastOutside.map { points[$0 + 1].0 } ?? first.0
     }
 }

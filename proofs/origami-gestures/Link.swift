@@ -374,6 +374,16 @@ import PaperGallery
             list.set(.scrollJump, .pulse(pulse))
             print(list.value(.scrollJump).pulseValue)
         }
+        let tile = Layer(name: "Tile", kind: .view, properties: [.size: .size(Size2(width: 20, height: 20))])
+        let root = Layer(name: "Screen", kind: .screen, children: [tile])
+        let positions = (0..<6).map { Value.point(Point2(x: Double(40 * $0), y: 0)) }
+        for mask in 0..<64 {
+            let visible = (0..<6).map { Value.bool(mask & (1 << $0) != 0) }
+            let tree = ResolvedLayer(root, loops: [tile.id: [.position: positions, .visible: visible]])
+            for row in [nil, 0, 1, 2, 3, 4, 5, 6] {
+                print(ViewerSnapshot.center(of: tile.id, row: row, in: tree).map { String(Int($0.x)) } ?? "missing")
+            }
+        }
     }
 
     private static func printGradientCombinations() {

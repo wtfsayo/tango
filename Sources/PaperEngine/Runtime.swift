@@ -1027,6 +1027,15 @@ public final class Runtime {
         get { arena.trace }
         set { arena.trace = newValue }
     }
+    // A Gesture can follow the same contact as several other patches without owning it.
+    package struct GestureObservation: Sendable {
+        package let observer: NodeID
+        package let row: Int
+        package let target: ResolvedLayer.Hit?
+        package let contact: Int
+        package let following: Bool
+    }
+    package var gestureObservation: (@Sendable (GestureObservation) -> Void)?
     /// The patch that stands for each scroll view in the arena: the first that scrolls it.
     private var scrollOwners: [LayerID: Int] = [:]
     /// Imported Scrolls whose Content Layer is cabled, by their place in `nodes`. Each stands
@@ -5360,6 +5369,13 @@ public final class Runtime {
         let touches = gestureFrame
         let defaults = nodes[index].ports.outputs.map(\.defaultValue)
         var rows = outputs[index], rowStates = states[index]
+        if let trace = gestureObservation, rowStates.count > targets.count {
+            for row in targets.count..<rowStates.count {
+                if let old = rowStates[row] as? OrigamiGesture, let contact = old.contact {
+                    trace(.init(observer: nodes[index].id, row: row, target: old.observed, contact: contact, following: false))
+                }
+            }
+        }
         rows.removeLast(max(rows.count - targets.count, 0))
         rowStates.removeLast(max(rowStates.count - targets.count, 0))
         while rows.count < targets.count { rows.append(defaults) }
@@ -5380,6 +5396,17 @@ public final class Runtime {
                 output = gesture.step(touches, target: target, dt: dt)
             } else {
                 output = gesture.disable()
+            }
+            if let trace = gestureObservation {
+                let old = rowStates[row] as? OrigamiGesture
+                if old?.contact != gesture.contact || old?.observed != gesture.observed {
+                    if let contact = old?.contact {
+                        trace(.init(observer: nodes[index].id, row: row, target: old?.observed, contact: contact, following: false))
+                    }
+                    if let contact = gesture.contact {
+                        trace(.init(observer: nodes[index].id, row: row, target: gesture.observed, contact: contact, following: true))
+                    }
+                }
             }
             rowStates[row] = gesture
             rows[row] = [.bool(output.down), .pulse(output.tap), .point(output.position),

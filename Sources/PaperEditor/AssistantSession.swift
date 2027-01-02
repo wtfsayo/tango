@@ -1528,6 +1528,11 @@ public final class AssistantSession: Identifiable {
             if name == "edit_document", buildsLive, let useId = message["useId"] as? String { beginLive(useId) }
         case "tool_item":
             guard let item = message["item"] as? [String: Any] else { return }
+            // A trace streams both port selectors and steps, neither of which is an edit.
+            if let name = message["name"] as? String, AssistantToolbox.traceNames.contains(name) {
+                status = "Planning an interaction trace…"
+                return
+            }
             itemsWritten += 1
             let toolbox = AssistantToolbox(store: store)
             let live = (message["useId"] as? String).flatMap { liveEdits[$0] }
@@ -1555,7 +1560,9 @@ public final class AssistantSession: Identifiable {
             // A line that sends calls whole, with no start, ends the thought here.
             endThought()
             let input = message["input"] as? [String: Any] ?? [:]
-            timing.enter(["view_prototype", "interact_prototype", "record_prototype"].contains(name) ? .looking : .applying, at: now())
+            let inspecting = ["view_prototype", "interact_prototype", "record_prototype"].contains(name)
+                || AssistantToolbox.traceNames.contains(name)
+            timing.enter(inspecting ? .looking : .applying, at: now())
             if name == "record_prototype" {
                 record(input, call: id)
                 return
@@ -1806,6 +1813,7 @@ public final class AssistantSession: Identifiable {
         case "get_document": "doc.text.magnifyingglass"
         case "view_prototype": "eye"
         case "interact_prototype": "hand.tap"
+        case let name where AssistantToolbox.traceNames.contains(name): "waveform.path.ecg"
         case "undo": "arrow.uturn.backward"
         case "redo": "arrow.uturn.forward"
         default: "wand.and.stars"

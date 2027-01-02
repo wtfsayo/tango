@@ -42,7 +42,7 @@ import PaperModel
     }
 
     /// The text and images a tool call came back with.
-    private func call(_ server: AgentServer, _ name: String, _ arguments: [String: Any] = [:]) throws -> (text: String, images: Int, isError: Bool) {
+    func call(_ server: AgentServer, _ name: String, _ arguments: [String: Any] = [:]) throws -> (text: String, images: Int, isError: Bool) {
         let answer = try ask(server, "tools/call", ["name": name, "arguments": arguments])
         let result = try #require(answer["result"] as? [String: Any])
         let content = try #require(result["content"] as? [[String: Any]])
@@ -53,10 +53,328 @@ import PaperModel
         )
     }
 
-    private func server(_ stores: (String, DocumentStore)...) -> AgentServer {
+    func server(_ stores: (String, DocumentStore)...) -> AgentServer {
         let documents = OpenDocuments()
         for (name, store) in stores { documents.open(store, name: name) }
         return AgentServer(documents: documents)
+    }
+
+    func report(_ server: AgentServer, _ name: String, _ arguments: [String: Any] = [:]) throws -> [String: Any] {
+        let reply = try call(server, name, arguments)
+        try #require(!reply.isError, "\(name): \(reply.text)")
+        return try #require(JSONSerialization.jsonObject(with: Data(reply.text.utf8)) as? [String: Any])
+    }
+
+    // OpenDocuments keeps weak references, as the editor window normally owns the store.
+    struct Authored {
+        let store: DocumentStore
+        let server: AgentServer
+    }
+
+    func authored(_ operations: [[String: Any]]) throws -> Authored {
+        let store = DocumentStore()
+        let mcp = server(("Blank", store))
+        let blank = try report(mcp, "get_document")
+        _ = try report(mcp, "edit_transaction", [
+            "documentRevision": try #require(blank["documentRevision"]), "scopeGuard": try #require(blank["scopeGuard"]),
+            "operations": operations,
+        ])
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".tango")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try store.package.write(to: folder)
+        let reopened = try DocumentStore(package: DocumentPackage(contentsOf: folder))
+        #expect(reopened.fullDocument == store.fullDocument)
+        return Authored(store: reopened, server: server(("Reopened", reopened)))
+    }
+
+    func readings(_ fixture: Authored, patch: String, port: String, steps: [[String: Any]], frames: Int = 0) throws -> [Any] {
+        defer { withExtendedLifetime(fixture.store) {} }
+        let document = try report(fixture.server, "get_document")
+        let patches = try #require(document["patches"] as? [[String: Any]])
+        let id = try #require(patches.first { $0["title"] as? String == patch }?["id"] as? String, "\(patch)")
+        let trace = try report(fixture.server, "watch_values", [
+            "steps": steps, "frames": frames, "ports": [["node": id, "port": port]],
+        ])
+        let samples = try #require(trace["samples"] as? [[String: Any]])
+        return try samples.map { sample in
+            let report = try #require((sample["ports"] as? [[String: Any]])?.first)
+            return try #require((report["values"] as? [[String: Any]])?.first?["value"])
+        }
+    }
+
+    @Test func origamiListenersStayOnTheirOwnViewAfterReopening() throws {
+        let mcp = try authored([
+            ["op": "add_view", "kind": "view", "name": "Card", "ref": "card",
+             "properties": ["x": 20, "y": 20, "width": 100, "height": 100]],
+            ["op": "add_view", "kind": "view", "name": "Other", "ref": "other",
+             "properties": ["x": 20, "y": 240, "width": 100, "height": 100]],
+            ["op": "add_patch", "kind": "origamiGesture", "view": "card", "name": "Local"],
+            ["op": "add_patch", "kind": "origamiGesture", "name": "Anywhere"],
+            ["op": "add_patch", "kind": "origamiHover", "view": "card", "name": "Pointer"],
+        ])
+        for target in ["Card", "Other"] {
+            let press = [["do": "down", "view": target]]
+            let hover = [["do": "hover", "view": target]]
+            let down = try readings(mcp, patch: "Local", port: "down", steps: press)
+            let anywhere = try readings(mcp, patch: "Anywhere", port: "down", steps: press)
+            let over = try readings(mcp, patch: "Pointer", port: "hovering", steps: hover, frames: 1)
+            #expect(down.last as? Bool == (target == "Card"))
+            #expect(anywhere.last as? Bool == true)
+            #expect(over.last as? Bool == (target == "Card"))
+        }
+        let steps: [[String: Any]] = [
+            ["do": "down", "view": "Card"], ["do": "down", "view": "Card", "finger": 2],
+            ["do": "up"], ["do": "wait", "seconds": 0.05], ["do": "up", "finger": 2],
+        ]
+        let trace = try report(mcp.server, "gesture_trace", ["steps": steps])
+        let events = try #require(trace["gestures"] as? [[String: Any]])
+        let local = events.filter { $0["observer"] != nil && $0["layer"] != nil }
+        let global = events.filter { $0["observer"] != nil && $0["layer"] == nil }
+        #expect(local.compactMap { $0["action"] as? String } == ["following", "stoppedFollowing", "following", "stoppedFollowing"])
+        let contacts = local.compactMap { $0["contact"] as? Int }
+        #expect(contacts == global.compactMap { $0["contact"] as? Int })
+        #expect(Set(contacts).count == 2)
+        #expect(local.allSatisfy { $0["owner"] == nil && $0["row"] as? Int == 0 })
+        let before = mcp.store.fullDocument
+        for kind in ["origamiGesture", "origamiHover"] {
+            let conflict: [String: Any] = ["op": "add_patch", "kind": kind, "view": "Card", "inputs": ["Layer": "Other"]]
+            let result = try call(mcp.server, "edit_transaction", [
+                "documentRevision": mcp.store.documentRevision, "operations": [conflict],
+            ])
+            #expect(result.isError)
+            #expect(mcp.store.fullDocument == before)
+        }
+    }
+
+    @Test func desktopChordAndButtonReleaseRemainIndependent() throws {
+        let mcp = try authored([
+            ["op": "add_patch", "kind": "origamiMouse", "name": "Buttons"],
+            ["op": "add_patch", "kind": "origamiKeyboard", "name": "Shortcut", "ref": "key"],
+            ["op": "set_inputs", "patch": "key", "inputs": ["key": "A"]],
+        ])
+        let steps: [[String: Any]] = [
+            ["do": "keyDown", "key": "A"],
+            ["do": "mouseButtons", "buttons": ["right"], "at": ["x": 80, "y": 75]],
+            ["do": "keyUp", "key": "A"],
+            ["do": "mouseButtons", "buttons": [String](), "at": ["x": 80, "y": 75]],
+        ]
+        let keyboard = try readings(mcp, patch: "Shortcut", port: "down", steps: steps)
+        let mouse = try readings(mcp, patch: "Buttons", port: "right", steps: steps)
+        #expect((keyboard as? [Bool])?.prefix(4) == [true, true, false, false])
+        #expect((mouse as? [Bool])?.prefix(4) == [false, true, true, false])
+        #expect(keyboard.last as? Bool == false && mouse.last as? Bool == false)
+    }
+
+    @Test func buildRetargetCompareApplyAndReopenPressureDrivenCard() throws {
+        let store = DocumentStore()
+        let mcp = server(("Card", store))
+        let blank = try report(mcp, "get_document")
+        let build: [[String: Any]] = [
+            ["op": "add_view", "kind": "view", "name": "Pad", "ref": "pad",
+             "properties": ["x": 30, "y": 40, "width": 100, "height": 100]],
+            ["op": "add_view", "kind": "view", "name": "Card", "ref": "card",
+             "properties": ["x": 30, "y": 240, "width": 100, "height": 100]],
+            ["op": "add_patch", "kind": "interaction", "behavior": "origami", "ref": "touch", "view": "card"],
+            ["op": "add_patch", "kind": "multiply", "ref": "gain", "inputs": ["b": 10]],
+            ["op": "connect", "from": "touch", "output": "force", "to": "gain", "input": "a"],
+            ["op": "connect", "from": "gain", "output": "result", "to": "card", "input": "x"],
+            ["op": "retarget_gesture", "patch": "touch", "view": "pad"],
+        ]
+        _ = try report(mcp, "edit_transaction", [
+            "documentRevision": try #require(blank["documentRevision"]), "scopeGuard": try #require(blank["scopeGuard"]),
+            "operations": build,
+        ])
+        let graph = try report(mcp, "get_document")
+        let patches = try #require(graph["patches"] as? [[String: Any]])
+        let touch = try #require(patches.first { $0["behavior"] as? String == "origami" })
+        #expect((touch["out"] as? [String])?.contains { $0.hasPrefix("force ") } == true)
+        let gain = try #require(patches.first { $0["kind"] as? String == "multiply" }?["id"] as? String)
+        let before = store.fullDocument
+        let variant = try report(mcp, "create_variation", ["title": "Firmer"])
+        let id = try #require(variant["variation"] as? String)
+        let edit: [[String: Any]] = [["op": "set_inputs", "patch": gain, "inputs": ["b": 25]]]
+        let updated = try report(mcp, "edit_document", ["variation": id, "operations": edit])
+        #expect(updated["errors"] == nil)
+        let steps: [[String: Any]] = [["do": "down", "view": "Pad"], ["do": "force", "value": 2], ["do": "cancel"]]
+        let ports = [["node": gain, "port": "result"]]
+        let comparison = try report(mcp, "compare_motion", ["steps": steps, "ports": ports, "other": id])
+        func peak(_ trace: [String: Any]) throws -> Double {
+            let samples = try #require(trace["samples"] as? [[String: Any]])
+            let readings = try samples.map { sample -> Double in
+                let port = try #require((sample["ports"] as? [[String: Any]])?.first)
+                return try #require((port["values"] as? [[String: Any]])?.first?["value"] as? Double)
+            }
+            #expect(readings.last == 0)
+            return try #require(readings.max())
+        }
+        #expect(try peak(#require(comparison["first"] as? [String: Any])) == 20)
+        #expect(try peak(#require(comparison["second"] as? [String: Any])) == 50)
+        #expect(store.fullDocument == before)
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        store.undoManager = undo
+        undo.beginUndoGrouping()
+        let applied = try call(mcp, "apply_variation", ["variation": id])
+        undo.endUndoGrouping()
+        try #require(!applied.isError)
+        let after = store.fullDocument
+        #expect(after.graph.connections == before.graph.connections)
+        #expect(after != before)
+        #expect(try !call(mcp, "undo").isError)
+        #expect(store.fullDocument == before)
+        #expect(try !call(mcp, "redo").isError)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".tango")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try store.package.write(to: folder)
+        let reopened = try DocumentStore(package: DocumentPackage(contentsOf: folder))
+        #expect(reopened.fullDocument == after)
+        let replay = try report(server(("Reopened", reopened)), "watch_values", ["steps": steps, "ports": ports])
+        #expect(try peak(replay) == 50)
+    }
+
+    @Test func repairImportedGestureWithoutOverwritingAWiredLayer() throws {
+        let store = try DocumentStore(package: OrigamiImport.load(OrigamiGestureImportTests.graph()).package)
+        let mcp = server(("Imported", store))
+        let original = store.document
+        let read = try report(mcp, "get_document")
+        let repair = ["op": "retarget_gesture", "patch": "Missing", "view": "Card"]
+        let wired = ["op": "retarget_gesture", "patch": "Received", "view": "Card"]
+        let revision = try #require(read["documentRevision"] as? Int)
+        let denied = try call(mcp, "edit_transaction", ["documentRevision": revision, "operations": [repair, wired]])
+        #expect(denied.isError && denied.text.contains("cable"))
+        #expect(store.document == original)
+        _ = try report(mcp, "edit_transaction", ["documentRevision": revision, "operations": [repair]])
+        let reopened = try PaperModel.Document.decode(from: store.document.encoded())
+        let gesture = try #require(reopened.graph.nodes.first { $0.name == "Missing" })
+        #expect(gesture.layerID == reopened.screen.flattened.first { $0.name == "Card" }?.id)
+        #expect(gesture.inputs["layer"] == nil)
+        #expect(reopened.graph.connections == original.graph.connections)
+    }
+
+    @Test func aimAtRepeatedViewsAndCancelTheOwningPan() throws {
+        let store = DocumentStore()
+        let mcp = server(("Tiles", store))
+        let operations: [[String: Any]] = [
+            ["op": "add_view", "name": "Tile", "kind": "view", "ref": "tile",
+             "properties": ["y": 100, "width": 60, "height": 60]],
+            ["op": "add_patch", "kind": "loop", "ref": "copies", "inputs": ["count": 3]],
+            ["op": "add_patch", "kind": "multiply", "ref": "gap", "inputs": ["b": 100]],
+            ["op": "connect", "from": "copies", "output": "index", "to": "gap", "input": "a"],
+            ["op": "connect", "from": "gap", "output": "result", "to": "tile", "input": "x"],
+            ["op": "add_patch", "kind": "pan", "view": "tile"],
+        ]
+        _ = try report(mcp, "edit_transaction", ["documentRevision": store.documentRevision, "operations": operations])
+        let pan = try #require(store.document.graph.nodes.first { $0.kind == "pan" })
+        let steps: [[String: Any]] = [
+            ["do": "down", "view": "Tile", "row": 2, "finger": 3],
+            ["do": "move", "view": "Tile", "row": 1, "finger": 3, "seconds": 0.1],
+            ["do": "cancel", "finger": 3],
+        ]
+        let trace = try report(mcp, "gesture_trace", ["steps": steps])
+        let events = try #require(trace["gestures"] as? [[String: Any]])
+        let owned = events.filter { $0["owner"] as? String == pan.id.uuidString && $0["instance"] as? Int == 2 }
+        #expect(owned.compactMap { $0["action"] as? String } == ["began", "cancelled"])
+        let boxes = try #require(trace["tree"] as? [[String: Any]])
+        #expect(boxes.compactMap { $0["row"] as? Int } == [0, 1, 2])
+        let drag: [String: Any] = ["do": "drag", "from_view": "Tile", "row": 1, "to_view": "Tile", "to_row": 2, "seconds": 0.2]
+        let watch: [String: Any] = ["node": pan.id.uuidString, "port": "translation", "row": 1]
+        let motion = try report(mcp, "motion_trace", ["steps": [drag], "ports": [watch]])
+        let axes = try #require(motion["motion"] as? [[String: Any]])
+        let x = try #require(axes.first { $0["axis"] as? String == "x" })
+        #expect((x["velocity"] as? [Double])?.contains { $0 > 0 } == true)
+        #expect(try call(mcp, "view_prototype", ["view": "Tile", "row": 1]).images == 1)
+        for step: [String: Any] in [
+            ["do": "tap", "view": "Tile", "row": 3], ["do": "tap", "view": "Tile", "row": true],
+            ["do": "tap", "at": ["x": 30, "y": 130], "row": 0], ["do": "cancel"],
+            ["do": "hover", "view": "Tile", "to_row": 2],
+        ] {
+            #expect(try call(mcp, "gesture_trace", ["steps": [step]]).isError)
+        }
+    }
+
+    @Test func firstTouchLiftsOnlyTheSelectedCopyAfterReopening() throws {
+        let fixture = try authored([
+            ["op": "add_view", "name": "Tile", "kind": "view", "ref": "tile",
+             "properties": ["y": 140, "width": 84, "height": 84]],
+            ["op": "add_patch", "kind": "loop", "ref": "copies", "inputs": ["count": 3]],
+            ["op": "add_patch", "kind": "multiply", "ref": "gap", "inputs": ["b": 110]],
+            ["op": "connect", "from": "copies", "output": "index", "to": "gap", "input": "a"],
+            ["op": "connect", "from": "gap", "output": "result", "to": "tile", "input": "x"],
+            ["op": "add_patch", "kind": "origamiGesture", "view": "tile", "ref": "press"],
+            ["op": "add_patch", "kind": "if", "type": "number", "ref": "lift", "inputs": ["then": 100, "else": 140]],
+            ["op": "connect", "from": "press", "output": "down", "to": "lift", "input": "condition"],
+            ["op": "connect", "from": "lift", "output": "value", "to": "tile", "input": "y"],
+        ])
+        defer { withExtendedLifetime(fixture.store) {} }
+        let press: [String: Any] = ["do": "down", "view": "Tile", "row": 1]
+        let trace = try report(fixture.server, "gesture_trace", ["steps": [press], "frames": 2])
+        let events = try #require(trace["gestures"] as? [[String: Any]])
+        let event = try #require(events.first)
+        #expect(event["action"] as? String == "following")
+        #expect(event["frame"] as? Int == 0 && event["instance"] as? Int == 1 && event["row"] as? Int == 1)
+        let tree = try #require(trace["tree"] as? [[String: Any]])
+        #expect(tree.compactMap { $0["y"] as? Int } == [140, 100, 140])
+    }
+
+    @Test func tracesStartOnTheSameDetailScreenAfterAVariationRenamesIt() throws {
+        let fixture = try authored([
+            ["op": "add_view", "kind": "screen", "name": "Feed"],
+            ["op": "add_view", "kind": "screen", "name": "Detail", "ref": "detail"],
+            ["op": "add_view", "kind": "view", "parent": "detail", "name": "Handle", "ref": "handle",
+             "properties": ["x": 20, "y": 120, "width": 80, "height": 80]],
+            ["op": "add_patch", "kind": "pan", "view": "handle"],
+        ])
+        defer { withExtendedLifetime(fixture.store) {} }
+        let mcp = fixture.server
+        let graph = try report(mcp, "get_document")
+        let patches = try #require(graph["patches"] as? [[String: Any]])
+        let pan = try #require(patches.first { $0["kind"] as? String == "pan" }?["id"] as? String)
+        let steps: [[String: Any]] = [["do": "drag", "view": "Handle", "by": ["x": 80, "y": 0], "seconds": 0.2]]
+        #expect(try call(mcp, "gesture_trace", ["steps": steps]).isError)
+        #expect(try call(mcp, "gesture_trace", ["steps": steps, "screen": "Handle"]).isError)
+        let variant = try report(mcp, "create_variation", ["title": "Renamed"])
+        let id = try #require(variant["variation"] as? String)
+        let rename = ["op": "rename_view", "view": "Detail", "name": "Product"]
+        let edited = try report(mcp, "edit_document", ["variation": id, "operations": [rename]])
+        try #require(edited["errors"] == nil)
+        let args: [String: Any] = ["screen": "Detail", "steps": steps, "other": id,
+                                   "ports": [["node": pan, "port": "translation"]]]
+        let comparison = try report(mcp, "compare_motion", args)
+        for side in ["first", "second"] {
+            let report = try #require(comparison[side] as? [String: Any])
+            let axes = try #require(report["motion"] as? [[String: Any]])
+            let x = try #require(axes.first { $0["axis"] as? String == "x" })
+            #expect((x["velocity"] as? [Double])?.contains { $0 > 0 } == true)
+        }
+        let deleted = try report(mcp, "edit_document", ["variation": id, "operations": [["op": "delete_view", "view": "Product"]]])
+        try #require(deleted["errors"] == nil)
+        let missing = try call(mcp, "compare_motion", args)
+        #expect(missing.isError && missing.text.contains("screen"))
+    }
+
+    @Test func simulatedInputsFollowTheSameClockInBothVariations() throws {
+        let fixture = try authored([
+            ["op": "add_patch", "kind": "gameController", "inputs": ["enabled": true]],
+        ])
+        defer { withExtendedLifetime(fixture.store) {} }
+        let mcp = fixture.server
+        let graph = try report(mcp, "get_document")
+        let patches = try #require(graph["patches"] as? [[String: Any]])
+        let pad = try #require(patches.first { $0["kind"] as? String == "gameController" }?["id"] as? String)
+        let ports = [["node": pad, "port": "leftX"]]
+        let variant = try report(mcp, "create_variation", ["title": "Other"])
+        let stimulus: [String: Any] = ["frame": 1, "controller": ["leftX": 0.75]]
+        let both = try report(mcp, "compare_motion", ["ports": ports, "frames": 3, "stimuli": [stimulus],
+                                                      "other": try #require(variant["variation"])])
+        for key in ["first", "second"] {
+            let result = try #require(both[key] as? [String: Any])
+            let metric = try #require((result["motion"] as? [[String: Any]])?.first)
+            #expect((metric["velocity"] as? [Double]) == [45, 0])
+        }
+        for invalid: [String: Any] in [stimulus, ["frame": false, "device": ["orientation": 0]],
+                                       ["frame": 0, "device": [:], "controller": [:]], ["frame": 0, "unknown": [:]]] {
+            #expect(try call(mcp, "watch_values", ["ports": ports, "frames": 1, "stimuli": [invalid]]).isError)
+        }
     }
 
     @Test func sceneEditorAndMCPReadAndWriteTheSameObject() throws {
@@ -761,7 +1079,8 @@ import PaperModel
         }
         let tools = try ask(server, "tools/list")
         let list = try #require((tools["result"] as? [String: Any])?["tools"] as? [[String: Any]])
-        for name in ["view_prototype", "interact_prototype"] {
+        for name in ["view_prototype", "interact_prototype", "replay_interaction", "gesture_trace",
+                     "watch_values", "motion_trace", "compare_motion"] {
             let schema = try #require(list.first { $0["name"] as? String == name }?["inputSchema"] as? [String: Any])
             #expect((schema["properties"] as? [String: Any])?["screen"] != nil, "\(name)")
         }

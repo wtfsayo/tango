@@ -92,6 +92,7 @@ package struct OrigamiGesture: Sendable {
 
     /// The touch as it was when this row last ran, nil with none.
     private var touch: Touch?
+    var contact: Int? { touch?.id }
     /// Where the followed touch came down, in screen points.
     private var start = Point2.zero
     private var moved = false

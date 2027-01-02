@@ -85,6 +85,44 @@ import PaperModel
         #expect(review.text.contains("Scripted pointer at 0.033s: (200, 200)"))
     }
 
+    @Test func scriptedTracesReportThePatchThatTookTheDrag() throws {
+        let pad = Layer(name: "Pad", kind: .view, properties: [
+            .position: .point(Point2(x: 0, y: 0)), .size: .size(Size2(width: 200, height: 200)),
+        ])
+        let pan = PatchNode(kind: PatchKind.pan, layerID: pad.id)
+        let screen = Layer(name: "Screen", kind: .screen, children: [pad])
+        let document = PaperModel.Document(screen: screen, graph: Graph(nodes: [pan]))
+        let store = DocumentStore(package: DocumentPackage(document: document))
+        let toolbox = AssistantToolbox(store: store)
+        let steps: [[String: Any]] = [["do": "drag", "view": "Pad", "by": ["x": 60, "y": 0], "seconds": 0.2]]
+        let result = toolbox.call("gesture_trace", input: ["steps": steps])
+        try #require(!result.isError, "\(result.text)")
+        let report = try #require(try JSONSerialization.jsonObject(with: Data(result.text.utf8)) as? [String: Any])
+        let gestures = try #require(report["gestures"] as? [[String: Any]])
+        #expect(gestures.contains { $0["action"] as? String == "began" && $0["owner"] as? String == pan.id.uuidString })
+        #expect(store.document == document)
+        #expect(toolbox.call("gesture_trace", input: ["frames": -1]).isError)
+    }
+
+    @Test func chatCannotReplayEvenAValidSavedInputID() throws {
+        let store = cardStore()
+        let spring = try #require(store.document.graph.patches.first { $0.kind == "spring" })
+        let live = Runtime(document: store.runtimeDocument, registry: store.runtimeRegistry)
+        store.runtime = live
+        live.tick(dt: frame)
+        _ = try InteractionReplay.run("record_interaction", input: ["action": "start"], store: store, other: nil)
+        live.send(.touchDown(Point2(x: 100, y: 100)))
+        live.tick(dt: frame)
+        let saved = try InteractionReplay.run("record_interaction", input: ["action": "stop"], store: store, other: nil)
+        let id = try #require(saved["recording"] as? String)
+        let toolbox = AssistantToolbox(store: store)
+        for name in ["watch_values", "motion_trace", "gesture_trace"] {
+            let result = toolbox.call(name, input: ["recording": id, "ports": [["node": spring.id.uuidString, "port": "value"]]])
+            #expect(result.isError && result.text.contains("scripted steps"))
+            #expect(!result.text.contains(id))
+        }
+    }
+
     @Test func recordingReturnsTimedFramesAndKeepsTheMovieInChat() async throws {
         let store = cardStore()
         let before = store.fullDocument

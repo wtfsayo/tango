@@ -89,7 +89,7 @@ import PaperModel
         #expect(messages.map { $0["role"] as? String } == ["system", "user"])
         let tools = try #require(body["tools"] as? [[String: Any]])
         let functions = tools.compactMap { $0["function"] as? [String: Any] }
-        #expect(functions.compactMap { $0["name"] as? String } == ["get_document", "edit_document", "view_prototype", "interact_prototype", "profile_scene", "capture_debug_view", "inspect_material", "compare_render_quality", "undo", "redo", "record_prototype"])
+        #expect(functions.compactMap { $0["name"] as? String } == ChatRequest.tools.map(\.name))
         // The assistant works on its own document: there is none to choose.
         for function in functions {
             let properties = (function["parameters"] as? [String: Any])?["properties"] as? [String: Any]
@@ -433,7 +433,6 @@ import PaperModel
 
     @Test func theToolsDoNotNameWhatIsNotThere() {
         // The assistant has no get_reference to be sent to.
-        #expect(ChatRequest.tools.count == 11)
         #expect(!ChatRequest.tools.contains { $0.description.contains("get_reference") })
     }
 
@@ -530,7 +529,7 @@ import PaperModel
         // Nothing is kept on OpenAI's side; the sealed thinking travels with the conversation.
         #expect(body["store"] as? Bool == false && body["include"] as? [String] == ["reasoning.encrypted_content"])
         let tools = try #require(body["tools"] as? [[String: Any]])
-        #expect(tools.map { $0["name"] as? String } == ["get_document", "edit_document", "view_prototype", "interact_prototype", "profile_scene", "capture_debug_view", "inspect_material", "compare_render_quality", "undo", "redo", "record_prototype"])
+        #expect(tools.compactMap { $0["name"] as? String } == ChatRequest.tools.map(\.name))
         #expect(tools.allSatisfy { $0["strict"] as? Bool == false && $0["function"] == nil })
         let content = try #require((body["input"] as? [[String: Any]])?.first?["content"] as? [[String: Any]])
         #expect(content.map { $0["type"] as? String } == ["input_text", "input_text", "input_image"])
@@ -685,24 +684,34 @@ import PaperModel
         #expect(ProcessTransport.outgoing(["type": "user", "text": "Hi"], apiKey: "sk-ant")["apiKey"] == nil)
     }
 
-    /// The Node program has no tools of its own: `start` carries the four the assistant has,
+    /// The Node program has no tools of its own: `start` carries the assistant’s tools,
     /// the schemas outside agents are given, without the ones only they have.
     @Test func claudeIsSentTheAssistantsToolsInStart() throws {
         let start = ProcessTransport.outgoing(["type": "start", "systemPrompt": "p"], apiKey: nil)
         let tools = try #require(start["tools"] as? [[String: Any]])
-        #expect(tools.compactMap { $0["name"] as? String } == ["get_document", "edit_document", "view_prototype", "interact_prototype", "profile_scene", "capture_debug_view", "inspect_material", "compare_render_quality", "undo", "redo", "record_prototype"])
+        #expect(tools.compactMap { $0["name"] as? String } == ChatRequest.tools.map(\.name))
         let outsideOnly = Set(AgentServer.tools.compactMap { $0["name"] as? String }).subtracting(tools.compactMap { $0["name"] as? String })
         #expect(outsideOnly == [
             "get_reference", "list_documents", "new_document", "open_document", "save_copy", "create_variation", "apply_variation",
             "clear_variations", "set_window", "set_paused", "mark_baseline", "get_changes", "compare_prototype",
             "edit_transaction", "changes_since", "search_document", "asset_usage",
             "runtime_values", "render_tree", "runtime_diagnostics", "logs", "record_interaction",
-            "replay_interaction", "watch_values", "gesture_trace", "motion_trace", "compare_motion",
+            "replay_interaction", "compare_motion",
         ])
         for tool in tools {
             let schema = try #require(tool["inputSchema"] as? [String: Any])
             #expect(schema["type"] as? String == "object")
-            #expect((schema["properties"] as? [String: Any])?["document"] == nil)
+            let properties = try #require(schema["properties"] as? [String: Any])
+            #expect(properties["document"] == nil && properties["variation"] == nil)
+            if let name = tool["name"] as? String, ["watch_values", "gesture_trace", "motion_trace"].contains(name) {
+                #expect(Set(properties.keys) == ["ports", "steps", "frames", "stimuli", "screen"])
+                let ports = try #require(properties["ports"] as? [String: Any])
+                let item = try #require(ports["items"] as? [String: Any])
+                #expect(item["required"] as? [String] == ["node", "port"])
+                #expect((schema["required"] as? [String] ?? []) == (name == "gesture_trace" ? [] : ["ports"]))
+                let steps = try #require(properties["steps"] as? [String: Any])
+                #expect(!(steps["description"] as? String ?? "").contains("recording"))
+            }
             #expect(!(tool["description"] as? String ?? "").contains("get_reference"))
         }
         let edit = try #require(tools.first { $0["name"] as? String == "edit_document" }?["inputSchema"] as? [String: Any])

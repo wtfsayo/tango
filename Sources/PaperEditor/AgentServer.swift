@@ -1018,9 +1018,22 @@ public final class AgentServer {
 
     private static let traceInputs: [String: Any] = [
         "ports": portSelection,
+        "screen": ["type": "string", "description": "Start on this screen by name or ID. Comparisons use the same screen ID in both versions."],
         "steps": ["type": "array", "maxItems": 256, "items": ["type": "object"],
                   "description": "interact_prototype steps. Omit when passing a recording."] as [String: Any],
         "recording": ["type": "string", "description": "Recording ID from record_interaction."],
+        "stimuli": [
+            "type": "array", "maxItems": 256,
+            "description": "Simulated inputs before the zero-based sampled frame. Each entry has frame and exactly one of device or controller. Add frames to cover the last update. No hardware access.",
+            "items": [
+                "type": "object", "required": ["frame"], "additionalProperties": false,
+                "minProperties": 2, "maxProperties": 2,
+                "properties": [
+                    "frame": ["type": "integer", "minimum": 0, "maximum": 3599] as [String: Any],
+                    "device": ReplayDevice.schema, "controller": ReplayController.schema,
+                ],
+            ] as [String: Any],
+        ] as [String: Any],
         "frames": ["type": "integer", "minimum": 0, "maximum": 3600, "description": "Additional frames after input."] as [String: Any],
     ]
 
@@ -1093,10 +1106,11 @@ public final class AgentServer {
                 "shots": ["type": "array", "items": ["type": "object"], "description": "Scene inspection plus 1–4 fresh previews, each {yaw?, pitch?, distance?, seconds?, tap?:{x,y}}. Overrides affect only the picture."],
                 "tap": pointSchema.merging(["description": "Where to tap, in screen points."]) { $1 },
                 "view": ["type": "string", "description": "Tap the center of this view (name, id, or ref), resolved from live layout."],
+                "row": ["type": "integer", "minimum": 0, "maximum": 1_000_000, "description": "Zero-based repetition of the named view to tap."],
                 "seconds": ["type": "number", "description": "How long to let it run before drawing. Use about 1 after a tap."],
                 "screen": ["type": "string", "description": "Start on this screen (its name or id) instead of the first, as if the person had arrived there."],
                 "live": ["type": "boolean", "description": "Capture the exact current interactive frame of the designer's running Viewer instead of starting fresh."],
-                "frames": ["type": "boolean", "description": "Also return resolved screen-space bounding boxes {id, name, x, y, width, height} of visible views."],
+                "frames": ["type": "boolean", "description": "Also return resolved screen-space bounding boxes {id, name, row, x, y, width, height} of visible views."],
                 "size": [
                     "type": "object",
                     "properties": [
@@ -1115,11 +1129,13 @@ public final class AgentServer {
             [
                 "steps": [
                     "type": "array",
-                    "description": "Each step is {do:\"tap\", at:{x,y} | view}, {do:\"drag\", from:{x,y}, to:{x,y} | view/from_view with by:{x,y} or to_view, seconds?}, {do:\"down\", at:{x,y} | view, finger?}, {do:\"move\", to:{x,y}, seconds?, finger?}, {do:\"force\", value:0–10, finger?} to change a held finger’s pressure, {do:\"up\", finger?} (use the same finger number, 1 through 10, default 1), {do:\"wait\", seconds}, {do:\"type\", text} or {do:\"press\", key:\"return\"|\"delete\"} for focused text, {do:\"keyDown\", key} or {do:\"keyUp\", key} for prototype keyboard patches, {do:\"pinch\", at:{x,y} | view, scale, rotation?, pan?:{x,y}, seconds?}, {do:\"mouseButtons\", buttons, at:{x,y} | view} for raw desktop input without a finger, {do:\"mouseMove\", to:{x,y} | view, seconds?} or {do:\"mouseForce\", value:0–10} while held, {do:\"scrollWheel\", dx, dy, at:{x,y} | view} for unscaled deltas, {do:\"hover\", at:{x,y} | view} or {do:\"look\"}.",
+                    "description": "Use tap, down, pinch, hover or mouseButtons at {x,y} or view. Drag from a point to a point, or from view/from_view by {x,y} or to_view. Move a held finger or mouseMove to {x,y} or view. Use row and to_row for repeated views. Hold finger 1–10 (default 1) with down, change force with value 0–10, then up or cancel. Pinch takes scale, rotation and pan. Use mouseForce while held, scrollWheel with dx and dy, wait with seconds, type with text, press with return/delete, keyDown and keyUp with key, or look for a picture.",
                     "items": [
                         "type": "object",
                         "properties": [
-                            "do": ["type": "string", "enum": ["tap", "drag", "down", "move", "force", "up", "wait", "type", "press", "keyDown", "keyUp", "pinch", "mouseButtons", "mouseMove", "mouseForce", "scrollWheel", "hover", "look"]],
+                            "do": ["type": "string", "enum": ["tap", "drag", "down", "move", "force", "up", "cancel", "wait", "type", "press", "keyDown", "keyUp", "pinch", "mouseButtons", "mouseMove", "mouseForce", "scrollWheel", "hover", "look"]],
+                            "row": ["type": "integer", "minimum": 0, "maximum": 1_000_000, "description": "Zero-based repetition of view or from_view. Defaults to the first visible copy."],
+                            "to_row": ["type": "integer", "minimum": 0, "maximum": 1_000_000, "description": "Zero-based repetition of a drag’s to_view."],
                             "buttons": ["type": "array", "items": ["type": "string", "enum": ["left", "right", "middle"]],
                                         "uniqueItems": true, "maxItems": 3, "description": "All buttons held now. Use [] to release all."],
                             "dx": ["type": "number"], "dy": ["type": "number"],
@@ -1252,8 +1268,8 @@ public final class AgentServer {
              ["action": ["type": "string", "enum": ["start", "stop"]] as [String: Any]], required: ["action"]),
         tool("replay_interaction", "Replay recorded input or scripted steps on a fresh runtime without changing the Viewer.", traceInputs, readOnly: true),
         tool("watch_values", "Sample selected ports every frame during an isolated replay.", traceInputs, required: ["ports"], readOnly: true),
-        tool("gesture_trace", "Trace recognition, ownership, cancellation and handoff during replay.", traceInputs, readOnly: true),
-        tool("motion_trace", "Measure position, velocity, acceleration, overshoot and settling for numeric ports during replay.",
+        tool("gesture_trace", "Trace recognition, ownership, cancellation and handoff. Origami Gesture observers report following and stoppedFollowing by contact and row, separately from owners.", traceInputs, readOnly: true),
+        tool("motion_trace", "Measure velocity, acceleration, overshoot and settling for numbers, points (x/y) and sizes (width/height). Choose a row for repeated ports.",
              traceInputs, required: ["ports"], readOnly: true),
         tool("compare_motion", "Replay identical input against this prototype and a second variation, comparing selected ports.",
              traceInputs.merging(["other": variationArgument]) { $1 }, required: ["ports", "other"], readOnly: true),

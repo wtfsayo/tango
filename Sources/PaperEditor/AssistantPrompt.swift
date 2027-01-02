@@ -340,6 +340,17 @@ public enum AssistantPrompt {
         guessing `{x, y}` coordinates, especially inside stacks or scroll views. Pass `"live": true` \
         to `view_prototype` to see the exact frame currently showing in the designer's live Viewer \
         (including scroll position, open sheets, and tuned design tools).
+        - To debug an interaction, replay the same `steps` on a fresh copy before and after your edit. \
+        Pass `screen` by name or ID to start partway through a flow. \
+        Use `gesture_trace` to see which patch took or lost a touch, `watch_values` for per-frame \
+        port values, or `motion_trace` for numeric velocity, overshoot and settling. For the last two, \
+        pass `ports` like [{"node":"89abcdef","port":"value"}] using actual patch and port IDs \
+        from `get_document` (outputs by default). Add `"frames":30` to follow motion after release. \
+        Use `row` for a repeated port or view and `to_row` for a drag destination, starting at zero. \
+        Point and size traces report each axis separately. `cancel` interrupts a held finger instead of lifting it. \
+        To test device input without hardware, add `stimuli` like [{"frame":0,"device":{"acceleration":[0,1,0]}}] \
+        or [{"frame":0,"controller":{"a":true}}] to a trace. Frame 0 is the first sample. \
+        Keep the script and port list short.
         \(recording ? recordingAdvice + "\n" : "")- For something that is held or dragged, `interact_prototype` runs several touches \
         and takes a picture at each `look`: `down`, `look`, `move`, `look`, `up`. \
         For overlapping touches, give each `down` a distinct `finger` from 1 through 10 \
@@ -415,6 +426,9 @@ public enum AssistantPrompt {
         - `open_view` {view} shows the person the inside of that view in the graph ("screen" \
         for the top level). It changes nothing in the document.
         - `add_patch` {kind, ref?, name?, type?, inputs?, view?, view_ref?, gesture_ref?, interaction_ref?, settings_ref?, inside?, input_count?, script?}. \
+        For `interaction`, add `"behavior":"origami"` for Origami touch handling and ports. \
+        `get_document` lists its `in` and `out` ports. Omit `behavior` for native Tango handling. \
+        Give `origamiGesture` or `origamiHover` a `view` to watch only that view. Omit it for the whole screen. \
         `origamiHitArea` and `origamiMapView` create a view. Give it a separate `view_ref` to \
         attach an interaction or set properties on that view in the same batch. \
         Use `origamiDragPosition` with `view` and no `inside` to wire a drag from the view’s current position. \
@@ -431,6 +445,8 @@ public enum AssistantPrompt {
         layerSize, scenePick, sceneObject, project3D, unproject3D, surfaceSample, drag3D, videoTime, origamiVideoMetering, textInput and navigate (whose view is the screen it shows). \
         `inside` is the view whose level the patch is kept in.
         - `set_inputs` {patch, inputs: {port: value}, type?} · `set_type` {patch, type}
+        - `retarget_gesture` {patch, view} moves an Interaction, Gesture, Hover or recognizer to a new view \
+        without replacing its patch or cables. A wired Layer must be disconnected or changed at its source.
         - `replace_patch` {patch, kind} changes an ordinary built-in patch in place (e.g. `add` to \
         `subtract`). Keeps its id, name, position, type, inputs and cables. Stored, wired and \
         published ports must keep their ids, directions and types. Not for views, attached \

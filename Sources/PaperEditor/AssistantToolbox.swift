@@ -95,11 +95,30 @@ public struct AssistantToolbox {
         self.editName = editName
     }
 
+    static let traceNames = ["watch_values", "gesture_trace", "motion_trace"]
+
     public func call(_ name: String, input: [String: Any]) -> AssistantToolResult {
         // A drag or a color being picked is not an undo step yet. Close it first, so the
         // person's change and this one stay separate and in order.
         if ["edit_document", "undo", "redo", "mark_baseline", "get_changes"].contains(name) { store.finishInteractive() }
         switch name {
+        case let trace where Self.traceNames.contains(trace):
+            do {
+                // Saved input belongs to the external agent, even if a chat supplies a valid ID.
+                guard input["recording"] == nil else {
+                    throw Problem("Chat cannot replay recorded input. Pass scripted steps instead.")
+                }
+                guard input["document"] == nil, input["variation"] == nil else {
+                    throw Problem("Chat can only trace its own prototype. Omit document and variation.")
+                }
+                guard trace == "gesture_trace" || input["ports"] != nil else {
+                    throw Problem("Pass ports with the patch node and port IDs to inspect.")
+                }
+                let report = try InteractionReplay.run(trace, input: input, store: store, other: nil)
+                return AssistantToolResult(text: Self.json(report), summary: "Traced the interaction")
+            } catch {
+                return AssistantToolResult(text: "\(error)", isError: true, summary: "Could not trace the interaction")
+            }
         case let diagnostic where Self.diagnosticNames.contains(diagnostic):
             do {
                 let id = try input["scene"].map { try layerID($0, Batch()) }
@@ -229,10 +248,12 @@ public struct AssistantToolbox {
             if registry.definition(node.kind)?.isGeneric == true { patch["type"] = registry.valueType(for: node).rawValue }
             if !node.inputs.isEmpty { patch["inputs"] = Self.editableInputs(node) }
             if let source = node.origamiTextSource { patch["origami_text"] = source.mapValues(Self.plain) }
-            let scriptPorts = node.kind == PatchKind.javascript ? registry.ports(for: node) : nil
+            let origamiTouch = node.kind == PatchKind.interaction && node.origamiInteraction == true
+            if origamiTouch { patch["behavior"] = "origami" }
+            let customPorts = node.kind == PatchKind.javascript || origamiTouch ? registry.ports(for: node) : nil
             if node.origamiInputLimits != nil || node.origamiInputOptions != nil || node.origamiScript != nil {
                 var metadata: [String: [String: Any]] = [:]
-                for port in (scriptPorts ?? registry.ports(for: node)).inputs where port.type == .number {
+                for port in (customPorts ?? registry.ports(for: node)).inputs where port.type == .number {
                     var fields: [String: Any] = [:]
                     if let minimum = port.limits?.minimum { fields["min"] = minimum }
                     if let maximum = port.limits?.maximum { fields["max"] = maximum }
@@ -242,7 +263,7 @@ public struct AssistantToolbox {
                 if !metadata.isEmpty { patch["input_metadata"] = metadata }
             }
             if let count = registry.variableInputCount(for: node) { patch["input_count"] = count.count }
-            if let ports = scriptPorts {
+            if let ports = customPorts {
                 patch["in"] = ports.inputs.map { "\($0.id) (\($0.name)): \($0.type.rawValue)" }
                 patch["out"] = ports.outputs.map { "\($0.id) (\($0.name)): \($0.type.rawValue)" }
             }
@@ -410,6 +431,9 @@ public struct AssistantToolbox {
     // MARK: Looking
 
     private func view(_ input: [String: Any]) -> AssistantToolResult {
+        let row: Int?
+        do { row = try Self.targetRow(input, "row", allowed: input["view"] != nil && input["shots"] == nil && input["review"] == nil) }
+        catch { return AssistantToolResult(text: "\(error)", isError: true, summary: "Could not target the view") }
         if input["shots"] != nil || input["review"] != nil {
             do {
                 return try sceneShots(layerID(input["scene"], Batch()), input, start: startScreen(input))
@@ -471,7 +495,7 @@ public struct AssistantToolbox {
         if let targetView {
             let run = ViewerSnapshot.runDynamic(
                 of: document, assets: store.assets, registry: store.runtimeRegistry,
-                steps: [.tapView(store.runningID(targetView)), .concrete(.wait(seconds)), .concrete(.look)],
+                steps: [.tapView(store.runningID(targetView), row: row), .concrete(.wait(seconds)), .concrete(.look)],
                 startScreen: start, naming: ids.naming
             )
             if !run.missingViews.isEmpty {
@@ -559,7 +583,7 @@ public struct AssistantToolbox {
                     let id = ids.editor(running) ?? running
                     return store.document.layer(id)?.name ?? Self.short(id)
                 }.joined(separator: ", ")
-                told.append("could not find visible view(s): \(names)")
+                return bad("Could not find the requested view or loop row: \(names). Check frames on the current screen.")
             }
             pictures = run.bitmaps.compactMap { ViewerSnapshot.jpeg(from: $0) }
             if wantFrames { resolvedFrames = run.frames }
@@ -586,6 +610,19 @@ public struct AssistantToolbox {
     /// which is what every fresh run is made from; `told` names them as the person does.
     typealias Interaction = (steps: [ViewerSnapshot.DynamicStep], usesDynamic: Bool, told: [String])
 
+    private static func targetRow(_ input: [String: Any], _ key: String, allowed: Bool) throws -> Int? {
+        guard let value = input[key] else { return nil }
+        guard allowed else { throw Problem("Use \(key) only with \(key == "row" ? "view" : "to_view").") }
+        return try loopRow(value)
+    }
+
+    static func loopRow(_ value: Any) throws -> Int {
+        guard let raw = value as? NSNumber, let number = number(raw), let row = Int(exactly: number), row >= 0 else {
+            throw Problem("Row must be a whole number from 0 to 1000000.")
+        }
+        return row
+    }
+
     func interactionSteps(_ list: [[String: Any]]) throws -> Interaction {
         let mouseButtons: [String: MouseButtons] = ["left": .left, "right": .right, "middle": .middle]
         var buttons: MouseButtons = []
@@ -608,6 +645,14 @@ public struct AssistantToolbox {
             }
             let which = finger == 1 ? "finger" : finger == 2 ? "second finger" : "finger \(finger)"
             let action = step["do"] as? String
+            let row: Int?
+            let toRow: Int?
+            do {
+                let named = step["view"] != nil || (action == "drag" && step["from_view"] != nil)
+                let aimed = ["tap", "drag", "down", "move", "pinch", "mouseButtons", "mouseMove", "scrollWheel", "hover"]
+                row = try Self.targetRow(step, "row", allowed: named && aimed.contains(action ?? ""))
+                toRow = try Self.targetRow(step, "to_row", allowed: named && action == "drag" && step["to_view"] != nil)
+            } catch { throw Problem("Step \(index): \(error)") }
             let needed = action == "pinch" ? 2 : (action == "tap" || action == "drag" ? 1 : 0)
             guard down.count + needed <= ViewerSnapshot.fingerNumbers.count else {
                 throw Problem("Step \(index): lift a held finger first. At most 10 fingers can touch at once.")
@@ -625,10 +670,10 @@ public struct AssistantToolbox {
                     catch { throw Problem("Step \(index): \(error)") }
                     usesDynamic = true
                     steps.append(view(store.runningID(id)))
-                    told.append("\(description) at \"\(store.document.layer(id)?.name ?? "\(key)")\"")
+                    told.append("\(description) \(field) \"\(store.document.layer(id)?.name ?? "\(key)")\"")
                 } else if step["view"] == nil, let raw = step[field] as? [String: NSNumber], let at = Self.point(raw) {
                     steps.append(.concrete(point(at)))
-                    told.append("\(description) at \(Value.format(at.x)), \(Value.format(at.y))")
+                    told.append("\(description) \(field) \(Value.format(at.x)), \(Value.format(at.y))")
                 } else {
                     throw Problem("Step \(index): use either `\(field)` with finite numeric x and y or `view`.")
                 }
@@ -639,7 +684,7 @@ public struct AssistantToolbox {
                     do {
                         let id = try layerID(viewKey, lookup)
                         usesDynamic = true
-                        steps.append(.tapView(store.runningID(id)))
+                        steps.append(.tapView(store.runningID(id), row: row))
                         told.append("tapped \"\(store.document.layer(id)?.name ?? "\(viewKey)")\"")
                     } catch { throw Problem("Step \(index): \(error)") }
                 } else {
@@ -658,7 +703,8 @@ public struct AssistantToolbox {
                             throw Problem("Step \(index): drag with `view` needs `by` {x, y} or `to_view`.")
                         }
                         usesDynamic = true
-                        steps.append(.dragView(from: store.runningID(fromID), to: toID.map(store.runningID), by: by, seconds: seconds))
+                        steps.append(.dragView(from: store.runningID(fromID), to: toID.map(store.runningID), by: by,
+                                               seconds: seconds, row: row, toRow: toRow))
                         let fromName = store.document.layer(fromID)?.name ?? "\(viewKey)"
                         if let toID {
                             told.append("dragged \"\(fromName)\" to \"\(store.document.layer(toID)?.name ?? "view")\"")
@@ -678,7 +724,7 @@ public struct AssistantToolbox {
                     do {
                         let id = try layerID(viewKey, lookup)
                         usesDynamic = true
-                        steps.append(.downView(store.runningID(id), finger: finger))
+                        steps.append(.downView(store.runningID(id), finger: finger, row: row))
                         down.insert(finger)
                         told.append("\(which) down on \"\(store.document.layer(id)?.name ?? "\(viewKey)")\"")
                     } catch { throw Problem("Step \(index): \(error)") }
@@ -689,13 +735,12 @@ public struct AssistantToolbox {
                     told.append("\(which) down at \(Value.format(at.x)), \(Value.format(at.y))")
                 }
             case "move":
-                guard let to = Self.point(step["to"]) else { throw Problem("Step \(index): move needs to {x, y}.") }
                 guard down.contains(finger) else {
                     throw Problem("Step \(index): move needs a finger that is down. Use {do:\"down\", at} first.")
                 }
                 let seconds = Self.number(step["seconds"]) ?? 0.3
-                steps.append(.concrete(.move(to: to, seconds: seconds, finger: finger)))
-                told.append("moved the \(which) to \(Value.format(to.x)), \(Value.format(to.y))")
+                try pointerStep("moved the \(which)", field: "to", point: { .move(to: $0, seconds: seconds, finger: finger) },
+                                view: { .moveView($0, seconds: seconds, finger: finger, row: row) })
             case "force":
                 guard down.contains(finger) else {
                     throw Problem("Step \(index): finger \(finger) must be down before changing its force.")
@@ -706,12 +751,13 @@ public struct AssistantToolbox {
                 }
                 steps.append(.concrete(.force(value, finger: finger)))
                 told.append("set the force of \(which) to \(Value.format(value))")
-            case "up":
+            case "up", "cancel":
                 guard down.remove(finger) != nil else {
                     throw Problem("Step \(index): finger \(finger) must be down before lifting it.")
                 }
-                steps.append(.concrete(.up(finger: finger)))
-                told.append("\(which) lifted")
+                let cancel = action == "cancel"
+                steps.append(.concrete(cancel ? .cancel(finger: finger) : .up(finger: finger)))
+                told.append(cancel ? "\(which) cancelled" : "\(which) lifted")
             case "wait":
                 let seconds = Self.number(step["seconds"]) ?? 1
                 steps.append(.concrete(.wait(seconds)))
@@ -754,7 +800,7 @@ public struct AssistantToolbox {
                     do {
                         let id = try layerID(viewKey, lookup)
                         usesDynamic = true
-                        steps.append(.pinchView(store.runningID(id), scale: scale, rotation: rotation, seconds: seconds, pan: pan))
+                        steps.append(.pinchView(store.runningID(id), scale: scale, rotation: rotation, seconds: seconds, pan: pan, row: row))
                         told.append("pinched \"\(store.document.layer(id)?.name ?? "\(viewKey)")\" to \(Value.format(scale))×")
                     } catch { throw Problem("Step \(index): \(error)") }
                 } else {
@@ -774,14 +820,14 @@ public struct AssistantToolbox {
                     }
                 }
                 try pointerStep(names.isEmpty ? "released the mouse" : "held \(names.joined(separator: " + "))",
-                                point: { .mouseButtons(buttons, at: $0) }, view: { .mouseButtonsView(buttons, $0) })
+                                point: { .mouseButtons(buttons, at: $0) }, view: { .mouseButtonsView(buttons, $0, row: row) })
             case "mouseMove":
                 guard !buttons.isEmpty else { throw Problem("Step \(index): hold a mouse button before moving it, or use hover.") }
                 guard let seconds = step["seconds"] == nil ? 0.3 : numeric("seconds"), seconds >= 0 else {
                     throw Problem("Step \(index): mouseMove seconds must be a finite nonnegative number.")
                 }
                 try pointerStep("moved the mouse", field: "to", point: { .mouseMove(to: $0, seconds: seconds) },
-                                view: { .mouseMoveView($0, seconds: seconds) })
+                                view: { .mouseMoveView($0, seconds: seconds, row: row) })
             case "mouseForce":
                 guard !buttons.isEmpty else { throw Problem("Step \(index): hold a mouse button before changing its force.") }
                 guard let value = numeric("value"), ViewerSnapshot.forceRange.contains(value) else {
@@ -795,13 +841,13 @@ public struct AssistantToolbox {
                 }
                 try pointerStep("scrolled by \(Value.format(dx)), \(Value.format(dy))",
                                 point: { .scrollWheel(dx: dx, dy: dy, at: $0) },
-                                view: { .scrollWheelView(dx: dx, dy: dy, at: $0) })
+                                view: { .scrollWheelView(dx: dx, dy: dy, at: $0, row: row) })
             case "hover":
                 if let viewKey = step["view"] {
                     do {
                         let id = try layerID(viewKey, lookup)
                         usesDynamic = true
-                        steps.append(.hoverView(store.runningID(id)))
+                        steps.append(.hoverView(store.runningID(id), row: row))
                         told.append("hovered \"\(store.document.layer(id)?.name ?? "\(viewKey)")\"")
                     } catch { throw Problem("Step \(index): \(error)") }
                 } else {
@@ -814,7 +860,7 @@ public struct AssistantToolbox {
                 steps.append(.concrete(.look))
                 told.append("picture \(lookCount)")
             default:
-                throw Problem("Step \(index): `do` must be tap, drag, down, move, force, up, wait, type, press, keyDown, keyUp, pinch, mouseButtons, mouseMove, mouseForce, scrollWheel, hover or look.")
+                throw Problem("Step \(index): `do` must be tap, drag, down, move, force, up, cancel, wait, type, press, keyDown, keyUp, pinch, mouseButtons, mouseMove, mouseForce, scrollWheel, hover or look.")
             }
         }
         if steps.last != .concrete(.look) {
@@ -1752,6 +1798,11 @@ public struct AssistantToolbox {
 
         case "add_patch":
             let kind = try text(operation, "kind")
+            if let behavior = operation["behavior"] {
+                guard kind == PatchKind.interaction, behavior as? String == "origami" else {
+                    throw Problem("Only interaction accepts behavior. Use origami or omit behavior for Tango’s native gestures.")
+                }
+            }
             let id: NodeID
             let addsView = kind == OrigamiMapView.kind || kind == OrigamiHitArea.kind
             var drag: DocumentStore.ViewDrag?
@@ -1820,7 +1871,8 @@ public struct AssistantToolbox {
                 id = added.position
                 if let interactionRef { batch.bind(interactionRef, to: added.interaction, in: \.nodes) }
                 focus(on: layer, batch)
-            } else if DocumentStore.touchPatchKinds.contains(kind) {
+            } else if DocumentStore.touchPatchKinds.contains(kind)
+                        || (operation["view"] != nil && (kind == "origamiGesture" || kind == "origamiHover")) {
                 guard operation["view"] != nil else { throw Problem("A \(kind) patch needs a \"view\" to attach to.") }
                 let layer = try layerID(operation["view"], batch)
                 if let needed = DocumentStore.viewKind(for: kind), let target = store.document.layer(layer), !DocumentStore.fits(kind, target) {
@@ -1879,9 +1931,11 @@ public struct AssistantToolbox {
             if resolvedPosition != nil { batch.placed.insert(id) }
             let resolvedName = operation["name"] as? String
             let resolvedSource = operation["source"] as? String
-            if resolvedHome.set || resolvedPosition != nil || resolvedName != nil || resolvedSource != nil {
+            let origamiTouch = operation["behavior"] != nil
+            if resolvedHome.set || resolvedPosition != nil || resolvedName != nil || resolvedSource != nil || origamiTouch {
                 store.apply("Configure Patch") { document in
                     document.graph.update(id) { patch in
+                        if origamiTouch { patch.origamiInteraction = true }
                         if resolvedHome.set { patch.home = resolvedHome.value }
                         if let resolvedPosition { patch.position = resolvedPosition }
                         if let resolvedName {
@@ -1901,6 +1955,10 @@ public struct AssistantToolbox {
                 try setScript(script, of: id)
             }
             if kind != "scroll" { try setInputs(operation["inputs"], of: id, batch) }
+            if operation["view"] != nil, kind == "origamiGesture" || kind == "origamiHover" || origamiTouch,
+               try node(id).inputs[OrigamiLayerTarget.port] != nil {
+                throw Problem("Choose the target with view or the Layer input, not both.")
+            }
             if let drag {
                 // A stored Enable on origami.Drag initializes both halves of the gesture.
                 if let enabled = try node(id).inputs["enabled"] {
@@ -1963,6 +2021,34 @@ public struct AssistantToolbox {
             let id = try nodeID(operation["patch"], batch)
             guard try node(id).kind == PatchKind.javascript else { throw Problem("Only a javascript patch has a script.") }
             try setScript(try text(operation, "script"), of: id)
+
+        case "retarget_gesture":
+            guard operation.keys.allSatisfy({ ["op", "patch", "view"].contains($0) }) else {
+                throw Problem("retarget_gesture takes only patch and view.")
+            }
+            let patch = try node(nodeID(operation["patch"], batch))
+            guard patch.isCoordinatedGesture || [PatchKind.interaction, "hover", "origamiGesture", "origamiHover"].contains(patch.kind) else {
+                throw Problem("Choose an Interaction, Gesture, Hover or a gesture recognizer.")
+            }
+            let layer = try layerID(operation["view"], batch)
+            let input = OrigamiLayerTarget.port
+            let hasLayer = patch.editableLayerTarget(input) != nil
+            if hasLayer, store.cableSource(into: PortRef(node: patch.id, port: input)) != nil {
+                throw Problem("A cable sets Layer. Change its source or disconnect it before retargeting.")
+            }
+            let document = store.document
+            let parent = document.screen.parent(of: layer)?.id ?? document.screen.id
+            if !document.shows(patch, in: document.container(parent)),
+               document.graph.nodes.contains(where: { $0.published?.contains { $0.inner.node == patch.id } == true }) {
+                throw Problem("This gesture has published ports. Choose a view at the same level or unpublish those ports first.")
+            }
+            store.apply("Retarget Gesture") { document in
+                document.graph.update(patch.id) {
+                    $0.layerID = layer
+                    $0.home = nil
+                    if hasLayer { $0.inputs[input] = nil }
+                }
+            }
 
         case "replace_patch":
             guard operation.keys.allSatisfy({ $0 == "op" || $0 == "patch" || $0 == "kind" }) else {

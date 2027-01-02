@@ -495,15 +495,23 @@ enum EventStream {
 /// What is sent: plain functions, so tests read them without a network.
 enum ChatRequest {
     /// The assistant's built-in tools, from the schemas outside agents are given
-    /// (`AgentServer.tools`), without the argument that picks a document.
+    /// (`AgentServer.tools`), scoped to this chat’s prototype and scripted input.
     static let tools: [(name: String, description: String, parameters: Any)] = {
-        let names = ["get_document", "edit_document", "view_prototype", "interact_prototype", "undo", "redo"] + AssistantToolbox.diagnosticNames
+        let names = ["get_document", "edit_document", "view_prototype", "interact_prototype", "undo", "redo"]
+            + AssistantToolbox.diagnosticNames + AssistantToolbox.traceNames
         var list: [(name: String, description: String, parameters: Any)] = AgentServer.tools.compactMap { tool in
             guard let name = tool["name"] as? String, names.contains(name),
                   var schema = tool["inputSchema"] as? [String: Any] else { return nil }
             var properties = schema["properties"] as? [String: Any] ?? [:]
             properties["document"] = nil
             properties["variation"] = nil
+            if AssistantToolbox.traceNames.contains(name) {
+                properties["recording"] = nil
+                if var steps = properties["steps"] as? [String: Any] {
+                    steps["description"] = "Scripted interact_prototype steps on a fresh copy of this prototype."
+                    properties["steps"] = steps
+                }
+            }
             schema["properties"] = properties
             // The assistant has no get_reference: what it holds is in its instructions.
             let description = (tool["description"] as? String ?? "").replacingOccurrences(of: "get_reference", with: "your instructions")
@@ -532,7 +540,7 @@ enum ChatRequest {
         tools(agents: agents, questions: questions).map { ["name": $0.name, "description": $0.description, "inputSchema": $0.parameters] }
     }
 
-    /// The tools of a chat: the seven, the one for asking the person when someone is there to
+    /// The tools of a chat: the built-ins, the one for asking the person when someone is there to
     /// answer, and those for handing work to agents when it may.
     static func tools(agents: Bool, questions: Bool = false) -> [(name: String, description: String, parameters: Any)] {
         tools + (questions ? [QuestionTool.tool] : []) + (agents ? AgentTools.tools : [])
