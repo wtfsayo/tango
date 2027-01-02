@@ -1784,7 +1784,7 @@ public final class LayerRenderer {
             ? OrigamiBlendMode(node.value(.blendMode)).compositingFilter : nil
         if layer.compositingFilter as? String != filter { layer.compositingFilter = filter }
         #endif
-        if layer.contentsScale != scaleFactor {
+        if node.kind != .image, layer.contentsScale != scaleFactor {
             layer.contentsScale = scaleFactor
             // Text keeps the picture it made at the old density, and inside a shader view,
             // which is drawn off screen, nothing makes it draw another: on iOS it then
@@ -1969,10 +1969,20 @@ public final class LayerRenderer {
         case .image:
             let name = node.value(.image).textValue
             let image = name.isEmpty ? nil : imageProvider?(name)
+            // DRViewRenderer passes the picture's scale to configureDefaultLayerPropertiesForLayer.
+            // Core Animation uses rasterizationScale for an intermediate 3D surface even
+            // without shouldRasterize. Changing contentsScale alone leaves that surface at 1×.
+            var activeScale = scaleFactor
+            if node.origamiTransform, image != nil, let scale = imageScales?[name] ?? imageScaleProvider?(name),
+               scale.isFinite, scale > 0 {
+                activeScale = CGFloat(scale)
+            }
+            if layer.contentsScale != activeScale { layer.contentsScale = activeScale }
+            let rasterScale = node.origamiTransform ? activeScale : 1
+            if layer.rasterizationScale != rasterScale { layer.rasterizationScale = rasterScale }
             let mode = node.value(.contentMode).textValue
             if let image, node.origamiTransform, mode == "Tile", let picture = layer as? ImageLayer {
-                let scale = imageScales?[name] ?? imageScaleProvider?(name) ?? 0
-                picture.tile(image, scale: scale.isFinite && scale > 0 ? CGFloat(scale) : scaleFactor)
+                picture.tile(image, scale: activeScale, displayScale: scaleFactor)
             } else {
                 (layer as? ImageLayer)?.clearTile()
                 layer.contents = image

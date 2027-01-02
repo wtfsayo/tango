@@ -30,6 +30,36 @@ import PaperModel
         #expect(renderer.layer(for: a.id) == nil)
     }
 
+    @Test func projectedImageTracksAssetScaleAcrossPictureChanges() throws {
+        let renderer = LayerRenderer()
+        renderer.contentsScale = 1
+        let context = try #require(CGContext(data: nil, width: 12, height: 12, bitsPerComponent: 8,
+                                            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let picture = try #require(context.makeImage())
+        renderer.imageProvider = { _ in picture }
+        renderer.imageScaleProvider = { $0 == "snapshot" ? 3 : nil }
+        var image = Layer(kind: .image, properties: [.rotationY: .number(-180)])
+        image.origamiTransform = true
+        var screen = Layer(kind: .screen, children: [image])
+        screen.origamiImageScales = ["asset.png": 2]
+        func draw(_ name: String, contents: CGFloat, raster: CGFloat) throws {
+            screen.children[0].set(.image, .text(name))
+            renderer.render(ResolvedLayer(screen))
+            let layer = try #require(renderer.layer(for: image.id))
+            #expect(layer.contentsScale == contents)
+            #expect(layer.rasterizationScale == raster)
+            #expect(!layer.shouldRasterize)
+        }
+        try draw("asset.png", contents: 2, raster: 2)
+        try draw("snapshot", contents: 3, raster: 3)
+        try draw("other.png", contents: 1, raster: 1)
+        renderer.contentsScale = 3
+        try draw("asset.png", contents: 2, raster: 2)
+        screen.children[0].origamiTransform = false
+        try draw("asset.png", contents: 3, raster: 1)
+    }
+
     @Test func importedViewfinderShowsCameraFramesWithoutMoviePlaceholders() throws {
         let renderer = LayerRenderer()
         let context = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8,

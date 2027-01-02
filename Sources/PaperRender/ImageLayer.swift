@@ -12,20 +12,20 @@ nonisolated final class ImageLayer: CALayer {
 
     func clearTile() { source = nil }
 
-    func tile(_ image: CGImage, scale: CGFloat) {
+    func tile(_ image: CGImage, scale: CGFloat, displayScale: CGFloat) {
         // Origami plays a picture's frames only outside Tile (DRViewRenderer.mm:1131).
         stopAnimating()
-        guard image !== source || scale != sourceScale || size != bounds.size || density != contentsScale else { return }
+        guard image !== source || scale != sourceScale || size != bounds.size || density != displayScale else { return }
         source = image
         sourceScale = scale
         size = bounds.size
-        density = contentsScale
+        density = displayScale
         contentsGravity = .resize
         contents = nil
         guard size.width > 0, size.height > 0 else { return }
 
-        // DRViewRenderer divides pixel dimensions by the picture's scale, not the
-        // display's. Bound the backing bitmap independently of that point-space period.
+        // The asset scale sets the repeat period. Draw the pattern at display density
+        // so a snapshot doesn't resample the whole bitmap across tile boundaries.
         let tile = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
         let rasterScale = min(density, 4096 / max(size.width, size.height))
         let width = (size.width * rasterScale).rounded(.up), height = (size.height * rasterScale).rounded(.up)
