@@ -111,13 +111,18 @@ public struct Port: Sendable, Hashable, Identifiable {
     public let type: PortType
     public let defaultValue: Value
     public let options: [String]
+    /// For a number input: what an edit of its value may be. Nothing clamps what it holds
+    /// or what arrives on it.
+    public let limits: PortLimits?
 
-    public init(id: String, name: String, type: PortType, defaultValue: Value? = nil, options: [String] = []) {
+    public init(id: String, name: String, type: PortType, defaultValue: Value? = nil, options: [String] = [],
+                limits: PortLimits? = nil) {
         self.id = id
         self.name = name
         self.type = type
         self.defaultValue = defaultValue?.coerced(to: type) ?? Value.defaultValue(for: type)
         self.options = options
+        self.limits = limits
     }
 }
 

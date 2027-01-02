@@ -185,12 +185,40 @@ package struct OrigamiOrigin: Codable, Hashable, Sendable {
     }
 }
 
+/// Numeric editing limits. Importing, reading and wiring a value never changes it.
+public struct PortLimits: Codable, Hashable, Sendable {
+    public let minimum: Double?
+    public let maximum: Double?
+
+    /// nil for no limit at all, or a minimum above the maximum: no number could satisfy
+    /// both. A bound that is not finite is no bound (JSON could not save it).
+    public init?(minimum: Double?, maximum: Double?) {
+        let minimum = minimum.flatMap { $0.isFinite ? $0 : nil }
+        let maximum = maximum.flatMap { $0.isFinite ? $0 : nil }
+        guard minimum != nil || maximum != nil else { return nil }
+        if let minimum, let maximum, minimum > maximum { return nil }
+        self.minimum = minimum
+        self.maximum = maximum
+    }
+
+    /// Synthesized decoding can bypass the initializer on a hand-edited document.
+    package var checked: PortLimits? { PortLimits(minimum: minimum, maximum: maximum) }
+
+    /// The number an edit keeps: below the minimum it is the minimum, else above the
+    /// maximum the maximum (type_info.cpp `_castValueToTypeHelper`).
+    public func clamp(_ number: Double) -> Double {
+        if let minimum, number < minimum { return minimum }
+        if let maximum, number > maximum { return maximum }
+        return number
+    }
+}
+
 /// One patch placed in a graph.
 public struct PatchNode: Codable, Identifiable, Hashable, Sendable {
     public var id: NodeID
     /// Registry key of the patch definition.
     public var kind: String {
-        didSet { if kind != oldValue { origamiInputOptions = nil } }
+        didSet { if kind != oldValue { origamiInputOptions = nil; origamiInputLimits = nil } }
     }
     /// Location in the Patch Editor.
     public var position: Point2
@@ -200,10 +228,12 @@ public struct PatchNode: Codable, Identifiable, Hashable, Sendable {
     public var inputs: [String: Value]
     /// The chosen type for patches that work on several types (Transition, If, ...).
     public var valueType: PortType? {
-        didSet { if valueType != oldValue { origamiInputOptions = nil } }
+        didSet { if valueType != oldValue { origamiInputOptions = nil; origamiInputLimits = nil } }
     }
     /// Labels for zero-based numeric inputs on the imported patch's original interface.
     package var origamiInputOptions: [String: [String]]?
+    /// The limits number inputs had on the imported patch's original interface, by port id.
+    package var origamiInputLimits: [String: PortLimits]?
     /// The layer this patch is bound to: the view it is, or the view it attaches to.
     public var layerID: LayerID?
     /// Origami also delivers a child's touch to interactions on its ancestor path.

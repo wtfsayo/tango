@@ -10,6 +10,27 @@ private struct RepeatingPulseWindow: Sendable {
     var lastPulseTime = 0.0
 }
 
+// SwitchPatch.cpp: simultaneous pulses are exclusive, in port order.
+private func prioritySwitch(_ current: Bool, flip: Bool = false, turnOn: Bool, turnOff: Bool) -> Bool {
+    if flip { return !current }
+    if turnOn { return true }
+    if turnOff { return false }
+    return current
+}
+
+// ProgressPatch::evaluate treats even a nonzero span below epsilon as empty.
+private func sourceProgress(_ value: Double, from start: Double, to end: Double) -> Double {
+    let span = end - start
+    return abs(span) < .ulpOfOne ? 0 : ((value - start) / span).clampedFinite
+}
+
+private struct PeekPopSignals: Sendable {
+    var peek = false
+    var release = false
+    var pop = false
+    var reset = false
+}
+
 extension PatchDefinition {
     package static func origamiRandom(unitSample: @escaping @Sendable () -> Double) -> PatchDefinition {
         PatchDefinition(kind: "origamiRandom", name: "Random", category: .math,
@@ -29,6 +50,44 @@ extension PatchDefinition {
 
 // Origami compatibility patches (product spec 7.2 and 7.9).
 extension StandardPatches {
+    // origami.PeekPop.diamond/graph: the published ports (tags 10–14, 20–23) feed
+    // two Switches and two Progress → Clip paths, with no delay or feedback.
+    private static let origamiPeekPop = PatchDefinition(kind: "origamiPeekPop", name: "Peek Pop", category: .input,
+        summary: "Turns pressure into a preview and a deeper press, with progress for each stage.",
+        inputs: [
+            PortSpec("enablePop", "Enable Pop", .bool, .bool(true)),
+            PortSpec("force", "Force", .number),
+            PortSpec("reset", "Reset", .bool),
+            PortSpec("peekForce", "Peek Force", .number, .number(3)),
+            PortSpec("popForce", "Pop Force", .number, .number(6.65)),
+        ],
+        outputs: [
+            PortSpec("peekProgress", "Peek Progress", .number),
+            PortSpec("poppedProgress", "Popped Progress", .number),
+            PortSpec("peeking", "Peeking", .bool),
+            PortSpec("popped", "Popped", .bool),
+        ]
+    ) { ctx in
+        let force = ctx.number(1), reset = ctx.bool(2)
+        let peekForce = ctx.number(3), popForce = ctx.number(4)
+        // Detect edges *after* the And gates. Enabling Pop under a held press
+        // can pop, and releasing Reset at zero force can end a peek.
+        let previous = ctx.state(as: PeekPopSignals.self) ?? PeekPopSignals()
+        let now = PeekPopSignals(peek: force > peekForce, release: force <= 0 && !reset,
+                                 pop: force > popForce && ctx.bool(0), reset: reset)
+        let peeking = prioritySwitch(ctx.outputs[2].boolValue, turnOn: now.peek && !previous.peek,
+                                     turnOff: now.release && !previous.release)
+        let popped = prioritySwitch(ctx.outputs[3].boolValue, turnOn: now.pop && !previous.pop,
+                                    turnOff: now.reset && !previous.reset)
+        ctx.state = now
+
+        // The stock graph starts Peek at 1, and only Peek passes through Max with its switch.
+        ctx.outputs[0] = .number(peeking ? 1 : sourceProgress(force, from: 1, to: peekForce).clampedFinite(0...1))
+        ctx.outputs[1] = .number(sourceProgress(force, from: peekForce, to: popForce).clampedFinite(0...1))
+        ctx.outputs[2] = .bool(peeking)
+        ctx.outputs[3] = .bool(popped)
+    }
+
     static let origamiSignals: [PatchDefinition] = [
         PatchDefinition(kind: "origamiDoubleTap", name: "Tap Sequence", category: .input,
             summary: "Reports one or more taps after the last tap’s delay expires.",
@@ -59,6 +118,7 @@ extension StandardPatches {
             ctx.outputs[0] = .bool(held)
             ctx.wantsNextFrame = ctx.bool(0) && !held
         },
+        origamiPeekPop,
         PatchDefinition(kind: "origamiSample", name: "Sample While On", category: .state,
             summary: "Tracks the input while Sample is on and holds the last value on release.",
             inputs: [.generic("value", "Value"), PortSpec("sample", "Sample", .bool), PortSpec("reset", "Reset", .pulse)],
@@ -93,9 +153,8 @@ extension StandardPatches {
             inputs: [PortSpec("flip", "Flip", .pulse), PortSpec("turnOn", "Turn On", .pulse), PortSpec("turnOff", "Turn Off", .pulse)],
             outputs: [PortSpec("on", "On / Off", .bool)]
         ) { ctx in
-            if ctx.pulse(0) { ctx.outputs[0] = .bool(!ctx.outputs[0].boolValue) }
-            else if ctx.pulse(1) { ctx.outputs[0] = .bool(true) }
-            else if ctx.pulse(2) { ctx.outputs[0] = .bool(false) }
+            ctx.outputs[0] = .bool(prioritySwitch(ctx.outputs[0].boolValue, flip: ctx.pulse(0),
+                                                  turnOn: ctx.pulse(1), turnOff: ctx.pulse(2)))
         },
         PatchDefinition(kind: "origamiOptionSwitch", name: "Option Switch", category: .state,
             summary: "Remembers the selected option. When several inputs pulse together, the first wins.",
@@ -209,6 +268,14 @@ extension StandardPatches {
             } else {
                 ctx.outputs[0] = ScalarMath.components(ctx.inputs[3], ctx.inputs[1], blend)
             }
+        },
+        PatchDefinition(kind: "origamiProgress", name: "Progress", category: .math,
+            summary: "Measures a value relative to the start and end of a range.",
+            inputs: [PortSpec("value", "Value", .number), PortSpec("start", "Start Value", .number),
+                     PortSpec("end", "End Value", .number, .number(1))],
+            outputs: [PortSpec("progress", "Progress", .number)]
+        ) { ctx in
+            ctx.outputs[0] = .number(sourceProgress(ctx.number(0), from: ctx.number(1), to: ctx.number(2)))
         },
         PatchDefinition(kind: "origamiReverseProgress", name: "Reverse Progress", category: .math,
             summary: "Subtracts progress from one.", inputs: [PortSpec("progress", "Progress", .number)],

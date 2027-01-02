@@ -12,7 +12,7 @@ nonisolated extension OrigamiImport.SourceProfile {
               let color = CGColor(colorSpace: Self.sourceSpace, components: [value.red, value.green, value.blue, value.alpha]),
               let rgb = color.converted(to: Self.targetSpace, intent: .relativeColorimetric, options: nil)?.components
         else { return value }
-        return ColorValue(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: value.alpha)
+        return ColorValue(red: rgb[0], green: rgb[1], blue: rgb[2], fromDisplayP3: value)
     }
 }
 
@@ -91,6 +91,26 @@ nonisolated struct OrigamiFlatbuffer {
         let value = Double(bitPattern: try uint(offset, 8))
         guard value.isFinite else { throw OrigamiImport.Error.invalidGraph }
         return value
+    }
+
+    /// TypeInfoF slots 2 and 3 are independent optional ValueF tables (foundation/schemas/type_info.fbs).
+    /// Only FLOAT and INTEGER are scalar number inputs (type_info.cpp, castValueToType).
+    func limitInfo(_ info: Int?, type: UInt64?) throws -> Int? {
+        guard let info, type == 0 || type == 6, try field(info, 2) != nil || field(info, 3) != nil else { return nil }
+        return info
+    }
+
+    func inputLimits(_ info: Int) throws -> PortLimits? {
+        func number(_ slot: Int) throws -> Double? {
+            guard let value = try table(info, slot) else { return nil }
+            // ValueF defaults to FLOAT zero. Never interpret a dimension or a vector as a scalar.
+            switch try scalar(value, 0, 1) {
+            case 0: return Double(bitPattern: try scalar(value, 1, 8))
+            case 6: return Double(Int64(bitPattern: try scalar(value, 7, 8)))
+            default: return nil
+            }
+        }
+        return try PortLimits(minimum: number(2), maximum: number(3))
     }
 
     func selectedDevice(_ patch: Int) throws -> String? {

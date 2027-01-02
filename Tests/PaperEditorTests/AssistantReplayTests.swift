@@ -39,6 +39,7 @@ import PaperModel
         let scripts: [[ViewerSnapshot.Step]] = [
             [.drag(from: start, to: end, seconds: 2)],
             [.wait(0.13), .down(start), .move(to: end, seconds: 2), .up()],
+            [.mouseButtons(.right, at: start), .mouseMove(to: end, seconds: 2), .mouseButtons([], at: end)],
             [.pinch(at: start, scale: 2, rotation: 90, seconds: 2, pan: end)],
         ]
         let tree = Runtime(document: cardStore().runtimeDocument).resolved
@@ -67,6 +68,21 @@ import PaperModel
         #expect(result.text.contains("Scripted touches at 0.500s: (58, 200)"))
         let review = try await clip.review(["review": [0.2]])
         #expect(review.text.contains("Scripted touches at 0.200s: (22, 200)"))
+    }
+
+    @Test func recordingTracksTheDesktopPointerWithoutInventingAFinger() async throws {
+        let steps: [[String: Any]] = [
+            ["do": "mouseButtons", "buttons": ["right"], "view": "Button"],
+            ["do": "mouseForce", "value": 3],
+            ["do": "mouseMove", "to": ["x": 50, "y": 60], "seconds": 0.1],
+            ["do": "scrollWheel", "dx": 0, "dy": 2, "at": ["x": 30, "y": 20]],
+        ]
+        let recording = try AssistantRecording(store: playground(), input: ["steps": steps, "seconds": 0.3, "samples": 2])
+        let (result, clip) = try await recording.run()
+        #expect(result.text.contains("Scripted pointer at 0.300s: (30, 20)"))
+        #expect(clip.frames.allSatisfy { $0.scriptedFingers.isEmpty })
+        let review = try await clip.review(["review": [1.0 / 30]])
+        #expect(review.text.contains("Scripted pointer at 0.033s: (200, 200)"))
     }
 
     @Test func recordingReturnsTimedFramesAndKeepsTheMovieInChat() async throws {
@@ -816,6 +832,182 @@ import PaperModel
         #expect(view.runtime.resolved.children.first { $0.name == "Button" }?.position.y == 600)
     }
 
+    @Test func desktopButtonsMoveTogetherShareForceAndReleaseWithoutTouching() throws {
+        let mouse = PatchNode(kind: "origamiMouse"), touches = PatchNode(kind: "origamiTouches")
+        let document = PaperModel.Document(graph: Graph(nodes: [mouse, touches]))
+        let store = DocumentStore(package: .init(document: document))
+        let parsed = try AssistantToolbox(store: store).interactionSteps([
+            ["do": "mouseButtons", "buttons": ["middle", "right", "left"], "at": ["x": 20, "y": 10]],
+            ["do": "mouseForce", "value": 2.5],
+            ["do": "mouseMove", "view": "screen", "seconds": 2 * frame], ["do": "look"],
+            ["do": "mouseButtons", "buttons": ["right", "middle"], "at": ["x": 40, "y": 50]], ["do": "look"],
+            ["do": "mouseButtons", "buttons": ["middle"], "view": "screen"], ["do": "look"],
+            ["do": "mouseButtons", "buttons": [], "at": ["x": 20, "y": 10]], ["do": "look"],
+            ["do": "mouseButtons", "buttons": ["left"], "view": "screen"],
+        ])
+        let runtime = Runtime(document: document)
+        runtime.tick(dt: frame)
+        let center = Point2(x: runtime.resolved.size.width / 2, y: runtime.resolved.size.height / 2)
+        var playback = ViewerSnapshot.Playback(steps: parsed.steps, limit: 1)
+        var samples: [[String]] = [], positions: [Value?] = [], pressures: [[Value?]] = []
+        var firstButtons: [[String]] = []
+        var inputs: [[InputEvent]] = []
+        while let beat = playback.next(in: runtime.resolved) {
+            switch beat {
+            case let .frame(input):
+                inputs.append(input.events)
+                #expect(input.fingers.isEmpty)
+                for event in input.events { runtime.send(event) }
+                runtime.tick(dt: frame)
+                if inputs.count == 3 {
+                    #expect(input.resting == Point2(x: 10 + center.x / 2, y: 5 + center.y / 2))
+                }
+            case .look:
+                guard case let .array(entries)? = runtime.outputValue(.init(node: touches.id, port: "touches")) else {
+                    Issue.record("Missing desktop touches")
+                    return
+                }
+                let rows = entries.compactMap { entry -> [String: Value]? in
+                    guard case let .object(fields) = entry else { return nil }
+                    return fields
+                }
+                samples.append(rows.compactMap { $0["button"]?.textValue })
+                pressures.append(rows.map { $0["force"] })
+                firstButtons.append(["left", "right", "middle"].filter {
+                    runtime.outputValue(.init(node: mouse.id, port: $0)) == .bool(true)
+                })
+                positions.append(runtime.outputValue(.init(node: mouse.id, port: "position")))
+            }
+        }
+        #expect(samples == [["Left", "Right", "Middle"], ["Right", "Middle"], ["Middle"], [], ["Left"]])
+        #expect(firstButtons == [["left"], ["right"], ["middle"], [], ["left"]])
+        let force: Value = .number(2.5)
+        #expect(pressures == [[force, force, force], [force, force], [force], [], [nil]])
+        #expect(positions == [.point(.zero), .point(Point2(x: 40, y: 50) - center), .point(.zero),
+                              .point(Point2(x: 20, y: 10) - center), .point(.zero)])
+        #expect(timeline(ViewerSnapshot.beats(for: playback.resolved, paced: true)) == inputs)
+    }
+
+    @Test func locatedWheelReachesMouseForOneFrameAndPansOnlyTheMapUnderIt() throws {
+        let store = DocumentStore()
+        let map = store.addPatch(OrigamiMapView.kind)
+        let mouse = store.addPatch("origamiMouse")
+        let parsed = try AssistantToolbox(store: store).interactionSteps([
+            ["do": "scrollWheel", "view": "Map View", "dx": -3.5, "dy": 12], ["do": "look"],
+            ["do": "wait", "seconds": frame], ["do": "look"],
+            ["do": "scrollWheel", "at": ["x": -10, "y": -10], "dx": 0, "dy": -4],
+        ])
+        let runtime = Runtime(document: store.runtimeDocument, registry: store.runtimeRegistry)
+        for _ in 0..<4 { runtime.tick(dt: frame) }
+        func center() -> Value? { runtime.outputValue(.init(node: map, port: "visibleCenter")) }
+        let prior = try #require(center())
+        var playback = ViewerSnapshot.Playback(steps: parsed.steps, limit: 1)
+        var centers: [Value] = [], velocities: [Value?] = []
+        while let beat = playback.next(in: runtime.resolved) {
+            switch beat {
+            case let .frame(input):
+                for event in input.events { runtime.send(event) }
+                runtime.tick(dt: frame)
+            case .look:
+                centers.append(try #require(center()))
+                velocities.append(runtime.outputValue(.init(node: mouse, port: "scrollVelocity")))
+            }
+        }
+        let moved = try #require(centers.first)
+        #expect(moved.pointValue.x > prior.pointValue.x)
+        #expect(centers == [moved, moved, moved])
+        #expect(velocities == [.point(Point2(x: -3.5, y: 12)), .point(.zero), .point(Point2(x: 0, y: -4))])
+        #expect(events(ViewerSnapshot.beats(for: playback.resolved)).contains(.scrollWheel(dx: 0, dy: -4, at: Point2(x: -10, y: -10))))
+
+        let layer = try #require(store.document.screen.children.first { $0.name == "Map View" })
+        store.setProperty(.enabled, of: layer.id, to: .bool(false))
+        runtime.update(document: store.runtimeDocument)
+        for _ in 0..<4 { runtime.tick(dt: frame) }
+        let disabled = try #require(center())
+        var replay = ViewerSnapshot.Playback(steps: parsed.steps, limit: 1)
+        while let beat = replay.next(in: runtime.resolved) {
+            guard case let .frame(input) = beat else { break }
+            for event in input.events { runtime.send(event) }
+            runtime.tick(dt: frame)
+        }
+        #expect(center() == disabled)
+        #expect(runtime.outputValue(.init(node: mouse, port: "scrollVelocity")) == .point(Point2(x: -3.5, y: 12)))
+    }
+
+    @Test func rawLeftButtonHoversButDoesNotTapOrStartAFinger() {
+        let store = playground()
+        let view = viewer(store)
+        defer { view.stop() }
+        let steps: [[String: Any]] = [
+            ["do": "mouseButtons", "buttons": ["left"], "view": "Button"],
+            ["do": "mouseButtons", "buttons": [], "view": "Button"],
+        ]
+        let result = AssistantToolbox(store: store).call("interact_prototype", input: ["steps": steps])
+        #expect(!result.isError)
+        for _ in 0..<2 {
+            view.advance(by: frame)
+            #expect(output("hover", "hovering", in: view, store).boolValue)
+            #expect(!output("interaction", "down", in: view, store).boolValue)
+            #expect(!output("interaction", "tap", in: view, store).pulseValue)
+        }
+        view.cancelReplay()
+        view.advance(by: frame)
+        #expect(!output("hover", "hovering", in: view, store).boolValue)
+    }
+
+    @Test func replayClearsDesktopInputAndDoesNotTakeOverHeldButtons() {
+        let mouse = PatchNode(kind: "origamiMouse"), touches = PatchNode(kind: "origamiTouches")
+        let store = DocumentStore(package: .init(document: .init(graph: .init(nodes: [mouse, touches]))))
+        let view = viewer(store)
+        defer { view.stop() }
+        let steps: [ViewerSnapshot.Step] = [.mouseButtons([.left, .middle], at: .zero), .mouseForce(3), .look]
+        func value(_ port: String) -> Value? { view.runtime.outputValue(.init(node: mouse.id, port: port)) }
+        for cancel in [true, false] {
+            view.replay(steps)
+            view.advance(by: frame)
+            view.advance(by: frame)
+            #expect(value("left") == .bool(true))
+            if cancel { view.cancelReplay() } else { _ = play(view) }
+            view.advance(by: frame)
+            #expect(!view.isReplaying && value("position") == .point(.zero))
+            #expect(view.runtime.outputValue(.init(node: touches.id, port: "touches")) == .array([]))
+        }
+        view.pressedMouseButtons = { 2 }
+        view.rightMouseDown(with: event(.rightMouseDown, 20, 30))
+        view.advance(by: frame)
+        view.replay(steps)
+        #expect(!view.isReplaying && value("right") == .bool(true))
+        view.rightMouseUp(with: event(.rightMouseUp, 20, 30))
+        view.receiveMirrored(.mouseButtons(.middle, .zero), onScreenOf: view.bounds.size)
+        view.advance(by: frame)
+        view.replay(steps)
+        #expect(!view.isReplaying && value("middle") == .bool(true))
+        view.receiveMirrored(.mouseButtons([], .zero), onScreenOf: view.bounds.size)
+    }
+
+    @Test func desktopStepsRejectBadValuesBeforeReplayOrRecording() {
+        let store = cardStore()
+        let toolbox = AssistantToolbox(store: store)
+        let held: [String: Any] = ["do": "mouseButtons", "buttons": ["left"], "view": "Card"]
+        let force: [String: Any] = ["do": "mouseForce", "value": 1]
+        let invalid: [[[String: Any]]] = [
+            [force], [held, ["do": "mouseButtons", "buttons": [], "view": "Card"], force],
+            [["do": "mouseButtons", "buttons": ["right", "right"], "view": "Card"]],
+            [["do": "mouseButtons", "buttons": ["other"], "view": "Card"]],
+            [["do": "mouseButtons", "buttons": ["left"], "at": ["x": Double.nan, "y": 5]]],
+            [["do": "mouseMove", "view": "Card"]], [held, ["do": "mouseMove", "view": "Card", "seconds": -1]],
+            [held, ["do": "mouseForce", "value": 11]], [held, ["do": "mouseForce", "value": true]],
+            [["do": "scrollWheel", "dx": 0, "dy": 2]],
+            [["do": "scrollWheel", "view": "Card", "dx": "3", "dy": 1]],
+            [["do": "scrollWheel", "view": "Card", "dx": 0, "dy": Double.infinity]],
+        ]
+        for steps in invalid {
+            #expect(toolbox.call("interact_prototype", input: ["steps": steps]).isError)
+            #expect(throws: (any Error).self) { try AssistantRecording(store: store, input: ["steps": steps]) }
+        }
+        #expect(throws: (any Error).self) { try AssistantRecording(store: store, input: ["live": true, "steps": [held]]) }
+    }
+
     @Test func prototypeKeysTakeSeparateFramesAndDoNotReplaceTextCommands() throws {
         let steps = try AssistantToolbox(store: DocumentStore()).interactionSteps([
             ["do": "keyDown", "key": " "], ["do": "keyUp", "key": " "],
@@ -949,6 +1141,7 @@ import PaperModel
         UserDefaults.standard.set(false, forKey: ViewerView.showsAssistantTouchesKey)
         defer { UserDefaults.standard.removeObject(forKey: ViewerView.showsAssistantTouchesKey) }
         store.replayInViewer([.tap(.zero)])
+        store.replayInViewer([.mouseButtons(.left, at: .zero)])
         #expect(replayed == 0)
         UserDefaults.standard.removeObject(forKey: ViewerView.showsAssistantTouchesKey)
         store.replayInViewer([.tap(.zero)])

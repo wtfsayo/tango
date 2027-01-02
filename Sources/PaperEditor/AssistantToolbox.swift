@@ -219,6 +219,17 @@ public struct AssistantToolbox {
             if let home = node.home { patch["inside"] = Self.short(home) }
             if registry.definition(node.kind)?.isGeneric == true { patch["type"] = registry.valueType(for: node).rawValue }
             if !node.inputs.isEmpty { patch["inputs"] = node.inputs.mapValues(Self.plain) }
+            if node.origamiInputLimits != nil || node.origamiInputOptions != nil {
+                var metadata: [String: [String: Any]] = [:]
+                for port in registry.ports(for: node).inputs where port.type == .number {
+                    var fields: [String: Any] = [:]
+                    if let minimum = port.limits?.minimum { fields["min"] = minimum }
+                    if let maximum = port.limits?.maximum { fields["max"] = maximum }
+                    if !port.options.isEmpty { fields["options"] = port.options }
+                    if !fields.isEmpty { metadata[port.id] = fields }
+                }
+                if !metadata.isEmpty { patch["input_metadata"] = metadata }
+            }
             if let count = registry.variableInputCount(for: node) { patch["input_count"] = count.count }
             if node.kind == PatchKind.javascript {
                 let ports = registry.ports(for: node)
@@ -563,6 +574,8 @@ public struct AssistantToolbox {
     typealias Interaction = (steps: [ViewerSnapshot.DynamicStep], usesDynamic: Bool, told: [String])
 
     func interactionSteps(_ list: [[String: Any]]) throws -> Interaction {
+        let mouseButtons: [String: MouseButtons] = ["left": .left, "right": .right, "middle": .middle]
+        var buttons: MouseButtons = []
         var steps: [ViewerSnapshot.DynamicStep] = []
         var usesDynamic = false
         var told: [String] = []
@@ -585,6 +598,27 @@ public struct AssistantToolbox {
             let needed = action == "pinch" ? 2 : (action == "tap" || action == "drag" ? 1 : 0)
             guard down.count + needed <= ViewerSnapshot.fingerNumbers.count else {
                 throw Problem("Step \(index): lift a held finger first. At most 10 fingers can touch at once.")
+            }
+            func numeric(_ field: String) -> Double? {
+                guard let raw = step[field] as? NSNumber else { return nil }
+                return Self.number(raw)
+            }
+            func pointerStep(_ description: String, field: String = "at",
+                             point: (Point2) -> ViewerSnapshot.Step,
+                             view: (LayerID) -> ViewerSnapshot.DynamicStep) throws {
+                if let key = step["view"], step[field] == nil {
+                    let id: LayerID
+                    do { id = try layerID(key, lookup) }
+                    catch { throw Problem("Step \(index): \(error)") }
+                    usesDynamic = true
+                    steps.append(view(store.runningID(id)))
+                    told.append("\(description) at \"\(store.document.layer(id)?.name ?? "\(key)")\"")
+                } else if step["view"] == nil, let raw = step[field] as? [String: NSNumber], let at = Self.point(raw) {
+                    steps.append(.concrete(point(at)))
+                    told.append("\(description) at \(Value.format(at.x)), \(Value.format(at.y))")
+                } else {
+                    throw Problem("Step \(index): use either `\(field)` with finite numeric x and y or `view`.")
+                }
             }
             switch action {
             case "tap":
@@ -716,6 +750,39 @@ public struct AssistantToolbox {
                     told.append("two fingers at \(Value.format(at.x)), \(Value.format(at.y)) spread to \(Value.format(scale)) times as far apart, turned \(Value.format(rotation))°"
                         + (pan == .zero ? "" : ", carried \(Value.format(pan.x)), \(Value.format(pan.y))"))
                 }
+            case "mouseButtons":
+                guard let names = step["buttons"] as? [String], names.count <= mouseButtons.count else {
+                    throw Problem("Step \(index): buttons must list the held mouse buttons (left, right, middle), or [] to release.")
+                }
+                buttons = []
+                for name in names {
+                    guard let button = mouseButtons[name], buttons.insert(button).inserted else {
+                        throw Problem("Step \(index): list each button (left, right, middle) at most once.")
+                    }
+                }
+                try pointerStep(names.isEmpty ? "released the mouse" : "held \(names.joined(separator: " + "))",
+                                point: { .mouseButtons(buttons, at: $0) }, view: { .mouseButtonsView(buttons, $0) })
+            case "mouseMove":
+                guard !buttons.isEmpty else { throw Problem("Step \(index): hold a mouse button before moving it, or use hover.") }
+                guard let seconds = step["seconds"] == nil ? 0.3 : numeric("seconds"), seconds >= 0 else {
+                    throw Problem("Step \(index): mouseMove seconds must be a finite nonnegative number.")
+                }
+                try pointerStep("moved the mouse", field: "to", point: { .mouseMove(to: $0, seconds: seconds) },
+                                view: { .mouseMoveView($0, seconds: seconds) })
+            case "mouseForce":
+                guard !buttons.isEmpty else { throw Problem("Step \(index): hold a mouse button before changing its force.") }
+                guard let value = numeric("value"), ViewerSnapshot.forceRange.contains(value) else {
+                    throw Problem("Step \(index): mouseForce needs a finite `value` from 0 to 10.")
+                }
+                steps.append(.concrete(.mouseForce(value)))
+                told.append("set mouse pressure to \(Value.format(value))")
+            case "scrollWheel":
+                guard let dx = numeric("dx"), let dy = numeric("dy") else {
+                    throw Problem("Step \(index): scrollWheel needs finite numeric `dx` and `dy`.")
+                }
+                try pointerStep("scrolled by \(Value.format(dx)), \(Value.format(dy))",
+                                point: { .scrollWheel(dx: dx, dy: dy, at: $0) },
+                                view: { .scrollWheelView(dx: dx, dy: dy, at: $0) })
             case "hover":
                 if let viewKey = step["view"] {
                     do {
@@ -734,7 +801,7 @@ public struct AssistantToolbox {
                 steps.append(.concrete(.look))
                 told.append("picture \(lookCount)")
             default:
-                throw Problem("Step \(index): `do` must be tap, drag, down, move, force, up, wait, type, press, keyDown, keyUp, pinch, hover or look.")
+                throw Problem("Step \(index): `do` must be tap, drag, down, move, force, up, wait, type, press, keyDown, keyUp, pinch, mouseButtons, mouseMove, mouseForce, scrollWheel, hover or look.")
             }
         }
         if steps.last != .concrete(.look) {

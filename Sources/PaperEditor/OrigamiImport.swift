@@ -143,6 +143,8 @@ nonisolated struct OrigamiGraph {
         var isVariant = false
         /// Decode after component expansion, charging every copy to the same budget.
         var enumPort: Int?
+        /// TypeInfoF with numeric bounds; only read its values for a mapped, non-script input.
+        var limitInfo: Int?
 
         // LayerPorts::BlendMode. Older layers may only carry the display name.
         var isBlendMode: Bool { tag == 38 || (tag == 0 && name == "Blend Mode") }
@@ -561,7 +563,7 @@ nonisolated struct OrigamiGraph {
             nodes[id]?.origamiOrigin = source.origin
             if !source.bodies.isEmpty { nodes[id]?.origamiBodies = source.bodies }
         }
-        try attachEnumOptions(portTypes)
+        try attachInputMetadata(portTypes)
         var ordered = patchOrder.compactMap { consumers.contains($0) ? nodes[$0] : nil }
         for id in patchOrder where !consumers.contains(id) {
             if let node = nodes[id] { ordered.append(node) }
@@ -587,28 +589,35 @@ nonisolated struct OrigamiGraph {
 
     /// Follow the same destination as a cable, including settings moved to a separate
     /// patch. Never infer a destination from a label, position or outgoing cable.
-    private mutating func attachEnumOptions(_ types: [NodeID: NodePorts]) throws {
+    private mutating func attachInputMetadata(_ types: [NodeID: NodePorts]) throws {
         var options: [NodeID: [String: [String]]] = [:]
+        var limits: [NodeID: [String: PortLimits]] = [:]
         for id in patchOrder {
             guard let source = patches[id], !source.isScript else { continue }
-            for port in source.inputs {
-                guard let table = port.enumPort else { continue }
+            for port in source.inputs where port.enumPort != nil || port.limitInfo != nil {
                 let target = routedInputs[id]?[port.id] ?? nodes[id].flatMap { node in
                     ports[id]?[port.id].map { PortRef(node: node.id, port: $0) }
                 }
-                guard let target, let input = types[target.node]?.input(target.port),
-                      input.type == .number, input.options.isEmpty else { continue }
-                let labels = try buffer.enumOptions(table, budget: &enumBudget)
-                if !labels.isEmpty { options[target.node, default: [:]][target.port] = labels }
+                guard let target, let input = types[target.node]?.input(target.port), input.type == .number else { continue }
+                if let table = port.enumPort, input.options.isEmpty {
+                    let labels = try buffer.enumOptions(table, budget: &enumBudget)
+                    if !labels.isEmpty { options[target.node, default: [:]][target.port] = labels }
+                }
+                if let info = port.limitInfo, input.limits == nil, let bounds = try buffer.inputLimits(info) {
+                    limits[target.node, default: [:]][target.port] = bounds
+                }
             }
         }
-        guard !options.isEmpty else { return }
+        guard !options.isEmpty || !limits.isEmpty else { return }
         for id in patchOrder {
-            guard let node = nodes[id], node.kind != PatchKind.view, let labels = options[node.id] else { continue }
-            nodes[id]?.origamiInputOptions = labels
+            guard let node = nodes[id], node.kind != PatchKind.view else { continue }
+            if let labels = options[node.id] { nodes[id]?.origamiInputOptions = labels }
+            if let bounds = limits[node.id] { nodes[id]?.origamiInputLimits = bounds }
         }
         for index in generated.indices where generated[index].kind != PatchKind.view {
-            if let labels = options[generated[index].id] { generated[index].origamiInputOptions = labels }
+            let id = generated[index].id
+            if let labels = options[id] { generated[index].origamiInputOptions = labels }
+            if let bounds = limits[id] { generated[index].origamiInputLimits = bounds }
         }
     }
 
@@ -1602,7 +1611,8 @@ nonisolated struct OrigamiGraph {
                     return try SourcePort(id: id, name: name ?? buffer.string(port, 2) ?? "", defaultValue: value, defaultTable: table,
                                           type: type, subtype: subtype, tag: tag,
                                           isVariant: arithmetic && buffer.arithmeticVariant(port),
-                                          enumPort: type == 6 && subtype == 2 ? port : nil)
+                                          enumPort: type == 6 && subtype == 2 ? port : nil,
+                                          limitInfo: index == 5 ? buffer.limitInfo(info, type: type) : nil)
                 }
             }
             let inputs = try readPorts(5)
@@ -1669,7 +1679,7 @@ nonisolated struct OrigamiGraph {
     /// The Tango patch each Origami builtin imports as, before the special cases createNodes decides.
     static let builtinKinds: [UInt64: String] = [
         1000: "add", 1001: "subtract", 1002: "multiply", 1003: "divide", 1004: "mod", 1005: "min", 1006: "max",
-        1007: "origamiTransition", 1008: "progress", 1009: "clamp", 1017: "abs",
+        1007: "origamiTransition", 1008: "origamiProgress", 1009: "clamp", 1017: "abs",
         2000: "or", 2001: "and", 2002: "not", 3001: "greater", 3002: "less", 3003: "greaterEqual", 3004: "lessEqual",
         3005: "approximatelyEqual",
         4000: "origamiOptionPicker", 4001: "value", 4002: "origamiDelayOne", 4003: "origamiSwitch",
@@ -2479,8 +2489,14 @@ nonisolated struct OrigamiGraph {
                         }
                     case (PatchKind.interaction, "position") where source.prototype == "origami.Drag",
                          (PatchKind.interaction, "translation") where source.prototype == "origami.Drag": alias = "drag"
-                    case ("progress", "startvalue"): alias = "start"
-                    case ("progress", "endvalue"): alias = "end"
+                    case ("origamiProgress", _):
+                        switch (input, port.tag) {
+                        case (true, 1): alias = "start"
+                        case (true, 2): alias = "end"
+                        case (true, 3): alias = "value"
+                        case (false, 100): alias = "progress"
+                        default: alias = nil
+                        }
                     case ("origamiPopAnimation", "progress"): alias = "value"
                     case ("origamiSmoothValue", "hysterisis"), ("origamiSmoothValue", "hysteresis"): alias = "rising"
                     case ("origamiSpringConverter", "bouciness"): alias = "bounciness"

@@ -169,6 +169,30 @@ import PaperGallery
         printStillTraces()
         printPicturePasteTraces()
         printTouchSlotTraces()
+        printPointerTraces()
+        let sides: [Double?] = [nil, -2, 0, 2]
+        for lo in sides {
+            for hi in sides where (lo ?? -3) <= (hi ?? 3) {
+                let limits = PortLimits(minimum: lo, maximum: hi)
+                for x in -4...4 { print(Int(limits?.clamp(Double(x)) ?? Double(x))) }
+            }
+        }
+    }
+
+    @MainActor static func printPointerTraces() {
+        let toolbox = AssistantToolbox(store: DocumentStore())
+        let names = ["left", "right", "middle", "other"]
+        for n in 0...4 {
+            for code in 0..<(1 << (2 * n)) {
+                let buttons = (0..<n).map { names[(code >> (2 * $0)) & 3] }
+                let input: [String: Any] = ["do": "mouseButtons", "buttons": buttons, "at": ["x": 4, "y": 6]]
+                guard let parsed = try? toolbox.interactionSteps([input]) else { print("-"); continue }
+                guard case let .concrete(.mouseButtons(state, _)) = parsed.steps.first else {
+                    preconditionFailure("Expected a mouse button set")
+                }
+                print(state.rawValue)
+            }
+        }
     }
 
     @MainActor static func printTouchSlotTraces() {

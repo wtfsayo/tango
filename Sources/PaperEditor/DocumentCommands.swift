@@ -1081,6 +1081,12 @@ extension DocumentStore {
     }
 
     public func setLiteral(_ value: Value, node: NodeID, port: String, interactive: Bool = false) {
+        setLiteral(value, node: node, port: port, interactive: interactive, limitingEdits: false)
+    }
+
+    /// Number fields and scrubbing honor saved editing limits. Programmatic writes (including
+    /// agent edits) keep their supplied values, as DEMCPSetOperation inserts the decoded value.
+    func setLiteral(_ value: Value, node: NodeID, port: String, interactive: Bool = false, limitingEdits: Bool) {
         // A pulse lasts one frame and is never saved as firing (`Value` writes every pulse as
         // off), so one is not stored as firing either: it would fire every frame until the
         // document was reopened, and then never.
@@ -1092,12 +1098,13 @@ extension DocumentStore {
         let given = PortRef(node: node, port: port)
         let real = document.graph.resolved(given, output: false)
         if real != given {
-            setLiteral(value, node: real.node, port: real.port, interactive: interactive)
+            setLiteral(value, node: real.node, port: real.port, interactive: interactive, limitingEdits: limitingEdits)
             return
         }
         // A view's patch has no values of its own: they are the layer's properties, and
         // for a component instance the inputs set on its layer.
-        if let patch = document.graph.node(node), patch.kind == PatchKind.view, let layer = patch.layerID {
+        let patch = document.graph.node(node)
+        if let patch, patch.kind == PatchKind.view, let layer = patch.layerID {
             if let input = ViewInput(id: port) {
                 setInput(input, of: layer, to: value, interactive: interactive)
             } else if port == ShaderUse.codePort {
@@ -1113,7 +1120,14 @@ extension DocumentStore {
             }
             return
         }
-        let change: (inout Document) -> Void = { $0.graph.update(node) { $0.inputs[port] = value } }
+        let stored: Value
+        if limitingEdits, case let .number(number) = value, let patch, patch.origamiInputLimits?[port] != nil,
+           let input = registry.ports(for: patch).input(port), input.options.isEmpty, let limits = input.limits {
+            stored = .number(limits.clamp(number))
+        } else {
+            stored = value
+        }
+        let change: (inout Document) -> Void = { $0.graph.update(node) { $0.inputs[port] = stored } }
         if interactive {
             self.interactive(change)
         } else {

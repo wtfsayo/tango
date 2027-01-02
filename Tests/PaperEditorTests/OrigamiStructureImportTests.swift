@@ -157,6 +157,25 @@ import PaperEngine
         var literal: Literal? = nil
         var subtype: UInt64 = 0
         var enumOptions: [Constant]? = nil
+        var minimum: Literal? = nil
+        var maximum: Literal? = nil
+
+        func typeInfo(_ b: inout Builder) -> Int {
+            guard minimum != nil || maximum != nil else {
+                return OrigamiFixture.typeInfo(&b, type: type, subtype: subtype)
+            }
+            var fields = [0, 1]
+            if minimum != nil { fields.append(2) }
+            if maximum != nil { fields.append(3) }
+            let info = b.table(4, fields)
+            b.number(b.slot(info, 0), type, 1)
+            b.number(b.slot(info, 1), subtype, 1)
+            for (index, bound) in [(2, minimum), (3, maximum)] {
+                guard let value = bound?.write(&b) else { continue }
+                b.link(b.slot(info, index), value)
+            }
+            return info
+        }
     }
 
     struct SourcePatch {
@@ -197,7 +216,7 @@ import PaperEngine
                     b.link(vector + 4 + position * 4, table)
                     b.number(b.slot(table, 0), port.id, 8)
                     b.number(b.slot(table, 1), port.tag, 8)
-                    let info = OrigamiFixture.typeInfo(&b, type: port.type, subtype: port.subtype)
+                    let info = port.typeInfo(&b)
                     b.link(b.slot(table, 3), info)
                     if let literal = port.literal {
                         let value = literal.write(&b)

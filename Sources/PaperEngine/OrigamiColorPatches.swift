@@ -9,7 +9,7 @@ public enum OrigamiColorSpace: String, Sendable, CaseIterable {
     case sRGB = "sRGB"
     case displayP3 = "Display P3"
 
-    // Extended spaces keep out-of-gamut components, so splitting a built color recovers them.
+    // Extended spaces keep out-of-gamut components for rendering.
     // In gamut they convert exactly as the importer converts Origami's literal colors.
     private static let source = CGColorSpace(name: CGColorSpace.extendedDisplayP3)!
     private static let target = CGColorSpace(name: CGColorSpace.extendedSRGB)!
@@ -21,33 +21,27 @@ public enum OrigamiColorSpace: String, Sendable, CaseIterable {
 
     /// Tango's color for components Origami reads in this space.
     public func color(fromSource value: ColorValue) -> ColorValue {
-        guard self == .displayP3, let converted = Self.convert(value, from: Self.source, to: Self.target) else { return value }
-        return converted
+        guard self == .displayP3, let rgb = Self.convert(value, from: Self.source, to: Self.target) else { return value }
+        return ColorValue(red: rgb[0], green: rgb[1], blue: rgb[2], fromDisplayP3: value)
     }
 
-    /// The components Origami would read from a Tango color in this space. CoreGraphics
-    /// converts in single precision, off by up to 3e-6 there and back, so the result is
-    /// rounded to five decimal places: a built 0.5 comes back as 0.5, and rounds to the same
-    /// hex digit, rather than as 0.4999999.
+    /// Core Graphics converts in single precision. Read authored doubles directly when
+    /// available; only native sRGB colors need the inverse conversion.
     public func sourceComponents(of value: ColorValue) -> ColorValue {
-        guard self == .displayP3, var converted = Self.convert(value, from: Self.target, to: Self.source) else { return value }
-        func snapped(_ component: Double) -> Double {
-            abs(component) < 1_000_000 ? (component * 100_000).rounded() / 100_000 : component
-        }
-        converted.red = snapped(converted.red)
-        converted.green = snapped(converted.green)
-        converted.blue = snapped(converted.blue)
-        return converted
+        guard self == .displayP3 else { return value }
+        if let source = value.displayP3Components { return source }
+        guard let rgb = Self.convert(value, from: Self.target, to: Self.source) else { return value }
+        return ColorValue(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: value.alpha)
     }
 
     /// Grays are the same in both spaces, as in the importer; alpha is never converted.
-    private static func convert(_ value: ColorValue, from: CGColorSpace, to: CGColorSpace) -> ColorValue? {
+    private static func convert(_ value: ColorValue, from: CGColorSpace, to: CGColorSpace) -> [CGFloat]? {
         guard value.red != value.green || value.green != value.blue,
               value.red.isFinite, value.green.isFinite, value.blue.isFinite,
               let color = CGColor(colorSpace: from, components: [value.red, value.green, value.blue, 1]),
               let rgb = color.converted(to: to, intent: .relativeColorimetric, options: nil)?.components,
               rgb.count >= 3 else { return nil }
-        return ColorValue(red: Double(rgb[0]), green: Double(rgb[1]), blue: Double(rgb[2]), alpha: value.alpha)
+        return rgb
     }
 }
 

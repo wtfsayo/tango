@@ -45,6 +45,11 @@ public enum ViewerSnapshot {
         case pinch(at: Point2, scale: Double, rotation: Double, seconds: Double, pan: Point2 = .zero)
         /// A pointer resting at a point without touching, or nil for gone.
         case hover(Point2?)
+        /// The complete desktop button state, independent of simulated fingers.
+        case mouseButtons(MouseButtons, at: Point2)
+        case mouseMove(to: Point2, seconds: Double)
+        case mouseForce(Double)
+        case scrollWheel(dx: Double, dy: Double, at: Point2)
         /// Take a picture here.
         case look
     }
@@ -73,7 +78,7 @@ public enum ViewerSnapshot {
         public var events: [InputEvent] = []
         /// Fingers touching the screen, in screen points, in the order of their numbers.
         public var fingers: [Point2] = []
-        /// A finger near the screen that is not touching: hovering, or on its way to a touch.
+        /// The desktop pointer, or a finger hovering or on its way to a touch.
         public var resting: Point2?
         /// How many sixtieths of a second of the prototype's time this frame is. One, except
         /// in a paced run: none while only the finger moves, several while a long wait is
@@ -120,6 +125,7 @@ public enum ViewerSnapshot {
         /// prototype knows each by: 0 for finger 1.
         var held: [Int: Point2] = [:]
         var keys: Set<Data> = []
+        var buttons: MouseButtons = []
         // A touch is seen by the prototype on the next frame, and a lift on the one after
         // (a down and its up are kept in separate frames). A picture waits for both.
         var unseen = false
@@ -151,7 +157,7 @@ public enum ViewerSnapshot {
             switch step {
             case let .tap(point):
                 guard let id = freeID() else { return }
-                if held.isEmpty { run.approach(point) }
+                if held.isEmpty && buttons.isEmpty { run.approach(point) }
                 // A frame with the finger down, so two taps in a row are two taps.
                 run.send(Self.began(id, point))
                 run.fingers.insert(point, at: id)
@@ -160,7 +166,7 @@ public enum ViewerSnapshot {
                 run.fingers.remove(at: id)
             case let .drag(from, to, seconds):
                 guard let id = freeID() else { return }
-                if held.isEmpty { run.approach(from) }
+                if held.isEmpty && buttons.isEmpty { run.approach(from) }
                 run.send(Self.began(id, from))
                 run.fingers.insert(from, at: id)
                 run.run(ViewerSnapshot.frameLength)
@@ -182,7 +188,7 @@ public enum ViewerSnapshot {
                     run.run(2 * ViewerSnapshot.frameLength)
                 }
                 // Only the first finger is seen travelling there; another just lands.
-                if held.isEmpty { run.approach(point) }
+                if held.isEmpty && buttons.isEmpty { run.approach(point) }
                 run.send(Self.began(id, point))
                 held[id] = point
                 run.fingers = Self.fingers(held)
@@ -236,7 +242,7 @@ public enum ViewerSnapshot {
                 run.run(ViewerSnapshot.frameLength)
             case let .pinch(at, scale, rotation, seconds, pan):
                 guard let first = freeID(), let second = freeID(startingAt: first + 1) else { return }
-                if held.isEmpty { run.approach(at) }
+                if held.isEmpty && buttons.isEmpty { run.approach(at) }
                 var places = ViewerSnapshot.pinchFingers(at: at, scale: 1, rotation: 0)
                 run.send(.touchBegan(id: first, places[0]))
                 run.send(.touchBegan(id: second, places[1]))
@@ -257,10 +263,38 @@ public enum ViewerSnapshot {
                 run.fingers.remove(at: second)
                 run.fingers.remove(at: first)
                 run.last = Point2(x: at.x + pan.x, y: at.y + pan.y)
+            case let .mouseButtons(state, point):
+                guard state.isSubset(of: [.left, .right, .middle]), point.x.isFinite, point.y.isFinite else { return }
+                buttons = state
+                run.pointer(at: point, buttons: state)
+                run.run(ViewerSnapshot.frameLength)
+            case let .mouseMove(to, seconds):
+                guard let from = run.resting, !buttons.isEmpty, seconds.isFinite, seconds >= 0,
+                      to.x.isFinite, to.y.isFinite else { return }
+                let state = buttons
+                run.run(max(seconds, ViewerSnapshot.frameLength)) { run, progress in
+                    let point = Point2(x: from.x * (1 - progress) + to.x * progress,
+                                       y: from.y * (1 - progress) + to.y * progress)
+                    run.pointer(at: point, buttons: state)
+                }
+            case let .mouseForce(value):
+                guard !buttons.isEmpty, ViewerSnapshot.forceRange.contains(value) else { return }
+                run.send(.mouseForce(value))
+                run.run(ViewerSnapshot.frameLength)
+            case let .scrollWheel(dx, dy, point):
+                guard dx.isFinite, dy.isFinite, point.x.isFinite, point.y.isFinite else { return }
+                run.pointer(at: point, buttons: buttons.isEmpty ? nil : buttons)
+                run.send(.scrollWheel(dx: dx, dy: dy, at: point))
+                run.run(ViewerSnapshot.frameLength)
+                // Scroll velocity lasts one tick. A look immediately after it must see it.
+                unseen = false
             case let .hover(point):
-                run.send(.hover(point))
-                run.resting = point
-                if let point { run.last = point }
+                if let point {
+                    run.pointer(at: point, buttons: buttons.isEmpty ? nil : buttons)
+                } else if buttons.isEmpty {
+                    run.send(.hover(nil))
+                    run.resting = nil
+                }
                 run.run(2 * ViewerSnapshot.frameLength)
             case .look:
                 run.beats.append(.look)
@@ -295,6 +329,14 @@ public enum ViewerSnapshot {
         let paced: Bool
 
         mutating func send(_ event: InputEvent) { pending.append(event) }
+
+        /// Mouse, Hover and the replay marker share one position, even after release.
+        mutating func pointer(at point: Point2, buttons: MouseButtons?) {
+            if let buttons { send(.mouseButtons(buttons, point)) }
+            send(.hover(point))
+            resting = point
+            last = point
+        }
 
         private var isFull: Bool { paced && beats.count >= ViewerSnapshot.longestPacedRun }
 
@@ -469,6 +511,9 @@ public enum ViewerSnapshot {
         case dragView(from: LayerID, to: LayerID?, by: Point2, seconds: Double)
         case downView(LayerID, finger: Int = 1)
         case hoverView(LayerID)
+        case mouseButtonsView(MouseButtons, LayerID)
+        case mouseMoveView(LayerID, seconds: Double)
+        case scrollWheelView(dx: Double, dy: Double, at: LayerID)
         case pinchView(LayerID, scale: Double, rotation: Double, seconds: Double, pan: Point2 = .zero)
     }
 
@@ -578,6 +623,12 @@ public enum ViewerSnapshot {
             return builder.run.beats[cursor]
         }
 
+        private mutating func target(_ id: LayerID, in tree: ResolvedLayer) -> Point2? {
+            let point = center(of: id, in: tree)
+            if point == nil { missing.append(id) }
+            return point
+        }
+
         private mutating func resolve(_ dynamic: DynamicStep, in tree: ResolvedLayer) -> Step? {
             switch dynamic {
             case let .concrete(step):
@@ -611,11 +662,13 @@ public enum ViewerSnapshot {
                 }
                 return .down(pt, finger: finger)
             case let .hoverView(id):
-                guard let pt = center(of: id, in: tree) else {
-                    missing.append(id)
-                    return nil
-                }
-                return .hover(pt)
+                return target(id, in: tree).map { .hover($0) }
+            case let .mouseButtonsView(buttons, id):
+                return target(id, in: tree).map { .mouseButtons(buttons, at: $0) }
+            case let .mouseMoveView(id, seconds):
+                return target(id, in: tree).map { .mouseMove(to: $0, seconds: seconds) }
+            case let .scrollWheelView(dx, dy, id):
+                return target(id, in: tree).map { .scrollWheel(dx: dx, dy: dy, at: $0) }
             case let .pinchView(id, scaleFactor, rotation, seconds, pan):
                 guard let pt = center(of: id, in: tree) else {
                     missing.append(id)

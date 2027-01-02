@@ -1798,7 +1798,7 @@ public final class PatchEditorView: NSView, NSTextFieldDelegate {
             let unit = step * fine
             let value = ((start + Double(distance) * unit) / unit).rounded() * unit
             drag = .scrub(node: node, port: port, start: start, startX: startX, step: step, moved: true)
-            store.setLiteral(.number(value), node: node, port: port.id, interactive: true)
+            store.setLiteral(.number(value), node: node, port: port.id, interactive: true, limitingEdits: true)
         }
     }
 
@@ -2189,11 +2189,13 @@ public final class PatchEditorView: NSView, NSTextFieldDelegate {
         }
         // A patch with outputs draws its values from the left of their column.
         beginEditing(in: layout.inputValueRect(index), text: initial, alignment: layout.hasOutputs ? .left : .right) { [store] text in
+            // Focusing an imported number without changing it must not replace its saved value.
+            if port.type == .number, text == initial { return }
             guard let value = PatchEditorView.parse(text, as: port.type) else {
                 NSSound.beep()
                 return
             }
-            store.setLiteral(value, node: nodeID, port: port.id)
+            store.setLiteral(value, node: nodeID, port: port.id, limitingEdits: true)
         }
     }
 

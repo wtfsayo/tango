@@ -80,6 +80,29 @@ import PaperEngine
         #expect(graph.ports[1] == [11: "color", 12: "hue", 13: "saturation", 14: "lightness", 15: "alpha"])
     }
 
+    @Test func legacyColorsStayNativeAndImportedColorsKeepTheirSource() throws {
+        let legacy = Data(#"{"red":0.49999999,"green":0.1,"blue":0.3,"alpha":0.25}"#.utf8)
+        let color = try JSONDecoder().decode(ColorValue.self, from: legacy)
+        #expect(color == ColorValue(red: 0.49999999, green: 0.1, blue: 0.3, alpha: 0.25))
+        let fields = try JSONDecoder().decode([String: Double].self, from: JSONEncoder().encode(color))
+        #expect(fields == ["red": color.red, "green": color.green, "blue": color.blue, "alpha": color.alpha])
+
+        let imported = OrigamiImport.SourceProfile.displayP3.sRGBColor(color)
+        #expect(OrigamiColorSpace.displayP3.sourceComponents(of: imported) == color)
+        #expect(OrigamiColorSpace.sRGB.sourceComponents(of: imported) == imported)
+    }
+
+    @Test func displayP3LiteralPreservesDoubleComponentsInThePackageArchive() throws {
+        let color = ColorValue(red: 0.49999999, green: 0.1234567890123456, blue: 0.3.nextDown, alpha: 0.6543210987654321)
+        let result = try OrigamiImport.load(ColorFixture.graph(color: color), sourceProfile: .displayP3)
+        let reopened = try DocumentPackage(archive: result.package.archived())
+        let split = try #require(reopened.document.graph.nodes.first { $0.kind == "origamiColorToRGB" })
+        let runtime = Runtime(document: reopened.document)
+        runtime.tick(dt: 0)
+        #expect(["red", "green", "blue", "alpha"].map { runtime.outputValue(.init(node: split.id, port: $0)) }
+                == [.number(color.red), .number(color.green), .number(color.blue), .number(color.alpha)])
+    }
+
     /// A whole file in Display P3: cables between the patches, a splitter's literal read as
     /// Origami stores it, and the same results after saving and reopening.
     @Test func displayP3GraphImportsWithLiveCablesAndSurvivesReopening() throws {
@@ -152,7 +175,7 @@ private enum ColorFixture {
         var literal: Literal? = nil
     }
 
-    static func graph() -> Data {
+    static func graph(color: ColorValue = .init(red: 1, green: 0, blue: 0, alpha: 0.5)) -> Data {
         var b = Builder()
         let root = b.table(5, [1, 4])
         b.number(0, UInt64(root), 4)
@@ -171,7 +194,8 @@ private enum ColorFixture {
              [PortSpec(id: 35, tag: 1, name: "", type: 30)]),
             (4, 8011, "builtin.color.toHex", [PortSpec(id: 41, tag: 1, name: "Color", type: 30, literal: .color(0, 0, 0, 1))],
              [PortSpec(id: 42, tag: 11, name: "Hex", type: 11)]),
-            (5, 8008, "builtin.color.toRgb", [PortSpec(id: 51, tag: 1, name: "Color", type: 30, literal: .color(1, 0, 0, 0.5))],
+            (5, 8008, "builtin.color.toRgb",
+             [PortSpec(id: 51, tag: 1, name: "Color", type: 30, literal: .color(color.red, color.green, color.blue, color.alpha))],
              (0..<4).map { PortSpec(id: 52 + UInt64($0), tag: 11 + UInt64($0), name: numbers[$0], type: 0) }),
             (6, 8006, "builtin.color.rgb",
              (0..<4).map { PortSpec(id: 61 + UInt64($0), tag: 1 + UInt64($0), name: numbers[$0], type: 0, literal: .number($0 == 3 ? 1 : 0)) },

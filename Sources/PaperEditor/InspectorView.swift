@@ -489,6 +489,7 @@ struct ValueEditor: View {
     let type: PortType
     let options: [String]
     let name: String
+    var limits: PortLimits?
     /// Called with the new value and whether it is one of a stream of changes.
     let set: (Value, Bool) -> Void
 
@@ -504,7 +505,7 @@ struct ValueEditor: View {
             }
             .labelsHidden()
         case .number:
-            NumberField(label: nil, value: value.numberValue) { set(.number($0), false) }
+            NumberField(label: nil, value: value.numberValue, limits: limits) { set(.number($0), false) }
         case .point:
             let point = value.pointValue
             HStack(spacing: 6) {
@@ -1023,6 +1024,7 @@ struct NumberField: View {
     let value: Double
     var width: CGFloat = NumberField.width
     var automatic: Double?
+    var limits: PortLimits?
     let commit: (Double) -> Void
     @State private var draft = ""
     @FocusState private var focused: Bool
@@ -1066,8 +1068,10 @@ struct NumberField: View {
         let cleaned = draft.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)
         let number = cleaned.isEmpty || cleaned.lowercased() == "auto" ? automatic : Double(cleaned)
         if let parsed = number, parsed.isFinite {
-            if parsed != value { commit(parsed) }
-            draft = display(parsed)
+            // The stored value may already be at the limit and not trigger onChange.
+            let accepted = parsed == value ? value : limits?.clamp(parsed) ?? parsed
+            if accepted != value { commit(accepted) }
+            draft = display(accepted)
         } else {
             draft = display(value)
         }
@@ -1495,19 +1499,30 @@ struct PatchInputRow: View {
                 }
                 .labelsHidden()
             } else {
-                ValueEditor(value: store.literal(for: port, of: node), type: port.type, options: store.options(for: port, of: node), name: port.name) { new, interactive in
-                    store.setLiteral(new, node: node.id, port: port.id, interactive: interactive)
+                ValueEditor(value: store.literal(for: port, of: node), type: port.type,
+                            options: store.options(for: port, of: node), name: port.name, limits: port.limits) { new, interactive in
+                    store.setLiteral(new, node: node.id, port: port.id, interactive: interactive, limitingEdits: true)
                     if interactive { store.endInteractiveSoon("Change \(port.name)") }
                 }
             }
         } label: {
-            Text(port.name).help(port.type.displayName)
+            Text(port.name).help(inputHelp)
         }
         .contextMenu {
             if source != nil {
                 Button("Disconnect") { store.disconnect(input: ref) }
             }
         }
+    }
+}
+
+private extension PatchInputRow {
+    var inputHelp: String {
+        guard let limits = port.limits, port.options.isEmpty else { return port.type.displayName }
+        var parts = [port.type.displayName]
+        if let low = limits.minimum { parts.append("Minimum: \(low.formatted(.number.precision(.significantDigits(1...17))))") }
+        if let high = limits.maximum { parts.append("Maximum: \(high.formatted(.number.precision(.significantDigits(1...17))))") }
+        return parts.joined(separator: "\n")
     }
 }
 

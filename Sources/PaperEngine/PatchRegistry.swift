@@ -49,7 +49,7 @@ public struct PatchRegistry: Sendable {
         ordered.filter {
             $0.kind != "scroll"
                 && $0.kind != "origamiImageInfo" && $0.kind != StandardPatches.origamiScreenEdgeSwipe.kind
-                && $0.kind != "origamiOptionSwitch"
+                && $0.kind != "origamiOptionSwitch" && $0.kind != "origamiProgress"
                 && $0.kind != "origamiHapticPlayer" && $0.kind != "origamiVibrate"
                 // Its sounds come only from the Origami file it was imported from.
                 && $0.kind != "origamiSoundKit"
@@ -119,18 +119,25 @@ public struct PatchRegistry: Sendable {
             return node.origamiScript?.ports ?? Script.interface(of: node.script ?? "").ports
         }
         guard let definition = definitions[node.kind] else { return NodePorts() }
-        func applyEnumOptions(to inputs: inout [Port]) {
-            guard let labels = node.origamiInputOptions else { return }
+        // What the imported patch's interface said of its number inputs; the patch's own
+        // options and limits come first.
+        func applyImportedInputMetadata(to inputs: inout [Port]) {
+            let labels = node.origamiInputOptions, saved = node.origamiInputLimits
+            guard labels != nil || saved != nil else { return }
             for index in inputs.indices {
                 let port = inputs[index]
-                guard port.type == .number, port.options.isEmpty, let options = labels[port.id] else { continue }
-                inputs[index] = Port(id: port.id, name: port.name, type: port.type, defaultValue: port.defaultValue, options: options)
+                guard port.type == .number else { continue }
+                let options = port.options.isEmpty ? labels?[port.id] ?? [] : port.options
+                let limits = port.limits ?? saved?[port.id]?.checked
+                guard options != port.options || limits != port.limits else { continue }
+                inputs[index] = Port(id: port.id, name: port.name, type: port.type, defaultValue: port.defaultValue,
+                                     options: options, limits: limits)
             }
         }
         if let math = node.origamiArithmetic, OrigamiArithmetic.Operation(rawValue: node.kind) != nil,
            let variable = definition.variableInputs {
             var ports = math.ports(count: inputCount(for: node, variable))
-            applyEnumOptions(to: &ports.inputs)
+            applyImportedInputMetadata(to: &ports.inputs)
             return ports
         }
         let generic = valueType(for: node)
@@ -186,7 +193,7 @@ public struct PatchRegistry: Sendable {
             inputs.append(Port(id: "spellcheck", name: "Enable Spellcheck", type: .bool, defaultValue: .bool(false)))
             outputs.append(Port(id: "keyboardHeight", name: "Keyboard Height", type: .number, defaultValue: .number(0)))
         }
-        applyEnumOptions(to: &inputs)
+        applyImportedInputMetadata(to: &inputs)
         return NodePorts(inputs: inputs, outputs: outputs)
     }
 

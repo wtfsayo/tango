@@ -1204,6 +1204,82 @@ def printTraces : IO Unit := do
 
 end TouchSlots
 
+namespace PointerButtons
+
+-- Left, right and middle have indices 0, 1, 2. Unknown names map to 3.
+def read : List Nat → Option (List Nat)
+  | [] => some []
+  | b :: bs => do
+    let seen ← read bs
+    if b < 3 ∧ b ∉ seen then some (b :: seen) else none
+
+theorem exactSet (bs : List Nat) :
+    read bs = if bs.Nodup ∧ bs.all (· < 3) then some bs else none := by
+  induction bs with
+  | nil => simp [read]
+  | cons b bs ih =>
+    rw [read, ih]
+    simp only [List.nodup_cons, List.all_cons, Bool.and_eq_true, decide_eq_true_eq]
+    by_cases a : bs.Nodup <;> by_cases c : bs.all (· < 3) = true <;>
+      simp [a, c, and_comm]
+
+theorem chord : read [2, 0, 1] = some [2, 0, 1] := by decide
+theorem release : read [] = some [] := rfl
+
+#print axioms exactSet
+#print axioms chord
+#print axioms release
+
+def printTraces : IO Unit := do
+  for n in [:5] do
+    for code in [:4^n] do
+      let names := (List.range n).map (fun i => code / 4^i % 4)
+      match read names with
+      | none => IO.println "-"
+      | some buttons => IO.println ((buttons.map (fun b => 2^b)).sum : Nat)
+
+end PointerButtons
+
+namespace InputLimits
+
+-- Compare finite numbers by rank. Absent bounds leave that side unrestricted.
+def edit (lo hi : Option Int) (x : Int) : Int :=
+  if let some a := lo then
+    if x < a then a else
+      match hi with
+      | some b => if x > b then b else x
+      | none => x
+  else
+    match hi with
+    | some b => if x > b then b else x
+    | none => x
+
+theorem bounded (lo hi x : Int) (valid : lo ≤ hi) :
+    lo ≤ edit (some lo) (some hi) x ∧ edit (some lo) (some hi) x ≤ hi := by
+  simp only [edit]
+  split <;> first | omega | (split <;> omega)
+
+theorem unchanged (lo hi : Option Int) (x : Int)
+    (above : ∀ a, lo = some a → a ≤ x) (below : ∀ b, hi = some b → x ≤ b) :
+    edit lo hi x = x := by
+  cases lo <;> cases hi <;> simp [edit] at * <;> first | omega | (split <;> omega)
+
+theorem reachable : edit (some (-1)) (some 2) 7 = 2 := by decide
+
+#print axioms bounded
+#print axioms unchanged
+#print axioms reachable
+
+def printTraces : IO Unit := do
+  let sides : List (Option Int) := [none, some (-2), some 0, some 2]
+  for lo in sides do
+    for hi in sides do
+      if lo.getD (-3) ≤ hi.getD 3 then
+        for i in [:9] do
+          IO.println (edit lo hi (Int.ofNat i - 4))
+
+end InputLimits
+
 def main : IO Unit := do
   for d in [:5] do
     for mask in [:256] do
@@ -1264,3 +1340,5 @@ def main : IO Unit := do
   Still.printTraces
   PicturePaste.printTraces
   TouchSlots.printTraces
+  PointerButtons.printTraces
+  InputLimits.printTraces

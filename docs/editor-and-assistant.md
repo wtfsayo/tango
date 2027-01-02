@@ -451,6 +451,9 @@ OpenAI, Gemini and OpenCode Go on an account answer through a program the person
 - **Steps.** `ViewerSnapshot.bitmaps(of:steps:)` and `ViewerSnapshot.runDynamic(of:steps:)` run steps on a fresh prototype and draw it at each `.look`; `view_prototype` and `interact_prototype` both use them. Steps include taps, drags, held fingers, typing, key presses, pinches (two fingers 88 points apart that spread, turn and travel by `pan`), hovers and waits.
   - `down`, `move`, `force` and `up` take a `finger` from 1 to 10, defaulting to 1. For example, `{"do":"force","finger":3,"value":1.5}` changes the pressure of finger 3 without moving it. Pressure ranges from 0 to 10 and lasts until that finger lifts. Taps and drags need one free finger, pinches two.
   - `keyDown` and `keyUp` drive keyboard patches. Hold several keys at once, then release each with exactly the same `key` (1–64 UTF-8 bytes, including case and spaces). For focused text fields use `type` or `press` with `return` or `delete` instead.
+  - `{"do":"mouseButtons","buttons":["right","middle"],"view":"Pad"}` sets the full list of held buttons. Use `left`, `right` or `middle` once each, and `[]` to release them. Use `at` instead of `view` for a point. These steps drive Mouse and Touches without tapping a view.
+  - While a button is held, `mouseMove` moves to a `view` or `to` point over `seconds` (default 0.3). `mouseForce` sets `value` from 0 to 10 for all held buttons. Releasing every button clears the pressure.
+  - `{"do":"scrollWheel","dx":0,"dy":12,"view":"Map View"}` scrolls at the view’s center. Use `at` for a point. Follow it immediately with `look` to see Mouse’s one-frame Scroll Velocity.
   - Steps also accept view targets (`view`, `from_view`, `to_view`, `by`), resolved against live layout frames before firing.
   - `frames: true` returns the resolved views' bounding boxes alongside the screenshot.
 
@@ -755,6 +758,10 @@ With `add_patch` or `set_inputs`, set these view inputs by name, ID or ref. Use 
 
 **Restart Prototype** lets a button start the prototype over. Connect its Tap output to Restart. A pulse in any loop row finishes the current frame, then resets the clock, gestures and patch state before the next frame. Restart ignores pulses on the first frame so a startup event can’t trap the prototype in a loop.
 
+Add **Peek Pop** from the Patch Library. From **Touches**, use **Value at Index** and **Value for Key** to read the first touch’s `force`, then connect it to **Force**. Press past **Peek Force** to preview and past **Pop Force** to open. Use **Peek Progress** and **Popped Progress** to animate the two stages. Releasing ends the preview. **Popped** stays on until **Reset** turns on.
+
+The Inspector and Patch Editor respect an imported number input’s minimum and maximum when you type or scrub. Hover over the input name in the Inspector to see the limits. `get_document` reports them as `min` and `max` in the patch’s `input_metadata`, alongside any menu `options`. These limits don’t change saved numbers, cable values or edits made with `set_inputs`.
+
 On an imported **Pop Switch**, change **Gesture** to switch between horizontal or vertical swipes, two-finger gestures and None. The switch’s **Interaction** sets the layer and enables swipes. Swipe distance follows the first finger across the screen, even over a scaled view. Two-finger gestures work anywhere, independently of that layer and its Enable setting.
 
 An imported Interaction, Drag, or draggable Pop Switch can follow a touch that starts on a child with its own Interaction. For example, in Interaction Drag, pressing the square changes its opacity and dragging it moves it. An Interaction with no layer selected listens across the screen. If the file names a missing layer instead, the patch keeps its cables but needs a new target. Native Tango interactions still receive touches only on the frontmost listening view.
@@ -868,6 +875,8 @@ Origami’s **Gradient Builder** keeps every stop in port order. Each stop is a 
 The **Gradient** output paints a view, rectangle, ellipse or screen in place of its fill. Single-color inputs such as text color take **First Color**. A **Gradient Fill** layer becomes a view that fills its parent, with a patch for its type, positions and colors. Tango reads stop colors in the import’s color space and draws them in sRGB.
 
 Origami’s RGB Color, HSL Color, Hex Color, Color to RGB, Color to HSL and Color to Hex import as editable patches that compute as Origami does, loops included. Their components are 0–1 fractions. An invalid hex string, such as one with a space, gives opaque black. Each patch’s **Color Space** input is set to the import’s profile. With Display P3, a built color outside sRGB is drawn clipped to sRGB, but splitting it returns the original components.
+
+Tango keeps the original Display P3 channels when you save and reopen a color or change its alpha. Editing red, green or blue replaces those channels. Color to RGB then converts the edited sRGB color back to Display P3.
 
 The open-source Origami engine doesn’t sample the picture on **Accent Color**. Tango keeps the picture cable, but only **Stored Color** drives the output. In Material Home, transparent black selects the Material 3 default colors.
 

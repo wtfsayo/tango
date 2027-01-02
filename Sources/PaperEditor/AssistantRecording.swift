@@ -14,6 +14,7 @@ final class AssistantClip: Equatable {
         let time: Double
         let runtimeFrame: Int
         let scriptedFingers: [Point2]
+        let scriptedPointer: Point2?
     }
 
     fileprivate(set) var frames: [Frame] = []
@@ -44,9 +45,14 @@ final class AssistantClip: Equatable {
         let stamps = media.frames.map { String(format: "%.3fs", $0.time) }.joined(separator: ", ")
         let ticks = requested.map { String($0.runtimeFrame) }.joined(separator: ", ")
         var report = "\(text) Images in order at \(stamps). Runtime frame numbers in the same order: \(ticks)."
-        for frame in requested where !frame.scriptedFingers.isEmpty {
-            let points = frame.scriptedFingers.map { "(\(Value.format($0.x)), \(Value.format($0.y)))" }
-            report += String(format: " Scripted touches at %.3fs: ", frame.time) + points.joined(separator: ", ") + "."
+        for frame in requested {
+            if !frame.scriptedFingers.isEmpty {
+                let points = frame.scriptedFingers.map { "(\(Value.format($0.x)), \(Value.format($0.y)))" }
+                report += String(format: " Scripted touches at %.3fs: ", frame.time) + points.joined(separator: ", ") + "."
+            }
+            if let point = frame.scriptedPointer {
+                report += String(format: " Scripted pointer at %.3fs: ", frame.time) + "(\(Value.format(point.x)), \(Value.format(point.y)))."
+            }
         }
         return AssistantToolResult(text: report, images: media.frames.map(\.data), summary: summary)
     }
@@ -110,6 +116,7 @@ struct AssistantRecording {
         var playback = ViewerSnapshot.Playback(steps: steps, limit: seconds)
         var motion = FrameChanges()
         var fingers: [Point2] = []
+        var pointer: Point2?
         let start = CACurrentMediaTime()
         var frame = 0
         while Double(frame) / 30 <= seconds {
@@ -124,6 +131,7 @@ struct AssistantRecording {
                     while let beat = playback.next(in: host.runtime.resolved) {
                         guard case let .frame(frame) = beat else { continue }
                         fingers = frame.fingers
+                        pointer = frame.resting
                         for event in frame.events { host.runtime.send(event) }
                         break
                     }
@@ -151,7 +159,8 @@ struct AssistantRecording {
             guard recorder.append(host.layer, at: time, inspect: { motion.read($0, at: time) }) else {
                 throw Problem("Could not encode the prototype frame.")
             }
-            clip.frames.append(.init(time: recorder.lastTime, runtimeFrame: host.runtime.frameCount, scriptedFingers: fingers))
+            clip.frames.append(.init(time: recorder.lastTime, runtimeFrame: host.runtime.frameCount,
+                                     scriptedFingers: fingers, scriptedPointer: pointer))
             // A slow live frame skips a deadline. Never fill in the gap with duplicates.
             frame = max(frame + 1, (time * 30).rounded(.down).whole + 1)
             await Task.yield()

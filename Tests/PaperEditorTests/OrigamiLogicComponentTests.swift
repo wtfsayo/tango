@@ -383,7 +383,7 @@ import PaperEngine
         b.link(b.slot(file, 4), root.patch)
         b.place(b.patch(10, builtin: 0, prototype: "test.Modes", name: "Modes",
                         inputs: [(11, "Volume", 6, 0), (12, "Side", 6, 0), (13, "Speed", 6, 1), (14, "Depth", 6, 0)],
-                        outputs: [(15, "Echo", 6, nil), (16, "Observed", 6, nil), (17, "Idle", 6, 1)], instance: true),
+                        outputs: [(15, "Echo", 6, nil), (16, "Observed", 6, nil), (17, "Idle", 6, 1)], instance: true, maximum: 1),
                 in: root.subpatches, at: 0)
         b.place(b.patch(20, builtin: 4001, prototype: "builtin.value", name: "Sink",
                         inputs: [(21, "", 6, nil)], outputs: [(22, "", 6, nil)]), in: root.subpatches, at: 1)
@@ -427,6 +427,12 @@ import PaperEngine
         #expect(choices(ordinary) == [])
         #expect(choices(constant) == [])
         #expect(choices(reader) == [])
+        for control in [relay, side, speed] {
+            #expect(store.registry.ports(for: control).input("value")?.limits == PortLimits(minimum: nil, maximum: 1))
+        }
+        for consumer in [ordinary, constant, reader] {
+            #expect(store.registry.ports(for: consumer).input("value")?.limits == nil)
+        }
 
         store.setLiteral(.number(1), node: relay.id, port: "value")
         store.setLiteral(.number(1), node: side.id, port: "value")
@@ -594,6 +600,11 @@ import PaperEngine
         let repeated = try #require(graph.routedOutputs[30]?[32])
         #expect(runtime.outputValues(inside) == [.number(9)])
         #expect(runtime.outputValues(repeated) == [.number(2), .number(3), .number(3.5)])
+        // The Component Input holds the editable number; the downstream clamp still runs per row.
+        let input = try #require(document.graph.nodes.first {
+            $0.kind == PatchKind.componentInput && $0.layerID == graph.layers[30]?.id && $0.name == "Numbers"
+        })
+        #expect(PatchRegistry.standard.ports(for: input).input("value")?.limits == PortLimits(minimum: nil, maximum: 3.5))
         let cards = runtime.resolved.children
         #expect(cards.filter { $0.name == "inside" }.map(\.instance) == [0])
         #expect(cards.filter { $0.name == "repeat" }.map(\.instance) == [0, 1, 2])

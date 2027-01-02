@@ -31,12 +31,30 @@ public struct Size2: Codable, Hashable, Sendable {
     public static let zero = Size2()
 }
 
-/// An sRGB color with components in 0...1.
+/// An sRGB color, including extended components for wide-gamut colors.
 public struct ColorValue: Codable, Hashable, Sendable {
-    public var red: Double
-    public var green: Double
-    public var blue: Double
+    public var red: Double { didSet { if red != oldValue { displayP3 = nil } } }
+    public var green: Double { didSet { if green != oldValue { displayP3 = nil } } }
+    public var blue: Double { didSet { if blue != oldValue { displayP3 = nil } } }
     public var alpha: Double
+
+    // Only converted colors allocate the source channels. Include them in synthesized
+    // equality and hashing: edits can change a cable's P3 reading without changing its
+    // single-precision sRGB rendering. Native colors and older files omit this field.
+    private indirect enum Source: Codable, Hashable, Sendable {
+        case rgb(red: Double, green: Double, blue: Double)
+    }
+    private var displayP3: Source?
+
+    package init(red: Double, green: Double, blue: Double, fromDisplayP3 source: ColorValue) {
+        self.init(red: red, green: green, blue: blue, alpha: source.alpha)
+        displayP3 = .rgb(red: source.red, green: source.green, blue: source.blue)
+    }
+
+    package var displayP3Components: ColorValue? {
+        guard case let .rgb(r, g, b)? = displayP3 else { return nil }
+        return ColorValue(red: r, green: g, blue: b, alpha: alpha)
+    }
 
     public init(red: Double, green: Double, blue: Double, alpha: Double = 1) {
         self.red = red

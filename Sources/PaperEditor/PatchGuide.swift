@@ -209,6 +209,7 @@ public struct PatchGuide: Sendable {
                       origamiLayerEffects] {
             all.merge(group) { first, _ in first }
         }
+        all["origamiProgress"] = math["progress"]
         return all
     }()
 

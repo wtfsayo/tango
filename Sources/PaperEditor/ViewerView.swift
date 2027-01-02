@@ -1511,7 +1511,7 @@ public final class ViewerView: NSView {
     private var waitingReplayStart: LayerID?
     /// The assistant's fingers on the screen now, in screen points.
     private var agentTouches: [Point2] = []
-    /// Its finger near the screen without touching.
+    /// Its pointer or an approaching finger.
     private var agentResting: Point2?
     /// What the prototype has been told and not yet told the end of: the fingers that are
     /// down and where (by the id each was sent with), a pointer hovering. Kept
@@ -1519,6 +1519,7 @@ public final class ViewerView: NSView {
     /// of a lift.
     private var agentDown: [Int: Point2] = [:]
     private var agentKeys: [String] = []
+    private var agentButtonPoint: Point2?
     private var agentHovers = false
 
     /// Where its fingers just lifted, and how much of their fade is left.
@@ -1553,6 +1554,7 @@ public final class ViewerView: NSView {
         // Nor while they are touching it through another prototype in the deck.
         guard ghostDown.isEmpty, !ghostPinches else { return }
         guard pressedKeys.isEmpty, ghostKeys.isEmpty, phoneKeys.isEmpty else { return }
+        guard heldMouseButtons.isEmpty, ghostButtons.isEmpty else { return }
         if let window, !window.isVisible { return }
         guard !isReplaying else {
             waitingReplay = steps
@@ -1600,6 +1602,8 @@ public final class ViewerView: NSView {
     private func letGo() {
         for (id, point) in agentDown.sorted(by: { $0.key < $1.key }) { runtime.send(.touchEnded(id: id, point)) }
         if !agentTouches.isEmpty { agentFade = (agentTouches.map(viewPoint), Self.touchLinger) }
+        if let agentButtonPoint { runtime.send(.mouseButtons([], agentButtonPoint)) }
+        agentButtonPoint = nil
         if agentHovers { runtime.send(.hover(nil)) }
         for key in agentKeys { runtime.send(.keyUp(key)) }
         agentKeys.removeAll()
@@ -1638,6 +1642,7 @@ public final class ViewerView: NSView {
             case let .touchBegan(id, point), let .touchChanged(id, point): agentDown[id] = point
             case let .touchEnded(id, _), let .touchCancelled(id): agentDown[id] = nil
             case let .hover(point): agentHovers = point != nil
+            case let .mouseButtons(buttons, point): agentButtonPoint = buttons.isEmpty ? nil : point
             case let .keyDown(key): agentKeys.append(key)
             case let .keyUp(key): agentKeys.removeAll { $0.utf8.elementsEqual(key.utf8) }
             default: break
@@ -1687,8 +1692,8 @@ public final class ViewerView: NSView {
             finger.opacity = Float(touches[index].1)
             finger.isHidden = false
         }
-        if let resting = agentResting, agentTouches.isEmpty {
-            styleAgent(agentRest, pressed: false)
+        if let resting = agentResting, agentTouches.isEmpty || agentButtonPoint != nil {
+            styleAgent(agentRest, pressed: agentButtonPoint != nil)
             agentRest.position = viewPoint(resting)
             agentRest.isHidden = false
         } else {

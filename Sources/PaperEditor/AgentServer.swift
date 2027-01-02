@@ -1104,15 +1104,18 @@ public final class AgentServer {
         ),
         tool(
             "interact_prototype",
-            "Use touches and keys in the prototype and look at it along the way. Supports both `{x, y}` coordinates and semantic `view` targeting resolved against the live layout at each step. Returns an image for each `look` and one at the end.",
+            "Use touches, mouse and keys in the prototype and look at it along the way. Supports both `{x, y}` coordinates and semantic `view` targeting resolved against the live layout at each step. Returns an image for each `look` and one at the end.",
             [
                 "steps": [
                     "type": "array",
-                    "description": "Each step is {do:\"tap\", at:{x,y} | view}, {do:\"drag\", from:{x,y}, to:{x,y} | view/from_view with by:{x,y} or to_view, seconds?}, {do:\"down\", at:{x,y} | view, finger?}, {do:\"move\", to:{x,y}, seconds?, finger?}, {do:\"force\", value:0–10, finger?} to change a held finger’s pressure, {do:\"up\", finger?} (use the same finger number, 1 through 10, default 1), {do:\"wait\", seconds}, {do:\"type\", text} or {do:\"press\", key:\"return\"|\"delete\"} for focused text, {do:\"keyDown\", key} or {do:\"keyUp\", key} for prototype keyboard patches, {do:\"pinch\", at:{x,y} | view, scale, rotation?, pan?:{x,y}, seconds?}, {do:\"hover\", at:{x,y} | view} or {do:\"look\"}.",
+                    "description": "Each step is {do:\"tap\", at:{x,y} | view}, {do:\"drag\", from:{x,y}, to:{x,y} | view/from_view with by:{x,y} or to_view, seconds?}, {do:\"down\", at:{x,y} | view, finger?}, {do:\"move\", to:{x,y}, seconds?, finger?}, {do:\"force\", value:0–10, finger?} to change a held finger’s pressure, {do:\"up\", finger?} (use the same finger number, 1 through 10, default 1), {do:\"wait\", seconds}, {do:\"type\", text} or {do:\"press\", key:\"return\"|\"delete\"} for focused text, {do:\"keyDown\", key} or {do:\"keyUp\", key} for prototype keyboard patches, {do:\"pinch\", at:{x,y} | view, scale, rotation?, pan?:{x,y}, seconds?}, {do:\"mouseButtons\", buttons, at:{x,y} | view} for raw desktop input without a finger, {do:\"mouseMove\", to:{x,y} | view, seconds?} or {do:\"mouseForce\", value:0–10} while held, {do:\"scrollWheel\", dx, dy, at:{x,y} | view} for unscaled deltas, {do:\"hover\", at:{x,y} | view} or {do:\"look\"}.",
                     "items": [
                         "type": "object",
                         "properties": [
-                            "do": ["type": "string", "enum": ["tap", "drag", "down", "move", "force", "up", "wait", "type", "press", "keyDown", "keyUp", "pinch", "hover", "look"]],
+                            "do": ["type": "string", "enum": ["tap", "drag", "down", "move", "force", "up", "wait", "type", "press", "keyDown", "keyUp", "pinch", "mouseButtons", "mouseMove", "mouseForce", "scrollWheel", "hover", "look"]],
+                            "buttons": ["type": "array", "items": ["type": "string", "enum": ["left", "right", "middle"]],
+                                        "uniqueItems": true, "maxItems": 3, "description": "All buttons held now. Use [] to release all."],
+                            "dx": ["type": "number"], "dy": ["type": "number"],
                             "value": ["type": "number", "minimum": 0, "maximum": 10],
                             "at": pointSchema, "from": pointSchema, "to": pointSchema, "by": pointSchema,
                             "view": ["type": "string"], "from_view": ["type": "string"], "to_view": ["type": "string"],

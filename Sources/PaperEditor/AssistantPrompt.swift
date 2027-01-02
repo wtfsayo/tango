@@ -305,6 +305,8 @@ public enum AssistantPrompt {
         it stands for.
         - `patches` are the patches that are not views. `view` is the view a patch is attached \
         to; `inside` is the view whose level it is kept in (absent means the screen's level).
+        Imported patches may include `input_metadata` by input id. `options` lists labels from \
+        index 0. `min` and `max` guide manual edits, not cable values or `set_inputs`.
         - `cables` are written `from.output -> to.input`, with a view named by its id and a \
         published port by its name.
         - Over 32 objects, scenes show a page instead of every port. Call `get_document` with `scene` (view id) and optional `object` (name or id) for stored values and drivers or `offset` for the next page. Use `full_scenes:true` only for exhaustive reads.
@@ -341,6 +343,13 @@ public enum AssistantPrompt {
         A tap or drag needs one free finger and a pinch needs two; the others stay down. \
         To change a held finger’s simulated pressure without moving it, use \
         `{"do":"force","finger":3,"value":1.5}` with a finite value from 0 to 10.
+        - For desktop Mouse and Touches, use `{"do":"mouseButtons","buttons":["right","middle"],"view":"Pad"}`. \
+        List all held buttons (left, right, middle); no finger or tap is added. Mouse reports the first in that order. \
+        Use `{"do":"mouseForce","value":2}` (0 to 10) for all held buttons and \
+        `{"do":"mouseMove","to":{"x":80,"y":90},"seconds":0.2}` or move to a `view`. \
+        Release with `{"do":"mouseButtons","buttons":[],"at":{"x":80,"y":90}}`. \
+        `{"do":"scrollWheel","dx":0,"dy":12,"view":"Map View"}` pans the map under the pointer. \
+        Use `at` instead of `view` for a specific point. Look immediately for Mouse’s one-frame scroll velocity.
         - For Keyboard and Origami Keyboard, use `{"do":"keyDown","key":"A"}`, `look`, then \
         `{"do":"keyUp","key":"A"}`. Keys can overlap. Match the exact characters, including case \
         and a literal space for Origami’s space bar. `type` and `press` (return or delete) edit focused text instead.

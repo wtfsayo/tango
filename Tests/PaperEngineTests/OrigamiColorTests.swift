@@ -167,6 +167,41 @@ import PaperModel
         #expect(["red", "green", "blue", "alpha"].map { runtime.outputValue(.init(node: split, port: $0)) }
                 == [.number(0.5), .number(0.1), .number(0.3), .number(0.2)])
         #expect(runtime.outputValue(.init(node: hex, port: "hex")) == .text("#801A4D"))
+
+        // These reds all convert to the same Float. The splitter must still reevaluate.
+        for (red, expected) in [(0.49999999, "#7F1A4D"), (0.5.nextUp, "#801A4D"), (0.5.nextDown, "#7F1A4D")] {
+            document.graph.nodes[builder].inputs["red"] = .number(red)
+            runtime.update(document: document)
+            runtime.tick(dt: 1 / 60)
+            #expect(runtime.outputValue(.init(node: split, port: "red")) == .number(red))
+            #expect(runtime.outputValue(.init(node: hex, port: "hex")) == .text(expected))
+        }
+    }
+
+    @Test func displayP3KeepsSourcePrecisionUntilAnRGBEdit() throws {
+        let p3 = OrigamiColorSpace.displayP3
+        var source = ColorValue(red: 0.49999999, green: 0.1234567890123456, blue: 0.9876543210987654, alpha: 0.375)
+        let original = p3.color(fromSource: source)
+        var edited = original
+        edited.alpha = 0.8123456789012345
+        source.alpha = edited.alpha
+        #expect(p3.sourceComponents(of: edited) == source)
+        #expect(Set([edited, p3.color(fromSource: source), original]).count == 2)
+
+        let sRGB = try #require(CGColorSpace(name: CGColorSpace.extendedSRGB))
+        let display = try #require(CGColorSpace(name: CGColorSpace.extendedDisplayP3))
+        for key in [\ColorValue.red, \ColorValue.green, \ColorValue.blue] {
+            var changed = edited
+            changed[keyPath: key] = 0.3123456789
+            let native = ColorValue(red: changed.red, green: changed.green, blue: changed.blue, alpha: changed.alpha)
+            #expect(changed == native)
+            let rgb = try #require(CGColor(colorSpace: sRGB, components: [native.red, native.green, native.blue, 1])?
+                .converted(to: display, intent: .relativeColorimetric, options: nil)?.components)
+            let expected = ColorValue(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: native.alpha)
+            #expect(p3.sourceComponents(of: changed) == expected)
+            #expect(p3.sourceComponents(of: native) == expected)
+        }
+        #expect(p3.sourceComponents(of: edited) == source)
     }
 
     @Test func sRGBIsTheDefaultAndConvertsNothing() {
