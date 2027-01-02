@@ -328,6 +328,35 @@ import PaperGallery
             for count in 0...8 { printGradient(kind, count) }
         }
         printScreenStacks()
+        for layer: UInt64 in [7007, 7012, 7021] {
+            for tag: UInt64 in [0, 1, 23, 505, 141, 142, 143, 144, 145, 146, 147, 148, 999] {
+                for label in ["", "Enable", "Visible", "Video", "Animation", "Lottie", "Lottie Animation",
+                              "Play", "Playing", "Scrub", "Scrub Time", "Rate", "Playback Rate", "Loop",
+                              "Volume", "Playback", "Playback Type", "URL"] {
+                    let port = OrigamiGraph.SourcePort(id: 1, name: label, tag: tag)
+                    print(port.playbackInput(on: layer).map { String(describing: $0) } ?? "")
+                }
+            }
+        }
+        printScreenSelectors()
+    }
+
+    private static func printScreenSelectors() {
+        let styles: [Navigation.Style] = [.push, .modal, .replace, .morph, .fade]
+        let home = UUID(), detail = UUID(), presenter = UUID(), other = UUID()
+        for imported in [false, true] {
+            for owner in [false, true] {
+                for current in styles.prefix(3) {
+                    for next in styles {
+                        var nav = Navigation()
+                        nav.settle(pages: [home, detail])
+                        nav.presentAtRest(detail, style: current, origamiTiming: imported, source: presenter)
+                        nav.selectTransition(next, for: detail, from: owner ? presenter : other)
+                        print(styles.firstIndex(of: nav.stack.last!.style)!)
+                    }
+                }
+            }
+        }
     }
 
     private static func printScreenStacks() {
@@ -851,11 +880,7 @@ import PaperGallery
         for shown in samples {
             for entering in [false, true] {
                 for push in [nil] + samples.map(Optional.some) {
-                    let spring = Navigation.ScreenSpring(
-                        progress: shown, velocity: 0, target: entering ? 1 : 0,
-                        style: push == nil ? .push : .modal, under: nil, rank: 1,
-                        pushGate: push.map { .init(progress: $0, velocity: 0) })
-                    print(spring.iosScreenVisible)
+                    print(Navigation.iosScreenVisible(progress: shown, entering: entering, push: push ?? shown))
                 }
             }
         }

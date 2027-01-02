@@ -161,7 +161,9 @@ public enum AssistantPrompt {
         turn on the card Pan’s `handoff` to take over at the list’s edge. Connect `momentum.moving` \
         back to `pan.moving` to catch a moving card at touch-down. Also `hover` and `layerSize`. \
         A `lottie` view takes a bundled Lottie JSON asset in `video`. Both `video` and `lottie` report playback \
-        through an attached `videoTime` patch (time, duration, progress, playing, ended, size).
+        through an attached `videoTime` patch (time, duration, progress, playing, ended, size). \
+        To follow a local movie’s soundtrack, attach `origamiVideoMetering` to the `video` view \
+        and connect its `metering` output to `origamiAudioMeter`’s `metering` input.
         - Every view's patch also has outputs for where layout put it: `frameX`, `frameY`, \
         `frameWidth` and `frameHeight` (named X, Y, Width and Height). x and y are its position in \
         the view it is in, counted from its anchor as the x and y inputs are, so a child of a stack \
@@ -426,7 +428,7 @@ public enum AssistantPrompt {
         `modeX` (default Off), `modeY` (default Free) and `enabled` as needed. Off, Free and Paging \
         choose which axes to wire at creation. Use `settings_ref` to edit the attached Scroll Settings. \
         `view` is required for interaction, tap, longPress, pan, swipe, pinch, rotation, hover, \
-        layerSize, scenePick, sceneObject, project3D, unproject3D, surfaceSample, drag3D, videoTime, textInput and navigate (whose view is the screen it shows). \
+        layerSize, scenePick, sceneObject, project3D, unproject3D, surfaceSample, drag3D, videoTime, origamiVideoMetering, textInput and navigate (whose view is the screen it shows). \
         `inside` is the view whose level the patch is kept in.
         - `set_inputs` {patch, inputs: {port: value}, type?} · `set_type` {patch, type}
         - `replace_patch` {patch, kind} changes an ordinary built-in patch in place (e.g. `add` to \

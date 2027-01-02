@@ -838,9 +838,8 @@ nonisolated struct OrigamiGraph {
             if let start = source.inputs.first(where: { $0.name == "Start State" }), used.contains(start.id) {
                 routedInputs[id, default: [:]][start.id] = .init(node: show.id, port: "startsPresented")
             }
-            // A cabled Transition picks the style each time Present or Dismiss runs, as the
-            // body's Option Pickers read it every frame; under material.Screen it also picks
-            // what Previous Screen Scale and the Push Background reach.
+            // The body's Option Pickers read Transition every frame, including mid-move.
+            // Material also uses it for Previous Screen Scale and the Push Background.
             var liveTransition: PortRef?
             if source.prototype != "desktop.Screen",
                let transition = source.inputs.first(where: { $0.name == "Transition" }), used.contains(transition.id) {
@@ -1647,8 +1646,6 @@ nonisolated struct OrigamiGraph {
                         name = Self.scrollPortName(tag)
                     } else if builtin == 0, prototype == "origami.PopSwitch" {
                         name = (index == 5 ? PopSwitchWiring.inputNames : PopSwitchWiring.outputNames)[tag]
-                    } else if builtin == 7007, index == 5, tag == 23 {
-                        name = "Video"
                     } else {
                         name = textLayer && index == 5 && tag == 16 ? "Font Name" : nil
                     }
@@ -1922,9 +1919,14 @@ nonisolated struct OrigamiGraph {
                     }
                     if source.builtin == Self.view3DBuiltin, port.isScene3DSpecific { continue }
                     let name = port.name.lowercased()
-                    // Only the stream adapter may supply the address and scrub commands.
-                    if source.builtin == 7012, port.tag == 148 || port.tag == 142 || port.tag == 143
-                        || (port.tag == 0 && (name == "url" || name == "scrub" || name == "scrub time")) { continue }
+                    if kind.hasPlayhead, let input = port.playbackInput(on: source.builtin) {
+                        // Scrub, Playback and the stream URL belong only to their adapters.
+                        if let property = input.property, let value = values[port.id] ?? port.defaultValue,
+                           let converted = value.coerced(to: property.type) {
+                            layer.set(property, converted)
+                        }
+                        continue
+                    }
                     if let property = source.reflectiveProperty(port) {
                         if property == .reflectiveProps {
                             layer.set(property, try jsonLiteral(port) ?? .object([:]))
@@ -2115,20 +2117,6 @@ nonisolated struct OrigamiGraph {
                         if let converted = value.coerced(to: property.type) { layer.set(property, converted) }
                         continue
                     }
-                    if kind.hasPlayhead {
-                        let playback: LayerProperty?
-                        switch port.tag {
-                        case 141: playback = .playing
-                        case 144: playback = .playbackRate
-                        case 145: playback = .loops
-                        case 146 where kind == .video: playback = .volume
-                        default: playback = nil
-                        }
-                        if let playback, let converted = value.coerced(to: playback.type) {
-                            layer.set(playback, converted)
-                            continue
-                        }
-                    }
                     let property: LayerProperty?
                     switch name {
                     case "position": property = .position
@@ -2141,13 +2129,6 @@ nonisolated struct OrigamiGraph {
                     case "color", "fill", "background", "background color": property = kind == .text ? .textColor : .fill
                     case "text": property = kind == .textField && port.tag == 15042 ? .placeholder : .text
                     case "image": property = .image
-                    case "video", "animation", "lottie", "lottie animation": property = .video
-                    case "volume" where kind == .video: property = .volume
-                    case "loop" where kind.hasPlayhead: property = .loops
-                    case "play" where kind.hasPlayhead: property = .playing
-                    case "rate" where kind.hasPlayhead: property = .playbackRate
-                    // Playback (tag 147) chooses Tango's video clock: `connectMedia`.
-                    case _ where kind == .video && port.tag == 147: continue
                     case "font name": property = .fontFamily
                     case "font size": property = .fontSize
                     case "corner radius": property = .cornerRadius
@@ -2155,7 +2136,7 @@ nonisolated struct OrigamiGraph {
                     case "rotation": property = .rotation
                     case "scale" where source.builtin != 7005: property = .scale
                     case "clip content": property = .clips
-                    case "enable": property = .visible
+                    case "enable" where !kind.hasPlayhead: property = .visible
                     default: property = nil
                     }
                     if let property, let converted = value.coerced(to: property.type), applied.insert(property).inserted {
@@ -2392,6 +2373,10 @@ nonisolated struct OrigamiGraph {
                         continue
                     }
                     if source.builtin == Self.view3DBuiltin, port.isScene3DSpecific { continue }
+                    if input, layers[id]?.kind.hasPlayhead == true, let control = port.playbackInput(on: source.builtin) {
+                        mapped[port.id] = control.property?.rawValue
+                        continue
+                    }
                     let normal = port.name.lowercased().filter { $0.isLetter || $0.isNumber }
                     let alias: String?
                     switch (node.kind, normal) {
@@ -2646,6 +2631,14 @@ nonisolated struct OrigamiGraph {
                     }
                     let positional = !isLayer && (normal.isEmpty || (sourcePorts.count == 1 && nativePorts.count == 1))
                     guard let match = match ?? (positional && index < nativePorts.count ? nativePorts[index] : nil) else { continue }
+                    // A different tag named “Video” must not bypass the stream adapter,
+                    // nor may an unrelated port take a transport control by display name.
+                    if input, layers[id]?.kind.hasPlayhead == true {
+                        switch LayerProperty(rawValue: match.id) {
+                        case .video, .playing, .loops, .volume, .playbackRate, .visible, .time: continue
+                        default: break
+                        }
+                    }
                     mapped[port.id] = match.id
                     if input, !isLayer, match.type == .array,
                        let effects = try layerEffectsLiteral(port, owner: source.name.isEmpty ? (registry.definition(node.kind)?.name ?? node.kind) : source.name,

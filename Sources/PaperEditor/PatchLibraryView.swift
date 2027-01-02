@@ -575,7 +575,7 @@ struct PatchLibraryView: View {
             if item.kind == PatchKind.navigate { return "Select a screen first: this patch shows the screen it is attached to." }
             switch item.kind.flatMap(DocumentStore.viewKind) {
             case .textField: return "Select a Text Field first: this patch attaches to one."
-            case .video: return "Select a Video or Lottie view first."
+            case .video: return item.kind == PatchKind.videoTime ? "Select a Video or Lottie view first." : "Select a Video view first."
             default: return "Select a view first: this patch attaches to a view."
             }
         }

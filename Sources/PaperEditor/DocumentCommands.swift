@@ -1005,7 +1005,7 @@ extension DocumentStore {
     /// Patch kinds that attach to a layer and report touches on it.
     static let scenePatchKinds = ["scenePick", "sceneObject", "project3D", "unproject3D", "surfaceSample", "drag3D"]
     public static let touchPatchKinds = scenePatchKinds + [
-        PatchKind.interaction, "scroll", "layerSize", PatchKind.videoTime, "textInput",
+        PatchKind.interaction, "scroll", "layerSize", PatchKind.videoTime, OrigamiVideoMetering.kind, "textInput",
         PatchKind.tap, PatchKind.longPress, PatchKind.pan, PatchKind.swipe, PatchKind.pinch, PatchKind.rotation, "hover",
         PatchKind.navigate,
     ]
@@ -1024,7 +1024,7 @@ extension DocumentStore {
     public static func viewKind(for patchKind: String) -> LayerKind? {
         switch patchKind {
         case "textInput": .textField
-        case PatchKind.videoTime: .video
+        case PatchKind.videoTime, OrigamiVideoMetering.kind: .video
         default: nil
         }
     }

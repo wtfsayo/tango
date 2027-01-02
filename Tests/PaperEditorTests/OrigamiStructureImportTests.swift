@@ -159,6 +159,7 @@ import PaperEngine
         var enumOptions: [Constant]? = nil
         var minimum: Literal? = nil
         var maximum: Literal? = nil
+        var name: String? = nil
 
         func typeInfo(_ b: inout Builder) -> Int {
             guard minimum != nil || maximum != nil else {
@@ -210,12 +211,17 @@ import PaperEngine
                 b.link(b.slot(node, slot), vector)
                 for (position, port) in ports.enumerated() {
                     var fields = [0, 1, 3]
+                    if port.name != nil { fields.append(2) }
                     if port.literal != nil { fields.append(4) }
                     if port.enumOptions != nil { fields.append(5) }
                     let table = b.table(port.enumOptions == nil ? 5 : 6, fields)
                     b.link(vector + 4 + position * 4, table)
                     b.number(b.slot(table, 0), port.id, 8)
                     b.number(b.slot(table, 1), port.tag, 8)
+                    if let name = port.name {
+                        let label = b.string(name)
+                        b.link(b.slot(table, 2), label)
+                    }
                     let info = port.typeInfo(&b)
                     b.link(b.slot(table, 3), info)
                     if let literal = port.literal {

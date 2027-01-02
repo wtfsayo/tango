@@ -1,7 +1,7 @@
 import Foundation
 import PaperModel
 
-/// What a host measured of one Sound Player row's output, in decibels: Origami's
+/// What a host measured of one Sound Player or Video File row, in decibels: Origami's
 /// `AudioMeteringInfo` (xplat/diamond/foundation/foundation/audio_metering_info.h). A host
 /// reports one only while the row plays and an Audio Metering patch asks for it; nothing
 /// here is ever made up by the engine.
@@ -34,12 +34,38 @@ public enum OrigamiSoundMetering {
     /// The player a reference names; nil for anything else (a microphone's readings, an
     /// empty or edited text).
     public static func player(_ reference: String) -> OrigamiSoundPlayer? {
-        guard reference.hasPrefix(prefix) else { return nil }
-        let parts = reference.dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false)
-        guard parts.count == 2, let node = UUID(uuidString: String(parts[0])),
-              let row = Int(parts[1]), row >= 0 else { return nil }
+        guard let (node, row) = meteringPath(reference, prefix: prefix) else { return nil }
         return OrigamiSoundPlayer(node: node, row: row)
     }
+}
+
+private func meteringPath(_ reference: String, prefix: String) -> (UUID, Int)? {
+    guard reference.hasPrefix(prefix), let slash = reference.firstIndex(of: "/"),
+          let id = UUID(uuidString: String(reference[..<slash].dropFirst(prefix.count))),
+          let row = Int(reference[reference.index(after: slash)...]), row >= 0 else { return nil }
+    return (id, row)
+}
+
+/// VideoLayerPatch publishes a path even before the player has delivered any audio.
+/// The layer and its rendered instance, not the asset name, identify that player.
+package enum OrigamiVideoMetering {
+    package static let kind = "origamiVideoMetering"
+    private static let prefix = "origami-video-metering:"
+
+    static func reference(_ layer: LayerID, instance: Int) -> Value {
+        .text(prefix + layer.uuidString + "/" + String(instance))
+    }
+
+    static func player(_ reference: String) -> ResolvedLayer.Hit? {
+        guard let (layer, instance) = meteringPath(reference, prefix: prefix) else { return nil }
+        return .init(layer: layer, instance: instance)
+    }
+
+    static let definition = PatchDefinition(
+        kind: kind, name: "Video Metering", category: .media,
+        summary: "Identifies each copy of a Video File for Audio Metering.",
+        outputs: [PortSpec("metering", "Metering", .text)]
+    )
 }
 
 /// Origami's Audio Metering (builtin 7111, `builtin.audioMetering`) and the metering math it
@@ -121,18 +147,21 @@ public enum OrigamiAudioMetering {
         var dropped: [Int]
         /// The Sound Player rows whose readings were asked for (`setAudioMeteringRequest`).
         var requests: [OrigamiSoundPlayer]
-        /// Track a Sound Player continuously, or finish an imported microphone’s hold.
+        var videoRequests: [ResolvedLayer.Hit] = []
+        /// Track a player continuously, or finish an imported microphone’s hold.
         var wantsNextFrame: Bool
     }
 
     /// `AudioMeteringPatch::evaluate`. Inputs: Metering, Resolution, Format. Metering is a
-    /// Sound Player's Metering reference, or an imported Microphone's packed readings
+    /// Sound Player or Video File reference, or an imported Microphone's packed readings
     /// (`origamiMicrophone`). `previous` is last frame's rows: a row that misses a reading
     /// keeps them for up to three frames. Like Origami's FFT and FFTIndex loops, Frequency
     /// Bands and Band Indices are one value that each row replaces whole, so every row
     /// shows the last one written.
     static func evaluate(
-        _ inputs: [[Value]], previous: [[Value]], dropped: [Int], metering: (OrigamiSoundPlayer) -> AudioMeteringInfo?
+        _ inputs: [[Value]], previous: [[Value]], dropped: [Int],
+        videoMetering: ((ResolvedLayer.Hit) -> AudioMeteringInfo?)? = nil,
+        metering: (OrigamiSoundPlayer) -> AudioMeteringInfo?
     ) -> Frame {
         let count = inputs.count < 3 || inputs.contains(where: \.isEmpty) ? 0 : inputs.map(\.count).max() ?? 1
         var frame = Frame(rows: [], dropped: Array(dropped.prefix(count)), requests: [], wantsNextFrame: false)
@@ -181,11 +210,9 @@ public enum OrigamiAudioMetering {
                 }
             }
 
-            let source = input(0)
-            if case let .text(reference) = source, let player = OrigamiSoundMetering.player(reference) {
-                frame.requests.append(player)
+            func track(_ info: AudioMeteringInfo?) {
                 frame.wantsNextFrame = true
-                if let info = metering(player) {
+                if let info {
                     frame.dropped[row] = 0
                     // A level the source does not report is 0 in either format.
                     volume = info.averagePowerLevel.map(output(fromDecibels:)) ?? .number(0)
@@ -194,6 +221,15 @@ public enum OrigamiAudioMetering {
                 } else {
                     missingReading()
                 }
+            }
+
+            let source = input(0)
+            if case let .text(reference) = source, let player = OrigamiSoundMetering.player(reference) {
+                frame.requests.append(player)
+                track(metering(player))
+            } else if case let .text(reference) = source, let hit = OrigamiVideoMetering.player(reference) {
+                frame.videoRequests.append(hit)
+                track(videoMetering?(hit))
             } else if source == OrigamiMicrophone.missingReading {
                 // Origami keeps the Metering path even when recording stops. The host
                 // can stop immediately; the meter alone advances the dropped frames.
@@ -223,7 +259,7 @@ public enum OrigamiAudioMetering {
 
     static let definition = PatchDefinition(
         kind: OrigamiAudioMetering.kind, name: "Audio Metering", category: .media,
-        summary: "Measures the volume and frequency bands of a playing Sound Player or an imported microphone.",
+        summary: "Measures volume and frequency bands from a Sound Player, Video File, or imported microphone.",
         inputs: [PortSpec("metering", "Metering", .json), PortSpec("resolution", "Resolution", .number, .number(3)),
                  PortSpec("format", "Format", .number)],
         outputs: [PortSpec("volume", "Volume", .number), PortSpec("peak", "Peak Volume", .number),

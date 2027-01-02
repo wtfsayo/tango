@@ -1773,6 +1773,90 @@ def printTraces : IO Unit := do
 
 end ScreenStack
 
+namespace PlaybackPort
+
+-- Label is lowercased, and an empty string means no transport control.
+def input (layer tag : Nat) (label : String) : String :=
+  match tag with
+  | 1 => "enable"
+  | 23 => if layer == 7007 then "video" else ""
+  | 505 => if layer == 7021 then "video" else ""
+  | 141 => "play"
+  | 142 => "scrub"
+  | 143 => "scrubTime"
+  | 144 => "rate"
+  | 145 => "loop"
+  | 146 => if layer == 7021 then "" else "volume"
+  | 147 => if layer == 7007 then "playback" else ""
+  | 148 => if layer == 7012 then "url" else ""
+  | 0 =>
+    match label with
+    | "enable" | "visible" => "enable"
+    | "video" | "animation" | "lottie" | "lottie animation" => if layer == 7012 then "" else "video"
+    | "play" | "playing" => "play"
+    | "scrub" => "scrub"
+    | "scrub time" => "scrubTime"
+    | "rate" | "playback rate" => "rate"
+    | "loop" => "loop"
+    | "volume" => if layer == 7021 then "" else "volume"
+    | "playback" | "playback type" => if layer == 7007 then "playback" else ""
+    | "url" => if layer == 7012 then "url" else ""
+    | _ => ""
+  | _ => ""
+
+theorem rename (layer tag : Nat) (a b : String) (h : tag ≠ 0) :
+    input layer tag a = input layer tag b := by
+  unfold input
+  split <;> simp_all
+
+theorem streamHasNoFileInput (tag : Nat) (name : String) : input 7012 tag name ≠ "video" := by
+  unfold input
+  split <;> try decide
+  split <;> decide
+
+theorem oldLabelLostRate : input 7007 0 "loop" ≠ input 7007 144 "loop" := by decide
+
+#print axioms rename
+#print axioms streamHasNoFileInput
+#print axioms oldLabelLostRate
+
+def printTraces : IO Unit := do
+  for layer in [7007, 7012, 7021] do
+    for tag in [0, 1, 23, 505, 141, 142, 143, 144, 145, 146, 147, 148, 999] do
+      for label in ["", "enable", "visible", "video", "animation", "lottie", "lottie animation",
+                    "play", "playing", "scrub", "scrub time", "rate", "playback rate", "loop",
+                    "volume", "playback", "playback type", "url"] do
+        IO.println (input layer tag label)
+
+end PlaybackPort
+
+namespace ScreenSelector
+
+-- At rest the presenter owns the style, not every Navigate targeting this page.
+def select (imported owner : Bool) (current next : Nat) : Nat :=
+  if imported && owner && next < 3 then next else current
+
+theorem foreignCannotRetarget (imported : Bool) (current next : Nat) :
+    select imported false current next = current := by simp [select]
+
+theorem followsOwner (current next : Nat) (h : next < 3) :
+    select true true current next = next := by simp [select, h]
+
+theorem fixedOnArrivalMissesModal : select true true 0 1 ≠ 0 := by decide
+
+#print axioms foreignCannotRetarget
+#print axioms followsOwner
+#print axioms fixedOnArrivalMissesModal
+
+def printTraces : IO Unit := do
+  for imported in [false, true] do
+    for owner in [false, true] do
+      for current in [:3] do
+        for next in [:5] do
+          IO.println (select imported owner current next)
+
+end ScreenSelector
+
 def main : IO Unit := do
   for schedule in [:6] do
     for mask in [:256] do
@@ -1848,3 +1932,5 @@ def main : IO Unit := do
   ChildSample.printTraces
   StoredGradient.printTraces
   ScreenStack.printTraces
+  PlaybackPort.printTraces
+  ScreenSelector.printTraces

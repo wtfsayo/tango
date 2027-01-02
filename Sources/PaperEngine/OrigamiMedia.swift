@@ -508,6 +508,7 @@ extension StandardPatches {
             OrigamiMicrophone.evaluate(&ctx, imported: false)
         },
         OrigamiAudioMetering.definition,
+        OrigamiVideoMetering.definition,
         PatchDefinition(
             kind: "origamiParticleSettings", name: "Particle System", category: .animation,
             summary: "Settings for an imported Origami particle emitter: birthrate, lifetime, velocity, angle, acceleration, colour fade and size change over each particle's life.",

@@ -14,23 +14,28 @@ import PaperHost
         var graph = OrigamiGraph(data: Data(), assets: [:])
         graph.patchOrder = [1]
         graph.patches[1] = .init(builtin: 7012, prototype: "builtin.layer.hls", name: "Broadcast", inputs: [
-            Port(id: 1, name: "Enable", defaultValue: .bool(true), type: 5, tag: 1),
-            Port(id: 2, name: "URL", defaultValue: .text(""), type: 11, tag: 148),
-            Port(id: 3, name: "Play", defaultValue: .bool(true), type: 5, tag: 141),
-            Port(id: 4, name: "Rate", defaultValue: .number(1.5), type: 3, tag: 144),
-            Port(id: 5, name: "Loop", defaultValue: .bool(false), type: 5, tag: 145),
-            Port(id: 6, name: "Scrub", defaultValue: .bool(false), type: 5, tag: 142),
-            Port(id: 7, name: "Scrub Time", defaultValue: .number(5), type: 3, tag: 143),
-            Port(id: 8, name: "Volume", defaultValue: .number(0.3), type: 3, tag: 146),
-            Port(id: 9, name: "Fill Style", defaultValue: .number(1), type: 6, subtype: 2, tag: 26),
+            // None of the saved labels identify the control. An unrelated "Video"
+            // must not become the view's source, even after disconnecting the adapter.
+            Port(id: 1, name: "Play", defaultValue: .bool(true), type: 5, tag: 1),
+            Port(id: 2, name: "Video", defaultValue: .text(""), type: 11, tag: 148),
+            Port(id: 3, name: "Scrub", defaultValue: .bool(true), type: 5, tag: 141),
+            Port(id: 4, name: "Volume", defaultValue: .number(1.5), type: 3, tag: 144),
+            Port(id: 5, name: "Enable", defaultValue: .bool(false), type: 5, tag: 145),
+            Port(id: 6, name: "Play", defaultValue: .bool(false), type: 5, tag: 142),
+            Port(id: 7, name: "Rate", defaultValue: .number(5), type: 3, tag: 143),
+            Port(id: 8, name: "", defaultValue: .number(0.3), type: 3, tag: 146),
+            Port(id: 9, name: "Loop", defaultValue: .number(1), type: 6, subtype: 2, tag: 26),
+            Port(id: 10, name: "Video", defaultValue: .text("unrelated.mov"), type: 11, tag: 999),
         ], outputs: [
-            Port(id: 11, name: "Current Time", type: 3, tag: 1001),
-            Port(id: 12, name: "Duration", type: 3, tag: 1002),
-            Port(id: 13, name: "Natural Size", type: 2, subtype: 2, tag: 1004),
+            Port(id: 11, name: "Duration", type: 3, tag: 1001),
+            Port(id: 12, name: "Current Time", type: 3, tag: 1002),
+            Port(id: 13, name: "", type: 2, subtype: 2, tag: 1004),
         ])
         graph.values[2] = .text(url)
         try graph.createNodes()
         let layer = try #require(graph.layers[1])
+        #expect(layer.value(.video) == .text(""))
+        #expect(graph.ports[1]?[10] == nil)
         let screen = Layer(kind: .screen, children: [layer])
         var cables: [Connection] = []
         try graph.connectMedia(screen: screen, cables: &cables)

@@ -840,6 +840,8 @@ An imported **Gesture** follows one finger from press to release, even after it 
 
 Connect **Metering** to **Audio Metering** to drive interactions from a playing sound’s volume, peak or frequency bands. Set Resolution to the number of bands, up to 512. Format 0 gives linear gain; other values give decibels. Tango measures peak and RMS from playback buffers rather than Origami’s mixer meters. After three frames without a reading, the next frame clears the outputs.
 
+For a local movie, choose **Touch → Video Metering** on its Video view and connect **Metering** to **Audio Metering**. Tango keeps this connection when you import a wired Video File. Each copy follows its own soundtrack without using the microphone. Play at normal speed with sound on. Pausing, muting or scrubbing stops measurement. Streams and Lottie animations don’t supply readings.
+
 **Text To Speech** reads text aloud with a system voice. Choose a language or use the device default. Play pauses and resumes speech. Reset starts over. Current Text follows the spoken segment, and Range Start and Range Length give its position in UTF-16 units. Hiding the Viewer stops speech. Up to 16 voices can play or pause at once.
 
 **Clone Layer** mirrors the selected view at its own size from the clone’s top left. Pick a different **Layer** or connect a layer reference. Copy both views together to point the new clone at the new source. Missing sources and cycles show nothing. A frame can draw up to 20,000 mirrored views.
@@ -893,6 +895,8 @@ The seven [recording editions](../Examples/Origami/) are editable adaptations of
 Origami’s mobile and desktop artboards become screens. Edit the background, padding and layout on the screen’s **Sublayer Placeholder**. The area behind the artboards is black, as in Origami’s Viewer. Imported labels use Origami’s line heights, even when a missing face draws in the system font.
 
 **Present** shows a screen once. **Dismiss** closes that screen, even under another screen. Repeating Dismiss won’t close a different screen. An imported **Instant** transition keeps the screen underneath, unlike Tango’s default Instant transition.
+
+Wire **Transition** on an iOS or Material screen to change how it moves while it’s arriving or leaving. Push and Modal run in parallel. Switching between them shows the new animation at its current position, without restarting it. Instant shows the destination immediately.
 
 On an imported iOS Push or Modal screen, **Present** enables the content’s Interaction. Buttons on that screen still respond, but touches no longer reach buttons behind it. On Push screens with **Edge Swipe** on, move right from within 30 pt of the left edge. The first movement starts the swipe. Release past halfway or flick right to dismiss; otherwise the screen returns.
 

@@ -552,6 +552,254 @@ import PaperFixtures
         runtime.tick(dt: frame)
     }
 
+    /// The top-level importer routes Transition through an editable number and
+    /// Option Picker. Put the paired Back before both, as a reordered graph can.
+    private struct LiveScreen {
+        let runtime: Runtime
+        let detail: LayerID
+        let content: LayerID
+        let controls: ScreenControls
+        let other: ScreenControls
+        let cover: ScreenControls
+        let transition: NodeID
+        let material: Bool
+
+        init(material: Bool, native: Bool = false) throws {
+            self.material = material
+            var page = Layer.newPage(name: "Detail")
+            var placeholder = Layer(name: "Content", kind: .view, properties: [.size: .size(Size2(width: 400, height: 800))])
+            placeholder.screenContent = true
+            page.children = [placeholder]
+            detail = page.id
+            content = placeholder.id
+            let top = Layer.newPage(name: "Cover")
+            let screen = Layer(name: "Device", kind: .screen, properties: [.size: .size(Size2(width: 400, height: 800))],
+                               children: [Layer.newPage(name: "Home"), page, top])
+            var graph = Graph()
+            controls = ScreenControls(&graph, page: page.id, style: .push, material: material)
+            other = ScreenControls(&graph, page: page.id, style: .modal)
+            cover = ScreenControls(&graph, page: top.id, style: .push)
+            if native {
+                graph.update(controls.navigate) {
+                    $0.inputs["origamiTiming"] = .bool(false)
+                    $0.origamiDismiss = nil
+                }
+            }
+            let choices: [Navigation.Style] = material ? [.modal, .push, .replace] : [.push, .modal, .replace]
+            transition = graph.add(PatchNode(kind: "value", inputs: ["value": .number(material ? 1 : 0)], valueType: .number))
+            var picker = PatchNode(kind: "origamiOptionPicker", valueType: .text)
+            picker.inputCount = choices.count
+            for (index, style) in choices.enumerated() { picker.inputs["value\(index)"] = .text(style.rawValue) }
+            let selector = graph.add(picker)
+            graph.connect(from: .init(node: transition, port: "value"), to: .init(node: selector, port: "option"))
+            graph.connect(from: .init(node: selector, port: "value"), to: .init(node: controls.navigate, port: "style"))
+            let inactive = graph.add(PatchNode(kind: "value", inputs: ["value": .text("Modal")], valueType: .text))
+            graph.connect(from: .init(node: inactive, port: "value"), to: .init(node: other.navigate, port: "style"))
+            let backID = controls.back
+            let first = try #require(graph.nodes.firstIndex { $0.id == backID })
+            let back = graph.nodes.remove(at: first)
+            graph.nodes.insert(back, at: 0)
+            let saved = try PaperModel.Document(screen: screen, graph: graph).encoded()
+            runtime = Runtime(document: try PaperModel.Document.decode(from: saved))
+            runtime.tick(dt: 1 / 60)
+        }
+
+        func select(_ style: Navigation.Style) {
+            let option = style == .replace ? 2.0 : (style == .push) == material ? 1.0 : 0.0
+            var edited = runtime.document
+            edited.graph.update(transition) { $0.inputs["value"] = .number(option) }
+            runtime.update(document: edited)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func liveTransitionChangesCoverageAndUsesTheDismissFramesChoice(material: Bool) throws {
+        let screen = try LiveScreen(material: material)
+        let runtime = screen.runtime, controls = screen.controls
+        press(runtime, controls.present)
+        rest(runtime)
+        #expect(runtime.navigation.stack.last?.style == .push)
+        #expect((runtime.resolved.find(screen.detail)?.importedPush != nil) == !material)
+        screen.select(.modal)
+        runtime.tick(dt: frame)
+        #expect(runtime.navigation.coversEverything(screen.detail))
+        #expect(runtime.resolved.find(screen.detail)?.importedPush == nil)
+        #expect(runtime.navigation.move == nil)
+        #expect(out(runtime, controls.progress, "value") == .number(1))
+        #expect(!out(runtime, controls.navigate, "arrived").pulseValue)
+        // Neither an inactive selector nor its Dismiss owns this entry.
+        screen.select(.push)
+        press(runtime, screen.other.dismiss)
+        #expect(runtime.navigation.current == screen.detail)
+        #expect(!runtime.navigation.coversEverything(screen.detail))
+        screen.select(.modal)
+        press(runtime, controls.dismiss)
+        #expect(runtime.navigation.move?.style == .modal)
+        #expect(!out(runtime, controls.navigate, "showing").boolValue)
+        runtime.tick(dt: frame)
+        let leaving = try #require(runtime.resolved.find(screen.content))
+        #expect(leaving.origin.x == 0 && leaving.origin.y > 0)
+        #expect((leaving.opacity < 1) == material)
+        rest(runtime)
+
+        screen.select(.push)
+        press(runtime, controls.present)
+        rest(runtime)
+        screen.select(.replace)
+        runtime.tick(dt: frame)
+        #expect(runtime.navigation.stack.last?.style == .replace)
+        #expect(runtime.navigation.canGoBack)
+        #expect(runtime.resolved.children.map(\.id) == [screen.detail])
+        press(runtime, controls.dismiss)
+        #expect(runtime.navigation.move == nil)
+        #expect(runtime.resolved.find(screen.detail) == nil)
+        #expect(out(runtime, controls.progress, "value") == .number(0))
+        #expect(out(runtime, controls.back, "arrived").pulseValue)
+        #expect(!out(runtime, screen.other.back, "arrived").pulseValue)
+        rest(runtime)
+        #expect(!runtime.needsAnotherFrame)
+    }
+
+    @Test(arguments: [false, true])
+    func liveTransitionSelectsParallelTracksThroughInstantAndBack(material: Bool) throws {
+        let screen = try LiveScreen(material: material)
+        let runtime = screen.runtime, controls = screen.controls
+        var push = try OrigamiAnimationTests.Driver("origamiPopAnimation")
+        var modal = try OrigamiAnimationTests.Driver(material ? "origamiClassicAnimation" : "origamiPopAnimation")
+        let speed: Value = .number(material ? 20 : 10)
+        let bounce: Value = .number(material ? 1 : 0)
+        push.frame([.number(0), bounce, speed], dt: frame)
+        modal.frame([.number(0), .number(0), .number(10)], dt: frame)
+        var delayed = Array(repeating: 0.0, count: 6)
+        // The animated tracks run from the very first pulse even if Instant
+        // is selected. On dismissal the two iOS speeds diverge.
+        for presenting in [true, false] {
+            let target: Value = .number(presenting ? 1 : 0)
+            let modalInputs: [Value] = material
+                ? [target, .number(presenting ? 0.4 : 0.25), .number(presenting ? 8 : 7)]
+                : [target, .number(0), .number(presenting ? 10 : 11.5)]
+            let styles: [Navigation.Style] = [.replace, .modal, .push, .modal, .replace, .modal, .push, .modal, .push, .push]
+            for (index, style) in styles.enumerated() {
+                screen.select(style)
+                if index == 0 { runtime.press(control: presenting ? controls.present : controls.dismiss) }
+                runtime.tick(dt: frame)
+                let pop = push.frame([target, bounce, speed], dt: frame).numberValue
+                delayed.append(pop)
+                let past = delayed.removeFirst()
+                let vertical = modal.frame(modalInputs, dt: frame).numberValue
+                let expected = style == .replace ? target.numberValue : style == .modal ? vertical : material ? past : pop
+                let progress = out(runtime, controls.progress, "value").numberValue
+                #expect(abs(progress - expected) < 1e-10)
+                #expect(out(runtime, controls.navigate, "showing") == .bool(presenting))
+                #expect(out(runtime, controls.navigate, "xOffset") == .number(-0.3 * (400 * progress)))
+                if style == .replace {
+                    #expect(runtime.navigation.move == nil)
+                    #expect((runtime.resolved.find(screen.content) != nil) == presenting)
+                } else {
+                    #expect(runtime.navigation.move?.style == style)
+                    if progress != 0 {
+                        let content = try #require(runtime.resolved.find(screen.content))
+                        #expect((content.origin.x == 0) == (style == .modal || progress == 1))
+                        #expect((content.origin.y == 0) == (style == .push || progress == 1))
+                    }
+                }
+            }
+            rest(runtime)
+            #expect(!runtime.needsAnotherFrame)
+            // Let the reference patches reach the same resting velocities.
+            for _ in 0..<120 where push.wants || modal.wants {
+                push.frame([target, bounce, speed], dt: frame)
+                modal.frame(modalInputs, dt: frame)
+            }
+            delayed = Array(repeating: target.numberValue, count: 6)
+        }
+    }
+
+    @Test func materialReversalsKeepTheHiddenClassicValueAndQueuedPushSamples() throws {
+        let screen = try LiveScreen(material: true)
+        let runtime = screen.runtime, controls = screen.controls
+        var pop = try OrigamiAnimationTests.Driver("origamiPopAnimation")
+        pop.frame([.number(0), .number(1), .number(20)], dt: frame)
+        let first = pop.frame([.number(1), .number(1), .number(20)], dt: frame)
+        press(runtime, controls.present)
+        runtime.tick(dt: frame)
+        runtime.tick(dt: frame)
+        #expect(out(runtime, controls.progress, "value") == .number(0))
+        // The hidden Classic Animation, unlike the delayed Push, has already
+        // travelled for two frames. Reversing holds its last value for one tick.
+        screen.select(.modal)
+        press(runtime, controls.dismiss)
+        let peak = OrigamiAnimation.ease(8, 0, 1, 2 * frame / 0.4)
+        #expect(abs(out(runtime, controls.progress, "value").numberValue - peak) < 1e-12)
+        runtime.tick(dt: frame)
+        let reversed = OrigamiAnimation.ease(7, peak, 0, frame / 0.25)
+        #expect(abs(out(runtime, controls.progress, "value").numberValue - reversed) < 1e-12)
+        press(runtime, controls.present)
+        #expect(abs(out(runtime, controls.progress, "value").numberValue - reversed) < 1e-12)
+        screen.select(.push)
+        runtime.tick(dt: frame)
+        #expect(out(runtime, controls.progress, "value") == first)
+        #expect(runtime.navigation.current == screen.detail)
+    }
+
+    @Test func liveTransitionGatesTheCurrentEdgeSampleAndKeepsNativeStyleLatched() throws {
+        let screen = try LiveScreen(material: false)
+        let runtime = screen.runtime
+        press(runtime, screen.controls.present)
+        rest(runtime)
+        runtime.send(.touchDown(.init(x: 6, y: 300)))
+        runtime.tick(dt: frame)
+        screen.select(.modal)
+        runtime.send(.touchMoved(.init(x: 12, y: 300)))
+        runtime.tick(dt: frame)
+        #expect(!runtime.navigation.isDraggingBack(screen.detail))
+        screen.select(.push)
+        runtime.send(.touchMoved(.init(x: 20, y: 300)))
+        runtime.tick(dt: frame)
+        runtime.send(.touchMoved(.init(x: 60, y: 300)))
+        runtime.tick(dt: frame)
+        #expect(runtime.navigation.isDraggingBack(screen.detail))
+        #expect(out(runtime, screen.controls.progress, "value") == .number(0.9))
+        screen.select(.replace)
+        runtime.tick(dt: frame)
+        #expect(!runtime.navigation.isDraggingBack(screen.detail))
+        #expect(out(runtime, screen.controls.progress, "value") == .number(1))
+        #expect(runtime.resolved.find(screen.detail)?.importedPush == nil)
+
+        let native = try LiveScreen(material: false, native: true)
+        press(native.runtime, native.controls.present)
+        rest(native.runtime)
+        native.select(.modal)
+        native.runtime.tick(dt: frame)
+        #expect(native.runtime.navigation.canSwipeBack)
+        press(native.runtime, native.controls.dismiss)
+        #expect(native.runtime.navigation.move?.style == .push)
+    }
+
+    @Test func selectingInstantDuringAnExitDoesNotFinishTheScreenAboveIt() throws {
+        let screen = try LiveScreen(material: true)
+        let runtime = screen.runtime
+        press(runtime, screen.controls.present)
+        rest(runtime)
+        press(runtime, screen.cover.present)
+        press(runtime, screen.controls.dismiss)
+        let first = out(runtime, screen.cover.progress, "value").numberValue
+        screen.select(.replace)
+        runtime.tick(dt: frame)
+        #expect(runtime.navigation.move?.over == runtime.navigation.current)
+        #expect(runtime.resolved.find(screen.detail) == nil)
+        #expect(out(runtime, screen.controls.back, "arrived").pulseValue)
+        let second = out(runtime, screen.cover.progress, "value").numberValue
+        #expect(second > first && second < 1)
+        screen.select(.modal)
+        runtime.tick(dt: frame)
+        let detail = try #require(runtime.resolved.find(screen.content))
+        #expect(detail.origin.y > 0 && detail.opacity < 1)
+        #expect(runtime.resolved.children.last?.id == runtime.navigation.current)
+        #expect(!out(runtime, screen.controls.back, "arrived").pulseValue)
+        #expect(out(runtime, screen.cover.progress, "value").numberValue > second)
+    }
+
     @Test func dismissBeneathAnArrivingPushKeepsBothScreensMovingIndependently() throws {
         let (runtime, pages, detail, cover) = try reopenedScreens(middle: .modal)
         press(runtime, detail.present)

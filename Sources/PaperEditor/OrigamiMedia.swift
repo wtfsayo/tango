@@ -4,6 +4,67 @@ import PaperEngine
 
 nonisolated extension OrigamiGraph.SourcePort {
     var isFillStyle: Bool { tag == 26 || (tag == 0 && name.lowercased() == "fill style") }
+
+    // LayerPorts in foundation/layer_ports.h. The three prototypes share the transport
+    // controls, but not the resource, volume or choice of clock.
+    nonisolated enum PlaybackInput {
+        case enable, video, play, scrub, scrubTime, rate, loop, volume, playback, url
+
+        var property: LayerProperty? {
+            switch self {
+            case .enable: .visible
+            case .video: .video
+            case .play: .playing
+            case .rate: .playbackRate
+            case .loop: .loops
+            case .volume: .volume
+            case .scrub, .scrubTime, .playback, .url: nil
+            }
+        }
+    }
+
+    func playbackInput(on builtin: UInt64) -> PlaybackInput? {
+        switch tag {
+        case 1: .enable
+        case 23 where builtin == 7007, 505 where builtin == 7021: .video
+        case 141: .play
+        case 142: .scrub
+        case 143: .scrubTime
+        case 144: .rate
+        case 145: .loop
+        case 146 where builtin != 7021: .volume
+        case 147 where builtin == 7007: .playback
+        case 148 where builtin == 7012: .url
+        case 0:
+            switch name.lowercased() {
+            case "enable", "visible": .enable
+            case "video", "animation", "lottie", "lottie animation": builtin == 7012 ? nil : .video
+            case "play", "playing": .play
+            case "scrub": .scrub
+            case "scrub time": .scrubTime
+            case "rate", "playback rate": .rate
+            case "loop": .loop
+            case "volume" where builtin != 7021: .volume
+            case "playback", "playback type": builtin == 7007 ? .playback : nil
+            case "url" where builtin == 7012: .url
+            default: nil
+            }
+        default: nil
+        }
+    }
+
+    // LayerPorts::VideoOutputPortTags, also used by LottiePatch::Ports.
+    var playbackOutput: String? {
+        switch (tag, name) {
+        case (1001, _), (0, "Current Time"): "time"
+        case (1002, _), (0, "Duration"): "duration"
+        case (1004, _), (0, "Natural Size"): "size"
+        case (0, "Progress"): "progress"
+        case (0, "Playing"): "playing"
+        case (0, "Ended"): "ended"
+        default: nil
+        }
+    }
 }
 
 nonisolated extension OrigamiGraph {
@@ -568,10 +629,25 @@ nonisolated extension OrigamiGraph {
                 connectVideoStream(id, source: source, node: node, layer: layer, time: time, cables: &cables)
                 continue
             }
+            // Only Video File publishes LayerPorts::AudioMetering. HLS writes an
+            // internal loop but does not list it among its three prototype outputs.
+            if source.builtin == 7007,
+               let output = source.outputs.first(where: {
+                   $0.tag == 1005 || ($0.tag == 0 && $0.name == "Metering")
+               }), connections.contains(where: { $0.0 == id && $0.1 == output.id })
+                || componentOutputs.values.contains(where: { outputs in
+                    outputs.values.contains { $0.patch == id && $0.port == output.id }
+                }) {
+                var reader = PatchNode(kind: OrigamiVideoMetering.kind,
+                                       position: .init(x: time.position.x, y: time.position.y + 240), layerID: layer.id)
+                if !source.bodies.isEmpty { reader.origamiBodies = source.bodies }
+                generated.append(reader)
+                routedOutputs[id, default: [:]][output.id] = .init(node: reader.id, port: "metering")
+            }
             // Playback (LayerPorts::PlaybackType, tag 147): 0 is Synchronous, where Origami's
             // engine keeps the time; the default, Asynchronous, follows the player, as Tango's
             // own videos do.
-            if source.builtin == 7007, let playbackType = source.inputs.first(where: { $0.tag == 147 }) {
+            if source.builtin == 7007, let playbackType = source.inputs.first(where: { $0.playbackInput(on: source.builtin) == .playback }) {
                 if connections.contains(where: { $0.2 == id && $0.3 == playbackType.id })
                     || (values[playbackType.id] ?? playbackType.defaultValue)?.numberValue == 0 {
                     connectVideoClock(id, source: source, node: node, time: time, cables: &cables)
@@ -580,39 +656,24 @@ nonisolated extension OrigamiGraph {
             }
             var scrub = PatchNode(kind: "origamiVideoScrub", position: .init(x: node.position.x - 300, y: node.position.y))
             for output in source.outputs {
-                let name: String?
-                switch (output.tag, output.name) {
-                case (1001, _), (_, "Current Time"):
-                    routedOutputs[id, default: [:]][output.id] = .init(node: scrub.id, port: "currentTime")
-                    continue
-                case (1002, _), (_, "Duration"):
-                    // Duration and Current Time come from one Video File patch. Going
-                    // straight to Video Time bypasses the feedback edge on a scrub loop.
-                    routedOutputs[id, default: [:]][output.id] = .init(node: scrub.id, port: "duration")
-                    continue
-                case (1004, _), (_, "Natural Size"): name = "size"
-                case (_, "Progress"): name = "progress"
-                case (_, "Playing"): name = "playing"
-                case (_, "Ended"): name = "ended"
-                default: name = nil
+                guard let port = output.playbackOutput else { continue }
+                // Keep both readings on the same side of a scrub feedback edge.
+                let route: PortRef = switch port {
+                case "time": .init(node: scrub.id, port: "currentTime")
+                case "duration": .init(node: scrub.id, port: port)
+                default: .init(node: time.id, port: port)
                 }
-                if let name { routedOutputs[id, default: [:]][output.id] = .init(node: time.id, port: name) }
+                routedOutputs[id, default: [:]][output.id] = route
             }
             for input in source.inputs {
-                let destination: String?
-                switch (input.tag, input.name) {
-                case (505, _), (_, "Lottie Animation"): ports[id, default: [:]][input.id] = "video"; destination = nil
-                case (141, _), (_, "Play"): ports[id, default: [:]][input.id] = "playing"; destination = nil
-                case (144, _), (_, "Rate"): ports[id, default: [:]][input.id] = "playbackRate"; destination = nil
-                case (145, _), (_, "Loop"): ports[id, default: [:]][input.id] = "loops"; destination = nil
-                case (142, _), (_, "Scrub"): destination = "scrub"
-                case (143, _), (_, "Scrub Time"): destination = "time"
-                default: destination = nil
+                let destination: String
+                switch input.playbackInput(on: source.builtin) {
+                case .scrub: destination = "scrub"
+                case .scrubTime: destination = "time"
+                default: continue
                 }
-                if let destination {
-                    routedInputs[id, default: [:]][input.id] = .init(node: scrub.id, port: destination)
-                    if let value = values[input.id] ?? input.defaultValue { scrub.inputs[destination] = value }
-                }
+                routedInputs[id, default: [:]][input.id] = .init(node: scrub.id, port: destination)
+                scrub.inputs[destination] = values[input.id] ?? input.defaultValue
             }
             generated.append(scrub)
             cables.append(Connection(from: .init(node: time.id, port: "time"), to: .init(node: scrub.id, port: "playerTime")))
@@ -629,14 +690,10 @@ nonisolated extension OrigamiGraph {
         var stream = PatchNode(kind: "origamiVideoStream", position: .init(x: node.position.x - 300, y: node.position.y))
         for input in source.inputs {
             let port: String
-            switch (input.tag, input.name) {
-            case (148, _), (0, "URL"): port = "url"
-            case (142, _), (0, "Scrub"): port = "scrub"
-            case (143, _), (0, "Scrub Time"): port = "scrubTime"
-            case (141, _), (0, "Play"): ports[id, default: [:]][input.id] = "playing"; continue
-            case (144, _), (0, "Rate"): ports[id, default: [:]][input.id] = "playbackRate"; continue
-            case (145, _), (0, "Loop"): ports[id, default: [:]][input.id] = "loops"; continue
-            case (146, _), (0, "Volume"): ports[id, default: [:]][input.id] = "volume"; continue
+            switch input.playbackInput(on: source.builtin) {
+            case .url: port = "url"
+            case .scrub: port = "scrub"
+            case .scrubTime: port = "scrubTime"
             default: continue
             }
             routedInputs[id, default: [:]][input.id] = .init(node: stream.id, port: port)
@@ -647,13 +704,7 @@ nonisolated extension OrigamiGraph {
             cables.append(Connection(from: .init(node: stream.id, port: port), to: .init(node: node.id, port: port)))
         }
         for output in source.outputs {
-            let port: String
-            switch (output.tag, output.name) {
-            case (1001, _), (0, "Current Time"): port = "time"
-            case (1002, _), (0, "Duration"): port = "duration"
-            case (1004, _), (0, "Natural Size"): port = "size"
-            default: continue
-            }
+            guard let port = output.playbackOutput, port == "time" || port == "duration" || port == "size" else { continue }
             routedOutputs[id, default: [:]][output.id] = .init(node: time.id, port: port)
         }
         warnings.append("“\(layer.name)” needs permission in the Video inspector for each public HTTPS stream. Shared players and snapshots don’t load streams. An invalid address stops playback. Speed is limited to 16×, and reverse playback and seeking depend on the stream.")
@@ -666,47 +717,47 @@ nonisolated extension OrigamiGraph {
     ) {
         var clock = PatchNode(kind: "origamiVideoClock", position: .init(x: node.position.x - 300, y: node.position.y))
         for output in source.outputs {
-            let route: PortRef?
-            switch output.name {
-            case "Current Time": route = PortRef(node: clock.id, port: "time")
-            case "Duration": route = PortRef(node: clock.id, port: "duration")
-            case "Playing": route = PortRef(node: clock.id, port: "playing")
-            case "Natural Size": route = PortRef(node: time.id, port: "size")
-            case "Progress": route = PortRef(node: time.id, port: "progress")
-            case "Ended": route = PortRef(node: time.id, port: "ended")
-            default: route = nil
-            }
-            if let route { routedOutputs[id, default: [:]][output.id] = route }
+            guard let port = output.playbackOutput else { continue }
+            let usesClock = port == "time" || port == "duration" || port == "playing"
+            routedOutputs[id, default: [:]][output.id] = .init(node: usesClock ? clock.id : time.id, port: port)
         }
         for input in source.inputs {
             let destination: String
             // Inputs the view itself reads, which reach it through the clock when cabled.
             var passesThrough = false
-            // LayerPorts tags (foundation/layer_ports.h).
-            switch input.tag {
-            case 1: destination = "enabled"; passesThrough = true
-            case 23: destination = "video"; passesThrough = true
-            case 141: destination = "play"
-            case 144: destination = "rate"
-            case 145: destination = "loop"
-            case 142: destination = "scrub"
-            case 143: destination = "scrubTime"
-            case 147:
-                guard connections.contains(where: { $0.2 == id && $0.3 == input.id }) else { continue }
-                cables.append(Connection(from: .init(node: time.id, port: "time"), to: .init(node: clock.id, port: "playerTime")))
-                clock.inputs["playback"] = values[input.id] ?? input.defaultValue ?? .number(1)
-                destination = "playback"
+            switch input.playbackInput(on: source.builtin) {
+            case .enable: destination = "enabled"; passesThrough = true
+            case .video: destination = "video"; passesThrough = true
+            case .play: destination = "play"
+            case .rate: destination = "rate"
+            case .loop: destination = "loop"
+            case .scrub: destination = "scrub"
+            case .scrubTime: destination = "scrubTime"
+            case .playback: destination = "playback"
             default: continue
             }
-            if connections.contains(where: { $0.2 == id && $0.3 == input.id }) {
+            let connected = connections.contains(where: { $0.2 == id && $0.3 == input.id })
+            if connected {
+                if destination == "playback" {
+                    cables.append(Connection(from: .init(node: time.id, port: "time"), to: .init(node: clock.id, port: "playerTime")))
+                    clock.inputs["playback"] = values[input.id] ?? input.defaultValue ?? .number(1)
+                }
                 if passesThrough {
                     guard let viewPort = ports[id]?[input.id] else { continue }
                     cables.append(Connection(from: .init(node: clock.id, port: destination), to: .init(node: node.id, port: viewPort)))
                 }
                 routedInputs[id, default: [:]][input.id] = .init(node: clock.id, port: destination)
-            } else if destination != "video", let value = values[input.id] ?? input.defaultValue,
-                      let coerced = value.coerced(to: destination == "rate" || destination == "scrubTime" ? .number : .bool) {
-                clock.inputs[destination] = coerced
+            }
+            // Disconnecting a control restores its saved value. An uncabled video
+            // lives on the view itself and needs no duplicate on the clock.
+            if destination != "playback", destination != "video" || connected,
+               let value = values[input.id] ?? input.defaultValue {
+                let type: PortType = switch destination {
+                case "video": .text
+                case "rate", "scrubTime": .number
+                default: .bool
+                }
+                clock.inputs[destination] = value.coerced(to: type)
             }
         }
         generated.append(clock)

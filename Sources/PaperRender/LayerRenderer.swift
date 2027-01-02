@@ -1,3 +1,4 @@
+import class AVFoundation.AVPlayerItem
 import CoreImage
 import CoreText
 import Foundation
@@ -933,6 +934,20 @@ public final class LayerRenderer {
     /// The live decoration of this imported screen instance, in paint order before its content.
     package func importedPushLayers(for id: LayerID, instance: Int = 0) -> PushDecoration? {
         pushes[Key(id: id, instance: instance)]
+    }
+
+    package func meteringItem(for hit: ResolvedLayer.Hit) -> AVPlayerItem? {
+        let key = Key(id: hit.layer, instance: hit.instance)
+        guard playsVideo, let item = videos[key]?.player?.meteringItem,
+              let layer = layers[key], !layer.bounds.isEmpty else { return nil }
+        // Effects hide their input to display a filtered copy. Its wrapper still carries
+        // the view's opacity, as do ancestors of a video inside a hidden group.
+        var ancestor: CALayer? = layer
+        while let current = ancestor {
+            guard current.opacity > 0 else { return nil }
+            ancestor = current.superlayer
+        }
+        return item
     }
 
     // Internal inspection helpers for tests.
@@ -2125,6 +2140,8 @@ public final class LayerRenderer {
             return
         }
         guard !source.isEmpty, let url = videoURL?(source) else {
+            entry.player?.stop()
+            entry.player = nil
             if !source.isEmpty { onVideoFailure?(source) }
             entry.picture.contents = nil
             entry.glyph.isHidden = false

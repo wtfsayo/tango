@@ -249,6 +249,9 @@ public final class Runtime {
     /// The Sound Player rows an Audio Metering patch read this frame
     /// (`setAudioMeteringRequest`): the host measures these players, and only these.
     package private(set) var soundMeteringRequests: Set<OrigamiSoundPlayer> = []
+    /// Video File rows requested this frame. The host samples only existing players.
+    package private(set) var videoMeteringRequests: Set<ResolvedLayer.Hit> = []
+    package var videoMetering: ((ResolvedLayer.Hit) -> AudioMeteringInfo?)?
     private var soundStatus: [OrigamiSoundPlayer: SoundStatus] = [:]
 
     package func setSoundStatus(_ status: [OrigamiSoundPlayer: SoundStatus]) {
@@ -707,13 +710,14 @@ public final class Runtime {
         case cabledLayerInfo(slot: Int)
         /// Reads where a video's playhead was at the end of the previous frame.
         case videoTime(LayerID)
+        case videoMetering(LayerID?)
         /// Video Info reads the editable Layer input, whether literal or cabled.
         case origamiVideoInfo
         /// Shows a screen (`navigation`); nil when what it is attached to is not one.
         case navigate(LayerID?)
         case navigateBack
         /// A paired Dismiss remains scoped even if the Navigate loses its layer.
-        case dismiss(LayerID?)
+        case dismiss(LayerID?, source: Int)
         /// Outputs come from the player's hardware; the definition may also ask for effects.
         case device(PatchDefinition, keys: [String])
         case photoLibrary
@@ -1433,6 +1437,7 @@ public final class Runtime {
         hardwareRequests = [:]
         soundPlayback = []
         soundMeteringRequests = []
+        videoMeteringRequests = []
         soundStatus = [:]
         speechSynthesis.reset()
         origamiMotionSources.removeAll(keepingCapacity: true)
@@ -1551,6 +1556,10 @@ public final class Runtime {
                byID[input.from.node]?.origamiBodies?.contains(body) == true { continue }
             boundaries[body, default: []].append(node.id)
         }
+        var dismissOwners: [NodeID: NodeID] = [:]
+        for node in graph.nodes {
+            if let back = dismissal(of: node.id) { dismissOwners[back] = node.id }
+        }
         func visit(_ id: NodeID) {
             guard byID[id] != nil, !visited.contains(id), !visiting.contains(id) else { return }
             visiting.insert(id)
@@ -1562,6 +1571,15 @@ public final class Runtime {
                 }
             }
             dependencies(of: id, visit)
+            // A paired Dismiss can be listed before its Navigate. It needs this
+            // frame's Transition too, unless that cable itself reads the Dismiss.
+            if let owner = dismissOwners[id], let inputs = incoming[owner],
+               inputs.contains(where: { $0.to.port == "style" }) {
+                for input in inputs where input.to.port == "style" || input.to.port == "go" {
+                    let source = input.from.node
+                    if !visited.contains(source), !reads(source, from: id) { visit(source) }
+                }
+            }
             // Dismiss belongs to the same Origami screen as Progress. Run it first
             // unless it reads Progress itself, in which case that would add a cycle.
             if let back = dismissal(of: id), !visited.contains(back), !visiting.contains(back),
@@ -1572,11 +1590,7 @@ public final class Runtime {
             visited.insert(id)
             order.append(id)
         }
-        var dismissOwners: [NodeID: NodeID] = [:]
-        for node in graph.nodes {
-            if let back = dismissal(of: node.id) { dismissOwners[back] = node.id }
-            visit(node.id)
-        }
+        for node in graph.nodes { visit(node.id) }
 
         layersByID = Dictionary(expanded.screen.flattened.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         cloneLayers = expanded.screen.containsClone ? expanded.screen.flattened.filter(\.isClone).map(\.id) : []
@@ -1636,11 +1650,13 @@ public final class Runtime {
                 role = .origamiVideoInfo
             } else if node.kind == PatchKind.videoTime, let layer = node.layerID {
                 role = .videoTime(layer)
+            } else if node.kind == OrigamiVideoMetering.kind {
+                role = .videoMetering(node.layerID.flatMap { layersByID[$0]?.kind == .video ? $0 : nil })
             } else if node.kind == PatchKind.navigate {
                 role = .navigate(node.layerID)
             } else if node.kind == PatchKind.navigateBack {
-                if let owner = dismissOwners[id] {
-                    role = .dismiss(byID[owner]?.layerID)
+                if let owner = dismissOwners[id], let source = indexByID[owner] {
+                    role = .dismiss(byID[owner]?.layerID, source: source)
                 } else {
                     role = .navigateBack
                 }
@@ -1841,6 +1857,7 @@ public final class Runtime {
                  let .pan(id), let .pinch(id), let .rotation(id), let .hover(id), let .origamiHover(id?),
                  // Each copy of a repeated scroll view scrolls by itself.
                  let .view(id, _, true), let .scroll(id): id
+            case let .videoMetering(layer): layer
             case let .origamiGesture(attached?, _, _): attached
             default: nil
             }
@@ -1917,6 +1934,7 @@ public final class Runtime {
         shownScrollViews = nil
         cabledScrolls = []
         navigateNodes = [:]
+        navigation.liveTransitions.removeAll(keepingCapacity: true)
         frameSources.removeAll(keepingCapacity: true)
         for (index, node) in nodes.enumerated() {
             if let slot = node.frameSlot, case let .view(layer, _, _) = node.role {
@@ -1955,7 +1973,10 @@ public final class Runtime {
             case .cabledScroll:
                 cabledScrolls.append(index)
             case let .navigate(layer):
-                if let layer { navigateNodes[layer, default: []].append(index) }
+                if let layer {
+                    navigateNodes[layer, default: []].append(index)
+                    if case .cable = node.sources[1] { navigation.liveTransitions[node.id] = layer }
+                }
             default: break
             }
         }
@@ -2887,6 +2908,7 @@ public final class Runtime {
         speechSynthesis.beginFrame()
         soundPlayback.removeAll(keepingCapacity: true)
         soundMeteringRequests.removeAll(keepingCapacity: true)
+        videoMeteringRequests.removeAll(keepingCapacity: true)
         origamiMotionSources.removeAll(keepingCapacity: true)
         var locationRequested = hasNativeLocation
         mapHeadingRequested = false
@@ -3140,6 +3162,20 @@ public final class Runtime {
                 outputs[index] = layerInfoRows(of: targets, firstFrame: frameCount == 1)
             case let .videoTime(layer):
                 outputs[index] = videoRows(of: layer, asking: frameCount)
+            case let .videoMetering(layer):
+                // A component body runs once per copy. Outside it the reader sees
+                // the whole loop, just like the attached Video Time patch.
+                guard let layer else {
+                    outputs[index] = [[.text("")]]
+                    states[index] = []
+                    break
+                }
+                let first = ResolvedLayer.Hit(layer: layer, instance: copyContext?.instance ?? 0)
+                let count = copyContext == nil ? max(instanceCounts[layer] ?? 0, 1) : 1
+                if outputs[index].count != count || (states[index].first ?? nil) as? ResolvedLayer.Hit != first {
+                    outputs[index] = (0..<count).map { [OrigamiVideoMetering.reference(layer, instance: first.instance + $0)] }
+                    states[index] = [first]
+                }
             case .origamiVideoInfo:
                 let targets = rowTargets(inputs[0]) { max(self.instanceCounts[$0] ?? 0, 1) }
                 if case .cable = node.sources[0] { cabledTargets[node.id] = targets }
@@ -3172,39 +3208,57 @@ public final class Runtime {
                         if imported { refreshNavigateOutputs(for: layer, before: index) }
                         stillActive = true
                     }
-                    if inputs[0].contains(where: \.pulseValue) {
+                    navigation.setEdgeSwipe(edgeSwipe, for: layer, from: node.id)
+                    let live = navigation.liveTransitions[node.id] == layer
+                    if live { navigation.selectTransition(style, for: layer, from: node.id) }
+                    let present = inputs[0].contains(where: \.pulseValue)
+                    if present {
                         navigation.go(to: layer, style: style, response: inputs[2].first?.numberValue ?? Navigation.defaultResponse,
                                       origamiTiming: origamiTiming, edgeSwipe: edgeSwipe, material: material,
                                       source: node.id)
-                        if imported, navigation.stepTriggered(dt: dt) { stillActive = true }
-                        if imported { refreshNavigateOutputs(for: layer, before: index) }
                         stillActive = true
                     }
-                    navigation.setEdgeSwipe(edgeSwipe, for: layer, from: node.id)
+                    if live || (present && imported) {
+                        if navigation.stepScreen(layer, from: node.id, dt: dt) { stillActive = true }
+                        if present { refreshNavigateOutputs(for: layer, before: index) }
+                    }
                 }
                 outputs[index] = navigateOutput(layer: layer, imported: imported)
             case .navigateBack, .dismiss:
                 // Inputs: go, response. Outputs: can go back, arrived.
-                if inputs[0].contains(where: \.pulseValue) {
-                    let response = inputs[1].first?.numberValue ?? Navigation.defaultResponse
-                    let imported: LayerID?
-                    if case let .dismiss(owner) = node.role {
-                        imported = owner
-                        if let owner { navigation.dismissImported(owner, response: response) }
-                    } else {
-                        imported = navigation.current.flatMap { navigation.isOrigamiTimed($0) ? $0 : nil }
-                        navigation.back(response: response)
-                    }
-                    if navigation.stepTriggered(dt: dt) { stillActive = true }
-                    if let imported { refreshNavigateOutputs(for: imported, before: index) }
-                    stillActive = true
-                }
+                let dismiss = inputs[0].contains(where: \.pulseValue)
+                let response = inputs[1].first?.numberValue ?? Navigation.defaultResponse
                 var wentBack = false
-                if case let .dismiss(owner) = node.role {
-                    wentBack = owner.map(navigation.dismissed.contains) ?? false
-                } else if case .wentBack = navigation.event {
-                    wentBack = true
+                if case let .dismiss(owner, source) = node.role {
+                    let navigate = nodes[source].id
+                    if let owner {
+                        // Dismiss reads the selector on the pulse frame and while
+                        // leaving, so its Arrived pulse sees the selected track.
+                        // A new Present reverses the exit before either track steps.
+                        let live = navigation.liveTransitions[navigate] == owner
+                        if dismiss || (live && !navigation.presented(of: owner) && setting(source, 0)?.pulseValue != true) {
+                            if live {
+                                let style = Navigation.Style.named(setting(source, 1)?.textValue ?? "") ?? .push
+                                navigation.selectTransition(style, for: owner, from: navigate)
+                            }
+                            if dismiss { navigation.dismissImported(owner, from: navigate, response: response) }
+                            if navigation.stepScreen(owner, from: navigate, dt: dt) { stillActive = true }
+                            if dismiss { refreshNavigateOutputs(for: owner, before: index) }
+                        }
+                        wentBack = navigation.dismissed.contains(navigate)
+                    }
+                } else {
+                    if dismiss {
+                        let imported = navigation.current.flatMap { navigation.isOrigamiTimed($0) ? $0 : nil }
+                        navigation.back(response: response)
+                        if let imported {
+                            if navigation.stepScreen(imported, from: nil, dt: dt) { stillActive = true }
+                            refreshNavigateOutputs(for: imported, before: index)
+                        }
+                    }
+                    if case .wentBack = navigation.event { wentBack = true }
                 }
+                if dismiss { stillActive = true }
                 outputs[index] = [[.bool(navigation.canGoBack), .pulse(wentBack)]]
             case let .textInput(layer, parent):
                 var count: Int?
@@ -3618,14 +3672,15 @@ public final class Runtime {
                     break
                 }
                 if node.kind == OrigamiAudioMetering.kind {
-                    // Reads what the host last measured of each Sound Player it tracks, and
-                    // asks for it again; it runs every frame while it tracks one.
+                    // Read the last measurements and renew requests while the meter tracks a player.
                     let frame = OrigamiAudioMetering.evaluate(
-                        inputs, previous: outputs[index], dropped: (states[index].first ?? nil) as? [Int] ?? []
+                        inputs, previous: outputs[index], dropped: (states[index].first ?? nil) as? [Int] ?? [],
+                        videoMetering: videoMetering
                     ) { soundStatus[$0]?.metering }
                     outputs[index] = frame.rows
                     states[index] = [frame.dropped]
                     soundMeteringRequests.formUnion(frame.requests)
+                    videoMeteringRequests.formUnion(frame.videoRequests)
                     wantsFrame[index] = frame.wantsNextFrame
                     break
                 }
@@ -4529,7 +4584,7 @@ public final class Runtime {
         func perCopy(_ node: Int) -> Bool {
             guard !chains[node].isEmpty else { return false }
             switch nodes[node].role {
-            case .patch, .imageDetection, .origamiPhoto, .origamiVirtualTouch, .edgeSwipe: return true
+            case .patch, .imageDetection, .origamiPhoto, .origamiVirtualTouch, .edgeSwipe, .videoMetering: return true
             default: return false
             }
         }

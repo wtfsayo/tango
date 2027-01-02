@@ -299,6 +299,13 @@ final class VideoPlayer {
     }
 
     var isReady: Bool { item.status == .readyToPlay }
+    /// Only the soundtrack already playing locally, never a stream or a paused seek.
+    var meteringItem: AVPlayerItem? {
+        guard streamSource == nil, url.isFileURL, !stopped, playing, rate == 1,
+              !seeking, isReady, !player.isMuted, player.volume > 0, player.rate == 1,
+              player.currentItem === item else { return nil }
+        return item
+    }
     var isStopped: Bool { stopped }
     var activePollTimer: Timer? { poll }
 

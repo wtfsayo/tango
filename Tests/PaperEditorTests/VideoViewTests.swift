@@ -57,6 +57,30 @@ import PaperRender
         }
     }
 
+    @Test func anAgentCanMeterAMovieButNotALottieAnimation() throws {
+        let store = DocumentStore()
+        let built = call(store, "edit_document", ["operations": [
+            ["op": "add_view", "kind": "video", "ref": "clip"],
+            ["op": "add_view", "kind": "lottie", "ref": "animation"],
+            ["op": "add_patch", "kind": "origamiVideoMetering", "view": "clip", "ref": "source"],
+            ["op": "add_patch", "kind": "origamiAudioMeter", "ref": "levels"],
+            ["op": "connect", "from": "source", "output": "metering", "to": "levels", "input": "metering"],
+            ["op": "add_patch", "kind": "origamiVideoMetering", "view": "animation"],
+            ["op": "add_patch", "kind": "origamiVideoMetering"],
+        ] as [[String: Any]]])
+        #expect(built.text.contains("attaches to a view of kind video"))
+        #expect(built.text.contains("needs a"))
+        let reopened = try PaperModel.Document.decode(from: store.document.encoded())
+        let clip = try #require(reopened.screen.children.first { $0.kind == .video })
+        let meters = reopened.graph.nodes.filter { $0.kind == "origamiVideoMetering" }
+        #expect(meters.map(\.layerID) == [clip.id])
+        let source = try #require(meters.first)
+        let levels = try #require(reopened.graph.nodes.first { $0.kind == "origamiAudioMeter" })
+        #expect(reopened.graph.connections.contains {
+            $0.from == PortRef(node: source.id, port: "metering") && $0.to == PortRef(node: levels.id, port: "metering")
+        })
+    }
+
     @Test func lottieUsesThePrototypeClockAndRendersDistinctFrames() throws {
         let data = Data("""
         {"v":"5.7.4","fr":30,"ip":0,"op":30,"w":100,"h":100,"layers":[

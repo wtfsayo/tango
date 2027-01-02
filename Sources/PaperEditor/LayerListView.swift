@@ -1,3 +1,4 @@
+import PaperEngine
 import PaperModel
 import SwiftUI
 
@@ -426,6 +427,9 @@ struct LayerRow: View {
                     }
                     if layer.kind.hasPlayhead {
                         Button("Video Time", systemImage: "play.rectangle") { store.addTouchPatch(PatchKind.videoTime, for: layer.id) }
+                        if layer.kind == .video {
+                            Button("Video Metering", systemImage: "waveform") { store.addTouchPatch(OrigamiVideoMetering.kind, for: layer.id) }
+                        }
                         Divider()
                     }
                     if layer.scene != nil {
@@ -518,6 +522,9 @@ struct LayerRow: View {
                     }
                     if layer.kind.hasPlayhead {
                         Button("Video Time") { store.addTouchPatch(PatchKind.videoTime, for: layer.id) }
+                        if layer.kind == .video {
+                            Button("Video Metering") { store.addTouchPatch(OrigamiVideoMetering.kind, for: layer.id) }
+                        }
                         Divider()
                     }
                     if layer.scene != nil {

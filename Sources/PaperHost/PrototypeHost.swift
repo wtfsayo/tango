@@ -17,6 +17,7 @@ public final class PrototypeHost {
     public let runtime: Runtime
     public let renderer = LayerRenderer()
     package let videoStreams: VideoStreamAccess
+    private let videoMeters = VideoMeters()
     public let pictures = PictureStore()
     public let photoPicker = LibraryPhotoPicker()
     let photoSource = PrototypePhotoSource()
@@ -215,6 +216,7 @@ public final class PrototypeHost {
             self.hardware.syncOrigamiBluetooth(.init(), allowsWrites: false)
             self.refreshPhotos()
             self.renderer.restartAnimatedImages()
+            self.videoMeters.stop()
         }
         runtime.onPickedPhotos = { [weak self] names in
             guard let self, !isStopped else { return }
@@ -289,6 +291,10 @@ public final class PrototypeHost {
         }
         runtime.videoStreamReading = { [weak renderer] node in renderer?.streamReading(for: node) }
         runtime.videoPlayerTime = { [weak renderer] node in renderer?.playerTime(for: node) ?? 0 }
+        runtime.videoMetering = { [weak self] hit in
+            guard let self, self.isOnScreen, !self.isStopped else { return nil }
+            return self.videoMeters.reading(for: hit, renderer: self.renderer)
+        }
         renderer.onStreamChange = { [weak self] in
             self?.runtime.setNeedsFrame()
             self?.onWake?()
@@ -487,8 +493,15 @@ public final class PrototypeHost {
         runtime.tick(dt: 0)
         syncSounds()
         runtime.discardOpeningHaptics()
+        drawFrame()
+    }
+
+    private func drawFrame() {
         renderer.render(runtime.resolved)
         runtime.sceneModels = renderer.sceneModels
+        if playsVideo && isOnScreen && !isStopped {
+            videoMeters.sync(runtime.videoMeteringRequests, renderer: renderer)
+        }
     }
 
     /// Hands a network request its answer. An answer that is a picture is kept for the
@@ -713,8 +726,7 @@ public final class PrototypeHost {
         if let fitted, fitted.screen != screenSize {
             layout(in: fitted.bounds, fills: fitted.fills, backingScale: fitted.backingScale, keepsDensity: fitted.keepsDensity)
         } else {
-            renderer.render(runtime.resolved)
-            runtime.sceneModels = renderer.sceneModels
+            drawFrame()
         }
     }
 
@@ -736,7 +748,10 @@ public final class PrototypeHost {
     /// Whether videos play, with sound. Off, each frame shows the picture at the playhead.
     public var playsVideo: Bool {
         get { renderer.playsVideo }
-        set { renderer.playsVideo = newValue }
+        set {
+            if !newValue { videoMeters.stop() }
+            renderer.playsVideo = newValue
+        }
     }
 
     /// Whether the prototype is on screen. Off, it falls silent: videos stop playing and
@@ -784,8 +799,7 @@ public final class PrototypeHost {
             renderer.contentsScale = backing * max(scale, 0.5)
         }
         renderer.setViewport(scale: scale, offset: origin)
-        renderer.render(runtime.resolved)
-        runtime.sceneModels = renderer.sceneModels
+        drawFrame()
     }
 
     /// Where a point of `layer` (y-down, as a `UIView` has it) is on the prototype's screen.
