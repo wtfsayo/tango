@@ -24,6 +24,16 @@ enum CameraAccess {
         return device.flatMap { try? AVCaptureDeviceInput(device: $0) }
     }
 
+    /// The phone's camera facing `facing`, as `_preferredVideoDeviceWithCameraType:` picks
+    /// one by position (Apps/Diamond/Renderer/Renderer/MediaCapture/DRCaptureSession.mm):
+    /// the back camera as `backCamera()` gives it, and for the front the front camera
+    /// only, never the back one in its place.
+    static func camera(facing: CameraFacing) -> AVCaptureDeviceInput? {
+        guard facing == .front else { return backCamera() }
+        let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
+        return device.flatMap { try? AVCaptureDeviceInput(device: $0) }
+    }
+
     /// Starting and stopping a session blocks, so both happen here, one at a time.
     nonisolated static let queue = DispatchQueue(label: "com.tango.player.camera", qos: .userInitiated)
 
@@ -88,7 +98,8 @@ final class SessionWatch {
 // MARK: The prototype's camera
 
 /// The camera a prototype's Camera views show and its Camera patch takes photos with: the
-/// phone's back camera, as the Mac's `DeviceServices` gives the Viewer the Mac's.
+/// phone's back camera, as the Mac's `DeviceServices` gives the Viewer the Mac's, or the
+/// one imported Origami Camera patches ask for. One session runs one camera at a time.
 final class PlayerCamera: NSObject {
     /// Hands a value to the runtime, as `PlayerDevice` does.
     private let report: (String, Value) -> Void
@@ -106,6 +117,8 @@ final class PlayerCamera: NSObject {
     private var device: AVCaptureDevice?
     /// The Quality imported Origami Camera patches ask for; nil keeps the player's own configuration.
     private var quality: Int?
+    /// The camera imported Origami Camera patches ask for, and which session is current.
+    private var selection = CameraSelection()
     private lazy var tracking = LiveTracking { [weak self] key, value in
         self?.report(key, value)
         self?.onChange?()
@@ -133,9 +146,13 @@ final class PlayerCamera: NSObject {
     func start() {
         wanted = true
         setAvailable(false)
+        let attempt = selection.advance()
         Task {
             let allowed = await CameraAccess.ask()
-            guard allowed, wanted, session == nil, let input = CameraAccess.backCamera() else { return }
+            // A switch or a stop while the person was asked makes this start stale.
+            guard allowed, wanted, selection.isCurrent(attempt), session == nil else { return }
+            let facing = selection.facing
+            guard let input = CameraAccess.camera(facing: facing) else { return }
             let session = AVCaptureSession()
             session.sessionPreset = .photo
             let output = AVCapturePhotoOutput()
@@ -147,6 +164,8 @@ final class PlayerCamera: NSObject {
             self.session = session
             device = input.device
             if quality != nil { CameraAccess.configure(session, device: input.device, quality: quality) }
+            // Said before any frame, so each Camera Stream knows whose frames they are.
+            report("camera.facing", .number(Double(facing.rawValue)))
             stream.start(session: session)
             photoOutput = output
             previewLayer = preview
@@ -170,6 +189,15 @@ final class PlayerCamera: NSObject {
         CameraAccess.configure(session, device: device, quality: quality)
     }
 
+    /// A new camera asked for. Running, or starting, with the other one: that session goes,
+    /// its frames and photos with it, and one of the camera asked for starts in its place,
+    /// through the same permission. Stopped: it starts with it.
+    func setFacing(_ facing: CameraFacing?) {
+        guard selection.request(facing), wanted else { return }
+        release()
+        start()
+    }
+
     func setTracking(face: Bool, hand: Bool) {
         tracksFace = face
         tracksHand = hand
@@ -182,9 +210,18 @@ final class PlayerCamera: NSObject {
 
     func stop() {
         wanted = false
+        release()
+    }
+
+    /// Lets the session go, started or still starting: a start waiting on permission does
+    /// not go on, a frame already on its way is dropped (`CameraStream.stop`), and a photo
+    /// it was taking is not reported.
+    private func release() {
+        _ = selection.advance()
         tracking.stop()
         stream.stop()
         report("camera.stream", .text(""))
+        report("camera.facing", .text(""))
         watch = nil
         if let session { CameraAccess.halt(session) }
         previewLayer?.removeFromSuperlayer()
@@ -203,7 +240,9 @@ final class PlayerCamera: NSObject {
         else { return }
         // The player is held upright: the photo is too.
         if connection.isVideoRotationAngleSupported(90) { connection.videoRotationAngle = 90 }
-        photoOutput.capturePhoto(with: AVCapturePhotoSettings(), delegate: self)
+        let settings = AVCapturePhotoSettings()
+        selection.capturing(settings.uniqueID)
+        photoOutput.capturePhoto(with: settings, delegate: self)
     }
 
     /// Available is said once the session runs, not when it was asked to: a prototype that
@@ -229,7 +268,9 @@ final class PlayerCamera: NSObject {
         onChange?()
     }
 
-    fileprivate func received(photo data: Data) {
+    fileprivate func received(photo data: Data, id: Int64) {
+        // A photo a session taken down since took (the camera switched or stopped) is not reported.
+        guard selection.took(id) else { return }
         // Decoded upright: a phone's photo is stored turned, with its orientation written.
         guard let image = PictureStore.decode(data) else { return }
         report("camera.photo", .text(keep(image)))
@@ -241,7 +282,8 @@ final class PlayerCamera: NSObject {
 extension PlayerCamera: AVCapturePhotoCaptureDelegate {
     nonisolated func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         guard let data = photo.fileDataRepresentation() else { return }
-        Task { @MainActor [weak self] in self?.received(photo: data) }
+        let id = photo.resolvedSettings.uniqueID
+        Task { @MainActor [weak self] in self?.received(photo: data, id: id) }
     }
 }
 

@@ -97,6 +97,28 @@ import PaperModel
         }
     }
 
+    @Test func unmeasurableContoursClearOnlyAutomaticDimensions() {
+        let start = Value.object(["op": .text("move"), "position": .point(.zero)])
+        let end = Value.point(Point2(x: 40, y: 20))
+        let line = Value.object(["op": .text("line"), "position": end])
+        let flat = Value.object(["op": .text("line"), "position": .point(.init(x: 40, y: 0))])
+        let quad = Value.object(["op": .text("quad"), "first": end, "position": .point(.zero)])
+        let arc = Value.object(["op": .text("arc"), "first": .point(.zero), "second": end,
+                                "angles": .point(.init(x: 0, y: 90))])
+        func measured(_ commands: [Value], widthMode: String = "Auto") -> Size2 {
+            let view = Layer(kind: .view, properties: [
+                .shapePath: .array(commands), .fitShape: .bool(true), .heightMode: .text("Auto"),
+                .widthMode: .text(widthMode), .size: .size(.init(width: 80, height: 70)),
+            ])
+            return ResolvedLayer(Layer(kind: .screen, children: [view])).laidOut().children[0].size
+        }
+        #expect(measured([start, line]) == Size2(width: 40, height: 20))
+        for commands in [[start, flat], [start, line, quad], [start, line, arc]] {
+            #expect(measured(commands) == Size2(width: 0, height: 0))
+            #expect(measured(commands, widthMode: "Fixed") == Size2(width: 80, height: 0))
+        }
+    }
+
     @Test func fittedPathSharesIntrinsicBoundsWithLayout() throws {
         let commands: [Value] = [
             .object(["op": .text("ellipse"), "position": .point(.init(x: 40, y: 50)), "size": .point(.init(x: 30, y: 60))]),

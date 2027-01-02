@@ -5,16 +5,17 @@ import PaperModel
 import simd
 #if canImport(UIKit)
 import AudioToolbox
+import CoreLocation
 import CoreMotion
 import UIKit
 #endif
 
 /// What of the phone a prototype gets: haptics, sound, the clock, the appearance, the
-/// camera and its motion. The Mac's Viewer has its own (`DeviceServices`, which also has the microphone
-/// and location); the player does not yet run those, and their patches say they are
-/// unavailable. The clock and the reporting are here and tested on the Mac; what is iOS's
-/// own (feedback generators, system sounds, the trait collection, the camera) is behind
-/// `canImport(UIKit)` and handed in as closures, which tests replace.
+/// camera, its motion, its location and how loud its microphone hears it. The Mac's Viewer
+/// has its own (`DeviceServices`). The clock and the reporting are here and tested on the
+/// Mac; what is iOS's own (feedback generators, system sounds, the trait collection, the
+/// camera, Core Location, the audio input) is behind `canImport(UIKit)` and handed in as
+/// closures, which tests replace.
 public final class PlayerDevice {
     /// The camera, as what starts it, stops it and takes a photo with it.
     struct Camera {
@@ -25,6 +26,9 @@ public final class PlayerDevice {
         /// The Quality imported Origami Camera patches ask for: kept, and applied to the
         /// camera while it runs. It never starts the camera.
         var quality: (Int?) -> Void = { _ in }
+        /// The camera imported Origami Camera patches ask for (nil: the back one): kept, and
+        /// switched to while the camera runs. It never starts the camera.
+        var facing: (CameraFacing?) -> Void = { _ in }
     }
 
     /// The phone's motion sensors: what starts them, handing each reading on (the attitude
@@ -60,6 +64,87 @@ public final class PlayerDevice {
         var rotationRate: Bool
     }
 
+    /// Where the phone is, for the Location patch and Origami's Location Override set to
+    /// None (`runtime.capabilities` `.location`), while the prototype is in front only:
+    /// the system is asked for When In Use and never for Always. What opens the source
+    /// (watching the system's answer, updating nothing), what asks the system, what starts
+    /// the updates once allowed, and what stops them and lets the source go.
+    struct Location {
+        enum Authorization: Equatable {
+            case notDetermined, allowed, denied
+        }
+
+        /// One fix, as the platform reports it: degrees, the horizontal accuracy in
+        /// meters (negative: not valid) and when it was taken.
+        struct Reading: Equatable {
+            var latitude: Double
+            var longitude: Double
+            var accuracy: Double
+            var timestamp: Date
+        }
+
+        /// What an open source hands on: the system's answer as it changes, a fix once
+        /// updating, or `failed` when no fix could be had for now (it keeps trying).
+        enum Event: Equatable {
+            case authorization(Authorization)
+            case reading(Reading)
+            case failed
+        }
+
+        /// Returns the system's answer as it stands, asking nothing.
+        var open: (@escaping @MainActor (Event) -> Void) -> Authorization
+        var requestAuthorization: () -> Void
+        var startUpdating: () -> Void
+        var close: () -> Void
+    }
+
+    /// The source opened for the prototype's current request: which request it was, so an
+    /// event an earlier one queued is dropped, when it opened, so a fix taken before then
+    /// (one the system kept from earlier) is dropped, whether it updates, and whether the
+    /// system was asked.
+    private struct LocationRun {
+        var run: Int
+        var opened: Date
+        var updating = false
+        var requested = false
+    }
+
+    /// The microphone, for the Microphone patch and imported Origami Microphones (which read
+    /// it), while the prototype is in front only. What the system says as it stands, what
+    /// asks it, what starts the input (false: it could not), and what stops it. The input
+    /// hands on readings only, never the sound: it records, keeps and sends nothing.
+    struct Microphone {
+        enum Authorization: Equatable {
+            case notDetermined, allowed, denied
+        }
+
+        /// What a running input hands on: a reading, `interrupted` while it cannot hear for
+        /// now (a call, the route changing; it starts again by itself), or `failed` when it
+        /// stopped for good.
+        enum Event: Equatable {
+            case reading(AudioReading)
+            case interrupted
+            case failed
+        }
+
+        var authorization: () -> Authorization
+        var requestAuthorization: (@escaping @MainActor (Bool) -> Void) -> Void
+        var start: (@escaping @MainActor (Event) -> Void) -> Bool
+        var stop: () -> Void
+    }
+
+    /// The prototype's current microphone request once the person allowed it: which request
+    /// it was, so an answer or reading an earlier one queued is dropped, whether the system
+    /// was asked, and whether the input runs.
+    private struct MicrophoneRun {
+        var run: Int
+        var requested = false
+        var listening = false
+    }
+
+    /// What the person is asked about in the player before the system is asked.
+    static let asksFirst: Set<DeviceCapability> = [.location, .microphone]
+
     private let assetSounds = AssetSounds()
 
     /// What the player supplies without a camera.
@@ -69,6 +154,8 @@ public final class PlayerDevice {
         var supported = Self.always
         if camera != nil { supported.formUnion([.camera, .faceTracking, .handTracking]) }
         if motion != nil { supported.insert(.motion) }
+        if location != nil { supported.insert(.location) }
+        if microphone != nil { supported.insert(.microphone) }
         return supported
     }
 
@@ -86,6 +173,29 @@ public final class PlayerDevice {
     var sound: (String, Double) -> Void
     var camera: Camera?
     var motion: Motion?
+    var location: Location?
+    var microphone: Microphone?
+    /// Asks the person, in the player, whether the prototype may use the phone's location or
+    /// microphone (`asksFirst`), before the system is asked: once for all of them that start
+    /// together. Nil: nobody can answer, and neither ever starts. The answer lasts while the
+    /// prototype asks for it and is in front; asked for again after that, it is asked again,
+    /// except after the system's own prompt took the app from the front.
+    var requestConsent: ((Set<DeviceCapability>, @escaping (Bool) -> Void) -> Void)?
+    /// What the person allowed whose system prompt was still up when the prototype left the
+    /// front (the prompt itself takes the app from the front): counted for the next start
+    /// only, so the person is not asked twice for one request.
+    private var carriedConsent: Set<DeviceCapability> = []
+    /// The time now, which a fix's age is counted against.
+    var now: () -> Date = Date.init
+    /// A fix older than this is not reported: the system hands on the last one it had,
+    /// which may be from far away.
+    static let locationMaxAge: TimeInterval = 30
+    /// Each location request's number: bumped when it starts, ends or is refused.
+    private var locationRuns = 0
+    private var locationRun: LocationRun?
+    /// Each microphone request's number: bumped when it starts, ends, fails or is refused.
+    private var microphoneRuns = 0
+    private var microphoneRun: MicrophoneRun?
     /// The Origami Device Motion sources the phone has. One it lacks reads as unavailable.
     var origamiMotion: [OrigamiMotionSource: RawMotion]
     /// The Origami Device Motion sources running, as the runtime last asked for them.
@@ -114,7 +224,9 @@ public final class PlayerDevice {
         sound: @escaping (String, Double) -> Void,
         camera: Camera? = nil,
         motion: Motion? = nil,
-        origamiMotion: [OrigamiMotionSource: RawMotion] = [:]
+        origamiMotion: [OrigamiMotionSource: RawMotion] = [:],
+        location: Location? = nil,
+        microphone: Microphone? = nil
     ) {
         self.report = report
         self.appearance = appearance
@@ -123,6 +235,8 @@ public final class PlayerDevice {
         self.camera = camera
         self.motion = motion
         self.origamiMotion = origamiMotion
+        self.location = location
+        self.microphone = microphone
     }
 
     isolated deinit {
@@ -138,6 +252,8 @@ public final class PlayerDevice {
         let wanted = wanted.intersection(supported)
         guard wanted != active else { return }
         let started = wanted.subtracting(active)
+        let carried = carriedConsent.intersection(started)
+        carriedConsent = []
         if active.contains(.clock), !wanted.contains(.clock) {
             clock?.invalidate()
             clock = nil
@@ -147,22 +263,58 @@ public final class PlayerDevice {
             motion?.stop()
             onMotion?(nil)
         }
+        if active.contains(.location), !wanted.contains(.location) { stopLocation() }
+        if active.contains(.microphone), !wanted.contains(.microphone) { endMicrophone() }
         active = wanted
         camera?.tracking(wanted.contains(.faceTracking), wanted.contains(.handTracking))
         if started.contains(.clock) { startClock() }
         if started.contains(.appearance) { reportAppearance() }
         if started.contains(.camera) { camera?.start() }
         if started.contains(.motion) { startMotion() }
+        if started.contains(.location) { startLocation() }
+        if started.contains(.microphone) { startMicrophone() }
+        askConsent(started.intersection(Self.asksFirst), carried: carried)
     }
 
+    /// Off screen, or the app left the front: everything stops. A request whose system
+    /// prompt is still up keeps the person's yes for when the prototype is back.
     public func stop() {
+        let awaiting = awaitingSystem
         assetSounds.stop()
         stopOrigamiHaptics?()
         #if canImport(UIKit)
         stopOrientation()
         #endif
         sync([])
+        carriedConsent = awaiting
         syncOrigamiMotion([])
+    }
+
+    /// What the person allowed and the system is still being asked for.
+    private var awaitingSystem: Set<DeviceCapability> {
+        var awaiting: Set<DeviceCapability> = []
+        if let run = locationRun, run.requested, !run.updating { awaiting.insert(.location) }
+        if let run = microphoneRun, run.requested, !run.listening { awaiting.insert(.microphone) }
+        return awaiting
+    }
+
+    /// Asks the person once for everything in `asks`, which started together; what they
+    /// allowed before the system's prompt took the app away (`carried`) goes on unasked.
+    private func askConsent(_ asks: Set<DeviceCapability>, carried: Set<DeviceCapability>) {
+        let runs = (location: locationRuns, microphone: microphoneRuns)
+        if !carried.isEmpty { consented(true, to: carried, runs: runs) }
+        let asks = asks.subtracting(carried)
+        guard !asks.isEmpty, let requestConsent else { return }
+        requestConsent(asks) { [weak self] allowed in
+            self?.consented(allowed, to: asks, runs: runs)
+        }
+    }
+
+    /// The person's answer, taken only by the requests that asked, while they still run:
+    /// one given after the prototype left the screen or stopped asking opens nothing.
+    private func consented(_ allowed: Bool, to capabilities: Set<DeviceCapability>, runs: (location: Int, microphone: Int)) {
+        if capabilities.contains(.location) { consentedLocation(allowed, run: runs.location) }
+        if capabilities.contains(.microphone) { consentedMicrophone(allowed, run: runs.microphone) }
     }
 
     public func perform(_ effect: DeviceEffect, assets: [String: Data] = [:]) {
@@ -183,6 +335,7 @@ public final class PlayerDevice {
         // Only while the camera runs: off screen it does not.
         case .capturePhoto: if active.contains(.camera) { camera?.capture() }
         case let .cameraQuality(quality): camera?.quality(quality)
+        case let .cameraFacing(facing): camera?.facing(facing)
         case .mouseCursor, .snapshot, .mapSnapshot, .origamiMapView, .freezeImage: break
         }
     }
@@ -278,6 +431,178 @@ public final class PlayerDevice {
         let roll = atan2(-turn[0][2], turn[2][2])
         let yaw = atan2(-turn[1][0], turn[1][1])
         return (pitch * 180 / .pi, roll * 180 / .pi, yaw * 180 / .pi)
+    }
+
+    // MARK: Location
+
+    /// The prototype asks for location: it reads unavailable, at 0, 0, until the person
+    /// allows it here, the system allows it and a fresh fix comes.
+    private func startLocation() {
+        locationRuns += 1
+        clearLocation()
+    }
+
+    /// The person allowed it (`consented`): the source opens and the system's answer decides.
+    private func consentedLocation(_ allowed: Bool, run: Int) {
+        guard run == locationRuns, active.contains(.location), let location else { return }
+        guard allowed else { return clearLocation(failed: true) }
+        locationRun = LocationRun(run: run, opened: now())
+        let authorization = location.open { [weak self] event in
+            self?.receiveLocation(event, run: run)
+        }
+        authorize(authorization, run: run)
+    }
+
+    /// The system's answer: not yet given asks it (once), allowed starts the updates, and
+    /// refused lets the source go, the coordinates cleared.
+    private func authorize(_ authorization: Location.Authorization, run: Int) {
+        guard var current = locationRun, current.run == run else { return }
+        switch authorization {
+        case .notDetermined:
+            guard !current.requested else { return }
+            current.requested = true
+            locationRun = current
+            location?.requestAuthorization()
+        case .allowed:
+            guard !current.updating else { return }
+            current.updating = true
+            locationRun = current
+            location?.startUpdating()
+        case .denied:
+            // Not asked again, nor opened again, until the prototype asks anew.
+            locationRuns += 1
+            closeLocation()
+            clearLocation(failed: true)
+        }
+    }
+
+    /// One event from the open source, taken only from the request that opened it.
+    private func receiveLocation(_ event: Location.Event, run: Int) {
+        guard let current = locationRun, current.run == run else { return }
+        switch event {
+        case let .authorization(authorization):
+            authorize(authorization, run: run)
+        case let .reading(reading):
+            guard current.updating else { return }
+            // One the system kept from before, or no good: no location for now, rather
+            // than an older fix shown as if it were current.
+            guard Self.isFresh(reading, openedAt: current.opened, now: now()) else { return clearLocation() }
+            set("location.latitude", .number(reading.latitude + 0))
+            set("location.longitude", .number(reading.longitude + 0))
+            set("location.failed", .bool(false))
+            set("location.available", .bool(true))
+            onChange?()
+        case .failed:
+            // No fix for now: the last one is not kept. The source keeps trying.
+            clearLocation(failed: true)
+        }
+    }
+
+    /// A fix taken since the source opened, not too old, with coordinates on the Earth
+    /// and a valid accuracy.
+    static func isFresh(_ reading: Location.Reading, openedAt opened: Date, now: Date) -> Bool {
+        (-90...90).contains(reading.latitude) && (-180...180).contains(reading.longitude)
+            && reading.accuracy.isFinite && reading.accuracy >= 0
+            && reading.timestamp >= opened && (0...locationMaxAge).contains(now.timeIntervalSince(reading.timestamp))
+    }
+
+    /// The prototype no longer asks, or left the screen: the source stops, the
+    /// coordinates clear, and an answer or a fix still on its way is dropped.
+    private func stopLocation() {
+        locationRuns += 1
+        closeLocation()
+        clearLocation()
+    }
+
+    private func closeLocation() {
+        guard locationRun != nil else { return }
+        locationRun = nil
+        location?.close()
+    }
+
+    /// No location: unavailable, and no coordinate left from before.
+    private func clearLocation(failed: Bool = false) {
+        set("location.failed", .bool(failed))
+        set("location.latitude", .number(0))
+        set("location.longitude", .number(0))
+        set("location.available", .bool(false))
+        onChange?()
+    }
+
+    // MARK: Microphone
+
+    /// The prototype asks for the microphone: it reads silent and unavailable until the
+    /// person allows it here, the system allows it and the input runs.
+    private func startMicrophone() {
+        microphoneRuns += 1
+        clearMicrophone()
+    }
+
+    /// The person allowed it (`consented`): the input starts if the system allows it, the
+    /// system is asked (once) if it has not said, and a refusal ends the request.
+    private func consentedMicrophone(_ allowed: Bool, run: Int) {
+        guard allowed, run == microphoneRuns, active.contains(.microphone), let microphone else { return }
+        microphoneRun = MicrophoneRun(run: run)
+        switch microphone.authorization() {
+        case .allowed: listen(run: run)
+        case .denied: endMicrophone()
+        case .notDetermined:
+            microphoneRun?.requested = true
+            microphone.requestAuthorization { [weak self] granted in
+                self?.authorizedMicrophone(granted, run: run)
+            }
+        }
+    }
+
+    /// The system's answer, taken only by the request that asked it.
+    private func authorizedMicrophone(_ granted: Bool, run: Int) {
+        guard let current = microphoneRun, current.run == run, !current.listening else { return }
+        if granted { listen(run: run) } else { endMicrophone() }
+    }
+
+    private func listen(run: Int) {
+        guard let microphone else { return }
+        let started = microphone.start { [weak self] event in
+            self?.receiveMicrophone(event, run: run)
+        }
+        // No input to be had: ended, not tried again until the prototype asks anew.
+        guard started else { return endMicrophone() }
+        microphoneRun = MicrophoneRun(run: run, requested: microphoneRun?.requested ?? false, listening: true)
+        set("microphone.available", .bool(true))
+        onChange?()
+    }
+
+    /// One event from the running input, taken only from the request that started it.
+    private func receiveMicrophone(_ event: Microphone.Event, run: Int) {
+        guard let current = microphoneRun, current.run == run, current.listening else { return }
+        switch event {
+        case let .reading(reading):
+            reading.publishMicrophone(report)
+            set("microphone.available", .bool(true))
+            onChange?()
+        case .interrupted:
+            // Silent and unavailable until it hears again, not the last reading held.
+            clearMicrophone()
+        case .failed:
+            endMicrophone()
+        }
+    }
+
+    /// The prototype no longer asks, left the screen, or was refused, or the input failed:
+    /// the input stops, the readings clear, and an answer or reading still on its way is
+    /// dropped. Nothing is asked or started again until the prototype asks anew.
+    private func endMicrophone() {
+        microphoneRuns += 1
+        if microphoneRun?.listening == true { microphone?.stop() }
+        microphoneRun = nil
+        clearMicrophone()
+    }
+
+    /// Silence: every reading at rest, unavailable, nothing left from before.
+    private func clearMicrophone() {
+        AudioReading().publishMicrophone(report)
+        set("microphone.available", .bool(false))
+        onChange?()
     }
 
     // MARK: Origami Device Motion
@@ -423,10 +748,13 @@ extension PlayerDevice {
             sound: { name, _ in Self.playSound(name) },
             camera: camera.map { camera in
                 Camera(start: { camera.start() }, stop: { camera.stop() }, capture: { camera.capture() },
-                       tracking: { camera.setTracking(face: $0, hand: $1) }, quality: { camera.setQuality($0) })
+                       tracking: { camera.setTracking(face: $0, hand: $1) }, quality: { camera.setQuality($0) },
+                       facing: { camera.setFacing($0) })
             },
             motion: Self.phoneMotion(motionManager),
-            origamiMotion: Self.origamiMotion(motionManager)
+            origamiMotion: Self.origamiMotion(motionManager),
+            location: Self.phoneLocation(),
+            microphone: Self.phoneMicrophone()
         )
         #if !targetEnvironment(simulator) && !targetEnvironment(macCatalyst)
         let haptics = PhoneHaptics()
@@ -524,6 +852,68 @@ extension PlayerDevice {
         }
         #endif
         return sources
+    }
+
+    /// Core Location, in front only: When In Use is all it asks for (no Always, no
+    /// background updates), and it asks only when the prototype opens it after the person
+    /// allowed it in the player. To a hundred meters, as the Mac's Viewer.
+    static func phoneLocation() -> Location {
+        let watcher = LocationWatcher()
+        return Location(
+            open: { watcher.open($0) },
+            requestAuthorization: { watcher.manager?.requestWhenInUseAuthorization() },
+            startUpdating: { watcher.manager?.startUpdatingLocation() },
+            close: { watcher.close() }
+        )
+    }
+
+    /// One `CLLocationManager` at a time, made when a request opens and let go when it
+    /// closes, so no answer or fix from an earlier one is handed on.
+    final class LocationWatcher: NSObject, @preconcurrency CLLocationManagerDelegate {
+        private(set) var manager: CLLocationManager?
+        private var receive: (@MainActor (Location.Event) -> Void)?
+
+        func open(_ receive: @escaping @MainActor (Location.Event) -> Void) -> Location.Authorization {
+            close()
+            let manager = CLLocationManager()
+            manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+            manager.delegate = self
+            self.manager = manager
+            self.receive = receive
+            return Self.authorization(manager.authorizationStatus)
+        }
+
+        func close() {
+            manager?.stopUpdatingLocation()
+            manager?.delegate = nil
+            manager = nil
+            receive = nil
+        }
+
+        static func authorization(_ status: CLAuthorizationStatus) -> Location.Authorization {
+            switch status {
+            case .notDetermined: .notDetermined
+            case .authorizedWhenInUse, .authorizedAlways: .allowed
+            case .denied, .restricted: .denied
+            @unknown default: .denied
+            }
+        }
+
+        func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+            guard manager === self.manager else { return }
+            receive?(.authorization(Self.authorization(manager.authorizationStatus)))
+        }
+
+        func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+            guard manager === self.manager, let fix = locations.last else { return }
+            receive?(.reading(.init(latitude: fix.coordinate.latitude, longitude: fix.coordinate.longitude,
+                                    accuracy: fix.horizontalAccuracy, timestamp: fix.timestamp)))
+        }
+
+        func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+            guard manager === self.manager else { return }
+            receive?((error as? CLError)?.code == .denied ? .authorization(.denied) : .failed)
+        }
     }
 
     /// The Mac's sound names, as the iPhone's nearest system sounds. A system sound plays

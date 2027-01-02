@@ -1,6 +1,8 @@
 import Foundation
 import PaperEngine
+import PaperHost
 import PaperModel
+import PaperRender
 import simd
 
 extension AssistantToolbox {
@@ -86,7 +88,7 @@ extension AssistantToolbox {
     }
 
     /// Fit transformed corners against both sides of the renderer's actual projection.
-    /// A model is fitted to a unit box. This estimates displaced and animated bounds.
+    /// Models use their rest pose; displacement and animation can extend beyond it.
     func frameScene(_ scene: inout SceneUse, target: Any, layer: Layer) throws {
         guard let name = target as? String else { throw Problem("frame takes an object, group or *.") }
         let graph = store.document.graph
@@ -110,9 +112,17 @@ extension AssistantToolbox {
             let y = scatter ? Float(item.number("spreadY")) * 0.5 : (item.shape == .plane ? 0 : Float(0.5))
             let copyHeight = scatter ? Float(item.number("size") * item.number("stretch")) : 0
             let rise = item.values["heightMap"] == nil ? 0 : Float(item.number("relief"))
-            for a in [-x,x] {
-                for b in [-y + min(0,rise), y + max(0,rise) + copyHeight] {
-                    for c in [-z,z] { corners.append(pose.world * SIMD4(a,b,c,1)) }
+            var high = SIMD3(x, y, z), low = -high
+            if item.keepsFileUnits {
+                guard let file = item.modelName, let url = VideoFiles.assetURL(for: file, assets: store.assets),
+                      let bounds = LayerRenderer.modelBounds(at: url) else {
+                    throw Problem("Choose a readable model file for \(item.name) before framing it.")
+                }
+                (low, high) = bounds
+            }
+            for a in [low.x, high.x] {
+                for b in [low.y + min(0, rise), high.y + max(0, rise) + copyHeight] {
+                    for c in [low.z, high.z] { corners.append(pose.world * SIMD4(a,b,c,1)) }
                 }
             }
         }

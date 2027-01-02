@@ -28,6 +28,24 @@ nonisolated final class DiamondCurvesKernel: CIImageProcessorKernel {
         }
     }
 
+    /// Use the same linear interpolation as Curves, resampled to a bounded
+    /// working-space grayscale ramp for CIColorMap, regardless of JSON length.
+    static func gradient(_ value: Value?) -> CIImage? {
+        let curve = Curve(value)
+        guard !curve.samples.isEmpty else { return nil }
+        let width = 256
+        var data = Data(count: width * MemoryLayout<SIMD4<Float>>.stride)
+        data.withUnsafeMutableBytes { bytes in
+            let row = bytes.bindMemory(to: SIMD4<Float>.self)
+            for index in 0..<width {
+                let gray = curve.map(Float(index) / Float(width - 1))
+                row[index] = SIMD4(gray, gray, gray, 1)
+            }
+        }
+        return CIImage(bitmapData: data, bytesPerRow: data.count, size: CGSize(width: width, height: 1),
+                       format: .RGBAf, colorSpace: nil)
+    }
+
     // Core Image may evaluate many tiles. Prepare the tables once, not per tile.
     private nonisolated final class Tables: NSObject, NSCopying {
         let red, green, blue, alpha: Curve

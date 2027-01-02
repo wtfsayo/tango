@@ -8,8 +8,57 @@ nonisolated extension OrigamiGraph.SourcePort {
 
 nonisolated extension OrigamiGraph {
     func handlesMedia(_ source: SourcePatch) -> Bool {
-        source.builtin == 7105 || isAccentColor(source)
-            || ["builtin.microphone", "builtin.audioMetering", "builtin.gps", "builtin.camera", "builtin.snapshot"].contains(source.prototype)
+        source.builtin == 7105 || isAccentColor(source) || isAudioMetering(source) || isLocation(source)
+            || isMicrophone(source) || ["builtin.camera", "builtin.snapshot"].contains(source.prototype)
+    }
+
+    /// Origami's Location: builtin 7113 (GPS in builtins_generated.h), prototype builtin.gps.
+    func isLocation(_ source: SourcePatch) -> Bool {
+        source.builtin == 7113 || source.prototype == "builtin.gps"
+    }
+
+    /// A Location port's Tango port, by LocationPatch::Ports (LocationOverride 1; Latitude 10,
+    /// Longitude 11, LocationName 12) or, untagged, by name.
+    func locationPort(_ port: SourcePort, input: Bool) -> String? {
+        switch (input, port.tag, port.name) {
+        case (true, 1, _), (true, 0, "Override"): "override"
+        case (false, 10, _), (false, 0, "Latitude"): "latitude"
+        case (false, 11, _), (false, 0, "Longitude"): "longitude"
+        case (false, 12, _), (false, 0, "Name"): "name"
+        default: nil
+        }
+    }
+
+    private func isMicrophone(_ source: SourcePatch) -> Bool {
+        source.builtin == 7104 || source.prototype == "builtin.microphone"
+    }
+
+    /// MicrophonePatch in media_capture_patches.cpp. Only untagged ports use names.
+    private func microphonePort(_ port: SourcePort, input: Bool) -> String? {
+        switch (input, port.tag, port.name) {
+        case (true, 1, _), (true, 0, "Enable"): "enable"
+        case (false, 20, _), (false, 0, "Metering"): "metering"
+        default: nil
+        }
+    }
+
+    /// Origami's Audio Metering: builtin 7111 (AUDIO_METERING in builtins_generated.h).
+    func isAudioMetering(_ source: SourcePatch) -> Bool {
+        source.builtin == 7111 || source.prototype == "builtin.audioMetering"
+    }
+
+    /// An Audio Metering port's Tango port, by AudioMeteringPatch::Ports (Input 1,
+    /// FrequencyRangeCount 2, OutputFormat 3; PeakPower 10, AveragePower 11) or, untagged,
+    /// by name. Index (20) and Waveform Data (21) come out of loops (`connectMedia`).
+    func audioMeteringPort(_ port: SourcePort, input: Bool) -> String? {
+        switch (input, port.tag, port.name) {
+        case (true, 1, _), (true, 0, "Metering"): "metering"
+        case (true, 2, _), (true, 0, "Resolution"): "resolution"
+        case (true, 3, _), (true, 0, "Format"): "format"
+        case (false, 11, _), (false, 0, "Volume"): "volume"
+        case (false, 10, _), (false, 0, "Peak Volume"): "peak"
+        default: nil
+        }
     }
 
     mutating func prepareMedia(pictures: [UInt64: OrigamiImageResource] = [:]) throws {
@@ -99,12 +148,7 @@ nonisolated extension OrigamiGraph {
                 let clock = PatchNode(kind: "time", position: .init(x: view.position.x - 300, y: view.position.y + 180),
                                       name: "Particle clock \(emitter.id)")
                 generated += [controls, clock]
-                let effectsWired = source.inputs.first(where: { $0.name == "Effects" }).map { port in
-                    !port.isLayerEffects && connections.contains { $0.2 == id && $0.3 == port.id }
-                } ?? false
-                if effectsWired {
-                    warnings.append("“\(layer.name)” uses particle Effects, which are not imported.")
-                }
+                // ParticleLayerPatch's Effects (tag 39) already filter the view containing the sprites.
                 warnings.append("“\(layer.name)” uses an editable particle emitter; its random variation is a deterministic approximation of Origami's.")
             }
             if source.builtin == 7020, var layer = layers[id], let view = nodes[id] {
@@ -127,11 +171,16 @@ nonisolated extension OrigamiGraph {
                 }
                 generated.append(map)
             }
+            let meters = isAudioMetering(source)
+            let locates = isLocation(source)
+            let microphone = isMicrophone(source)
+            let prototype = microphone ? "builtin.microphone" : source.prototype
             let kind: String
-            switch source.prototype {
+            switch meters ? "builtin.audioMetering" : locates ? "builtin.gps" : prototype {
             case "builtin.microphone": kind = "origamiMicrophone"
-            case "builtin.audioMetering": kind = "origamiAudioMeter"
-            case "builtin.gps": kind = "origamiLocation"
+            case "builtin.audioMetering": kind = OrigamiAudioMetering.kind
+            // It reads the device itself, and only for rows whose Override is 0.
+            case "builtin.gps": kind = OrigamiLocation.kind
             case "builtin.camera": kind = "camera"
             case "builtin.snapshot": kind = "origamiSnapshot"
             default: continue
@@ -141,15 +190,6 @@ nonisolated extension OrigamiGraph {
             let inputs: [String: String]
             let outputs: [String: String]
             switch source.prototype {
-            case "builtin.microphone":
-                inputs = ["Enable": "enable"]
-                outputs = ["Metering": "metering"]
-            case "builtin.audioMetering":
-                inputs = ["Metering": "metering", "Resolution": "resolution", "Format": "format"]
-                outputs = ["Volume": "volume", "Peak Volume": "peak"]
-            case "builtin.gps":
-                inputs = ["Override": "override"]
-                outputs = ["Latitude": "latitude", "Longitude": "longitude", "Name": "name"]
             case "builtin.snapshot":
                 inputs = ["Layer": "layer", "Sample": "sample"]
                 outputs = ["Image": "image"]
@@ -158,15 +198,25 @@ nonisolated extension OrigamiGraph {
                 inputs = [:]
                 outputs = ["Image": "photo"]
             }
+            func mappedPort(_ port: SourcePort, input: Bool) -> String? {
+                if microphone { return microphonePort(port, input: input) }
+                if meters { return audioMeteringPort(port, input: input) }
+                if locates { return locationPort(port, input: input) }
+                return (input ? inputs : outputs)[port.name]
+            }
             for port in source.inputs {
-                guard let name = inputs[port.name] else { continue }
+                guard let name = mappedPort(port, input: true) else { continue }
                 mapped[port.id] = name
+                // Metering names a source only through its cable; its literal is the empty path.
+                if meters, name == "metering" { continue }
                 if source.prototype == "builtin.snapshot", port.name == "Layer",
                    let target = targets[port.id], let layer = layers[target] {
                     node.inputs[name] = .text(layer.id.uuidString)
                 } else if let value = values[port.id] ?? port.defaultValue { node.inputs[name] = value }
             }
-            for port in source.outputs { if let name = outputs[port.name] { mapped[port.id] = name } }
+            for port in source.outputs {
+                if let name = mappedPort(port, input: false) { mapped[port.id] = name }
+            }
             if source.prototype == "builtin.camera" {
                 // Origami's Stream always names a stream, a placeholder while Enable is off or
                 // Camera is not 0 or 1 (CameraPatch's Ports: Enable 1, CameraType 2, Quality 5,
@@ -372,7 +422,8 @@ nonisolated extension OrigamiGraph {
     mutating func connectMedia(screen: Layer, cables: inout [Connection]) throws {
         for id in patchOrder {
             guard let source = patches[id], let node = nodes[id] else { continue }
-            switch source.prototype {
+            let prototype = isMicrophone(source) ? "builtin.microphone" : source.prototype
+            switch isAudioMetering(source) ? "builtin.audioMetering" : prototype {
             case "builtin.microphone":
                 let device = PatchNode(kind: "microphone", position: .init(x: node.position.x - 300, y: node.position.y))
                 generated.append(device)
@@ -387,15 +438,13 @@ nonisolated extension OrigamiGraph {
                 generated += [loop, indexLoop]
                 cables.append(Connection(from: .init(node: node.id, port: "bands"), to: .init(node: loop.id, port: "array")))
                 cables.append(Connection(from: .init(node: node.id, port: "indices"), to: .init(node: indexLoop.id, port: "array")))
+                // FFT 21 and FFTIndex 20, or untagged, by name.
                 for port in source.outputs {
-                    if port.name == "Waveform Data" { routedOutputs[id, default: [:]][port.id] = .init(node: loop.id, port: "value") }
-                    if port.name == "Index" { routedOutputs[id, default: [:]][port.id] = .init(node: indexLoop.id, port: "value") }
-                }
-            case "builtin.gps":
-                let device = PatchNode(kind: "location", position: .init(x: node.position.x - 300, y: node.position.y))
-                generated.append(device)
-                for name in ["latitude", "longitude"] {
-                    cables.append(Connection(from: .init(node: device.id, port: name), to: .init(node: node.id, port: name)))
+                    switch (port.tag, port.name) {
+                    case (21, _), (0, "Waveform Data"): routedOutputs[id, default: [:]][port.id] = .init(node: loop.id, port: "value")
+                    case (20, _), (0, "Index"): routedOutputs[id, default: [:]][port.id] = .init(node: indexLoop.id, port: "value")
+                    default: break
+                    }
                 }
             case "builtin.camera":
                 for port in source.outputs {
@@ -419,6 +468,12 @@ nonisolated extension OrigamiGraph {
                 cables.append(Connection(from: .init(node: node.id, port: "frameWidth"), to: .init(node: map, port: "width")))
                 cables.append(Connection(from: .init(node: node.id, port: "frameHeight"), to: .init(node: map, port: "height")))
                 cables.append(Connection(from: .init(node: map, port: "image"), to: .init(node: node.id, port: "image")))
+            }
+            // An Image layer with a URL shows what its Image Info chooses: the loaded picture,
+            // else Image (`prepareImageOutputs`).
+            if source.builtin == 7019, let url = Self.imageURLPort(source), let info = routedInputs[id]?[url.id]?.node {
+                cables.append(Connection(from: .init(node: info, port: OrigamiImageURL.pictureOutput),
+                                         to: .init(node: node.id, port: LayerProperty.image.rawValue)))
             }
             if source.builtin == 7013 {
                 try connectKeyframes1(id, source: source, node: node, cables: &cables)
@@ -449,10 +504,9 @@ nonisolated extension OrigamiGraph {
             // engine keeps the time; the default, Asynchronous, follows the player, as Tango's
             // own videos do.
             if source.builtin == 7007, let playbackType = source.inputs.first(where: { $0.tag == 147 }) {
-                if connections.contains(where: { $0.3 == playbackType.id }) {
-                    warnings.append("Playback on “\(layer.name)” is driven by a cable. Tango plays it asynchronously.")
-                } else if (values[playbackType.id] ?? playbackType.defaultValue)?.numberValue == 0 {
-                    connectSynchronousVideo(id, source: source, node: node, time: time, cables: &cables)
+                if connections.contains(where: { $0.2 == id && $0.3 == playbackType.id })
+                    || (values[playbackType.id] ?? playbackType.defaultValue)?.numberValue == 0 {
+                    connectVideoClock(id, source: source, node: node, time: time, cables: &cables)
                     continue
                 }
             }
@@ -463,7 +517,11 @@ nonisolated extension OrigamiGraph {
                 case (1001, _), (_, "Current Time"):
                     routedOutputs[id, default: [:]][output.id] = .init(node: scrub.id, port: "currentTime")
                     continue
-                case (1002, _), (_, "Duration"): name = "duration"
+                case (1002, _), (_, "Duration"):
+                    // Duration and Current Time come from one Video File patch. Going
+                    // straight to Video Time bypasses the feedback edge on a scrub loop.
+                    routedOutputs[id, default: [:]][output.id] = .init(node: scrub.id, port: "duration")
+                    continue
                 case (1004, _), (_, "Natural Size"): name = "size"
                 case (_, "Progress"): name = "progress"
                 case (_, "Playing"): name = "playing"
@@ -533,11 +591,9 @@ nonisolated extension OrigamiGraph {
         warnings.append("“\(layer.name)” needs permission in the Video inspector for each public HTTPS stream. Shared players and snapshots don’t load streams. An invalid address stops playback. Speed is limited to 16×, and reverse playback and seeking depend on the stream.")
     }
 
-    /// A synchronous Video File: an Origami Video Clock keeps its time as Origami's engine
-    /// does (`_calculatePlayingTime` in Engine/builtins/video_patches.cpp) and drives the
-    /// video view's Time and Playing. Enable, Video and Rate reach the view through it, so
-    /// the clock sees every change to them in the same frame.
-    private mutating func connectSynchronousVideo(
+    /// A cabled Playback can change clocks mid-flight. Both modes share the last
+    /// time and playing state, as in VideoLayerPatch::evaluate.
+    private mutating func connectVideoClock(
         _ id: UInt64, source: SourcePatch, node: PatchNode, time: PatchNode, cables: inout [Connection]
     ) {
         var clock = PatchNode(kind: "origamiVideoClock", position: .init(x: node.position.x - 300, y: node.position.y))
@@ -567,9 +623,14 @@ nonisolated extension OrigamiGraph {
             case 145: destination = "loop"
             case 142: destination = "scrub"
             case 143: destination = "scrubTime"
+            case 147:
+                guard connections.contains(where: { $0.2 == id && $0.3 == input.id }) else { continue }
+                cables.append(Connection(from: .init(node: time.id, port: "time"), to: .init(node: clock.id, port: "playerTime")))
+                clock.inputs["playback"] = values[input.id] ?? input.defaultValue ?? .number(1)
+                destination = "playback"
             default: continue
             }
-            if connections.contains(where: { $0.3 == input.id }) {
+            if connections.contains(where: { $0.2 == id && $0.3 == input.id }) {
                 if passesThrough {
                     guard let viewPort = ports[id]?[input.id] else { continue }
                     cables.append(Connection(from: .init(node: clock.id, port: destination), to: .init(node: node.id, port: viewPort)))

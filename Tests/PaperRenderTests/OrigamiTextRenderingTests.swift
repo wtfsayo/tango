@@ -318,7 +318,9 @@ import PaperModel
     private struct ImportedField {
         let container: CALayer
         let caret: CALayer
+        /// The Placeholder text while there is no text, and the Display Text otherwise.
         let text: OrigamiTextLayer
+        let display: OrigamiTextLayer
         let clear: CALayer
     }
 
@@ -333,18 +335,23 @@ import PaperModel
         return field
     }
 
-    private func render(_ field: Layer, _ text: String, editing: Bool, pressed: Bool = false,
+    private func render(_ field: Layer, _ text: String, editing: Bool, pressed: Bool = false, infoWidth: Double? = nil,
                         in renderer: LayerRenderer) throws -> ImportedField {
         var field = field
         field.set(.text, .text(text))
         var resolved = ResolvedLayer(Layer(kind: .screen, children: [field]))
         resolved.children[0].isEditing = editing
         resolved.children[0].isClearPressed = pressed
+        resolved.children[0].fieldInfoWidth = infoWidth
         renderer.render(resolved)
         let parts = try #require(renderer.layer(for: field.id)?.sublayers)
         let row = try #require(parts.first?.sublayers)
-        let shown = try #require(row.last as? OrigamiTextLayer)
-        return ImportedField(container: parts[0], caret: row[0], text: shown, clear: parts[1])
+        #expect(row.count == 3)
+        let display = try #require(row[1] as? OrigamiTextLayer)
+        let placeholder = try #require(row[2] as? OrigamiTextLayer)
+        #expect(placeholder.isHidden == !text.isEmpty)
+        return ImportedField(container: parts[0], caret: row[0], text: text.isEmpty ? placeholder : display,
+                             display: display, clear: parts[1])
     }
 
     private func importedWidth(_ string: String, fontSize: Double) -> Double {
@@ -384,7 +391,7 @@ import PaperModel
         let renderer = LayerRenderer()
         let typing = try render(field, "Hello", editing: true, in: renderer)
         #expect(!typing.clear.isHidden && typing.container.bounds.width == 225)
-        let tint = try #require(typing.caret.backgroundColor)
+        let tint = try #require((typing.caret as? CAShapeLayer)?.fillColor)
         #expect(tint.components?.map { Double($0) } == [10.0 / 255, 132.0 / 255, 1, 1])
         let empty = try render(field, "", editing: true, in: renderer)
         #expect(empty.clear.isHidden && empty.container.bounds.width == 257)
@@ -450,6 +457,53 @@ import PaperModel
         #expect(importedWidth(String(full.prefix(kept + 2)), fontSize: 17) <= 160)
         #expect(importedWidth(String(full.prefix(kept + 3)), fontSize: 17) > 160)
         #expect(done.text.frame.minX == 2)
+    }
+
+    /// The component measures its text against the Text Container's width from a Layer
+    /// Info, which reads 0 until the Text Container has been laid out. So on Component_Text
+    /// Input's first frame the empty text (width 0) overflows and, as editing is off, the
+    /// Display Text is "..." in the Placeholder Color beside the placeholder: the reference
+    /// draws it 27 by 48 at x 2, y 36. The next frame reads 257 and the dots go.
+    @Test func importedIOSFieldDrawsAnEllipsisUntilItsTextContainerHasBeenLaidOut() throws {
+        let field = importedField(width: 257, fontSize: 40)
+        let renderer = LayerRenderer()
+        let foreground = { (layer: OrigamiTextLayer) in
+            (layer.layout?.string.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor)?.cgColor.components
+        }
+
+        let first = try render(field, "", editing: false, infoWidth: 0, in: renderer)
+        #expect(!first.display.isHidden && first.display.layout?.string.string == "...")
+        let dots = importedWidth("...", fontSize: 40)
+        #expect(first.display.frame.minX == 2 && first.display.frame.width == dots && first.display.frame.midY == 60)
+        #expect(first.text.layout?.string.string == "Enter text here" && first.text.frame.minX == 2)
+        #expect(foreground(first.display) != nil && foreground(first.display) == foreground(first.text))
+        // The Cursor follows the Display Text in the row.
+        #expect(abs(first.caret.frame.midX - (2 + dots)) < 1e-9)
+
+        let laidOut = try render(field, "", editing: false, infoWidth: 257, in: renderer)
+        #expect(laidOut.display.isHidden)
+        #expect(laidOut.text.layout?.string.string == "Enter text here" && laidOut.text.frame.minX == 2)
+        #expect(laidOut.caret.frame.midX == 2)
+
+        // While editing the text is never cut, so nothing is drawn for it, and the overflow
+        // pins the row to the end of the Text Container.
+        let editing = try render(field, "", editing: true, infoWidth: 0, in: renderer)
+        #expect(editing.display.isHidden)
+        #expect(abs(editing.text.frame.maxX - 255) < 1e-9)
+
+        // Typed text is cut to the longest start that fits in 0, less 2 characters: "...".
+        let typed = try render(field, "Hello", editing: false, infoWidth: 0, in: renderer)
+        #expect(typed.text.layout?.string.string == "..." && typed.text.frame.minX == 2)
+        let settled = try render(field, "Hello", editing: false, infoWidth: 257, in: renderer)
+        #expect(settled.text.layout?.string.string == "Hello")
+        // Secure Text leaves the And that adds "...": no start fits, so nothing is drawn.
+        var secure = field
+        secure.set(.secureText, .bool(true))
+        #expect(try render(secure, "", editing: false, infoWidth: 0, in: renderer).display.isHidden)
+        #expect(try render(secure, "Hello", editing: false, infoWidth: 0, in: renderer).display.isHidden)
+
+        // Without a runtime (the Canvas) the field measures against the Text Container it has.
+        #expect(try render(field, "", editing: false, in: renderer).display.isHidden)
     }
 
     /// The Animated Cursor's fade comes from the runtime's clock, so a replay or a snapshot

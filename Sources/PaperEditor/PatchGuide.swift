@@ -41,6 +41,7 @@ public struct PatchGuide: Sendable {
     public static let viewInputs: [String: String] = [
         "scene.cameraYaw": "How far round the scene the camera stands, in degrees: 0 looks at its front, 90 at its right side.",
         "scene.cameraPitch": "How far above the horizon the camera stands, in degrees: 0 is level, 90 looks straight down.",
+        "scene.cameraRoll": "How far the camera turns round the way it looks, in degrees: 0 keeps the horizon level, 90 turns the picture a quarter turn clockwise.",
         "backgroundBlur": "How much what is behind the view is blurred where the view covers it, in points. With a fill that is partly clear, the view is a material: a bar or a sheet that what scrolls under shows through.",
         "backgroundSaturation": "Changes the colors behind the view, even without blur. Use 0 for gray, 1 for the original colors and higher values for richer colors.",
         "backgroundBlurScale": "How finely to sample the background before blurring it. Lower values give a coarser picture. The default is 1.",
@@ -56,6 +57,8 @@ public struct PatchGuide: Sendable {
         "spacing": "The gap between neighbouring views inside it, in points.",
         "text": "The words it shows.",
         "characterSpacing": "Extra space between characters in points. Clear the field for Auto (−10000 on a cable).",
+        "scaleY": "Stretches the view along its height. It follows Scale until set or when a cable supplies −10000.",
+        "scaleZ": "Stretches the view along its depth. It follows Scale until set or when a cable supplies −10000.",
         "lineHeight": "Height of each line in points. Auto (0) uses the font’s line height.",
         "paragraphSpacing": "Extra space after a paragraph break in points.",
         "textTransform": "Changes how the text appears: 0 as written, 1 uppercase, 2 lowercase or 3 capitalized.",
@@ -1410,7 +1413,7 @@ public struct PatchGuide: Sendable {
             tags: ["audio", "voice", "sound", "meter", "smoothing", "attack", "release", "gate", "loudness"]
         ),
         "microphone": PatchGuide(
-            "Listens to the Mac's microphone and reports how loud it is. macOS asks for access the first time.",
+            "Measures sound levels and frequencies using the microphone on your Mac or iPhone. The player asks before sharing readings with a prototype.",
             tip: "Level through a Transition into a circle's Scale makes a voice meter.",
             outputs: audioOutputs.merging([
                 "available": "On when the microphone can be used.",
@@ -1418,7 +1421,7 @@ public struct PatchGuide: Sendable {
             tags: ["waveform", "frequency", "spectrum", "audio", "mic", "voice", "volume", "loudness", "level", "meter", "record", "sound input"]
         ),
         "location": PatchGuide(
-            "Reports where the Mac is, standing in for the phone's position. macOS asks for access the first time.",
+            "Reports the location of the Mac or iPhone running the prototype. The iPhone player asks before sharing coordinates.",
             tip: "Join the latitude and longitude into a URL for a weather request.",
             outputs: [
                 "latitude": "Degrees north of the equator; south is negative.",

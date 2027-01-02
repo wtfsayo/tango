@@ -102,7 +102,7 @@ import PaperEngine
 
         let stored = Runtime(document: try reopened(PaperModel.Document(graph: Graph(nodes: [camera] + graph.generated, connections: cables))))
         stored.tick(dt: 0)
-        #expect(stored.takeEffects() == [.cameraQuality(2)])
+        #expect(stored.takeEffects() == [.cameraFacing(.front), .cameraQuality(2)])
 
         let source = PatchNode(kind: "value", inputs: ["value": .number(3)], valueType: .number)
         let cabled = Runtime(document: try reopened(PaperModel.Document(graph: Graph(
@@ -110,7 +110,7 @@ import PaperEngine
             connections: cables + [Connection(from: PortRef(node: source.id, port: "value"), to: quality)]
         ))))
         cabled.tick(dt: 0)
-        #expect(cabled.takeEffects() == [.cameraQuality(3)])
+        #expect(cabled.takeEffects() == [.cameraFacing(.front), .cameraQuality(3)])
     }
 }
 

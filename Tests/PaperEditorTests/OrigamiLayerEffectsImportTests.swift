@@ -112,13 +112,141 @@ import PaperEngine
         #expect(graph.warnings.contains { $0.contains("Meteor Effect") && $0.contains("does not draw") })
     }
 
+    /// Opaque black on the left, clear on the right. Blur follows alpha, not RGB.
+    func splitMask() throws -> Data {
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 2,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let bytes = try #require(bitmap.bitmapData)
+        for y in 0..<2 {
+            for x in 0..<8 {
+                let pixel = bytes.advanced(by: y * bitmap.bytesPerRow + x * 4)
+                pixel[0] = 0
+                pixel[1] = 0
+                pixel[2] = 0
+                pixel[3] = x < 4 ? 255 : 0
+            }
+        }
+        return try #require(bitmap.representation(using: .png, properties: [:]))
+    }
+
+    @Test func storedBlurBindsTheFullResourceIDAndDrawsAfterReopening() throws {
+        let id = "18446744073709551610"
+        let effect = LayerEffect(filter: "DiamondVariableBlur", input: "", amount: 12, parameters: [
+            "inputMaskImage": .object(["type": .number(7), "id": .text(id)]),
+            "inputDither": .bool(true), "inputNormalizeEdgesTransparent": .bool(true),
+        ])
+        let mask = try splitMask()
+        let archive = OrigamiFixture.zip([
+            ("Blur.diamond/graph", EffectsFixture.graph(extra: effect)),
+            ("Blur.diamond/resources/\(id).png", mask),
+            ("Blur.diamond/resources/\(id).preview.png", Data([0])),
+            ("Blur.diamond/resources/\(id)", Data([0])),
+        ])
+        let (package, warnings) = try OrigamiImport.load(archive, sourceProfile: .sRGB)
+        #expect(!warnings.contains { $0.contains("DiamondVariableBlur") })
+        let card = try #require(package.document.screen.flattened.first { $0.name == "Card" })
+        let bound = try #require(LayerEffect.chain(card.value(.effects)).last)
+        #expect(bound.imageAsset == "\(id).png")
+        // Give the filter a two-color edge to blur.
+        let fixture = LayerEffectsRenderingTests().document([bound, Self.invert])
+        let reopened = try DocumentPackage(archive: DocumentPackage(document: fixture.document, assets: package.assets).archived())
+        let saved = try #require(reopened.document.screen.flattened.first { $0.id == fixture.card.id })
+        #expect(LayerEffect.chain(saved.value(.effects)) == [bound, Self.invert])
+        let bitmap = try #require(ViewerSnapshot.bitmaps(of: reopened.document, assets: reopened.assets, steps: [.look]).first)
+        let soft = try #require(bitmap.sRGBColorAt(x: 20, y: 49))
+        let sharp = try #require(bitmap.sRGBColorAt(x: 80, y: 49))
+        #expect(soft.redComponent > 0.2 && soft.blueComponent > 0.2 && soft.greenComponent > 0.9)
+        #expect(sharp.redComponent < 0.1 && sharp.blueComponent > 0.9 && sharp.greenComponent > 0.9)
+    }
+
+    @Test func cabledNumericAssetIsNotAMissingResourceID() throws {
+        let name = "42"
+        let assets = [name: try splitMask()]
+        let unresolved = LayerEffect(filter: "DiamondDisplacementMap", input: "", amount: 40, parameters: [
+            "inputMaskImage": .object(["type": .number(7), "id": .text(name)]),
+        ])
+        let fixture = LayerEffectsRenderingTests().document([unresolved])
+        var document = fixture.document
+        let original = try #require(ViewerSnapshot.bitmaps(of: document, assets: assets, steps: [.look]).first)
+        let unmoved = try #require(original.sRGBColorAt(x: 25, y: 55))
+        #expect(unmoved.blueComponent > 0.9)
+
+        let source = document.graph.add(PatchNode(kind: "value", inputs: ["value": .text(name)], valueType: .text))
+        let map = document.graph.add(PatchNode(kind: "origamiDisplacementMapEffect", inputs: [
+            "amount": .number(40), "offset": .point(.init(x: 0, y: 0.5)),
+        ]))
+        let view = try #require(document.graph.viewNode(layer: fixture.card.id)).id
+        document.graph.connect(from: .init(node: source, port: "value"), to: .init(node: map, port: "maskImage"))
+        document.graph.connect(from: .init(node: map, port: "effect"), to: .init(node: view, port: "effects"))
+        let package = try DocumentPackage(archive: DocumentPackage(document: document, assets: assets).archived())
+        let bitmap = try #require(ViewerSnapshot.bitmaps(of: package.document, assets: package.assets, steps: [.look]).first)
+        let moved = try #require(bitmap.sRGBColorAt(x: 25, y: 55))
+        let clear = try #require(bitmap.sRGBColorAt(x: 75, y: 55))
+        #expect(moved.redComponent > 0.9 && moved.blueComponent < 0.1)
+        #expect(clear.redComponent < 0.1 && clear.blueComponent > 0.9)
+    }
+
+    @Test func literalImagePortResolvesAnExactFileNotAnIDPrefix() throws {
+        let id = UInt64.max - 5
+        var b = OrigamiFixture.Builder()
+        let table = b.table(8, [0, 7])
+        b.number(b.slot(table, 0), 7, 1)
+        b.number(b.slot(table, 7), id, 8)
+        let mask = try splitMask()
+        var graph = OrigamiGraph(data: b.data, assets: ["Progressive.png": mask, "\(id)": Data([0])], sourceProfile: .sRGB)
+        graph.resourceNames[id] = "Progressive.png"
+        graph.patches[1] = .init(builtin: 4047, prototype: "builtin.variableBlurLayerEffect", name: "Blur", inputs: [
+            Port(id: 10, name: "Mask Image", defaultTable: table, type: 7, tag: 1110),
+        ], outputs: [Port(id: 11, name: "Layer Effect", type: 26, tag: 1200)])
+        graph.patches[2] = .init(builtin: 4057, prototype: "builtin.luminanceMapLayerEffect", name: "Map", inputs: [
+            Port(id: 20, name: "Color Map", defaultTable: table, type: 7, tag: 1134),
+        ], outputs: [Port(id: 21, name: "Layer Effect", type: 26, tag: 1200)])
+        graph.patches[3] = .init(builtin: 4062, prototype: "builtin.chromaticAberrationMapLayerEffect", name: "Split", inputs: [
+            Port(id: 30, name: "Mask Image", defaultTable: table, type: 7, tag: 1110),
+        ], outputs: [Port(id: 31, name: "Layer Effect", type: 26, tag: 1200)])
+        graph.patches[4] = .init(builtin: 4059, prototype: "builtin.lutLayerEffect", name: "LUT", inputs: [
+            Port(id: 40, name: "Color Map", defaultTable: table, type: 7, tag: 1134),
+            Port(id: 41, name: "Scale", type: 1, tag: 1126),
+            Port(id: 42, name: "Values", type: 13, tag: 1124),
+        ], outputs: [Port(id: 43, name: "Layer Effect", type: 26, tag: 1200)])
+        graph.patchOrder = [1, 2, 3, 4]
+        try graph.createNodes()
+        #expect(graph.nodes[4]?.inputs["colorMap"] == .text("Progressive.png"))
+        #expect(graph.ports[4] == [40: "colorMap", 41: "scale", 42: "values", 43: "effect"])
+        #expect(graph.nodes[3]?.inputs["maskImage"] == .text("Progressive.png"))
+        #expect(graph.nodes[2]?.inputs["colorMap"] == .text("Progressive.png"))
+        let stored = LayerEffect(filter: "DiamondLuminanceMap", input: "", amount: 1, parameters: [
+            "inputColorMap": .object(["type": .number(7), "id": .text(String(id))]),
+        ])
+        let lut = LayerEffect(filter: "DiamondLUT", input: "", amount: 0, parameters: stored.parameters)
+        let bound = LayerEffect.chain(graph.importedEffects([stored, lut], owner: "Card"))
+        #expect(bound.map(\.imageAsset) == ["Progressive.png", "Progressive.png"])
+        #expect(bound.last?.parameters["inputColorMap"] == .object([
+            "type": .number(7), "id": .text(String(id)), "asset": .text("Progressive.png"),
+        ]))
+        let blur = try #require(graph.nodes[1])
+        #expect(blur.inputs["maskImage"] == .text("Progressive.png"))
+        #expect(!graph.warnings.contains { $0.contains("does not draw") })
+        let fixture = LayerEffectsRenderingTests().document([])
+        var document = fixture.document
+        let view = try #require(document.graph.viewNode(layer: fixture.card.id)).id
+        let patch = document.graph.add(blur)
+        document.graph.connect(from: .init(node: patch, port: "effect"), to: .init(node: view, port: "effects"))
+        let reopened = try DocumentPackage(archive: DocumentPackage(document: document, assets: graph.assets).archived())
+        let image = try #require(ViewerSnapshot.bitmaps(of: reopened.document, assets: reopened.assets, steps: [.look]).first)
+        let soft = try #require(image.sRGBColorAt(x: 20, y: 49))
+        #expect(soft.redComponent > 0.2 && soft.blueComponent > 0.2)
+    }
+
     @Test func supportedDiamondSettingsAndCablesDrawAfterReopening() throws {
         let mask = LayerEffect(filter: "DiamondVariableBlur", input: "", amount: 9, parameters: [
             "inputDither": .bool(true),
             "inputMaskImage": .object(["type": .number(7), "id": .text("18446744073709551610")]),
         ])
         let (package, warnings) = try OrigamiImport.load(EffectsFixture.graph(extra: mask), sourceProfile: .sRGB)
-        #expect(warnings.contains { $0.contains("DiamondVariableBlur") && $0.contains("does not draw") })
+        #expect(warnings.contains { $0.contains("DiamondVariableBlur") && $0.contains("18446744073709551610") })
+        #expect(!warnings.contains { $0.contains("DiamondVariableBlur") && $0.contains("does not draw") })
         #expect(!warnings.contains { $0.contains("DiamondAlphaSmoothThreshold") })
         var document = try JSONDecoder().decode(PaperModel.Document.self, from: JSONEncoder().encode(package.document))
         let card = try #require(document.screen.flattened.first { $0.name == "Card" })
@@ -202,6 +330,41 @@ import PaperEngine
         let bitmap = ViewerSnapshot.bitmaps(of: document, steps: [.look]).first!
         let found = bitmap.sRGBColorAt(x: Int(point.x), y: Int(point.y))!
         return (found.redComponent, found.greenComponent, found.blueComponent)
+    }
+
+    @Test func distanceFieldCablesAndStoredEditsRenderAfterReopening() throws {
+        let stored = LayerEffect(filter: "DiamondDistanceField", input: "", amount: 0)
+        let (package, warnings) = try OrigamiImport.load(EffectsFixture.graph(extra: stored), sourceProfile: .sRGB)
+        #expect(!warnings.contains { $0.contains("DiamondDistanceField") })
+        func reopen(_ document: PaperModel.Document) throws -> PaperModel.Document {
+            try JSONDecoder().decode(PaperModel.Document.self, from: JSONEncoder().encode(document))
+        }
+        var document = try reopen(package.document)
+        let control = try #require(document.graph.nodes.first { $0.name == "Contour" })
+        let field = try #require(document.graph.nodes.first { $0.kind == "origamiDistanceFieldEffect" })
+        let card = try #require(document.screen.flattened.first { $0.name == "Card" })
+        // Invert after a red fill gives cyan. Moving its edge inward clears the left strip.
+        let edge = Point2(x: 105, y: 50)
+        let cyan = color(document, at: edge)
+        #expect(cyan.red < 0.1 && cyan.green > 0.9 && cyan.blue > 0.9)
+        document.graph.update(control.id) { $0.inputs["value"] = .number(-12) }
+        document.graph.update(field.id) {
+            $0.inputs["renderMode"] = .number(1)
+            $0.inputs["lineWidth"] = .number(6)
+            $0.inputs["foregroundColor"] = .color(.init(red: 0, green: 0, blue: 1))
+        }
+        let green = LayerEffectsEdit.parameter(1, "foregroundColor", .color(.init(red: 0, green: 1, blue: 0)))
+        document.screen.update(card.id) { $0.set(.effects, green.applied(to: card.value(.effects))) }
+        let saved = try reopen(document)
+        let painted = color(saved, at: Point2(x: 50, y: 50))
+        #expect(painted.green > 0.9 && painted.red < 0.1 && painted.blue < 0.1)
+        // The cabled −12 moves the blue stroke to x = 112. Invert turns only that band yellow.
+        let yellow = color(saved, at: Point2(x: 112, y: 50))
+        #expect(yellow.red > 0.9 && yellow.green > 0.9 && yellow.blue < 0.1)
+        for point in [edge, Point2(x: 150, y: 50)] {
+            let background = color(saved, at: point)
+            #expect(abs(background.red - background.blue) < 0.1)
+        }
     }
 
     /// A red Card with a stored Invert and a green Tile whose Effects a combiner of a
@@ -290,7 +453,16 @@ private enum EffectsFixture {
              [PortSpec(id: 53, tag: 1200, name: "Layer Effects", type: 26)]),
         ]
         var cables: [((UInt64, UInt64), (UInt64, UInt64))] = [((3, 32), (5, 51)), ((4, 41), (5, 52)), ((5, 53), (2, 24))]
-        if extra != nil {
+        if extra?.filter == "DiamondDistanceField" {
+            patches[2] = (3, 4048, "builtin.distanceFieldLayerEffect", "Distance Field Effect", [
+                PortSpec(id: 33, tag: 1117, name: "Foreground Color", type: 30, literal: .color(1, 0, 0, 1)),
+                PortSpec(id: 34, tag: 1118, name: "Offset", type: 0),
+            ], [PortSpec(id: 32, tag: 1200, name: "Layer Effect", type: 26)])
+            patches.append((7, 4001, "builtin.value", "Contour",
+                            [PortSpec(id: 71, tag: 1, name: "Value", type: 0, literal: .number(0))],
+                            [PortSpec(id: 72, tag: 11, name: "Value", type: 0)]))
+            cables.append(((7, 72), (3, 34)))
+        } else if extra != nil {
             patches[4].4.insert(PortSpec(id: 54, tag: 0, name: "", type: 26), at: 1)
             patches.append((6, 4061, "builtin.alphaSmoothThresholdLayerEffect", "Smooth", [
                 PortSpec(id: 61, tag: 1132, name: "Start", type: 0, literal: .number(0.125)),

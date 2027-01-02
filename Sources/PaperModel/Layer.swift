@@ -85,7 +85,11 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
     case anchor
     case opacity
     case blendMode
+    /// Scale along the view's own X axis, and along Y and Z until set independently.
     case scale
+    /// On imported views each axis follows `scale` until set, or when a cable supplies
+    /// Origami's auto marker -10000.
+    case scaleY, scaleZ
     case rotation
     case rotationX, rotationY, positionZ, pivot, pivotZ
     case perspective, cameraOrigin, cameraRotation
@@ -252,6 +256,8 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .anchor: "Anchor"
         case .opacity: "Opacity"
         case .scale: "Scale"
+        case .scaleY: "Scale Y"
+        case .scaleZ: "Scale Z"
         case .rotation: "Rotation"
         case .rotationX: "Rotation X"
         case .rotationY: "Rotation Y"
@@ -397,7 +403,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         case .textVerticalAlignment: .text
         case .size: .size
         case .shapePath: .array
-        case .opacity, .scale, .rotation, .rotationX, .rotationY, .positionZ, .pivotZ, .cornerRadius, .strokeWidth, .strokeStart, .strokeEnd, .shadowRadius, .backgroundBlur,
+        case .opacity, .scale, .scaleY, .scaleZ, .rotation, .rotationX, .rotationY, .positionZ, .pivotZ, .cornerRadius, .strokeWidth, .strokeStart, .strokeEnd, .shadowRadius, .backgroundBlur,
              .backgroundSaturation, .backgroundBlurScale, .fontSize, .fontWeight,
              .characterSpacing, .lineHeight, .paragraphSpacing, .textTransform,
              .spacing, .padding, .paddingHorizontal, .paddingVertical, .paddingTop, .paddingBottom, .paddingLeft, .paddingRight,
@@ -428,7 +434,7 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
             }
         case .anchor: return .point(.zero)
         case .opacity, .shadowOpacity: return .number(1)
-        case .scale: return .number(1)
+        case .scale, .scaleY, .scaleZ: return .number(1)
         case .rotation, .rotationX, .rotationY, .positionZ, .pivotZ: return .number(0)
         case .perspective: return .number(500)
         case .cameraOrigin, .cameraRotation: return .array([.number(0), .number(0), .number(0)])
@@ -518,11 +524,13 @@ public enum LayerProperty: String, Codable, Sendable, CaseIterable, CodingKeyRep
         }
     }
 
-    /// The padding a side follows until it has a value of its own; nil for any other property.
+    /// What a property follows until it has a value of its own: a side's padding its
+    /// horizontal or vertical padding, Scale Y and Scale Z the Scale. nil for any other property.
     public var follows: LayerProperty? {
         switch self {
         case .paddingTop, .paddingBottom: .paddingVertical
         case .paddingLeft, .paddingRight: .paddingHorizontal
+        case .scaleY, .scaleZ: .scale
         default: nil
         }
     }
@@ -862,6 +870,8 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     /// Set on layers imported from Origami's Rectangle: its fill is a rounded-rectangle
     /// path, so equal corners rasterize as a path rather than a layer's native corner mask.
     public var origamiRectangle: Bool?
+    /// A Blur Effect's content is the backdrop, even when only its Effects change it.
+    package var origamiBackdrop: Bool?
     /// Origami slides the Sublayer Container independently of its screen's X Offset.
     package var screenContent: Bool?
     /// The first enabled child supplies the instance's appearance and layout.
@@ -897,7 +907,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
     /// which is right for a stack, a grid and a component's root.
     public static let viewFill = ColorValue(white: 0.85)
 
-    private enum CodingKeys: String, CodingKey { case id, name, kind, properties, children, component, shader, custom, scene, page, startsPresented, maskGroup, source, origamiTransform, origamiImageScales, origamiRectangle, screenContent, origamiRootChoices, origamiFallbackFace, origamiBorderPosition, origamiTextInput, origamiClone, origamiReflective }
+    private enum CodingKeys: String, CodingKey { case id, name, kind, properties, children, component, shader, custom, scene, page, startsPresented, maskGroup, source, origamiTransform, origamiImageScales, origamiRectangle, origamiBackdrop, screenContent, origamiRootChoices, origamiFallbackFace, origamiBorderPosition, origamiTextInput, origamiClone, origamiReflective }
     private enum LegacyKeys: String, CodingKey { case smoothCorners }
 
     public init(from decoder: Decoder) throws {
@@ -921,6 +931,7 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
             properties[.smoothing] = try legacy.decodeIfPresent(Bool.self, forKey: .smoothCorners).map(Value.bool)
         }
         origamiRectangle = try container.decodeIfPresent(Bool.self, forKey: .origamiRectangle)
+        origamiBackdrop = try container.decodeIfPresent(Bool.self, forKey: .origamiBackdrop)
         screenContent = try container.decodeIfPresent(Bool.self, forKey: .screenContent)
         origamiRootChoices = try container.decodeIfPresent(Bool.self, forKey: .origamiRootChoices)
         origamiFallbackFace = try container.decodeIfPresent(String.self, forKey: .origamiFallbackFace)
@@ -1156,6 +1167,10 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         if origamiTransform == true, properties[.blendMode] != nil, !result.contains(.blendMode) {
             result.insert(.blendMode, at: result.firstIndex(of: .opacity).map { $0 + 1 } ?? 0)
         }
+        // Imported 2D views scale each axis independently. Scene views keep one scale.
+        if origamiTransform == true, type != .scene, let scale = result.firstIndex(of: .scale) {
+            result.insert(contentsOf: [.scaleY, .scaleZ], at: scale + 1)
+        }
         // An imported Screen's content keeps its Stack and Cap & Baseline.
         if screenContent == true {
             result += [LayerProperty.sublayerStacking, .capBaseline].filter { properties[$0] != nil }
@@ -1224,6 +1239,11 @@ public struct Layer: Codable, Identifiable, Hashable, Sendable {
         guard kind == .screen else {
             var all = LayerProperty.properties(for: ViewType.shader)
             all.insert(contentsOf: [.layout] + settings, at: all.count - 3)
+            // An imported emitter uses the view's Image as its sprite, even when empty.
+            if scene?.objects.contains(where: { $0.values[OrigamiParticleSettings.markerKey] != nil }) == true,
+               let fill = all.firstIndex(of: .fill) {
+                all.insert(.image, at: fill)
+            }
             return all
         }
         return LayerProperty.properties(for: ViewType.screen) + settings

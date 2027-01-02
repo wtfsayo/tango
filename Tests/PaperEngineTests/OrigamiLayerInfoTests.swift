@@ -40,6 +40,26 @@ import PaperModel
         #expect(!runtime.needsAnotherFrame)
     }
 
+    /// Y reports Scale Y once it is set, and follows X again when an imported auto Y arrives.
+    @Test func scaleReportsEachDrawnAxis() {
+        var card = box("Card", [.scale: .number(2), .scaleY: .number(0.5)])
+        card.origamiTransform = true
+        var b = Builder(screen: Layer(kind: .screen, children: [card]))
+        let info = info(&b, reading: card.id)
+        let runtime = Runtime(document: b.document)
+        let port = PortRef(node: info, port: "scale")
+        runtime.tick(dt: 1 / 60)
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValues(port) == [.array([.number(2), .number(0.5), .number(2)])])
+        let source = b.add("value", at: .zero, type: .number, inputs: ["value": .number(-10000)])
+        let scaleY = b.property(.scaleY, of: card.id, at: .zero)
+        b.connect(source, "value", to: scaleY, "value")
+        let cabled = Runtime(document: b.document)
+        cabled.tick(dt: 1 / 60)
+        cabled.tick(dt: 1 / 60)
+        #expect(cabled.outputValues(port) == [scale(2)])
+    }
+
     @Test func parentSkipsOnlyInternalWrappersAndStopsAtTheNearestView() throws {
         let card = box("Card")
         var container = box("Sublayer Placeholder")

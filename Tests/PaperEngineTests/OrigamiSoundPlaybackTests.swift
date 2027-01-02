@@ -72,6 +72,102 @@ import PaperModel
         #expect(runtime.soundPlayback.isEmpty)
     }
 
+    @Test func rawDataRowsQueueTheJoinedBytesOnlyOnFramesTheyChangeAfterReopening() throws {
+        let chunks = PatchNode(kind: "loopBuilder", inputs: ["value0": .text(Data([1, 0, 2, 0]).base64EncodedString()),
+                                                           "value1": .text(Data([3, 0]).base64EncodedString())],
+                               valueType: .text, inputCount: 2)
+        let plays = PatchNode(kind: "loopBuilder", inputs: ["value0": .bool(true), "value1": .bool(false)],
+                              valueType: .bool, inputCount: 2)
+        let format = Value.object(["sampleType": .text("Int16"), "channels": .number(1), "sampleRate": .number(16000)])
+        let player = PatchNode(kind: OrigamiSoundPlayback.rawDataKind, inputs: [
+            "format": format, "settings": .object(["Pan": .number(-0.5), "Volume": .number(0.25), "Rate": .number(2)]),
+        ])
+        var doc = PaperModel.Document(graph: Graph(nodes: [chunks, plays, player]))
+        doc.graph.connect(from: .init(node: chunks.id, port: "loop"), to: .init(node: player.id, port: "rawData"))
+        doc.graph.connect(from: .init(node: plays.id, port: "loop"), to: .init(node: player.id, port: "play"))
+        doc = try reopened(doc)
+        let runtime = Runtime(document: doc)
+        let first = OrigamiSoundPlayer(node: player.id, row: 0), second = OrigamiSoundPlayer(node: player.id, row: 1)
+        let int16 = SoundStreamFormat(sampleType: "Int16", channels: 1, sampleRate: 16000)
+        func asked(_ data: [UInt8], pan: Double = -0.5) -> [SoundPlayback] {
+            let stream = SoundStream(format: int16, data: Data(data))
+            return [SoundPlayback(player: first, sound: "", play: true, volume: 0.25, rate: 2, pan: pan, stream: stream),
+                    SoundPlayback(player: second, sound: "", play: false, volume: 0.25, rate: 2, pan: pan, stream: stream)]
+        }
+
+        // Each Play row is a player of its own, handed the whole Raw Data loop joined in order.
+        runtime.tick(dt: 0)
+        #expect(runtime.soundPlayback == asked([1, 0, 2, 0, 3, 0]))
+        #expect(runtime.outputValues(PortRef(node: player.id, port: "metering"))
+            == [.text(OrigamiSoundMetering.reference(first)), .text(OrigamiSoundMetering.reference(second))])
+        // Unchanged Raw Data is not queued again, and the patch asks for no frames of its own.
+        runtime.tick(dt: 1.0 / 60)
+        #expect(runtime.soundPlayback == asked([]))
+        #expect(!runtime.needsAnotherFrame)
+
+        // Text that is not Base64 adds nothing; the rest of the loop still plays.
+        doc.graph.update(chunks.id) { $0.inputs["value1"] = .text("not base64!") }
+        runtime.update(document: doc)
+        runtime.tick(dt: 1.0 / 60)
+        #expect(runtime.soundPlayback == asked([1, 0, 2, 0]))
+
+        // Editing another input queues nothing new.
+        doc.graph.update(player.id) { $0.inputs["settings"] = .object(["Pan": .number(1), "Volume": .number(0.25), "Rate": .number(2)]) }
+        runtime.update(document: doc)
+        runtime.tick(dt: 1.0 / 60)
+        #expect(runtime.soundPlayback == asked([], pan: 1))
+
+        // With no row playing, a change is not read; turning Play on later does not bring it back.
+        doc.graph.update(plays.id) { $0.inputs["value0"] = .bool(false) }
+        doc.graph.update(chunks.id) { $0.inputs["value1"] = .text(Data([9, 9]).base64EncodedString()) }
+        runtime.update(document: doc)
+        runtime.tick(dt: 1.0 / 60)
+        #expect(runtime.soundPlayback.allSatisfy { $0.stream?.data.isEmpty == true && !$0.play })
+        doc.graph.update(plays.id) { $0.inputs["value0"] = .bool(true) }
+        runtime.update(document: doc)
+        runtime.tick(dt: 1.0 / 60)
+        #expect(runtime.soundPlayback == asked([], pan: 1))
+
+        // Starting over reads the Raw Data afresh; deleting the patch asks for nothing.
+        runtime.restart()
+        runtime.tick(dt: 0)
+        #expect(runtime.soundPlayback == asked([1, 0, 2, 0, 9, 9], pan: 1))
+        doc.graph.remove(player.id)
+        runtime.update(document: doc)
+        runtime.tick(dt: 0)
+        #expect(runtime.soundPlayback.isEmpty)
+    }
+
+    @Test func rawDataFormatAndBytesAreReadAsOrigamiReadsThem() {
+        let node = UUID()
+        func stream(_ raw: [Value], format: Value, plays: [Value] = [.bool(true)], fresh: Bool = true) -> SoundStream? {
+            OrigamiSoundPlayback.evaluateStream([raw, [format], plays, [OrigamiJSON.undefined]], node: node, fresh: fresh)
+                .playback.first?.stream
+        }
+        let bytes = Data([7, 7]).base64EncodedString()
+        // `asInteger` truncates a number and reads text through `stringToInteger`; `asString`
+        // writes anything else as JSON.
+        #expect(stream([.text(bytes)], format: .object(["channels": .number(2.9), "sampleRate": .text("44100"), "sampleType": .number(3)]))
+            == SoundStream(format: SoundStreamFormat(sampleType: "3", channels: 2, sampleRate: 44100), data: Data([7, 7])))
+        #expect(stream([.text(bytes)], format: .object(["channels": .text("1.999999")]))?.format.channels == 2)
+        #expect(stream([.text(bytes)], format: .object(["channels": .bool(true)]))?.format.channels == 1)
+        // A Format that is not an object is the empty format.
+        #expect(stream([.text(bytes)], format: .array([.number(1)]))?.format == SoundStreamFormat())
+        // Not a frame it changed: no bytes.
+        #expect(stream([.text(bytes)], format: .text(""), fresh: false)?.data.isEmpty == true)
+        // A loop that joins to more than 4 MiB hands on nothing rather than a cut-off stream.
+        let half = Data(count: OrigamiBase64Type.byteLimit / 2 + 1).base64EncodedString()
+        #expect(stream([.text(half), .text(half)], format: .text(""))?.data.isEmpty == true)
+        #expect(stream([.text(half)], format: .text(""))?.data.count == OrigamiBase64Type.byteLimit / 2 + 1)
+        // Play and Settings set the rows; an empty Play loop has none.
+        let none = OrigamiSoundPlayback.evaluateStream([[.text(bytes)], [.text("")], [], [.text("")]], node: node, fresh: true)
+        #expect(none.playback.isEmpty && none.rows.isEmpty)
+        let three = OrigamiSoundPlayback.evaluateStream([[.text(bytes)], [.text("")], [.bool(true)],
+                                                         [.text(""), .text(""), .text("")]], node: node, fresh: true)
+        #expect(three.playback.map(\.player.row) == [0, 1, 2])
+        #expect(three.playback.allSatisfy { $0.stream?.data == Data([7, 7]) && $0.play })
+    }
+
     @Test func settingsAreReadAsOrigamiReadsJSON() {
         let node = UUID()
         func settings(_ value: Value) -> SoundPlayback? {

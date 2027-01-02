@@ -929,6 +929,9 @@ public final class ViewerView: NSView {
                 urlReview.presentIfNeeded(in: self)
             }
         }
+        // What the prototype needs can change with a frame (an imported Location Override
+        // asks for the device only while a row picks it); an unchanged set costs nothing.
+        if usesDevice, host.hardware.isActive, isVisibleOnScreen { services?.sync(runtime.capabilities) }
         syncBrowserChrome()
         handlingMirroredInput = false
         // What a `tap(at:)` has still to send, seen on the next frame.
@@ -1276,10 +1279,9 @@ public final class ViewerView: NSView {
             runtime.send(event)
             wake()
             return
-        case .scrollWheel:
-            // Only a prototype with a Mouse patch hears of it, as with its own.
-            guard !isReplaying, runtime.usesMouse else { return }
-            runtime.send(event)
+        case let .scrollWheel(dx, dy, point):
+            guard !isReplaying, runtime.usesScrollWheel else { return }
+            runtime.send(.scrollWheel(dx: dx, dy: dy, at: point.map(here)))
             wake()
             return
         }
@@ -2206,15 +2208,16 @@ public final class ViewerView: NSView {
         super.touchesCancelled(with: event)
     }
 
-    /// A Mouse patch's Scroll Velocity: AppKit's delta, unscaled, as Origami passes it on.
-    /// The scroll still goes on to whatever scrolls around the Viewer.
+    /// Mouse observes the unscaled delta. Only a map under the pointer consumes it.
     public override func scrollWheel(with event: NSEvent) {
-        let scroll = InputEvent.scrollWheel(dx: Double(event.scrollingDeltaX), dy: Double(event.scrollingDeltaY))
+        let point = artboardPoint(event)
+        let scroll = InputEvent.scrollWheel(dx: event.scrollingDeltaX, dy: event.scrollingDeltaY, at: point)
         mirror?.broadcast(scroll, from: self)
-        if !isReplaying, runtime.usesMouse {
+        if !isReplaying, runtime.usesScrollWheel {
             handlingMirroredInput = false
             runtime.send(scroll)
             wake()
+            if runtime.wheelMap(at: point) != nil { return }
         }
         super.scrollWheel(with: event)
     }

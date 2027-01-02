@@ -186,11 +186,22 @@ import Testing
         #expect(!ShaderViewTests.near(ShaderViewTests.color(ViewerSnapshot.bitmap(of: studio), 24, 34), SceneViewTests.white))
     }
 
+    @Test func pictureAssetsLightTheSceneAndFillTheBackdrop() throws {
+        try #require(LayerRenderer.drawsScenes)
+        let document = Self.scene([Self.mirror], ["environment": .text("sky.png"), "backdrop": .bool(true), "rayTracing": .bool(false)])
+        let sky = SceneTextureTests.png(64, 32) { _, y in y < 16 ? [255, 0, 0] : [0, 0, 255] }
+        let picture = ViewerSnapshot.bitmap(of: document, assets: ["sky.png": sky])
+        #expect(SceneViewTests.isMostly(0, ShaderViewTests.color(picture, 24, 34)))
+        #expect(SceneViewTests.isMostly(0, try SceneViewTests.color(picture, at: SIMD3<Float>(0, 0.45, 0.4), in: document)))
+        #expect(SceneViewTests.isMostly(2, try SceneViewTests.color(picture, at: SIMD3<Float>(0, -0.45, 0.4), in: document)))
+    }
+
     @Test func anHDRIThatIsNotThereOrNotOneIsTheStudio() throws {
         try #require(LayerRenderer.drawsScenes)
         let studio = Self.scene([Self.mirror], ["environment": .text("Studio"), "rayTracing": .bool(false)])
         let expected = try SceneViewTests.color(ViewerSnapshot.bitmap(of: studio), at: SIMD3<Float>(0, 0.3, 0.6), in: studio)
-        for (name, assets) in [("missing.hdr", [String: Data]()), ("sky.hdr", ["sky.hdr": Data("nope".utf8)]), ("polyhaven:nowhere@1k", [:])] {
+        for (name, assets) in [("missing.hdr", [String: Data]()), ("sky.hdr", ["sky.hdr": Data("nope".utf8)]),
+                               ("bad.png", ["bad.png": Data("not an image".utf8)]), ("polyhaven:nowhere@1k", [:])] {
             let document = Self.scene([Self.mirror], ["environment": .text(name), "rayTracing": .bool(false)])
             let color = try SceneViewTests.color(ViewerSnapshot.bitmap(of: document, assets: assets), at: SIMD3<Float>(0, 0.3, 0.6), in: document)
             #expect(color == expected, "\(name)")

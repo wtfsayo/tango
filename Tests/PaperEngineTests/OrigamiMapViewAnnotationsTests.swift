@@ -36,6 +36,26 @@ import Testing
         }
 
         func ids() -> [String] { runtime.outputValues(PortRef(node: pins, port: "id")).map(\.textValue) }
+
+        func flags(_ port: String) -> [Bool] { runtime.outputValues(PortRef(node: pins, port: port)).map(\.boolValue) }
+
+        /// The middle of the pin with `id`, in the map's points.
+        func middle(of id: String) -> Point2? {
+            guard let row = ids().firstIndex(of: id), drawn().indices.contains(row) else { return nil }
+            let pin = drawn()[row]
+            return Point2(x: pin.origin.x + pin.size.width / 2, y: pin.origin.y + pin.size.height / 2)
+        }
+
+        /// A tap at `point` in the map's points, then time for a double tap to be ruled out.
+        func tap(at point: Point2, taps: Int = 1) {
+            for _ in 0..<taps {
+                runtime.send(.touchBegan(id: 0, OrigamiMapViewAnnotationsTests.corner + point))
+                runtime.tick(dt: 1.0 / 60.0)
+                runtime.send(.touchEnded(id: 0, OrigamiMapViewAnnotationsTests.corner + point))
+                runtime.tick(dt: 1.0 / 60.0)
+            }
+            _ = runtime.settle(within: 2)
+        }
     }
 
     func make(_ annotations: Value, pictures: [String: Value] = [:], map inputs: [String: Value] = [:]) -> Map {
@@ -67,6 +87,204 @@ import Testing
         let perPoint = span.y / 360 * OrigamiMapProjection.world / size.width
         return Point2(x: size.width / 2 + (longitude - center.y) / span.y * size.width,
                       y: size.height / 2 + (OrigamiMapProjection.y(latitude: latitude) - OrigamiMapProjection.y(latitude: center.x)) / perPoint)
+    }
+
+    @Test func tappingAPinSelectsItAndShowsItsCalloutUntilTheMapIsTapped() throws {
+        let map = make(.array([
+            Self.pin("middle", Self.center.x, Self.center.y, ["title": .text("Middle"), "subtitle": .text("Here")]),
+            Self.pin("northEast", Self.center.x + 0.01, Self.center.y + 0.02, ["subtitle": .text("Only a subtitle")]),
+            Self.pin("plain", Self.center.x, Self.center.y - 0.02),
+        ]))
+        try #require(map.ids() == ["middle", "northEast", "plain"])
+        #expect(map.flags("selected") == [false, false, false])
+        #expect(map.drawn().allSatisfy { !$0.children.contains { $0.name == "Callout" } })
+        let span = map.out("visibleSpan")
+
+        // A tap on a pin selects it, draws it over the others and doesn't zoom.
+        map.tap(at: try #require(map.middle(of: "middle")))
+        #expect(map.ids() == ["northEast", "plain", "middle"])
+        #expect(map.flags("selected") == [false, false, true])
+        #expect(map.flags("showsCallout") == [false, false, true])
+        #expect(map.out("visibleSpan") == span)
+        var pin = try #require(map.drawn().last)
+        #expect(pin.children.map(\.name) == ["Marker", "Callout"])
+        let callout = pin.children[1]
+        // Its callout points at the top middle of the pin, the bubble above it.
+        #expect(callout.origin == Point2(x: OrigamiMapPins.markerSize.width / 2, y: -OrigamiMapPins.calloutGap))
+        let bubble = try #require(callout.children.first)
+        #expect(bubble.children.map { $0.value(.text) } == [.text("Middle"), .text("Here")])
+        #expect(bubble.size.width > 24 && bubble.size.height > 16)
+        #expect(abs(bubble.origin.x + bubble.size.width / 2) < 1e-6 && abs(bubble.origin.y + bubble.size.height) < 1e-6)
+
+        // A tap on the callout is the callout's: the pin stays selected.
+        let onBubble = pin.origin + callout.origin + bubble.origin + Point2(x: bubble.size.width / 2, y: bubble.size.height / 2)
+        map.tap(at: onBubble)
+        #expect(map.flags("selected") == [false, false, true])
+
+        // Another pin takes the selection; one with only a subtitle shows just that.
+        map.tap(at: try #require(map.middle(of: "northEast")))
+        #expect(map.ids() == ["middle", "plain", "northEast"])
+        #expect(map.flags("selected") == [false, false, true])
+        pin = try #require(map.drawn().last)
+        let texts = pin.children.first { $0.name == "Callout" }?.children.first?.children
+        #expect(texts?.map(\.name) == ["Subtitle"] && texts?.first?.value(.text) == .text("Only a subtitle"))
+
+        // A pin with neither is selected with no callout, as canShowCallout is off.
+        map.tap(at: try #require(map.middle(of: "plain")))
+        #expect(map.ids() == ["middle", "northEast", "plain"])
+        #expect(map.flags("selected") == [false, false, true] && map.flags("showsCallout") == [false, false, false])
+        #expect(map.drawn().last?.children.map(\.name) == ["Marker"])
+
+        // A tap on the map away from the pins deselects, and the pins go back in order.
+        map.tap(at: Point2(x: 150, y: 185))
+        #expect(map.ids() == ["middle", "northEast", "plain"])
+        #expect(map.flags("selected") == [false, false, false])
+        #expect(map.out("visibleSpan") == span)
+
+        // A double tap on the map zooms and deselects, as a double click's first click does.
+        map.tap(at: try #require(map.middle(of: "middle")))
+        #expect(map.flags("selected") == [false, false, true])
+        map.tap(at: Point2(x: 150, y: 185), taps: 2)
+        #expect(abs(map.out("visibleSpan").pointValue.y - span.pointValue.y / 2) < 1e-9)
+        #expect(!map.flags("selected").contains(true))
+    }
+
+    @Test func aPanFromAPinMovesTheMapAndSelectsNothing() throws {
+        let map = make(.array([Self.pin("middle", Self.center.x, Self.center.y, ["title": .text("Middle")])]))
+        let start = try #require(map.middle(of: "middle"))
+        let center = map.out("visibleCenter")
+        map.runtime.send(.touchBegan(id: 0, Self.corner + start))
+        map.runtime.tick(dt: frame)
+        for step in 1...10 {
+            map.runtime.send(.touchChanged(id: 0, Self.corner + start + Point2(x: Double(step) * 4, y: 0)))
+            map.runtime.tick(dt: frame)
+        }
+        map.runtime.send(.touchEnded(id: 0, Self.corner + start + Point2(x: 40, y: 0)))
+        #expect(map.runtime.settle(within: 5))
+        #expect(map.out("visibleCenter") != center)
+        #expect(map.flags("selected") == [false])
+    }
+
+    @Test func theScaleOverAPinLeavesThePinAndTheMapTheirTouches() throws {
+        // A pin whose point is 30 points in and 36 down, its marker under the scale's plate.
+        let rect = OrigamiMapProjection.fitted(center: Self.center, span: OrigamiMapView.defaultSpan, size: Self.size)
+        let perPoint = rect.width / Self.size.width
+        let pin = Self.pin("corner", OrigamiMapProjection.latitude(y: rect.y + 36 * perPoint),
+                           OrigamiMapProjection.longitude(x: rect.x + 30 * perPoint))
+        let map = make(.array([pin]), map: ["showScale": .bool(true)])
+        try #require(map.ids() == ["corner"] && map.out("showsScale") == .bool(true))
+        let children = try #require(map.runtime.resolved.find(map.layer)?.children)
+        #expect(children.map(\.name).suffix(2) == ["Pin", "Scale"], "the scale is drawn over the pins")
+        let plate = try #require(children.last)
+        func covers(_ point: Point2) -> Bool {
+            point.x > plate.origin.x && point.x < plate.origin.x + plate.size.width
+                && point.y > plate.origin.y && point.y < plate.origin.y + plate.size.height
+        }
+        let middle = try #require(map.middle(of: "corner"))
+        try #require(covers(middle))
+        let span = map.out("visibleSpan")
+        map.tap(at: middle)
+        #expect(map.flags("selected") == [true])
+        #expect(map.out("visibleSpan") == span)
+
+        // Scrolling over the plate, away from the pin, still moves the map.
+        let beside = Point2(x: plate.origin.x + plate.size.width - 3, y: plate.origin.y + 3)
+        try #require(covers(beside) && abs(beside.x - middle.x) > OrigamiMapPins.markerSize.width / 2)
+        let center = map.out("visibleCenter")
+        map.runtime.send(.scrollWheel(dx: 0, dy: 10, at: Self.corner + beside))
+        map.runtime.tick(dt: frame)
+        #expect(map.out("visibleCenter") != center)
+        #expect(map.out("regionChanged") == .pulse(true))
+    }
+
+    @Test func annotationsKeepTheSelectionOnlyWhileTheyHoldItsID() throws {
+        let map = make(.array([Self.pin("middle", Self.center.x, Self.center.y, ["title": .text("Old")]),
+                               Self.pin("other", Self.center.x, Self.center.y - 0.02)]))
+        map.tap(at: try #require(map.middle(of: "middle")))
+        try #require(map.flags("selected") == [false, true])
+
+        // The same id with new content stays selected, as reconcileAnnotations selects it again.
+        var edited = map.edit(map.pins, "annotations", .array([
+            Self.pin("middle", Self.center.x, Self.center.y, ["title": .text("New")]),
+            Self.pin("other", Self.center.x, Self.center.y - 0.02),
+        ]))
+        edited.runtime.tick(dt: frame)
+        #expect(edited.ids() == ["other", "middle"] && edited.flags("selected") == [false, true])
+        let title = edited.drawn().last?.children.first { $0.name == "Callout" }?.children.first?.children.first
+        #expect(title?.value(.text) == .text("New"))
+
+        // Without it, nothing is selected, and it comes back unselected.
+        edited = edited.edit(map.pins, "annotations", .array([Self.pin("other", Self.center.x, Self.center.y - 0.02)]))
+        edited.runtime.tick(dt: frame)
+        #expect(edited.flags("selected") == [false])
+        edited = edited.edit(map.pins, "annotations", .array([
+            Self.pin("middle", Self.center.x, Self.center.y, ["title": .text("New")]),
+            Self.pin("other", Self.center.x, Self.center.y - 0.02),
+        ]))
+        edited.runtime.tick(dt: frame)
+        #expect(edited.ids() == ["middle", "other"] && edited.flags("selected") == [false, false])
+    }
+
+    @Test(arguments: [false, true])
+    func eachRepeatedMapSelectsOnlyItsOwnPins(inComponent: Bool) throws {
+        let map = make(.array([
+            Self.pin("middle", Self.center.x, Self.center.y, ["title": .text("M")]),
+            Self.pin("west", Self.center.x, Self.center.y - 0.02, ["title": .text("W")]),
+        ]))
+        var document = map.document
+        let view = try #require(document.graph.viewNode(layer: map.layer))
+        let body = UUID()
+        if inComponent {
+            for index in document.graph.nodes.indices { document.graph.nodes[index].origamiBodies = [body] }
+        }
+        let positions = document.graph.add(PatchNode(kind: "loopBuilder",
+            inputs: ["value0": .number(Self.corner.y), "value1": .number(350)], valueType: .number, inputCount: 2))
+        var source = PortRef(node: positions, port: "loop")
+        if inComponent {
+            var input = PatchNode(kind: PatchKind.componentInput, inputs: ["loops": .text(PatchKind.repeatComponent)],
+                                  valueType: .number, layerID: map.layer)
+            input.origamiBodies = [body]
+            document.graph.nodes.append(input)
+            document.graph.connect(from: source, to: .init(node: input.id, port: "value"))
+            source = PortRef(node: input.id, port: "value")
+        }
+        document.graph.connect(from: source, to: .init(node: view.id, port: "y"))
+        let runtime = Runtime(document: try Document.decode(from: document.encoded()))
+        for _ in 0..<4 { runtime.tick(dt: frame) }
+        func maps() -> [ResolvedLayer] { runtime.resolved.children.filter { $0.id == map.layer } }
+        func ids() -> [String] { runtime.outputValues(.init(node: map.pins, port: "id")).map(\.textValue) }
+        func selected() -> [Bool] { runtime.outputValues(.init(node: map.pins, port: "selected")).map(\.boolValue) }
+        func tap(map index: Int, pin name: String? = nil) throws {
+            let drawn = maps()[index]
+            var point = drawn.origin + Point2(x: 150, y: 185)
+            if let name {
+                let pin = try #require(drawn.children.filter { $0.name == "Pin" }.first { pin in
+                    runtime.outputValues(.init(node: map.pins, port: "id"))[pin.instance].textValue == name
+                })
+                point = drawn.origin + pin.origin + Point2(x: pin.size.width / 2, y: pin.size.height / 2)
+            }
+            runtime.send(.touchBegan(id: 0, point))
+            runtime.tick(dt: frame)
+            runtime.send(.touchEnded(id: 0, point))
+            runtime.tick(dt: frame)
+            _ = runtime.settle(within: 2)
+        }
+        try #require(maps().count == 2 && ids() == ["middle", "west", "middle", "west"])
+
+        try tap(map: 1, pin: "middle")
+        #expect(ids() == ["middle", "west", "west", "middle"])
+        #expect(selected() == [false, false, false, true])
+        let callouts = maps().map { $0.children.filter { $0.name == "Pin" }.map { $0.children.contains { $0.name == "Callout" } } }
+        #expect(callouts == [[false, false], [false, true]])
+
+        try tap(map: 0, pin: "west")
+        #expect(ids() == ["middle", "west", "west", "middle"])
+        #expect(selected() == [false, true, false, true])
+
+        // A tap away on one map deselects only that map's pin.
+        try tap(map: 1)
+        #expect(ids() == ["middle", "west", "middle", "west"])
+        #expect(selected() == [false, true, false, false])
     }
 
     @Test func annotationsAreReadAsOrigamiReadsThem() {
@@ -161,6 +379,106 @@ import Testing
         expected = Self.point(latitude: 0, longitude: 0, center: center, span: span)
         let far = try #require(moved.drawn().first)
         #expect(abs(far.origin.x - (expected.x - 15)) < 1e-6 && abs(far.origin.y - (expected.y - 30)) < 1e-6)
+    }
+
+    @Test(arguments: [false, true])
+    func eachRepeatedMapZoomsOnlyItsOwnPins(inComponent: Bool) throws {
+        let map = make(.array([
+            Self.pin("middle", Self.center.x, Self.center.y),
+            Self.pin("east", Self.center.x, Self.center.y + 0.01, ["image": .text("picture.png")]),
+        ]))
+        var document = map.document
+        let view = try #require(document.graph.viewNode(layer: map.layer))
+        let body = UUID()
+        if inComponent {
+            for index in document.graph.nodes.indices { document.graph.nodes[index].origamiBodies = [body] }
+        }
+        let positions = document.graph.add(PatchNode(kind: "loopBuilder",
+            inputs: ["value0": .number(Self.corner.y), "value1": .number(350)], valueType: .number, inputCount: 2))
+        var source = PortRef(node: positions, port: "loop")
+        if inComponent {
+            var input = PatchNode(kind: PatchKind.componentInput, inputs: ["loops": .text(PatchKind.repeatComponent)],
+                                  valueType: .number, layerID: map.layer)
+            input.origamiBodies = [body]
+            document.graph.nodes.append(input)
+            document.graph.connect(from: source, to: .init(node: input.id, port: "value"))
+            source = PortRef(node: input.id, port: "value")
+        }
+        document.graph.connect(from: source, to: .init(node: view.id, port: "y"))
+        let runtime = Runtime(document: try Document.decode(from: document.encoded()))
+        for _ in 0..<4 { runtime.tick(dt: frame) }
+        func drawn() -> [[ResolvedLayer]] {
+            runtime.resolved.children.filter { $0.id == map.layer }.map { $0.children.filter { $0.name == "Pin" } }
+        }
+        let before = drawn()
+        try #require(before.map(\.count) == [2, 2])
+        #expect(before.map { $0.map(\.instance) } == [[0, 1], [2, 3]])
+        for group in before { #expect(group.map { $0.children.map(\.name) } == [["Marker"], ["Pin Image"]]) }
+        runtime.send(.pinchBegan(Point2(x: Self.corner.x + 150, y: 450)))
+        runtime.tick(dt: frame)
+        runtime.send(.pinchChanged(scale: 2, rotation: 0))
+        runtime.tick(dt: frame)
+        let after = drawn()
+        try #require(after.map(\.count) == [2, 2])
+        #expect(after[0].map(\.origin) == before[0].map(\.origin))
+        let distance = before[1][1].origin.x + 32 - 150
+        #expect(distance > 1)
+        #expect(abs(after[1][1].origin.x + 32 - 150 - 2 * distance) < 1e-6)
+    }
+
+    @Test func annotationLoopRepeatsTheMapAndShorterSetsWrap() throws {
+        var map = make(.array([]))
+        let first = Value.array([Self.pin("first", Self.center.x, Self.center.y)])
+        let other = Value.array([Self.pin("second", Self.center.x, Self.center.y),
+                                 Self.pin("third", Self.center.x, Self.center.y)])
+        let sets = map.document.graph.add(PatchNode(kind: "loopOverArray",
+            inputs: ["array": .array([first, other])], valueType: .json))
+        map.document.graph.connect(from: .init(node: sets, port: "value"), to: .init(node: map.pins, port: "annotations"))
+        map.runtime.update(document: map.document)
+        for _ in 0..<4 { map.runtime.tick(dt: frame) }
+        func counts() -> [Int] {
+            map.runtime.resolved.children.filter { $0.id == map.layer }.map { $0.children.filter { $0.name == "Pin" }.count }
+        }
+        #expect(counts() == [1, 2])
+        let view = try #require(map.document.graph.viewNode(layer: map.layer))
+        let positions = map.document.graph.add(PatchNode(kind: "loopBuilder",
+            inputs: ["value0": .number(20), "value1": .number(270), "value2": .number(520)], valueType: .number, inputCount: 3))
+        map.document.graph.connect(from: .init(node: positions, port: "loop"), to: .init(node: view.id, port: "y"))
+        map.runtime.update(document: map.document)
+        for _ in 0..<4 { map.runtime.tick(dt: frame) }
+        #expect(counts() == [1, 2, 1])
+        #expect(map.ids() == ["first", "second", "third", "first"])
+    }
+
+    @Test func annotationsAreScopedEvenAcrossEmptyMapsAndEdits() throws {
+        var map = make(.array([]))
+        let first = Value.array([Self.pin("same", Self.center.x, Self.center.y)])
+        let last = Value.array([Self.pin("same", 0, 0, ["image": .text("last.png")]), Self.pin("other", 0, 0)])
+        let sets = map.document.graph.add(PatchNode(kind: "loopOverArray",
+            inputs: ["array": .array([first, .array([]), last])], valueType: .json))
+        let centers = map.document.graph.add(PatchNode(kind: "loopBuilder",
+            inputs: ["value0": .point(Self.center), "value1": .point(Self.center), "value2": .point(.zero)],
+            valueType: .point, inputCount: 3))
+        map.document.graph.connect(from: .init(node: sets, port: "value"), to: .init(node: map.pins, port: "annotations"))
+        map.document.graph.connect(from: .init(node: centers, port: "loop"), to: .init(node: map.patch, port: "center"))
+        let runtime = Runtime(document: try Document.decode(from: map.document.encoded()))
+        for _ in 0..<4 { runtime.tick(dt: frame) }
+        func drawn() -> [[ResolvedLayer]] {
+            runtime.resolved.children.filter { $0.id == map.layer }.map { $0.children.filter { $0.name == "Pin" } }
+        }
+        let before = drawn()
+        try #require(before.map(\.count) == [1, 0, 2])
+        #expect(before[2][0].children.first?.value(.image) == .text("last.png"))
+        #expect(abs(before[2][1].origin.x - 135) < 1e-6)
+        let many = Value.array((0..<110).map { Self.pin("pin\($0)", Self.center.x, Self.center.y) })
+        map.document.graph.update(sets) { $0.inputs["array"] = .array([.array([]), many, last]) }
+        runtime.update(document: map.document)
+        runtime.tick(dt: frame)
+        let after = drawn()
+        try #require(after.map(\.count) == [0, OrigamiMapPins.mostPins, 2])
+        #expect(after[2][0].children.first?.value(.image) == .text("last.png"))
+        let ids = runtime.outputValues(.init(node: map.pins, port: "id")).map(\.textValue)
+        #expect(Array(ids.suffix(3)) == ["pin99", "same", "other"])
     }
 
     @Test func picturesAreFittedInSixtyFourPointsAndCentered() throws {

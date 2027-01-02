@@ -41,7 +41,9 @@ extension OrigamiImageProjection {
             stream = size
         } else if mode == "Fit" || mode == "Fill" {
             let x = size.width / pixels.width, y = size.height / pixels.height
-            let factor = (mode == "Fit" ? min(x, y) : max(x, y)) * view.scale
+            // The side the stream fills is scaled along its own axis.
+            let byHeight = mode == "Fit" ? y <= x : y > x
+            let factor = byHeight ? y * view.scaleY : x * view.scale
             stream = Size2(width: pixels.width * factor, height: pixels.height * factor)
             origin.x += (size.width - stream.width) / 2
             origin.y += (size.height - stream.height) / 2

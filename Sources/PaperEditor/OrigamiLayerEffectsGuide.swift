@@ -41,7 +41,8 @@ extension PatchGuide {
             effect.drawing == nil
                 ? "Builds an editable \(effect.name) value. Tango saves it in the chain but skips it when drawing the view."
                 : "Applies \(effect.name) to the view and its children. Tango uses Core Image, so the result may look different in Origami.",
-            tip: "Cable Layer Effect into a view’s Effects or a Layer Effect Combiner.",
+            tip: effect.drawing?.imageKey != nil || effect.drawing == .luminanceCurveMap || effect.drawing == .distanceField
+                ? effect.summary : "Cable Layer Effect into a view’s Effects or a Layer Effect Combiner.",
             inputs: Dictionary(uniqueKeysWithValues: effect.inputs.map { ($0.port.id, $0.help) }),
             outputs: ["effect": "A chain containing the \(effect.filter) filter and its settings."],
             tags: ["layer effect", "filter", "origami", effect.filter.lowercased()]))

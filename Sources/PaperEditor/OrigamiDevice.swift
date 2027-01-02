@@ -70,7 +70,7 @@ extension PatchGuide {
                 "rotation": "Automatic follows the phone, or the preset’s default if no reading is available. Choose a position to preview it.",
             ],
             outputs: [
-                "size": "The document’s screen size in points.",
+                "size": "The screen size in points, turned by Interface Orientation when the prototype has one.",
                 "scale": "Pixels per point for the preset.",
                 "orientation": "Degrees from the device’s default position: 0, 90, 180 or 270.",
                 "mouse": "On for presets that use a mouse.",
@@ -80,6 +80,18 @@ extension PatchGuide {
                 "radius": "The preset’s screen corner radius in points.",
             ],
             tags: ["device", "orientation", "insets", "status bar", "appearance"]
+        ),
+        "origamiInterfaceOrientation": PatchGuide(
+            "Sets which ways the screen may turn. The prototype starts and restarts in Start In, or another allowed way if that one is not. When the phone reports that it turned to an allowed way, or that way becomes allowed, the screen turns with it: a landscape way is wider than tall and a portrait way taller than wide, and the views are laid out again. Turning off the way the screen is in turns it to Start In, or another allowed way. With several of these patches, the first whose Start In is not -1 decides.",
+            tip: "Cable a Switch into Landscape Left and Landscape Right to allow landscape only after a tap.",
+            inputs: [
+                "startIn": "The way the screen starts and returns to: 0 Portrait, 1 Landscape Right, 2 Landscape Left, 3 Upside Down.",
+                "portrait": "Allow the screen upright.",
+                "landscapeLeft": "Allow the screen turned so the phone's top is on the right.",
+                "landscapeRight": "Allow the screen turned so the phone's top is on the left.",
+                "upsideDown": "Allow the screen upside down. Off by default. With nothing allowed, the screen stays upright.",
+            ],
+            tags: ["device", "orientation", "rotation", "landscape", "portrait", "rotate"]
         ),
         "origamiDeviceTime": PatchGuide(
             "Reads the local clock every frame. Turning Enable off sets both outputs to 0.",

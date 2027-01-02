@@ -78,6 +78,8 @@ extension ResolvedLayer {
         copy.overrides[.anchor] = .point(.zero)
         copy.overrides[.positionZ] = .number(0)
         copy.overrides[.scale] = .number(1)
+        copy.overrides[.scaleY] = .number(1)
+        copy.overrides[.scaleZ] = .number(1)
         copy.overrides[.rotation] = .number(0)
         copy.overrides[.rotationX] = .number(0)
         copy.overrides[.rotationY] = .number(0)

@@ -203,7 +203,12 @@ extension ResolvedLayer {
     /// In a layout container both absolute and flowing percentages use the
     /// inner dimension before margins, gaps or siblings take any space.
     private func percentBasis(_ axis: Axis, length: Double) -> Double {
-        let inset = padding(axis)
+        innerLength(length, less: padding(axis))
+    }
+
+    // Yoga stores each edge as a float before adding the pair. Rounding only
+    // the final size can move a stretched edge when its margin is animated.
+    private func innerLength(_ length: Double, less inset: (start: Double, end: Double)) -> Double {
         if origamiTransform {
             return Double(Float(length) - (Float(inset.start) + Float(inset.end))).clampedFinite
         }
@@ -339,9 +344,9 @@ extension ResolvedLayer {
                 height = caps.height
             }
         } else if value(.fitShape).boolValue {
-            let bounds = origamiShapePath(value(.shapePath)).boundingBoxOfPath
-            if autoWidth { width = bounds.width }
-            if autoHeight { height = bounds.height }
+            let measured = origamiShapeSize(value(.shapePath))
+            if autoWidth { width = measured.width }
+            if autoHeight { height = measured.height }
         } else if wraps {
             let axis = wrapAxis
             let mainAuto = axis == .horizontal ? autoWidth : autoHeight
@@ -575,7 +580,7 @@ extension ResolvedLayer {
                 guard participates(index) else { continue }
                 let mainMargin = children[index].margin(axis)
                 let crossMargin = children[index].margin(crossAxis)
-                let room = max(0, line.cross.size - crossMargin.start - crossMargin.end)
+                let room = max(0, innerLength(line.cross.size, less: crossMargin))
                 let main = children[index].mode(mainMode) == "Grow" ? grow : nil
                 if children[index].mode(crossMode) == "Grow" {
                     if axis == .horizontal {
@@ -899,7 +904,7 @@ extension ResolvedLayer {
     private func stackProposal(_ index: Int, axis: Axis, plan: StackPlan, wanted: Size2) -> StackProposal {
         let child = children[index]
         let across = child.margin(axis == .horizontal ? .vertical : .horizontal)
-        let room = (plan.crossLength - across.start - across.end).clampedFinite
+        let room = innerLength(plan.crossLength, less: across)
         let main = child.mode(axis == .horizontal ? .widthMode : .heightMode) == "Grow"
             ? plan.grow + growBasis(of: child, along: axis) : nil
         let crossMode = child.mode(axis == .horizontal ? .heightMode : .widthMode)
@@ -941,9 +946,7 @@ extension ResolvedLayer {
         let mainLength = axis == .horizontal ? size.width : size.height
         let crossSize = axis == .horizontal ? size.height : size.width
         // Yoga's availableInnerCrossDim, a float for an imported stack.
-        let crossLength = origamiTransform
-            ? Double(Float(crossSize) - (Float(crossPadding.start) + Float(crossPadding.end))).clampedFinite
-            : (crossSize - crossPadding.start - crossPadding.end).clampedFinite
+        let crossLength = innerLength(crossSize, less: crossPadding)
 
         var flowCount = 0
         var growCount = 0
@@ -957,7 +960,7 @@ extension ResolvedLayer {
             let wanted = known[slots[index]].size
             if axis == .vertical, child.wraps, child.mode(.heightMode) == "Auto" {
                 let horizontal = child.margin(.horizontal)
-                let room = max(0, crossLength - horizontal.start - horizontal.end)
+                let room = max(0, innerLength(crossLength, less: horizontal))
                 let mode = child.mode(.widthMode)
                 let width = mode == "Grow" ? room : mode == "Auto" ? min(wanted.width, room) : wanted.width
                 return child.preferredSize(width: width, known: known, at: slots[index]).height
@@ -967,7 +970,7 @@ extension ResolvedLayer {
                 // A Grow-width text is given the stack's inner width by `stackProposal`, so
                 // its Auto height must be measured at that width, not its stored one.
                 let horizontal = child.margin(.horizontal)
-                let width = max(0, crossLength - horizontal.start - horizontal.end)
+                let width = max(0, innerLength(crossLength, less: horizontal))
                 return width != wanted.width
                     ? child.preferredSize(width: width, known: known, at: slots[index]).height
                     : wanted.height

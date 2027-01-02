@@ -28,12 +28,22 @@ extension ResolvedLayer {
         return t
     }
 
+    /// `transformFromRenderLayerProperties`' scale step: each axis of `axes`, a non-finite
+    /// one taken as 1, skipped while every axis `FloatsEqual` 1.
+    package static func scaled(_ base: CATransform3D, by axes: SIMD3<Double>) -> CATransform3D {
+        let s = SIMD3(axes.x.isFinite ? axes.x : 1, axes.y.isFinite ? axes.y : 1, axes.z.isFinite ? axes.z : 1)
+        func one(_ v: Double) -> Bool {
+            let difference = abs(v - 1)
+            return difference < .ulpOfOne * abs(v + 1) || difference < .leastNormalMagnitude
+        }
+        guard !(one(s.x) && one(s.y) && one(s.z)) else { return base }
+        return CATransform3DScale(base, s.x, s.y, s.z)
+    }
+
     // The depth is already in zPosition. Never add it again in the local transform.
     package var perspectiveChildTransform: CATransform3D {
         let rotation = SIMD3(rotationX.clampedFinite, rotationY.clampedFinite, self.rotation.clampedFinite)
-        let t = Self.rotated(CATransform3DIdentity, by: rotation)
-        let s = scale.isFinite ? scale : 1
-        return s == 1 ? t : CATransform3DScale(t, s, s, s)
+        return Self.scaled(Self.rotated(CATransform3DIdentity, by: rotation), by: scaleAxes)
     }
 
     var cameraPlane: PerspectivePlane {

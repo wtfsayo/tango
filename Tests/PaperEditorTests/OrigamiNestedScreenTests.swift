@@ -280,6 +280,295 @@ import PaperEngine
         #expect(runtime.resolved.find(card.content)?.origin == .zero)
     }
 
+    /// A nested ios.Screen filling a 375 × 667 Home, imported and reopened: buttons cable
+    /// its Present and Dismiss, a value its Transition, and another its Edge Swipe when
+    /// `cabled`; otherwise Edge Swipe is what the file stores.
+    @MainActor private struct EdgeCard {
+        static let frame = 1.0 / 60
+        var document: PaperModel.Document
+        let runtime: Runtime
+        let home: LayerID
+        let content: LayerID
+        let shadow: LayerID
+        let progress: PortRef
+        let presented: PortRef
+        let offset: PortRef
+        let present = PatchNode(kind: PatchKind.button)
+        let dismiss = PatchNode(kind: PatchKind.button)
+        let transition = PatchNode(kind: "value", inputs: ["value": .number(0)], valueType: .number)
+        let edgeSwipe = PatchNode(kind: "value", inputs: ["value": .bool(true)], valueType: .bool)
+
+        init(stored: Bool? = nil, cabled: Bool = false) throws {
+            var source = OrigamiGraph(data: Data(), assets: [:])
+            source.patches[1] = .init(builtin: 7000, prototype: "ios.Screen", name: "Card", inputs: [
+                .init(id: 11, name: "Start State", defaultValue: .number(0)),
+                .init(id: 12, name: "Present"), .init(id: 13, name: "Dismiss"),
+                .init(id: 14, name: "Transition", defaultValue: .number(0)),
+                .init(id: 15, name: "Edge Swipe", defaultValue: .bool(true)),
+                .init(id: 16, name: "Enable", defaultValue: .bool(true)),
+            ], outputs: [
+                .init(id: 21, name: "Progress", tag: 1001), .init(id: 22, name: "Presented", tag: 1002),
+                .init(id: 23, name: "X Offset", tag: 1003),
+            ])
+            source.patchOrder = [1]
+            var drivers: [(PatchNode, UInt64)] = [(present, 12), (dismiss, 13), (transition, 14)]
+            if cabled { drivers.append((edgeSwipe, 15)) }
+            source.connections = drivers.map { (2, $0.1 + 100, 1, $0.1) }
+            if let stored { source.values[15] = .bool(stored) }
+            try source.createNodes()
+            var card = try #require(source.layers[1])
+            let chrome = try #require(source.screenContainers[1])
+            content = chrome.sublayer.id
+            card.page = nil
+            card.children = [chrome.sublayer]
+            var page = Layer.newPage(name: "Home")
+            page.children = [card]
+            home = page.id
+            var screen = Layer(kind: .screen, properties: [.size: .size(.init(width: 375, height: 667))], children: [page])
+            var cables: [Connection] = []
+            source.attachNavigation(to: screen, cables: &cables)
+            let decorations = try #require(source.nestedPushLayers[card.id])
+            shadow = try #require(decorations.last?.id)
+            screen.update(card.id) { $0.children.insert(contentsOf: decorations, at: 0) }
+            for (driver, input) in drivers {
+                let target = try #require(source.routedInputs[1]?[input])
+                let port = driver.kind == PatchKind.button ? "pressed" : "value"
+                cables.append(.init(from: .init(node: driver.id, port: port), to: target))
+            }
+            progress = try #require(source.routedOutputs[1]?[21])
+            presented = try #require(source.routedOutputs[1]?[22])
+            offset = try #require(source.routedOutputs[1]?[23])
+            let graph = Graph(nodes: Array(source.nodes.values) + source.generated + drivers.map { $0.0 }, connections: cables)
+            document = try PaperModel.Document.decode(from: PaperModel.Document(screen: screen, graph: graph).encoded())
+            runtime = Runtime(document: document)
+            runtime.tick(dt: Self.frame)
+        }
+
+        struct Sample {
+            var progress: Double
+            var presented: Bool
+            var offset: Double
+            /// Where the content is in the card, nil while the card is not drawn.
+            var contentX: Double?
+        }
+
+        func tick() {
+            runtime.tick(dt: Self.frame)
+            // The card never enters the device's stack: Home stays the only screen on it.
+            #expect(runtime.navigation.stack.map(\.page) == [home])
+        }
+
+        func press(_ button: PatchNode) {
+            runtime.press(control: button.id)
+            tick()
+        }
+
+        func rest() {
+            var frames = 0
+            while runtime.needsAnotherFrame, frames < 600 {
+                tick()
+                frames += 1
+            }
+        }
+
+        mutating func change(_ driver: PatchNode, _ value: Value) {
+            document.graph.update(driver.id) { $0.inputs["value"] = value }
+            runtime.update(document: document)
+        }
+
+        /// Presented by its button, and at rest.
+        func presentAndRest() {
+            press(present)
+            rest()
+            for _ in 0..<4 { tick() }
+            let at = sample()
+            #expect(at.progress == 1 && at.presented && at.contentX == 0)
+        }
+
+        func sample() -> Sample {
+            Sample(progress: runtime.outputValue(progress)?.numberValue ?? .nan,
+                   presented: runtime.outputValue(presented)?.boolValue ?? false,
+                   offset: runtime.outputValue(offset)?.numberValue ?? .nan,
+                   contentX: runtime.resolved.find(content)?.origin.x)
+        }
+
+        var shadowOpacity: Double? { runtime.resolved.find(shadow)?.opacity }
+
+        /// Down at `xs[0]`, one move a frame through the rest, up where the last move was on
+        /// the frame after it, then `after` still frames: one sample a frame from the down.
+        func swipe(_ xs: [Double], after: Int, y: Double = 335) -> [Sample] {
+            var samples: [Sample] = []
+            runtime.send(.touchBegan(id: 1, Point2(x: xs[0], y: y)))
+            tick()
+            samples.append(sample())
+            for x in xs.dropFirst() {
+                runtime.send(.touchChanged(id: 1, Point2(x: x, y: y)))
+                tick()
+                samples.append(sample())
+            }
+            runtime.send(.touchEnded(id: 1, Point2(x: xs[xs.count - 1], y: y)))
+            tick()
+            samples.append(sample())
+            for _ in 0..<after {
+                tick()
+                samples.append(sample())
+            }
+            return samples
+        }
+
+        static func expectTrajectory(_ samples: [Sample], progress: [Double], presented: String, contentX: [Double?]) {
+            #expect(samples.count == progress.count)
+            for (index, sample) in samples.enumerated() where index < progress.count {
+                #expect(abs(sample.progress - progress[index]) < 1e-9, "Progress, frame \(index)")
+                #expect(abs(sample.offset - -0.3 * (375 * progress[index])) < 1e-7, "X Offset, frame \(index)")
+                let on = presented[presented.index(presented.startIndex, offsetBy: index)] == "T"
+                #expect(sample.presented == on, "Presented, frame \(index)")
+                if let x = contentX[index] {
+                    #expect(sample.contentX.map { abs($0 - x) < 1e-4 } == true, "content, frame \(index)")
+                } else {
+                    #expect(sample.contentX == nil, "drawn, frame \(index)")
+                }
+            }
+        }
+    }
+
+    /// Origami's edge59 capture, the same as a screen on the device's stack: a drag past
+    /// half way glides off at 0.6 of the gap a frame, Presented turns off the frame after
+    /// the finger lifts, and the card is gone once Progress is under 0.001.
+    @Test func nestedEdgeSwipePastHalfWayDismissesAfterReopening() throws {
+        let card = try EdgeCard()
+        card.presentAndRest()
+        let samples = card.swipe([6, 10, 18, 30, 45, 69, 92, 120, 149, 171, 189, 205, 222], after: 15)
+        EdgeCard.expectTrajectory(samples, progress: [
+            1.0, 1.0, 0.9786666666666667, 0.9466666666666667, 0.9066666666666666, 0.8426666666666667,
+            0.7813333333333333, 0.7066666666666667, 0.6293333333333333, 0.5706666666666667, 0.5226666666666666,
+            0.48, 0.43466666666666665, 0.30489650760908793, 0.18293790456545275, 0.10976274273927174,
+            0.06585764564356304, 0.03951458738613792, 0.02370875243168272, 0.014225251459009693,
+            0.008535150875405786, 0.005121090525243441, 0.0030726543151460345, 0.0018435925890876205,
+            0.001106155553452633, 0.0006636933320716404, 0.0003982159992430449, 0.00023892959954582694,
+            0.00014335775972752648,
+        ], presented: "TTTTTTTTTTTTTTFFFFFFFFFFFFFFF", contentX: [
+            0, 0, 8, 20, 35, 59, 82, 110, 139, 161, 179, 195, 212, 260.66382, 306.39828, 333.83896, 350.30338,
+            360.18204, 366.10922, 369.66553, 371.79932, 373.07959, 373.84775, 374.30865, 374.58521,
+            nil, nil, nil, nil,
+        ])
+        card.rest()
+        #expect(card.sample().progress == 0 && !card.sample().presented && card.sample().contentX == nil)
+        // Present brings it back, and the drag is over.
+        card.press(card.present)
+        card.rest()
+        #expect(card.sample().progress == 1 && card.sample().presented && card.sample().contentX == 0)
+    }
+
+    /// flick59: let go at a fifth of the way, moving 20 points a frame: twelve frames of
+    /// that movement carry it past half way, so it goes.
+    @Test func nestedEdgeFlickShortOfHalfWayStillDismisses() throws {
+        let card = try EdgeCard()
+        card.presentAndRest()
+        let samples = card.swipe([4, 6, 13, 24, 38, 58, 78], after: 16)
+        EdgeCard.expectTrajectory(samples, progress: [
+            1.0, 1.0, 0.9813333333333333, 0.952, 0.9146666666666666, 0.8613333333333333, 0.808, 0.523510272,
+            0.31410616319999995, 0.18846369791999995, 0.11307821875200004, 0.06784693125120005,
+            0.04070815875072003, 0.02442489525043205, 0.01465493715025923, 0.008792962290155628,
+            0.005275777374093347, 0.003165466424456099, 0.0018992798546737504, 0.00113956791280422,
+            0.0006837407476825016, 0.0004102444486094707, 0.0002461466691656824, 0.00014768800149947008,
+        ], presented: "TTTTTTTTFFFFFFFFFFFFFFFF", contentX: [
+            0, 0, 7, 18, 32, 52, 72, 178.68365, 257.21017, 304.32611, 332.59567, 349.5574, 359.73444,
+            365.84067, 369.50439, 371.70264, 373.02158, 373.81296, 374.28778, 374.57266, nil, nil, nil, nil,
+        ])
+    }
+
+    /// cancel59: held still a fifth of the way across and let go, it lands home at once and
+    /// stays Presented. Dismissed by Dragging stays on until the next Present, so the edge
+    /// shadow reads as leaving, fully shown; Present hands Progress back to the Push spring.
+    /// The next swipe drags from where the finger is, and the shadow reads as arriving
+    /// (hidden) until the stock Dragging, the And of Delayed Down, turns Dismissed by
+    /// Dragging on at its second swiping frame.
+    @Test func nestedEdgeSwipeLetGoShortOfHalfWayReturnsUntilPresented() throws {
+        let card = try EdgeCard()
+        card.presentAndRest()
+        #expect(card.shadowOpacity == 0)
+        let samples = card.swipe([12, 15, 24, 39, 64, 73, 78, 80, 80, 80, 80, 80], after: 2)
+        EdgeCard.expectTrajectory(samples, progress: [
+            1.0, 1.0, 0.976, 0.936, 0.8693333333333333, 0.8453333333333334, 0.832, 0.8266666666666667,
+            0.8266666666666667, 0.8266666666666667, 0.8266666666666667, 0.8266666666666667, 1.0, 1.0, 1.0,
+        ], presented: "TTTTTTTTTTTTTTT", contentX: [0, 0, 9, 24, 49, 58, 63, 65, 65, 65, 65, 65, 0, 0, 0])
+        card.rest()
+        #expect(card.sample().progress == 1 && card.sample().presented)
+        #expect(card.shadowOpacity == 1)
+        card.press(card.present)
+        #expect(card.sample().progress == 1 && card.sample().presented && card.sample().contentX == 0)
+        #expect(card.shadowOpacity == 0)
+
+        card.runtime.send(.touchBegan(id: 1, Point2(x: 6, y: 335)))
+        card.tick()
+        card.runtime.send(.touchChanged(id: 1, Point2(x: 10, y: 335)))
+        card.tick()
+        #expect(card.sample().progress == 1)
+        #expect(card.shadowOpacity == 0)
+        card.runtime.send(.touchChanged(id: 1, Point2(x: 18, y: 335)))
+        card.tick()
+        let dragged = card.sample().progress
+        #expect(abs(dragged - (1 - 8.0 / 375)) < 1e-12)
+        let leaving = try #require(card.shadowOpacity)
+        #expect(abs(leaving - dragged * (2 - dragged)) < 1e-6)
+        card.runtime.send(.touchEnded(id: 1, Point2(x: 18, y: 335)))
+        card.tick()
+    }
+
+    /// Dismiss mid-drag: Presented and the content's Interaction turn off, the drag ends,
+    /// and Progress follows the Push spring again from where it rests.
+    @Test func nestedDismissMidDragHandsProgressBackToThePushSpring() throws {
+        let card = try EdgeCard()
+        card.presentAndRest()
+        card.runtime.send(.touchBegan(id: 1, Point2(x: 6, y: 335)))
+        card.tick()
+        for x in [10.0, 60, 120] {
+            card.runtime.send(.touchChanged(id: 1, Point2(x: x, y: 335)))
+            card.tick()
+        }
+        #expect(abs(card.sample().progress - (1 - 110.0 / 375)) < 1e-12)
+        #expect(card.sample().contentX.map { abs($0 - 110) < 1e-9 } == true)
+        card.press(card.dismiss)
+        let after = card.sample()
+        #expect(!after.presented)
+        // The Push spring leaves from rest at 1, one step in.
+        #expect(after.progress < 1 && after.progress > 0.9)
+        // Still held, the finger moves the card no more.
+        card.runtime.send(.touchChanged(id: 1, Point2(x: 200, y: 335)))
+        card.tick()
+        #expect(card.sample().progress < after.progress)
+        card.runtime.send(.touchEnded(id: 1, Point2(x: 200, y: 335)))
+        card.rest()
+        #expect(card.sample().progress == 0 && card.sample().contentX == nil)
+    }
+
+    /// Edge Swipe stored off locks the swipe; cabled, it locks and unlocks live; a Modal
+    /// Transition never swipes. Each drags nothing, and the card stays where it is.
+    @Test func nestedEdgeSwipeFollowsStoredAndCabledEnableAndTransition() throws {
+        func locked(_ card: EdgeCard) {
+            let samples = card.swipe([6, 10, 100, 250, 300], after: 3)
+            #expect(samples.allSatisfy { $0.progress == 1 && $0.presented && $0.contentX == 0 })
+        }
+        let stored = try EdgeCard(stored: false)
+        stored.presentAndRest()
+        locked(stored)
+
+        var cabled = try EdgeCard(stored: false, cabled: true)
+        cabled.presentAndRest()
+        cabled.change(cabled.edgeSwipe, .bool(false))
+        locked(cabled)
+        cabled.change(cabled.edgeSwipe, .bool(true))
+        let unlocked = cabled.swipe([6, 10, 18], after: 0)
+        #expect(abs(unlocked[2].progress - (1 - 8.0 / 375)) < 1e-12)
+        cabled.rest()
+
+        var modal = try EdgeCard()
+        modal.change(modal.transition, .number(1))
+        modal.presentAndRest()
+        locked(modal)
+    }
+
     @Test func materialSelectsRunningTransitionsAndReversesAfterDelay() throws {
         var card = try Nested("material.Screen")
         let runtime = card.runtime
@@ -351,6 +640,10 @@ import PaperEngine
             let backdrop = try #require(frame.children.first { $0.name == "Push Background" })
             #expect(backdrop.opacity == 0.1)
             #expect(backdrop.size == frame.size)
+            let edge = try #require(frame.children.first { $0.name == "Push Gradient" })
+            #expect(edge.opacity == 0)
+            #expect(edge.origin.x == -10 && edge.size == Size2(width: 10, height: frame.size.height))
+            #expect(frame.children.map(\.name) == ["Push Background", "Push Gradient", "Sublayer Placeholder"])
             for (name, expected) in ["Progress": Value.number(1), "Presented": .bool(true), "X Offset": .number(-112.5)] {
                 let port = try #require(source.patches[id]?.outputs.first { $0.name == name })
                 let route = try #require(source.routedOutputs[id]?[port.id])

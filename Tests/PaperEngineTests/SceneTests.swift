@@ -200,6 +200,36 @@ import simd
         #expect(SceneMath.screenPoint(SIMD3(0, 0, 10), in: scene, size: size) == nil)
     }
 
+    /// Camera Roll turns the picture round the view: the projection, the picking ray and
+    /// the hit all take the same turned axes, and no roll leaves the level camera as it was.
+    @Test func theCameraRollsThePictureAndPicksWhatItShows() throws {
+        let box = SceneObject(id: "b", shape: .box, values: ["x": .number(0.8), "scale": .number(0.3)])
+        var scene = SceneUse(objects: [box], values: ["cameraPitch": .number(0), "cameraYaw": .number(0)])
+        let size = Size2(width: 200, height: 100)
+        let level = SceneMath.view(of: scene)
+        scene.values["cameraRoll"] = .number(0)
+        #expect(SceneMath.view(of: scene) == level)
+        let flat = try #require(SceneMath.screenPoint(SIMD3(0.8, 0, 0), in: scene, size: size))
+        #expect(flat.x > 100 && abs(flat.y - 50) < 0.01)
+        // Rolled a quarter turn, the camera's right is the scene's up and the picture turns
+        // clockwise: what stood to the right now stands below the middle.
+        scene.values["cameraRoll"] = .number(90)
+        let basis = SceneMath.cameraBasis(of: scene)
+        #expect(simd_distance(basis.right, SIMD3(0, 1, 0)) < 1e-5 && simd_distance(basis.up, SIMD3(-1, 0, 0)) < 1e-5)
+        let spot = try #require(SceneMath.screenPoint(SIMD3(0.8, 0, 0), in: scene, size: size))
+        #expect(abs(spot.x - 100) < 0.01 && spot.y > 50)
+        #expect(abs(spot.y - 50 - (flat.x - 100)) < 0.01)
+        let space = SceneSpace(scene)
+        let ray = try #require(space.direction(at: spot, size: size))
+        #expect(simd_distance(ray, simd_normalize(SIMD3(0.8, 0, 0) - SceneMath.cameraPosition(of: scene))) < 1e-4)
+        #expect(space.pick(spot, size: size, editing: true)?.id == "b")
+        #expect(space.pick(flat, size: size, editing: true) == nil)
+        // A whole turn is no turn.
+        scene.values["cameraRoll"] = .number(450)
+        let again = try #require(SceneMath.screenPoint(SIMD3(0.8, 0, 0), in: scene, size: size))
+        #expect(abs(again.x - spot.x) < 0.01 && abs(again.y - spot.y) < 0.01)
+    }
+
     @Test func theCameraMovesWithItsTargetEvenAtAnAngle() throws {
         let scene = SceneUse(values: [
             "cameraYaw": .number(43), "cameraPitch": .number(-20), "cameraDistance": .number(5),

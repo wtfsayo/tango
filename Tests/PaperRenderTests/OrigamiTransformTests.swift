@@ -85,6 +85,30 @@ private func close(_ a: CATransform3D, _ b: CATransform3D, tolerance: Double = 1
         try draw(group, black: 65, white: 80)
     }
 
+    @Test func parentDepthScalesARotatedChildBeforeProjection() throws {
+        let child = view([.position: .point(.init(x: 30, y: 30)), .size: .size(.init(width: 40, height: 40)),
+                          .rotationX: .number(30), .fill: .color(.black)], imported: true)
+        var parent = view([.perspective: .number(100), .scaleZ: .number(3)], imported: true)
+        parent.children = [child]
+        var group = view([.perspective: .number(100)], imported: true)
+        let renderer = LayerRenderer()
+        renderer.contentsScale = 1
+        // The bottom edge is 20 cos(30°) below center and 10 points forward.
+        // Scaling its depth from 10 to 30 moves its projection from y ≈ 69 to y ≈ 75.
+        for depth in [3.0, 1.0] {
+            parent.set(.scaleZ, .number(depth))
+            group.children = [parent]
+            let root = screen([group], width: 100, height: 100)
+            let tree = ResolvedLayer(root)
+            renderer.render(tree)
+            let drawn = try #require(renderer.layer(for: parent.id))
+            #expect(Double(drawn.transform.m33) == depth)
+            let image = try #require(renderer.snapshot(layer: root.id))
+            #expect((pixel(image, x: 50, y: 72).red < 15) == (depth == 3))
+            #expect(tree.hitTest(.init(x: 50, y: 72)).contains(child.id) == (depth == 3))
+        }
+    }
+
     @Test func fractionalPivotIsPlacedDirectlyFromTheAnchor() throws {
         for imported in [false, true] {
             let card = view([
@@ -361,10 +385,9 @@ private func close(_ a: CATransform3D, _ b: CATransform3D, tolerance: Double = 1
 
         let image = try #require(renderer.snapshot(layer: root.id))
         let markerTop = pixel(image, x: 4, y: 4)
-        let flipped = !(markerTop.green > 200 && markerTop.red < 80)
+        #expect(markerTop.green > 200 && markerTop.red < 80)
         func sample(_ point: CGPoint) -> (red: UInt8, green: UInt8, blue: UInt8) {
-            let row = flipped ? CGFloat(image.height - 1) - point.y : point.y
-            return pixel(image, x: Int(point.x.rounded()), y: Int(row.rounded()))
+            pixel(image, x: Int(point.x.rounded()), y: Int(point.y.rounded()))
         }
         let corners = try #require(PerspectiveSnapshot.projectedCorners(of: cardLayer))
         let centroid = CGPoint(
@@ -451,7 +474,8 @@ private func close(_ a: CATransform3D, _ b: CATransform3D, tolerance: Double = 1
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         )!
-        context.translateBy(x: CGFloat(-x), y: CGFloat(-(image.height - 1 - y)))
+        // snapshot(layer:) draws directly into the bitmap's unflipped coordinate space.
+        context.translateBy(x: CGFloat(-x), y: CGFloat(-y))
         context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         let data = context.data!.bindMemory(to: UInt8.self, capacity: 4)
         return (data[2], data[1], data[0])

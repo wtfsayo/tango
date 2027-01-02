@@ -30,6 +30,7 @@ final class LayerEffectsHost {
     /// The chain and scale of the last picture made, so a frame that arrives between
     /// renders (a player's first frame, or the one after a seek) can be filtered too.
     private var last: (chain: [LayerEffect], scale: CGFloat)?
+    var maskProvider: ((String) -> CGImage?)?
 
     init() {
         wrapper.masksToBounds = false
@@ -74,6 +75,7 @@ final class LayerEffectsHost {
         // A blur without hard edges spreads three of its radii past what it blurs.
         let spread = chain.reduce(0.0) { reach, effect in
             if effect.kind == .blur && !effect.hardEdges { return reach + max(effect.amount, 0) * 3 }
+            if effect.filter == "DiamondDistanceField" { return reach + DiamondDistanceField(effect, scale: 1).reach }
             return reach + Self.diamondChannelsReach(effect)
         }
         let area = Self.extent(of: content).insetBy(dx: -CGFloat(spread).rounded(.up), dy: -CGFloat(spread).rounded(.up))
@@ -112,7 +114,11 @@ final class LayerEffectsHost {
         PerspectiveSnapshot.render(content, in: context, scale: pixels, colorSpace: ShaderSurface.colorSpace)
         guard let picture = context.makeImage() else { return }
         let extent = CGRect(x: 0, y: 0, width: width, height: height)
-        let filtered = Self.apply(chain, to: CIImage(cgImage: picture), pixelsPerPoint: pixels).cropped(to: extent)
+        // A mask covers the view, not the padding for a shadow or another filter.
+        let bounds = content.bounds.offsetBy(dx: -area.minX, dy: -area.minY)
+            .applying(CGAffineTransform(scaleX: pixels, y: pixels))
+        let filtered = Self.apply(chain, to: CIImage(cgImage: picture), pixelsPerPoint: pixels,
+                                  maskBounds: bounds, maskProvider: maskProvider).cropped(to: extent)
         output.frame = area
         output.contents = Self.context.createCGImage(filtered, from: extent, format: .RGBA8, colorSpace: ShaderSurface.colorSpace)
         content.isHidden = true
@@ -127,7 +133,10 @@ final class LayerEffectsHost {
 
     /// `image` through each effect of `chain` Tango draws, first to last. A blur's radius is
     /// in points, `pixelsPerPoint` of the image's pixels each.
-    static func apply(_ chain: [LayerEffect], to image: CIImage, pixelsPerPoint: CGFloat) -> CIImage {
+    static func apply(_ chain: [LayerEffect], to image: CIImage, pixelsPerPoint: CGFloat,
+                      maskBounds: CGRect? = nil, maskProvider: ((String) -> CGImage?)? = nil) -> CIImage {
+        let pictureRect = image.extent
+        let maskRect = maskBounds ?? image.extent
         var image = image
         for effect in chain where effect.isDrawn {
             guard let kind = effect.kind else {
@@ -135,6 +144,30 @@ final class LayerEffectsHost {
                 case .color: image = diamondColor(effect, to: image, pixelsPerPoint: pixelsPerPoint)
                 case .channels: image = diamondChannels(effect, to: image, pixelsPerPoint: pixelsPerPoint)
                 case .curves: image = DiamondCurvesKernel.map(effect, image)
+                case .distanceField:
+                    image = DiamondDistanceField(effect, scale: pixelsPerPoint)
+                        .apply(to: image.cropped(to: pictureRect), bounds: maskRect, context: context)
+                case .lut: image = DiamondLUT.apply(effect, to: image, provider: maskProvider)
+                case .luminanceMap:
+                    guard effect.amount > 0, let name = effect.imageAsset, let map = maskProvider?(name) else { continue }
+                    let row = CGRect(x: 0, y: map.height / 2, width: map.width, height: 1)
+                    let gradient = CIImage(cgImage: map).cropped(to: row)
+                        .transformed(by: CGAffineTransform(translationX: 0, y: -row.minY))
+                    image = diamondLuminance(image, gradient: gradient, amount: effect.amount)
+                case .luminanceCurveMap:
+                    guard effect.amount > 0,
+                          let gradient = DiamondCurvesKernel.gradient(effect.parameters["inputValues"]) else { continue }
+                    image = diamondLuminance(image, gradient: gradient, amount: effect.amount)
+                case .chromaticMap:
+                    guard effect.amount > 0, let name = effect.imageAsset else { continue }
+                    let shift = DiamondChannels.offset(effect.parameters["inputOffset"], scale: pixelsPerPoint)
+                    guard shift != .zero, let mask = maskProvider?(name) else { continue }
+                    let map = maskImage(mask, bounds: maskRect)
+                    image = chromaticMap(image, shift: shift, mask: map, amount: min(effect.amount, 1))
+                case .variableBlur, .displacement:
+                    guard effect.amount != 0, effect.amount > 0 || effect.filter == "DiamondDisplacementMap",
+                          let name = effect.imageAsset, let mask = maskProvider?(name) else { continue }
+                    image = diamondMasked(effect, image, mask, bounds: maskRect, pixelsPerPoint: pixelsPerPoint)
                 case nil: break
                 }
                 continue

@@ -170,6 +170,21 @@ package struct OrigamiScript: Codable, Hashable, Sendable {
     }
 }
 
+/// The authored patch behind an import, before any IDs were remapped. Copies of the
+/// same patch share a definition and local path; their full paths include the instances.
+package struct OrigamiOrigin: Codable, Hashable, Sendable {
+    package let path: [UInt64]
+    /// Unique to the resolved definition in this import, or nil for the document graph.
+    package let definition: UUID?
+    package let localPath: [UInt64]
+
+    package init(path: [UInt64], definition: UUID?, localPath: [UInt64]) {
+        self.path = path
+        self.definition = definition
+        self.localPath = localPath
+    }
+}
+
 /// One patch placed in a graph.
 public struct PatchNode: Codable, Identifiable, Hashable, Sendable {
     public var id: NodeID
@@ -209,6 +224,8 @@ public struct PatchNode: Codable, Identifiable, Hashable, Sendable {
     /// run once per loop index, each index with its own state, as Origami's
     /// EvalContainerInstance evaluates one container per loop index.
     package var origamiBodies: [UUID]?
+    /// Only the primary node of a source patch, never a generated adapter.
+    package var origamiOrigin: OrigamiOrigin?
     /// In a version 2 document, the property a layer property patch drove.
     public var property: LayerProperty?
     /// How many inputs a patch with a variable number of them has (Loop Builder); nil uses

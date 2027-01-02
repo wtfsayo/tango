@@ -26,6 +26,15 @@ public enum DeviceCapability: String, Sendable, CaseIterable {
     case camera, microphone, location, clock, appearance, motion, faceTracking, handTracking, bluetooth, gameController
 }
 
+/// Which of the phone's cameras an imported Origami Camera asks for: its Camera port's
+/// CameraType (xplat/diamond/foundation/foundation/schemas/media_capture.fbs: 0
+/// Front-Facing, 1 Rear-Facing). The player reports the one its session runs as
+/// `camera.facing`, this raw value.
+public enum CameraFacing: Int, Sendable, Hashable {
+    case front = 0
+    case rear = 1
+}
+
 /// Something a patch asks the player to do in the physical world.
 public enum DeviceEffect: Sendable, Equatable {
     case haptic(style: String)
@@ -39,6 +48,10 @@ public enum DeviceEffect: Sendable, Equatable {
     /// 2 High, 3 Full, unchecked), or nil when none does: sent when it changes. It
     /// configures a camera the prototype already runs; it never starts one.
     case cameraQuality(Int?)
+    /// The camera imported Origami Camera patches now ask for, or nil when none does (the
+    /// player's own camera, the back one): sent when it changes, before its Quality. A
+    /// running camera switches to it; it never starts one.
+    case cameraFacing(CameraFacing?)
     case mouseCursor(index: Int, image: String, size: Size2)
     case snapshot(layer: String, name: String)
     case freezeImage(source: String, name: String)
@@ -140,6 +153,9 @@ public struct EvalContext {
     var scriptNode: NodeID?
     var scriptRow = 0
     var base64Resources: OrigamiBase64Resources?
+    /// The camera the player's session runs, as it reports `camera.facing`; nil while it
+    /// reports none. Set for imported Camera Streams only.
+    var runningCamera: CameraFacing?
     /// Things to ask the player to do, such as a haptic tap. Append to request one.
     public var effects: [DeviceEffect] = []
     /// Web requests an extension's script asks for. The runtime passes them to its host.

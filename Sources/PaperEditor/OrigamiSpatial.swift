@@ -70,6 +70,42 @@ nonisolated extension OrigamiGraph {
         }
     }
 
+    /// Only auto axes follow edits to X. Keep even equal literals underneath a cable.
+    func importScaleAxes(y: Double, z: Double, into layer: inout Layer) {
+        if !OrigamiLayerScale.isAuto(y) { layer.set(.scaleY, .number(y)) }
+        if !OrigamiLayerScale.isAuto(z) { layer.set(.scaleZ, .number(z)) }
+    }
+
+    /// The imported 2D view a cable into `target` scales, when `target` is its Scale.
+    /// A Scene 3D view and a particle emitter's Scale are not the view's axes.
+    func scaleTarget(_ id: UInt64, target: PortRef) -> Layer? {
+        guard target.port == LayerProperty.scale.rawValue, let source = patches[id],
+              source.builtin != Self.view3DBuiltin, source.builtin != 7005 else { return nil }
+        // A material Screen's Scale reaches its content (`screenContentProperties`).
+        if let content = screenContainers[id]?.sublayer, screenContainerViews[id]?.sublayer == target.node { return content }
+        guard let node = nodes[id], node.id == target.node, node.kind == PatchKind.view,
+              let layer = layers[id], layer.origamiTransform == true else { return nil }
+        return layer
+    }
+
+    /// ToFloatVec3Visitor promotes points and sizes with a zero Z, not an auto Z.
+    mutating func scaleCable(_ output: PortRef, vector: Bool, at origin: Point2,
+                             cables: inout [Connection]) -> (x: PortRef, y: PortRef, z: PortRef) {
+        let split = PatchNode(kind: vector ? "split3D" : "splitPoint", position: .init(x: origin.x - 288, y: origin.y))
+        generated.append(split)
+        cables.append(Connection(from: output, to: .init(node: split.id, port: vector ? "vector" : "point")))
+        let depth: PortRef
+        if vector {
+            depth = .init(node: split.id, port: "z")
+        } else {
+            let zero = PatchNode(kind: "value", position: .init(x: origin.x - 288, y: origin.y + 216),
+                                 name: "Scale Z", inputs: ["value": .number(0)], valueType: .number)
+            generated.append(zero)
+            depth = .init(node: zero.id, port: "value")
+        }
+        return (.init(node: split.id, port: "x"), .init(node: split.id, port: "y"), depth)
+    }
+
     mutating func connectSpatial(screen: Layer, cables: inout [Connection]) throws {
         for id in patchOrder {
             guard let source = patches[id] else { continue }

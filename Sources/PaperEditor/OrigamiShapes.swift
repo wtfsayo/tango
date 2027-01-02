@@ -154,7 +154,7 @@ nonisolated extension OrigamiGraph {
 
 extension PatchGuide {
     static let origamiShapes: [String: PatchGuide] = [
-        "origamiEllipse": PatchGuide("Creates an elliptical path.", inputs: ["position": "Center of the oval.", "size": "Width and height."], outputs: ["shape": "Closed oval path."], tags: ["shape", "oval"]),
+        "origamiEllipse": PatchGuide("Draws an oval as four quarter curves starting on its right; a negative width starts it on its left.", inputs: ["position": "Center of the oval.", "size": "Width and height."], outputs: ["shape": "Closed oval path."], tags: ["shape", "oval"]),
         "origamiTriangle": PatchGuide("Joins three vertices.", inputs: ["first": "First vertex.", "second": "Second vertex.", "third": "Last vertex."], outputs: ["shape": "Closed triangle path."], tags: ["shape", "triangle"]),
         "origamiRoundRect": PatchGuide("Draws a rectangle with round corners as four lines and four quarter curves.", inputs: ["position": "Top-left corner.", "size": "Width and height.", "radius": "Corner radius, at most half the shorter side."], outputs: ["shape": "Closed rounded rectangle path."], tags: ["shape", "rounded rectangle", "rect", "corner radius"]),
         "origamiCircle": PatchGuide("Draws a circle as four quarter curves starting on its right.", inputs: ["position": "Center of the circle.", "radius": "Distance from the center to the edge."], outputs: ["shape": "Closed circle path."], tags: ["shape", "circle", "radius"]),

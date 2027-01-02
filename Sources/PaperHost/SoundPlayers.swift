@@ -23,12 +23,24 @@ protocol SoundVoice: AnyObject {
     func play()
     func pause()
     func apply(volume: Double, pan: Double, pitch: Double, rate: Double)
+    /// Starts measuring what the voice plays (DRAudioPlayer.mm's tap on the main mixer);
+    /// nothing while it already does, or with no graph or output.
+    func startMetering()
+    /// Removes the tap and lets go of the analysis and its last reading.
+    func stopMetering()
+    /// The last measured buffer's levels and spectrum; nil while not metering and before
+    /// the first buffer after metering started.
+    var metering: AudioMeteringInfo? { get }
     /// Lets go of the graph for good.
     func stop()
 }
 
 /// One Sound Player row's player: DRAudioPlayer.mm's `_updateAudioEngineWithSoundSettings`
-/// step for step, over a `SoundVoice`. Origami's metering is not ported.
+/// step for step, over a `SoundVoice`, metering included: the voice measures only while it
+/// plays and an Audio Metering patch asks for the row, and a pause, a rewind or a new graph
+/// stops it (`_pause`, `_reset`, `_setEnableMetering:NO`). Unlike DRAudioPlayer, whose
+/// setter skips removing the tap when its flag is already off, no longer asking always
+/// removes it, so nothing is analysed for a patch that stopped reading.
 final class SoundChannel {
     let sound: String
     let data: Data
@@ -45,6 +57,8 @@ final class SoundChannel {
     private var scheduleCount = 0
     private var playerTimeAtLastPlay = 0.0
     private(set) var currentTime = 0.0
+    /// `_audioMeteringInfo`: this frame's reading, nil when the row is not measured.
+    private(set) var metering: AudioMeteringInfo?
 
     struct Options: Equatable {
         var loops: Bool
@@ -62,7 +76,7 @@ final class SoundChannel {
     }
 
     var status: SoundStatus {
-        SoundStatus(currentTime: currentTime, duration: voice.duration, playing: voice.isPlaying)
+        SoundStatus(currentTime: currentTime, duration: voice.duration, playing: voice.isPlaying, metering: metering)
     }
 
     /// `_reset`.
@@ -81,7 +95,14 @@ final class SoundChannel {
     private func rebuild() {
         scheduled = nil
         scheduleCount += 1
+        voice.stopMetering()
         voice.configure()
+    }
+
+    /// `_pause`: a paused player is not measured.
+    private func pause() {
+        voice.pause()
+        voice.stopMetering()
     }
 
     /// The audio hardware changed (`AVAudioEngineConfigurationChangeNotification`): the graph
@@ -94,7 +115,7 @@ final class SoundChannel {
 
     private func scheduleAndPlay(_ options: Options, pausing: Bool) {
         playerTimeAtLastPlay = voice.playerTime
-        if pausing { voice.pause() }
+        if pausing { pause() }
         scheduled = options
         scheduleCount += 1
         let count = scheduleCount
@@ -106,13 +127,17 @@ final class SoundChannel {
     }
 
     /// `_updateAudioEngineWithSoundSettings` for an enabled renderer: a host that may not
-    /// play sound has no channels at all (`ISoundManager::processResponse`).
-    func update(_ settings: SoundPlayback) {
+    /// play sound has no channels at all (`ISoundManager::processResponse`). `metered` is
+    /// `needsAudioMetering`: an Audio Metering patch read this row last frame.
+    func update(_ settings: SoundPlayback, metered: Bool) {
         // A player that could not read its sound does nothing.
         guard voice.isLoaded else { return }
         if !voice.isPlaying, settings.play, lastLoop || !hasFinishedPlaying {
             voice.play()
         }
+        // `_setEnableMetering:(needsAudioMetering && play)`: only off acts here; the tap
+        // goes on below, once the player plays.
+        if !(metered && settings.play) { voice.stopMetering() }
         voice.apply(volume: settings.volume, pan: settings.pan, pitch: settings.pitch, rate: settings.rate)
 
         let resetRising = !lastReset && settings.reset
@@ -131,7 +156,16 @@ final class SoundChannel {
             if scheduled != options || playOnReset { scheduleAndPlay(options, pausing: true) }
             voice.play()
         } else if playFalling {
-            voice.pause()
+            pause()
+        }
+
+        // A playing row that is asked for is measured; its reading is whatever the last
+        // analysed buffer held, none before the first.
+        if voice.isPlaying, metered {
+            voice.startMetering()
+            metering = voice.metering
+        } else {
+            metering = nil
         }
 
         // The current time; a sound that finished keeps its last.
@@ -167,50 +201,85 @@ final class SoundChannel {
 /// made again when it names another, and let go of when a frame no longer asks for it.
 /// Only the document's sounds play (and sounds generated under a name the host can look
 /// up); a name neither holds has no player, as Origami gives a missing resource none.
+/// Raw Data rows play what their graph hands them (`StreamChannel`), kept by row in the
+/// same way (DRViewRenderer.mm, `_streamPlayers`); they share the limit.
 public final class SoundPlayers {
     /// At most this many play at once; a row past them has no player until one goes.
     public static let limit = 8
     private var channels: [OrigamiSoundPlayer: SoundChannel] = [:]
+    private var streams: [OrigamiSoundPlayer: StreamChannel] = [:]
     private let makeVoice: (_ name: String, _ data: Data) -> SoundVoice
+    private let makeStreamVoice: (AVAudioFormat) -> StreamVoice
 
     public init() {
         makeVoice = { name, data in AudioEngineVoice(name: name, data: data) }
+        makeStreamVoice = { AudioEngineVoice(stream: $0) }
     }
 
-    init(makeVoice: @escaping (_ name: String, _ data: Data) -> SoundVoice) {
+    init(
+        makeVoice: @escaping (_ name: String, _ data: Data) -> SoundVoice,
+        makeStreamVoice: @escaping (AVAudioFormat) -> StreamVoice = { AudioEngineVoice(stream: $0) }
+    ) {
         self.makeVoice = makeVoice
+        self.makeStreamVoice = makeStreamVoice
     }
 
     /// How many players there are.
-    public var count: Int { channels.count }
+    public var count: Int { channels.count + streams.count }
 
     /// Follows one frame's Sound Players and returns what each player reports
     /// (`ISoundManager::processSoundSettings`). A row a frame repeats (a copy of a body that
     /// runs per copy) is played once, as the first. Players this frame no longer asks for,
     /// or asks to play another sound, stop before any new one is made.
-    public func sync(_ playback: [SoundPlayback], sound: (String) -> Data?) -> [OrigamiSoundPlayer: SoundStatus] {
-        guard !playback.isEmpty || !channels.isEmpty else { return [:] }
-        var asked: [OrigamiSoundPlayer: String] = [:]
+    /// `metered` is the rows an Audio Metering patch read (`Runtime.soundMeteringRequests`);
+    /// only those are measured.
+    public func sync(
+        _ playback: [SoundPlayback], metered: Set<OrigamiSoundPlayer> = [], sound: (String) -> Data?
+    ) -> [OrigamiSoundPlayer: SoundStatus] {
+        guard !playback.isEmpty || count > 0 else { return [:] }
+        var asked: [OrigamiSoundPlayer: SoundPlayback] = [:]
         for settings in playback where asked[settings.player] == nil {
-            asked[settings.player] = settings.sound
+            asked[settings.player] = settings
         }
         for (player, channel) in channels {
             // Replacing an asset can keep its name. Unchanged Data shares its storage.
-            if asked[player] == channel.sound, sound(channel.sound) == channel.data { continue }
+            if let settings = asked[player], settings.stream == nil, settings.sound == channel.sound,
+               sound(channel.sound) == channel.data { continue }
             channel.voice.stop()
             channels[player] = nil
         }
+        for (player, channel) in streams where asked[player]?.stream == nil {
+            channel.stop()
+            streams[player] = nil
+        }
         var status: [OrigamiSoundPlayer: SoundStatus] = [:]
         for settings in playback where asked.removeValue(forKey: settings.player) != nil {
+            if let stream = settings.stream {
+                let channel: StreamChannel
+                if let existing = streams[settings.player] {
+                    channel = existing
+                } else {
+                    // A row is given a player once it has something to play; before that
+                    // Origami's has no graph and does nothing (DRStreamAudioPlayer.mm).
+                    guard settings.play, !stream.data.isEmpty, count < Self.limit else { continue }
+                    channel = StreamChannel(makeVoice: makeStreamVoice)
+                }
+                channel.update(settings, metered: metered.contains(settings.player))
+                // Bytes it could not play (an unknown format) leave it without a graph.
+                guard channel.hasVoice else { continue }
+                streams[settings.player] = channel
+                status[settings.player] = channel.status
+                continue
+            }
             let channel: SoundChannel
             if let existing = channels[settings.player] {
                 channel = existing
             } else {
-                guard !settings.sound.isEmpty, channels.count < Self.limit, let data = sound(settings.sound) else { continue }
+                guard !settings.sound.isEmpty, count < Self.limit, let data = sound(settings.sound) else { continue }
                 channel = SoundChannel(sound: settings.sound, data: data, voice: makeVoice(settings.sound, data))
                 channels[settings.player] = channel
             }
-            channel.update(settings)
+            channel.update(settings, metered: metered.contains(settings.player))
             status[settings.player] = channel.status
         }
         return status
@@ -221,20 +290,27 @@ public final class SoundPlayers {
     public func stop() {
         for channel in channels.values { channel.voice.stop() }
         channels.removeAll()
+        for channel in streams.values { channel.stop() }
+        streams.removeAll()
     }
 }
 
 /// DRAudioPlayer.mm's graph: the whole sound read into a buffer (so it can loop), played
 /// through a time-pitch unit for Rate and Pitch, with Pan on the player and Volume on the
-/// engine's main mixer: [ SOUND ] -> [ PITCH/RATE ] -> [ OUTPUT ].
-final class AudioEngineVoice: SoundVoice {
+/// engine's main mixer: [ SOUND ] -> [ PITCH/RATE ] -> [ OUTPUT ]. A stream voice
+/// (DRStreamAudioPlayer.mm) has the same graph in its stream's format and plays the
+/// buffers it is handed, in order, instead of one sound.
+final class AudioEngineVoice: SoundVoice, StreamVoice {
     /// The most a sound may take decoded, in bytes; a longer one is not played.
     static let maximumBytes: Int64 = 32 << 20
     private var buffer: AVAudioPCMBuffer?
+    private var streamFormat: AVAudioFormat?
     private var engine: AVAudioEngine?
     private var player = AVAudioPlayerNode()
     private var timePitch = AVAudioUnitTimePitch()
     private var observer: NSObjectProtocol?
+    /// The analysis behind the main mixer's tap, only while one is installed.
+    private var meter: SoundMeter?
     var onConfigurationChange: (() -> Void)?
     private(set) var duration = 0.0
 
@@ -259,11 +335,16 @@ final class AudioEngineVoice: SoundVoice {
         duration = Double(frames) / format.sampleRate
     }
 
+    /// A voice for a stream in `format`, with nothing to play until buffers are enqueued.
+    init(stream format: AVAudioFormat) {
+        streamFormat = format
+    }
+
     isolated deinit {
         stop()
     }
 
-    var isLoaded: Bool { buffer != nil }
+    var isLoaded: Bool { buffer != nil || streamFormat != nil }
     var isPlaying: Bool { engine != nil && player.isPlaying }
 
     var playerTime: Double {
@@ -275,11 +356,12 @@ final class AudioEngineVoice: SoundVoice {
     }
 
     func configure() {
-        guard let buffer else { return }
+        guard let format = buffer?.format ?? streamFormat else { return }
         // Disconnected and detached rather than made again, as Origami does.
         let engine: AVAudioEngine
         if let existing = self.engine {
             engine = existing
+            stopMetering()
             player.pause()
             engine.disconnectNodeOutput(player)
             engine.disconnectNodeOutput(timePitch)
@@ -295,15 +377,17 @@ final class AudioEngineVoice: SoundVoice {
         timePitch = AVAudioUnitTimePitch()
         engine.attach(timePitch)
         do {
-            try engine.connectNode(player, to: timePitch, format: buffer.format)
-            try engine.connectNode(timePitch, to: engine.mainMixerNode, format: buffer.format)
+            try engine.connectNode(player, to: timePitch, format: format)
+            try engine.connectNode(timePitch, to: engine.mainMixerNode, format: format)
         } catch {
             stop()
             return
         }
-        player.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
+        if let buffer {
+            player.scheduleBuffer(buffer, at: nil, options: [], completionHandler: nil)
+        }
         engine.prepare()
-        player.prepare(withFrameCount: buffer.frameLength)
+        if let buffer { player.prepare(withFrameCount: buffer.frameLength) }
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
@@ -330,6 +414,17 @@ final class AudioEngineVoice: SoundVoice {
         player.scheduleBuffer(buffer, at: nil, options: options) { @Sendable in
             Task { @MainActor in completion() }
         }
+    }
+
+    /// Queues one of a stream's buffers after those already queued (`_scheduleBuffer`).
+    /// False when there is no graph to queue it on; the completion then never comes.
+    func enqueue(_ chunk: AVAudioPCMBuffer, completion: @escaping @MainActor @Sendable () -> Void) -> Bool {
+        guard engine != nil, streamFormat != nil else { return false }
+        // Called on the audio thread, once the buffer was played or the player stopped.
+        player.scheduleBuffer(chunk, at: nil, options: []) { @Sendable in
+            Task { @MainActor in completion() }
+        }
+        return true
     }
 
     func play() {
@@ -361,7 +456,35 @@ final class AudioEngineVoice: SoundVoice {
         if let rate = finite(rate) { timePitch.rate = rate }
     }
 
+    var metering: AudioMeteringInfo? { meter?.reading }
+
+    /// A tap on the main mixer's output, which carries Volume, as DRAudioPlayer.mm's. Its
+    /// buffers arrive on the tap's own thread, where `SoundMeter` analyses them.
+    func startMetering() {
+        guard meter == nil, let engine else { return }
+        let mixer = engine.mainMixerNode
+        let format = mixer.outputFormat(forBus: 0)
+        // No output device (a format with no rate or channels) has nothing to measure.
+        guard format.sampleRate.isFinite, format.sampleRate > 0, format.channelCount > 0,
+              let meter = SoundMeter() else { return }
+        do {
+            try mixer.installAudioTap(onBus: 0, bufferSize: SoundMeter.tapFrames, format: format) { buffer, _ in
+                meter.analyze(buffer)
+            }
+            self.meter = meter
+        } catch {
+            return
+        }
+    }
+
+    func stopMetering() {
+        guard meter != nil else { return }
+        engine?.mainMixerNode.removeTap(onBus: 0)
+        meter = nil
+    }
+
     func stop() {
+        stopMetering()
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
         onConfigurationChange = nil

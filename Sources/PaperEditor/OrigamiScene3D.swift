@@ -10,18 +10,17 @@ import PaperEngine
 /// (`Renderer/CoreAnimation/DRView3DLayer.mm`). The scene becomes a Tango scene view: its
 /// 3D Models and 3D Groups become the scene's model and group objects, placed so that every
 /// model lands where Origami's SceneKit node puts it, and its camera becomes Tango's orbit
-/// camera looking from the same point in the same direction. Cables into a model's or a
+/// camera looking from the same point in the same direction, rolled as Origami's is. Cables into a model's or a
 /// group's inputs, and into the camera, drive the scene view's ports through ordinary patches.
 ///
-/// Tango fits every model file into one unit (`SceneMesh.fitting`); Origami shows it at the
-/// file's own size. The import measures each carried model the way `SceneModels` does and
-/// undoes that fit in the object's placement.
+/// Tango fits a model file into one unit (`SceneMesh.fitting`); Origami shows it at the
+/// file's own size and origin. Every model object the import makes keeps its file's own
+/// units (`SceneObject.fileUnits`), so whichever file it shows, the one it was imported with
+/// or another chosen or cabled later, stands where SceneKit puts it.
 nonisolated struct OrigamiScene3D {
     /// What the wiring pass needs of each 3D Scene's camera.
     struct View {
         var distance: Double
-        var orthographic: Bool
-        var square: Bool
         /// The 2D layers found inside it, which Origami never draws.
         var hidden: [Layer] = []
     }
@@ -31,10 +30,10 @@ nonisolated struct OrigamiScene3D {
     struct Context {
         var view: UInt64
         var parent: String?
-        /// A literal non-uniform group scale no Tango group holds, in the parent's frame.
-        var pending: SIMD3<Double>
-        /// The product of the literal opacities of the groups above.
+        /// The product of the stored opacities, for the model's uncabled value.
         var opacity: Double
+        /// The source group, even when its transform takes several Tango objects.
+        var group: UInt64?
     }
 
     /// The scene objects one 3D Model or 3D Group became, by the inputs they take.
@@ -42,18 +41,29 @@ nonisolated struct OrigamiScene3D {
         var view: UInt64
         /// Takes Enable: the outermost object.
         var top: String
-        /// Take Position, Rotation X, Rotation Y and Z, and a uniform Scale.
+        /// Take Position, Rotation X, Rotation Y and Z, and Scale X, Y and Z.
         var position: String
         var pitch: String
         var turn: String
         var scale: String
         /// The model object, for a 3D Model.
         var model: String?
+        var parentGroup: UInt64?
         var opacityFactor: Double
+        var opacity: Double
         /// Whether a cable moves it, so its Position, Rotation and Scale are groups' inputs.
         var live: Bool
         /// Seconds of rigid motion in its file; zero when it has none or it wasn't read.
         var duration: Double
+        /// With a cabled setup stage, the groups between the node and the model that take
+        /// Orientation's pitch, its turn, Up Axis, and Offset with Scale Factor.
+        var setupPitch: String? = nil
+        var setupTurn: String? = nil
+        var setupUp: String? = nil
+        var setupOffset: String? = nil
+        /// The group that stands where the SceneKit node does, moved, turned and scaled but
+        /// without the setup stage: Setup shows its guide (`SceneSetupGuide`).
+        var guide: String
     }
 
     var views: [UInt64: View] = [:]
@@ -62,31 +72,22 @@ nonisolated struct OrigamiScene3D {
     var stack: [Context] = []
     /// What each 3D Model holder patch (`builtin.model3d`) holds: an asset name.
     var holders: [UInt64: String] = [:]
-    var extents: [String: OrigamiModelExtent] = [:]
+    /// Each carried file's timeline, read once however many models show it.
+    var motions: [String: OrigamiModelMotion] = [:]
     var unreadable: Set<String> = []
 }
 
-/// A model file's bounds at its first pose, as `SceneModels` fits it, and its timeline.
-nonisolated struct OrigamiModelExtent: Equatable {
-    var low: SIMD3<Double>
-    var high: SIMD3<Double>
+/// A model file's rigid timeline, as `SceneModels` samples it.
+nonisolated struct OrigamiModelMotion: Equatable {
     var duration: Double
     var unsupportedMotion = false
-
-    /// The inverse of `SceneMesh.fitting`: from Tango's fitted unit back to the file's units.
-    var unfitting: simd_double4x4 {
-        let size = high - low
-        let longest = max(size.x, size.y, size.z)
-        guard longest.isFinite, longest > 0 else { return matrix_identity_double4x4 }
-        return OrigamiScene3DMath.move((low + high) / 2) * OrigamiScene3DMath.stretch(SIMD3(repeating: longest))
-    }
 
     /// The extensions `SceneModels` reads.
     static let readable: Set<String> = ["usdz", "usd", "usda", "usdc", "obj"]
 
-    /// Measures a model the way `SceneModels.load` fits it: the points each triangle
-    /// submesh uses, boxed per part and carried through its transform at the start time.
-    static func measure(_ data: Data, fileExtension: String) -> OrigamiModelExtent? {
+    /// Reads a model's timeline the way `SceneModels.load` samples it: seconds of rigid
+    /// motion when any mesh's global transform moves, nil when there are no meshes to read.
+    static func measure(_ data: Data, fileExtension: String) -> OrigamiModelMotion? {
         let ext = fileExtension.lowercased()
         guard readable.contains(ext), !data.isEmpty, data.count <= 256 * 1024 * 1024,
               MDLAsset.canImportFileExtension(ext) else { return nil }
@@ -97,41 +98,10 @@ nonisolated struct OrigamiModelExtent: Equatable {
         guard (try? data.write(to: url)) != nil else { return nil }
         let asset = MDLAsset(url: url, vertexDescriptor: nil, bufferAllocator: nil)
         let meshes = (asset.childObjects(of: MDLMesh.self) as? [MDLMesh]) ?? []
-        var low = SIMD3<Float>(repeating: .infinity), high = SIMD3<Float>(repeating: -.infinity)
-        for mesh in meshes {
-            let count = mesh.vertexCount
-            guard count > 0, let positions = mesh.vertexAttributeData(forAttributeNamed: MDLVertexAttributePosition, as: .float3)
-            else { continue }
-            let transform = MDLTransform.globalTransform(with: mesh, atTime: asset.startTime)
-            for case let submesh as MDLSubmesh in mesh.submeshes ?? [] where submesh.geometryType == .triangles {
-                let indexCount = submesh.indexCount - submesh.indexCount % 3
-                let indices = submesh.indexBuffer(asIndexType: .uint32)
-                guard indexCount > 0, indices.length >= indexCount * 4 else { continue }
-                let map = indices.map()
-                var partLow = SIMD3<Float>(repeating: .infinity), partHigh = SIMD3<Float>(repeating: -.infinity)
-                let sound: Bool = withExtendedLifetime(map) {
-                    let numbers = UnsafeBufferPointer(start: map.bytes.assumingMemoryBound(to: UInt32.self), count: indexCount)
-                    for index in numbers {
-                        guard Int(index) < count else { return false }
-                        let p = positions.dataStart.advanced(by: Int(index) * positions.stride).assumingMemoryBound(to: Float.self)
-                        let point = SIMD3(p[0], p[1], p[2])
-                        guard point.x.isFinite, point.y.isFinite, point.z.isFinite else { return false }
-                        partLow = simd_min(partLow, point)
-                        partHigh = simd_max(partHigh, point)
-                    }
-                    return true
-                }
-                guard sound, partLow.x.isFinite else { continue }
-                for corner in 0..<8 {
-                    let point = SIMD4(corner & 1 == 0 ? partLow.x : partHigh.x, corner & 2 == 0 ? partLow.y : partHigh.y,
-                                      corner & 4 == 0 ? partLow.z : partHigh.z, 1)
-                    let placed = transform * point
-                    low = simd_min(low, SIMD3(placed.x, placed.y, placed.z))
-                    high = simd_max(high, SIMD3(placed.x, placed.y, placed.z))
-                }
-            }
-        }
-        guard low.x.isFinite, low.y.isFinite, low.z.isFinite, high.x.isFinite, high.y.isFinite, high.z.isFinite else { return nil }
+        // What `SceneModels` draws: a mesh with points and triangles.
+        guard meshes.contains(where: { mesh in
+            mesh.vertexCount > 0 && (mesh.submeshes ?? []).contains { ($0 as? MDLSubmesh)?.geometryType == .triangles }
+        }) else { return nil }
         // A USD time range alone doesn't mean there's a rigid track. In particular,
         // a skeletal animation need not move any mesh's global transform.
         let duration = asset.endTime - asset.startTime
@@ -145,8 +115,7 @@ nonisolated struct OrigamiModelExtent: Equatable {
                 return determinant.isFinite && determinant != 0 && pose != rest
             }
         }
-        return OrigamiModelExtent(low: SIMD3<Double>(low), high: SIMD3<Double>(high),
-                                  duration: moves ? duration : 0, unsupportedMotion: duration > 0 && !moves)
+        return OrigamiModelMotion(duration: moves ? duration : 0, unsupportedMotion: duration > 0 && !moves)
     }
 }
 
@@ -172,17 +141,22 @@ nonisolated enum OrigamiScene3DMath {
         turn(-degrees.x, axisX) * turn(degrees.y, axisY) * turn(-degrees.z, axisZ)
     }
 
-    /// DRQuaternionForModelOriginOrientation, indexed {+X, -X, +Y, -Y, +Z, -Z}; anything
-    /// else is +Y, no turn.
-    static func upAxis(_ index: Int) -> simd_double4x4 {
+    /// DRQuaternionForModelOriginOrientation, indexed {+X, -X, +Y, -Y, +Z, -Z}, as degrees
+    /// round X and round Z, of which at most one turns; anything else is +Y, no turn.
+    static func upAxisTurn(_ index: Int) -> (x: Double, z: Double) {
         switch index {
-        case 0: turn(90, axisZ)
-        case 1: turn(90, -axisZ)
-        case 3: turn(180, axisZ)
-        case 4: turn(90, -axisX)
-        case 5: turn(90, axisX)
-        default: matrix_identity_double4x4
+        case 0: (0, 90)
+        case 1: (0, -90)
+        case 3: (0, 180)
+        case 4: (-90, 0)
+        case 5: (90, 0)
+        default: (0, 0)
         }
+    }
+
+    static func upAxis(_ index: Int) -> simd_double4x4 {
+        let degrees = upAxisTurn(index)
+        return turn(degrees.x, axisX) * turn(degrees.z, axisZ)
     }
 
     /// DRApplyNodeDescriptorToNode: Position with Y negated, Rotation, per-axis Scale.
@@ -197,26 +171,33 @@ nonisolated enum OrigamiScene3DMath {
     }
 
     /// A placement as Tango's scene objects take it (`SceneMath.placement`): moved, turned
-    /// round Y, X then Z (so R = Ry·Rx·Rz), scaled along each axis. `exact` is false when the
-    /// matrix skews or mirrors, which no such placement can.
+    /// round Y, X then Z (so R = Ry·Rx·Rz), scaled along each axis, a negative scale
+    /// mirroring as the objects the import makes do (`SceneObject.mirrors`). `exact` is
+    /// false when the matrix skews, which no such placement can.
     struct Placement: Equatable {
         var position: SIMD3<Double>
         var rotation: SIMD3<Double>
         var scale: SIMD3<Double>
         var exact: Bool
-        var mirrored: Bool
-
-        var isUniform: Bool {
-            let top = max(scale.x, scale.y, scale.z), bottom = min(scale.x, scale.y, scale.z)
-            return top - bottom <= 1e-9 * max(1, top)
-        }
     }
 
-    static func placement(_ m: simd_double4x4) -> Placement {
+    static func isUniform(_ scale: SIMD3<Double>) -> Bool {
+        let top = max(scale.x, scale.y, scale.z), bottom = min(scale.x, scale.y, scale.z)
+        return top - bottom <= 1e-9 * max(1, abs(top))
+    }
+
+    /// `signs` says which axes a mirror is expected on, the signs of the Scale (and Scale
+    /// Factor) that made `m`, so the turn read back is the node's own; any mirror left over
+    /// goes on X.
+    static func placement(_ m: simd_double4x4, signs: SIMD3<Double> = .one) -> Placement {
         var columns = [m.columns.0, m.columns.1, m.columns.2].map { SIMD3($0.x, $0.y, $0.z) }
+        var flipped = (0..<3).map { signs[$0] < 0 }
+        for axis in 0..<3 where flipped[axis] { columns[axis] = -columns[axis] }
+        if simd_dot(simd_cross(columns[0], columns[1]), columns[2]) < 0 {
+            columns[0] = -columns[0]
+            flipped[0].toggle()
+        }
         let scale = columns.map { simd_length($0) }
-        let mirrored = simd_dot(simd_cross(columns[0], columns[1]), columns[2]) < 0
-        if mirrored { columns[0] = -columns[0] }
         let axes = (0..<3).map { scale[$0] > 1e-12 ? columns[$0] / scale[$0] : SIMD3<Double>.zero }
         // A collapsed axis (scale 0) leaves its direction free: any right-handed frame will do.
         let x = simd_length(axes[0]) > 0.5 ? axes[0] : axisX
@@ -238,8 +219,14 @@ nonisolated enum OrigamiScene3DMath {
             c = 0
         }
         let degrees = SIMD3(b, a, c) * (180 / .pi)
+        let signed = (0..<3).map { flipped[$0] ? -scale[$0] : scale[$0] }
         return Placement(position: clean(SIMD3(m.columns.3.x, m.columns.3.y, m.columns.3.z)), rotation: clean(degrees),
-                         scale: clean(SIMD3(scale[0], scale[1], scale[2])), exact: !skewed && !mirrored, mirrored: mirrored)
+                         scale: clean(SIMD3(signed[0], signed[1], signed[2])), exact: !skewed)
+    }
+
+    /// The signs of a Scale, for `placement(_:signs:)`.
+    static func signs(_ scale: SIMD3<Double>) -> SIMD3<Double> {
+        SIMD3(scale.x < 0 ? -1 : 1, scale.y < 0 ? -1 : 1, scale.z < 0 ? -1 : 1)
     }
 
     /// Rounding left by the matrix products, so a value Origami leaves at zero stays unstored.
@@ -250,13 +237,12 @@ nonisolated enum OrigamiScene3DMath {
     }
 
     /// Tango's orbit camera for Origami's free camera: the target is the point `distance`
-    /// ahead along the view, so Tango's eye stands where Origami's does. Origami's camera
-    /// angles are raw SceneKit space (DRQuaternionForCameraRotation: X·Y·Z, not negated).
+    /// ahead along the view, so Tango's eye stands where Origami's does, and Camera Roll
+    /// turns its level right onto Origami's. Origami's camera angles are raw SceneKit space
+    /// (DRQuaternionForCameraRotation: X·Y·Z, not negated).
     struct Camera {
         var values: [String: Value]
         var distance: Double
-        /// The turn round the view that Tango's level camera leaves out, in degrees.
-        var roll: Double
         var pitchClamped: Bool
         var fieldClamped: Bool
     }
@@ -267,7 +253,7 @@ nonisolated enum OrigamiScene3DMath {
     }
 
     static func camera(position: SIMD3<Double>, rotation: SIMD3<Double>, fieldOfView: Double,
-                       orthographic: Bool, size: Size2) -> Camera {
+                       orthographic: Bool, size: Size2, liveProjection: Bool) -> Camera {
         let q = cameraQuaternion(rotation)
         let forward = q.act(SIMD3(0, 0, -1)), right = q.act(axisX)
         let along = simd_dot(-position, forward), reach = simd_length(position)
@@ -276,7 +262,10 @@ nonisolated enum OrigamiScene3DMath {
         let ratio = long > 0 && short > 0 && long.isFinite ? short / long : 1
         var field: Double
         var fieldClamped = false
-        if orthographic {
+        if liveProjection {
+            // Keep the source units on the editable port until both mode and aspect are known.
+            field = fieldOfView
+        } else if orthographic {
             // SceneKit's orthographicScale is half the visible extent along the projection
             // direction, the longer side; Tango's half extent is tan(field/2)·distance across
             // the shorter side.
@@ -300,18 +289,20 @@ nonisolated enum OrigamiScene3DMath {
         let horizontal = (forward.x * forward.x + forward.z * forward.z).squareRoot()
         let yaw = horizontal > 1e-9 ? atan2(-forward.x, -forward.z) : atan2(-right.z, right.x)
         let pitch = asin(min(1, max(-1, -forward.y))) * 180 / .pi
-        let level = SIMD3(cos(yaw), 0, -sin(yaw))
-        let roll = atan2(simd_dot(simd_cross(level, right), forward), simd_dot(level, right)) * 180 / .pi
-        let values: [String: Value] = [
+        // SceneMath.cameraBasis: the level right turns toward the level up by the roll.
+        let level = SIMD3(cos(yaw), 0, -sin(yaw)), up = q.act(axisY)
+        let roll = atan2(-simd_dot(level, up), simd_dot(level, right)) * 180 / .pi
+        var values: [String: Value] = [
             "cameraYaw": .number(clean(yaw * 180 / .pi)), "cameraPitch": .number(clean(pitch)),
             "cameraDistance": .number(clean(distance)),
             "cameraTargetX": .number(clean(target.x)), "cameraTargetY": .number(clean(target.y)),
             "cameraTargetZ": .number(clean(target.z)),
-            "fieldOfView": .number(clean(field)), "cameraOrthographic": .bool(orthographic),
+            "fieldOfView": .number(liveProjection ? field : clean(field)), "cameraOrthographic": .bool(orthographic),
             // Origami adds no light of its own: the environment is the only light.
             "lightIntensity": .number(0),
         ]
-        return Camera(values: values, distance: distance, roll: clean(roll),
+        if clean(roll) != 0 { values["cameraRoll"] = .number(clean(roll)) }
+        return Camera(values: values, distance: distance,
                       pitchClamped: !orthographic && abs(pitch) > 89, fieldClamped: fieldClamped)
     }
 }
@@ -433,17 +424,15 @@ nonisolated extension OrigamiGraph {
             rotation = SIMD3(rotation.x.isFinite ? rotation.x : 0, rotation.y.isFinite ? rotation.y : 0, rotation.z.isFinite ? rotation.z : 0)
             let projection = scene3DNumber(port(Tag.projection), 0)
             let orthographic = min(max(projection.rounded(.towardZero), 0), 1) == 1
-            var size = layer.value(.size).sizeValue
-            if !(size.width > 0 && size.height > 0 && size.width.isFinite && size.height.isFinite) {
+            func isCabled(_ tag: UInt64) -> Bool { port(tag).map { cabled.contains($0.id) } ?? false }
+            let liveProjection = isCabled(Tag.fieldOfView) || isCabled(Tag.projection)
+            let size = layer.value(.size).sizeValue
+            if !liveProjection && !(size.width > 0 && size.height > 0 && size.width.isFinite && size.height.isFinite) {
                 warnings.append("“\(name)” has no fixed size, so its field of view was converted for a square view.")
-                size = Size2(width: 1, height: 1)
             }
             let camera = OrigamiScene3DMath.camera(position: position, rotation: rotation,
                                                    fieldOfView: scene3DNumber(port(Tag.fieldOfView), 60),
-                                                   orthographic: orthographic, size: size)
-            if abs(camera.roll) > 0.01 && !cabled.contains(port(Tag.cameraRotation)?.id ?? 0) {
-                warnings.append("The camera of 3D Scene “\(name)” is rolled \(camera.roll)°; Tango keeps scene cameras level, so it shows unrolled.")
-            }
+                                                   orthographic: orthographic, size: size, liveProjection: liveProjection)
             if camera.pitchClamped {
                 warnings.append("The camera of 3D Scene “\(name)” looks straight up or down; Tango tilts a perspective camera at most 89°.")
             }
@@ -456,20 +445,21 @@ nonisolated extension OrigamiGraph {
             values["environmentIntensity"] = .number(lighting ? intensity : 0)
             values["backdrop"] = .bool(lighting && scene3DBool(port(Tag.background), false))
             if case let .text(image)? = scene3DLiteral(port(Tag.image)), !image.isEmpty {
-                if image.lowercased().hasSuffix(".hdr") {
-                    values["environment"] = .text(image)
-                } else {
-                    warnings.append("The environment image of 3D Scene “\(name)” isn’t a Radiance .hdr file, so the scene stays lit by the Studio environment.")
-                }
+                // Keep the stored image underneath a cable, just like any other view input.
+                values["environment"] = .text(image)
             }
-            let near = port(Tag.near), far = port(Tag.far)
-            if scene3DNumber(near, 0) != 0 || scene3DNumber(far, 0) != 0 || cabled.contains(near?.id ?? 0) || cabled.contains(far?.id ?? 0) {
-                warnings.append("Tango clips scenes from 0.05 to 2,000 units from the camera; the Near and Far of “\(name)” were not applied.")
+            // Clipping (view_3d_layer.cpp, both 0.0): DRView3DLayer's zNear and zFar, which
+            // Camera Near and Camera Far read the same way (`SceneMath.clipRange`). Tango's eye
+            // stands where Origami's does, so the same distances along the view clip the same
+            // things; a non-finite literal is 0, as DRFiniteOrDefault reads it.
+            for (tag, input) in [(Tag.near, "cameraNear"), (Tag.far, "cameraFar")] {
+                let distance = scene3DNumber(port(tag), 0)
+                if distance != 0 { values[input] = .number(distance) }
             }
             layer.scene = SceneUse(objects: [], values: values)
+            if liveProjection { layer.scene?.longSideProjection = true }
             layers[id] = layer
-            scene3D.views[id] = OrigamiScene3D.View(distance: camera.distance, orthographic: orthographic,
-                                                    square: abs(size.width - size.height) < 1e-9)
+            scene3D.views[id] = OrigamiScene3D.View(distance: camera.distance)
         }
     }
 
@@ -490,7 +480,7 @@ nonisolated extension OrigamiGraph {
     /// other layer.
     mutating func scene3DContents(_ table: Int, id: UInt64, depth: Int, ids: [UInt64: UInt64]?) throws -> [Layer]? {
         guard patches[id]?.builtin == Self.view3DBuiltin, scene3D.views[id] != nil, layers[id]?.scene != nil else { return nil }
-        scene3D.stack.append(OrigamiScene3D.Context(view: id, parent: nil, pending: SIMD3(repeating: 1), opacity: 1))
+        scene3D.stack.append(OrigamiScene3D.Context(view: id, parent: nil, opacity: 1))
         let flat: [Layer]
         do {
             flat = try hierarchyChildren(table, depth: depth, ids: ids)
@@ -534,7 +524,8 @@ nonisolated extension OrigamiGraph {
         return []
     }
 
-    private func scene3DID(_ id: UInt64, _ suffix: String = "") -> String { "o" + String(id, radix: 36) + suffix }
+    // A suffix would be another base-36 digit: model 3's contents could capture object 120.
+    private func scene3DID(_ id: UInt64, _ role: String = "o") -> String { role + String(id, radix: 36) }
 
     private static func store(_ values: inout [String: Value], _ key: String, _ value: Double, _ standard: Double) {
         if abs(value - standard) > 1e-9 { values[key] = .number(value) }
@@ -552,43 +543,45 @@ nonisolated extension OrigamiGraph {
         store(&values, "z", position.z, 0)
     }
 
-    /// A model object's placement: uniform scales under Scale, others per axis.
+    /// A uniform scale under Scale, as Tango's own objects keep it; any other per axis,
+    /// negative where it mirrors.
+    private static func storeScale(_ values: inout [String: Value], _ scale: SIMD3<Double>) {
+        if OrigamiScene3DMath.isUniform(scale) {
+            store(&values, "scale", scale.x, 1)
+        } else {
+            store(&values, "scaleX", scale.x, 1)
+            store(&values, "scaleY", scale.y, 1)
+            store(&values, "scaleZ", scale.z, 1)
+        }
+    }
+
+    /// A model object's placement.
     private mutating func modelValues(_ placement: OrigamiScene3DMath.Placement, name: String) -> [String: Value] {
         var values: [String: Value] = [:]
         Self.storeMove(&values, placement.position)
         Self.storeTurn(&values, placement.rotation)
-        if placement.isUniform {
-            Self.store(&values, "scale", placement.scale.x, 1)
-        } else {
-            Self.store(&values, "scaleX", placement.scale.x, 1)
-            Self.store(&values, "scaleY", placement.scale.y, 1)
-            Self.store(&values, "scaleZ", placement.scale.z, 1)
-        }
-        if max(placement.scale.x, placement.scale.y, placement.scale.z) > 10_000 {
+        Self.storeScale(&values, placement.scale)
+        if simd_reduce_max(simd_abs(placement.scale)) > 10_000 {
             warnings.append("“\(name)” is scaled past what a Tango scene object holds (10,000) and shows smaller.")
         }
-        if placement.mirrored {
-            warnings.append("“\(name)” has a negative scale. Tango doesn’t mirror scene objects, so it shows unmirrored.")
-        } else if !placement.exact {
+        if !placement.exact {
             warnings.append("“\(name)” combines a non-uniform scale with a turn that a Tango scene object can’t skew; its shape was approximated.")
         }
         return values
     }
 
-    /// The file a model shows and how to undo Tango's fit of it, with its timeline.
+    /// The file a model shows and its timeline. Its size and origin need no reading: the
+    /// object keeps whichever file's own units.
     private mutating func modelFile(_ source: SourcePatch, id: UInt64, name: String, cabled: Set<UInt64>)
-        throws -> (asset: String?, extent: OrigamiModelExtent?)
+        throws -> (asset: String?, motion: OrigamiModelMotion?)
     {
         let port = scene3DPort(source, Tag.model)
         var asset: String?
         if let port, cabled.contains(port.id) {
+            // Another patch's file arrives at run time; only a holder's is known now.
             let sources = connections.filter { $0.2 == id && $0.3 == port.id }.map { $0.0 }
-            if let holder = sources.first, let held = scene3D.holders[holder] {
-                asset = held
-            } else {
-                warnings.append("The model of “\(name)” comes from a cable, so it shows fitted to one unit instead of at its own size.")
-                return (nil, nil)
-            }
+            guard let holder = sources.first, let held = scene3D.holders[holder] else { return (nil, nil) }
+            asset = held
         } else {
             asset = try scene3DModelName(port)
             if asset == nil { warnings.append("The model file of “\(name)” is not in the archive.") }
@@ -599,20 +592,22 @@ nonisolated extension OrigamiGraph {
             warnings.append("“\(name)” uses a Collada (.dae) model, which Tango’s scenes can’t draw. Convert it to USDZ and choose it in the Inspector.")
             return (asset, nil)
         }
-        if let known = scene3D.extents[asset] { return (asset, known) }
+        if let known = scene3D.motions[asset] { return (asset, known) }
         if !scene3D.unreadable.contains(asset), let data = assets[asset],
-           let extent = OrigamiModelExtent.measure(data, fileExtension: ext) {
-            scene3D.extents[asset] = extent
-            return (asset, extent)
+           let motion = OrigamiModelMotion.measure(data, fileExtension: ext) {
+            scene3D.motions[asset] = motion
+            return (asset, motion)
         }
         scene3D.unreadable.insert(asset)
-        warnings.append("The model of “\(name)” couldn’t be read here, so it shows fitted to one unit instead of at its own size.")
+        warnings.append("The model of “\(name)” couldn’t be read here, so nothing of it may show.")
         return (asset, nil)
     }
 
     /// Adds the objects one 3D Model or 3D Group becomes to its scene and returns where its
-    /// children go. Literal transforms fold into one object each; a cabled Position, Rotation
-    /// or Scale keeps Origami's order with groups whose inputs the cables drive.
+    /// children go. Literal transforms fold into one object each, or a group and its contents
+    /// when an uneven Scale holds a file turned off its axes; a cabled Position, Rotation or
+    /// Scale keeps Origami's order with groups whose inputs the cables drive, each axis of
+    /// Scale on its own.
     private mutating func placeScene3DNode(_ source: SourcePatch, id: UInt64, context: OrigamiScene3D.Context) throws -> OrigamiScene3D.Context {
         typealias M = OrigamiScene3DMath
         let name = scene3DName(source)
@@ -634,25 +629,30 @@ nonisolated extension OrigamiGraph {
         if scale.z == -10_000 { scale.z = scale.x }
         let opacity = min(max(scene3DNumber(port(Tag.opacity), 1), 0), 1)
         let enabled = scene3DBool(port(Tag.enable), true)
-        if scene3DBool(port(Tag.setup), false) || isCabled(Tag.setup) {
-            warnings.append("The Setup axis guide of “\(name)” isn’t drawn in Tango.")
-        }
+        let setupOn = scene3DBool(port(Tag.setup), false)
+        // The guide stands at the node, so a model that shows or may show one keeps its
+        // node as a group of its own, with the file's contents inside.
+        let setupWanted = setupOn || isCabled(Tag.setup)
 
         var contents = matrix_identity_double4x4
         var asset: String?
         var duration = 0.0
+        // DRApplyModelDescriptorToNode reapplies the setup stage on every update, so a
+        // cabled Offset, Orientation, Scale Factor or Up Axis keeps it as groups it drives.
+        let setupLive = model && [Tag.offset, Tag.orientation, Tag.scaleFactor, Tag.upAxis].contains(where: isCabled)
+        var offset = SIMD3<Double>.zero, orientation = SIMD3<Double>.zero, factor = 1.0, up = 2
         if model {
-            let offset = try finite(scene3DVector(port(Tag.offset)), 0)
-            let orientation = try finite(scene3DVector(port(Tag.orientation)), 0)
-            let factor = scene3DNumber(port(Tag.scaleFactor), 1)
-            let up = Int(exactly: scene3DNumber(port(Tag.upAxis), 2).rounded(.towardZero)) ?? 2
+            offset = try finite(scene3DVector(port(Tag.offset)), 0)
+            orientation = try finite(scene3DVector(port(Tag.orientation)), 0)
+            factor = scene3DNumber(port(Tag.scaleFactor), 1)
+            // floatToInteger, as the engine stores the layer's Integer.
+            up = OrigamiAnimation.integer(scene3DNumber(port(Tag.upAxis), 2))
             contents = M.contents(offset: offset, orientation: orientation, scaleFactor: factor, upAxis: up)
             let file = try modelFile(source, id: id, name: name, cabled: cabled)
             asset = file.asset
-            if let extent = file.extent {
-                contents = contents * extent.unfitting
-                duration = extent.duration
-                if extent.unsupportedMotion {
+            if let motion = file.motion {
+                duration = motion.duration
+                if motion.unsupportedMotion {
                     warnings.append("“\(name)” has a timeline but no rigid motion Tango can sample. Tango doesn’t animate bones or deform meshes.")
                 }
             }
@@ -661,93 +661,163 @@ nonisolated extension OrigamiGraph {
             }
         }
 
+        // DRApplyNodeDescriptorToNode and DRApplyModelDescriptorToNode keep the sign of
+        // Scale and Scale Factor: a negative one mirrors.
+        let scaleSigns = M.signs(scale), factorSigns = M.signs(SIMD3(repeating: factor))
         let view = context.view
         let live = isCabled(Tag.position) || isCabled(Tag.rotation) || isCabled(Tag.scale)
         let base = scene3DID(id)
         var objects: [SceneObject] = []
         var record = OrigamiScene3D.Placed(view: view, top: base, position: base, pitch: base, turn: base, scale: base,
-                                           model: nil, opacityFactor: context.opacity, live: live, duration: duration)
-        var next = OrigamiScene3D.Context(view: view, parent: base, pending: SIMD3(repeating: 1), opacity: context.opacity * opacity)
-        let pending = M.stretch(context.pending)
+                                           model: nil, parentGroup: context.group, opacityFactor: context.opacity,
+                                           opacity: opacity, live: live, duration: duration, guide: base)
+        var next = OrigamiScene3D.Context(view: view, parent: base, opacity: context.opacity * opacity, group: id)
 
-        if !live {
-            if model {
-                let placement = M.placement(pending * M.node(position: position, rotation: rotation, scale: scale) * contents)
-                var values = modelValues(placement, name: name)
-                Self.store(&values, "opacity", context.opacity * opacity, 1)
-                objects.append(SceneObject(id: base, name: name, shape: .model, model: asset, parentID: context.parent, values: values))
-                record.model = base
-            } else {
-                let placement = M.placement(pending * M.node(position: position, rotation: rotation, scale: scale))
+        /// The model object, in its file's own units whichever file it shows.
+        func contentsObject(_ objectID: String, named label: String, parent: String?, _ values: [String: Value]) -> SceneObject {
+            SceneObject(id: objectID, name: label, shape: .model, model: asset, parentID: parent, values: values, fileUnits: true)
+        }
+
+        /// The setup stage under the node's innermost object: a group for each part a cable
+        /// drives, literals folded into their neighbours, then the model in the file's units.
+        func setupStage(under node: String) {
+            var parent = node
+            func group(_ suffix: String, _ label: String, _ values: [String: Value]) -> String {
+                let groupID = scene3DID(id, suffix)
+                objects.append(SceneObject(id: groupID, name: "\(name) \(label)", shape: .group, parentID: parent, values: values))
+                parent = groupID
+                return groupID
+            }
+            func turned(_ matrix: simd_double4x4) -> [String: Value]? {
                 var values: [String: Value] = [:]
-                Self.storeMove(&values, placement.position)
-                Self.storeTurn(&values, placement.rotation)
-                if placement.isUniform {
-                    Self.store(&values, "scale", placement.scale.x, 1)
+                Self.storeTurn(&values, M.placement(matrix).rotation)
+                return values.isEmpty ? nil : values
+            }
+            let upTurn = M.upAxisTurn(up)
+            var upValues: [String: Value] = [:]
+            Self.store(&upValues, "rotationX", upTurn.x, 0)
+            Self.store(&upValues, "rotationZ", upTurn.z, 0)
+            if isCabled(Tag.orientation) {
+                var pitch: [String: Value] = [:], turn: [String: Value] = [:]
+                Self.store(&pitch, "rotationX", -orientation.x, 0)
+                Self.store(&turn, "rotationY", orientation.y, 0)
+                Self.store(&turn, "rotationZ", -orientation.z, 0)
+                record.setupPitch = group("r", "Orientation", pitch)
+                record.setupTurn = group("q", "Orientation Turn", turn)
+                if isCabled(Tag.upAxis) || !upValues.isEmpty { record.setupUp = group("u", "Up Axis", upValues) }
+            } else if isCabled(Tag.upAxis) {
+                if let values = turned(M.rotation(orientation)) { _ = group("r", "Orientation", values) }
+                record.setupUp = group("u", "Up Axis", upValues)
+            } else if let values = turned(M.rotation(orientation) * M.upAxis(up)) {
+                _ = group("r", "Orientation", values)
+            }
+            let flipped = SIMD3(offset.x, -offset.y, offset.z)
+            var file = matrix_identity_double4x4
+            if isCabled(Tag.offset) || isCabled(Tag.scaleFactor) {
+                var values: [String: Value] = [:]
+                Self.storeMove(&values, flipped)
+                Self.store(&values, "scale", factor, 1)
+                record.setupOffset = group("f", "Offset", values)
+            } else {
+                file = M.move(flipped) * M.stretch(SIMD3(repeating: factor))
+            }
+            let contentsID = scene3DID(id, "c")
+            var values = modelValues(M.placement(file, signs: factorSigns), name: name)
+            Self.store(&values, "opacity", context.opacity * opacity, 1)
+            objects.append(contentsObject(contentsID, named: "\(name) Contents", parent: parent, values))
+            record.model = contentsID
+        }
+
+        if !live && setupLive {
+            // The node alone, as SceneKit holds it; the setup stage goes inside.
+            let holder = M.placement(M.node(position: position, rotation: rotation, scale: scale), signs: scaleSigns)
+            var values: [String: Value] = [:]
+            Self.storeMove(&values, holder.position)
+            Self.storeTurn(&values, holder.rotation)
+            Self.storeScale(&values, holder.scale)
+            objects.append(SceneObject(id: base, name: name, shape: .group, parentID: context.parent, values: values))
+            setupStage(under: base)
+        } else if !live {
+            let node = M.node(position: position, rotation: rotation, scale: scale)
+            let holder = M.placement(node, signs: scaleSigns)
+            if model {
+                let placement = M.placement(node * contents, signs: scaleSigns * factorSigns)
+                if (!placement.exact && holder.exact) || setupWanted {
+                    // A non-uniform Scale round a file turned off its axes would skew one
+                    // object, and a Setup guide stands at the node, not at the file: a group
+                    // holds the node and the model its contents, as in SceneKit.
+                    var values: [String: Value] = [:]
+                    Self.storeMove(&values, holder.position)
+                    Self.storeTurn(&values, holder.rotation)
+                    Self.storeScale(&values, holder.scale)
+                    objects.append(SceneObject(id: base, name: name, shape: .group, parentID: context.parent, values: values))
+                    let contentsID = scene3DID(id, "c")
+                    var inner = modelValues(M.placement(contents, signs: factorSigns), name: name)
+                    Self.store(&inner, "opacity", context.opacity * opacity, 1)
+                    objects.append(contentsObject(contentsID, named: "\(name) Contents", parent: base, inner))
+                    record.model = contentsID
                 } else {
-                    next.pending = placement.scale
+                    var values = modelValues(placement, name: name)
+                    Self.store(&values, "opacity", context.opacity * opacity, 1)
+                    objects.append(contentsObject(base, named: name, parent: context.parent, values))
+                    record.model = base
                 }
-                if placement.mirrored {
-                    warnings.append("“\(name)” has a negative scale. Tango doesn’t mirror scene objects, so it shows unmirrored.")
-                } else if !placement.exact {
-                    warnings.append("“\(name)” combines a non-uniform scale with a turn that a Tango scene group can’t skew; its shape was approximated.")
-                }
+            } else {
+                // Moved, turned and scaled along its own axes: a group holds every such node.
+                var values: [String: Value] = [:]
+                Self.storeMove(&values, holder.position)
+                Self.storeTurn(&values, holder.rotation)
+                Self.storeScale(&values, holder.scale)
                 objects.append(SceneObject(id: base, name: name, shape: .group, parentID: context.parent, values: values))
             }
         } else {
-            if context.pending != SIMD3(repeating: 1) {
-                warnings.append("“\(name)” is cabled inside a 3D Group with a non-uniform scale; that scale isn’t applied to it.")
-            }
             // The group that moves, then, with a cabled Rotation, a second one that keeps
-            // Origami's X·Y·Z order: Tango turns an object round Y outermost.
+            // Origami's X·Y·Z order: Tango turns an object round Y outermost. The innermost
+            // one scales along each axis, from the literal or from the Scale cable.
             let flipped = SIMD3(position.x, -position.y, position.z)
             var outer: [String: Value] = [:]
             Self.storeMove(&outer, flipped)
             var innermost = base
             let split = isCabled(Tag.rotation)
-            var sigma = scale.x
-            var innerPending = SIMD3<Double>(repeating: 1)
-            if isCabled(Tag.scale) {
-                warnings.append("The cabled Scale of “\(name)” drives all three axes from its X.")
-            } else if !(abs(scale.x - scale.y) <= 1e-9 && abs(scale.x - scale.z) <= 1e-9) {
-                sigma = 1
-                innerPending = scale
-            }
-            if sigma < 0 {
-                warnings.append("“\(name)” has a negative scale. Tango doesn’t mirror scene objects, so it shows unmirrored.")
-                sigma = abs(sigma)
-            }
             if split {
                 Self.store(&outer, "rotationX", -rotation.x, 0)
                 let turnID = scene3DID(id, "t")
                 var inner: [String: Value] = [:]
                 Self.store(&inner, "rotationY", rotation.y, 0)
                 Self.store(&inner, "rotationZ", -rotation.z, 0)
-                Self.store(&inner, "scale", sigma, 1)
+                Self.storeScale(&inner, scale)
                 objects.append(SceneObject(id: base, name: name, shape: .group, parentID: context.parent, values: outer))
                 objects.append(SceneObject(id: turnID, name: "\(name) Turn", shape: .group, parentID: base, values: inner))
                 innermost = turnID
                 record.turn = turnID
                 record.scale = turnID
+                record.guide = turnID
             } else {
                 Self.storeTurn(&outer, M.placement(M.rotation(rotation)).rotation)
-                Self.store(&outer, "scale", sigma, 1)
+                Self.storeScale(&outer, scale)
                 objects.append(SceneObject(id: base, name: name, shape: .group, parentID: context.parent, values: outer))
             }
             next.parent = innermost
-            next.pending = innerPending
-            if model {
+            if setupLive {
+                setupStage(under: innermost)
+            } else if model {
                 let contentsID = scene3DID(id, "c")
-                let placement = M.placement(M.stretch(innerPending) * contents)
+                let placement = M.placement(contents, signs: factorSigns)
                 var values = modelValues(placement, name: name)
                 Self.store(&values, "opacity", context.opacity * opacity, 1)
-                objects.append(SceneObject(id: contentsID, name: "\(name) Contents", shape: .model, model: asset,
-                                           parentID: innermost, values: values))
+                objects.append(contentsObject(contentsID, named: "\(name) Contents", parent: innermost, values))
                 record.model = contentsID
             }
         }
+        // Each object stands for a SceneKit node or part of one, whose Scale (and the
+        // contents' Scale Factor), stored or cabled, mirrors where it is negative.
+        for index in objects.indices { objects[index].mirrors = true }
         if !enabled, let index = objects.firstIndex(where: { $0.id == record.top }) {
             objects[index].values["visible"] = .bool(false)
+        }
+        if setupOn, let index = objects.firstIndex(where: { $0.id == record.guide }) {
+            // Kept under a cable too, as any stored input is.
+            objects[index].values["setup"] = .bool(true)
         }
         layers[view]?.scene?.objects += objects
         scene3D.placed[id] = record
@@ -762,10 +832,11 @@ nonisolated extension OrigamiGraph {
         return PortRef(node: node.id, port: object.map { SceneUse.portID(object: $0, input) } ?? SceneUse.portID(input))
     }
 
-    private mutating func scene3DAdapter(_ kind: String, at origin: Point2, _ index: inout Int,
-                                         inputs: [String: Value] = [:], valueType: PortType? = nil) -> PatchNode {
+    private mutating func scene3DAdapter(_ kind: String, at origin: Point2, _ index: inout Int, name: String? = nil,
+                                         inputs: [String: Value] = [:], valueType: PortType? = nil,
+                                         inputCount: Int? = nil) -> PatchNode {
         let node = PatchNode(kind: kind, position: Point2(x: origin.x - 320, y: origin.y + Double(index) * 96),
-                             inputs: inputs, valueType: valueType)
+                             name: name, inputs: inputs, valueType: valueType, inputCount: inputCount)
         index += 1
         generated.append(node)
         return node
@@ -781,15 +852,17 @@ nonisolated extension OrigamiGraph {
             nodes[id]?.scene = layers[id]?.scene?.entries
             connectScene3DCamera(id, cables: &cables)
         }
+        // Parents precede children. Share each live group's cumulative opacity among
+        // its descendants; literal-only paths stay folded into the scene as before.
+        var groupOpacities: [UInt64: PortRef] = [:]
         for id in scene3D.order {
             guard let source = patches[id], let record = scene3D.placed[id] else { continue }
-            connectScene3DNode(source, id: id, record: record, cables: &cables)
+            connectScene3DNode(source, id: id, record: record, groupOpacities: &groupOpacities, cables: &cables)
         }
     }
 
     private mutating func connectScene3DCamera(_ id: UInt64, cables: inout [Connection]) {
         guard let source = patches[id], let view = scene3D.views[id], let node = nodes[id] else { return }
-        let name = layers[id]?.name ?? scene3DName(source)
         let cabled = scene3DCabled(id)
         func port(_ tag: UInt64) -> SourcePort? { scene3DPort(source, tag) }
         func cabledPort(_ tag: UInt64) -> SourcePort? { port(tag).flatMap { cabled.contains($0.id) ? $0 : nil } }
@@ -814,7 +887,28 @@ nonisolated extension OrigamiGraph {
             if let positionPort { routedInputs[id, default: [:]][positionPort.id] = PortRef(node: hub.id, port: "a") }
             if let rotationPort {
                 routedInputs[id, default: [:]][rotationPort.id] = PortRef(node: split.id, port: "vector")
-                warnings.append("The cabled camera Rotation of 3D Scene “\(name)” turns pitch and yaw only; Tango keeps scene cameras level.")
+                // The roll `OrigamiScene3DMath.camera` finds, from the angles alone: with
+                // R = Rx(X)·Ry(Y)·Rz(Z), the level right and up carry Origami's right at
+                // cos X·cos Z − sin X·sin Y·sin Z and cos X·sin Z + sin X·sin Y·cos Z, so the
+                // roll is Z plus the angle of (cos X, sin X·sin Y).
+                let sinX = scene3DAdapter("origamiSine", at: origin, &index)
+                let sinY = scene3DAdapter("origamiSine", at: origin, &index)
+                let cosX = scene3DAdapter("origamiCosine", at: origin, &index)
+                let lean = scene3DAdapter("multiply", at: origin, &index)
+                let angle = scene3DAdapter("origamiArctangent", at: origin, &index)
+                let roll = scene3DAdapter("add", at: origin, &index)
+                cables += [
+                    Connection(from: .init(node: split.id, port: "x"), to: .init(node: sinX.id, port: "angle")),
+                    Connection(from: .init(node: split.id, port: "y"), to: .init(node: sinY.id, port: "angle")),
+                    Connection(from: .init(node: split.id, port: "x"), to: .init(node: cosX.id, port: "angle")),
+                    Connection(from: .init(node: sinX.id, port: "sine"), to: .init(node: lean.id, port: "a")),
+                    Connection(from: .init(node: sinY.id, port: "sine"), to: .init(node: lean.id, port: "b")),
+                    Connection(from: .init(node: lean.id, port: "result"), to: .init(node: angle.id, port: "y")),
+                    Connection(from: .init(node: cosX.id, port: "cosine"), to: .init(node: angle.id, port: "x")),
+                    Connection(from: .init(node: angle.id, port: "angle"), to: .init(node: roll.id, port: "a")),
+                    Connection(from: .init(node: split.id, port: "z"), to: .init(node: roll.id, port: "b")),
+                    Connection(from: .init(node: roll.id, port: "result"), to: scenePort("cameraRoll")),
+                ]
             }
             cables += [
                 Connection(from: .init(node: split.id, port: "y"), to: .init(node: yaw.id, port: "y")),
@@ -834,18 +928,20 @@ nonisolated extension OrigamiGraph {
             ]
         }
         if let field = cabledPort(Tag.fieldOfView) {
-            if view.square && !view.orthographic {
-                routedInputs[id, default: [:]][field.id] = scenePort("fieldOfView")
-            } else {
-                warnings.append("The cabled Field of View of 3D Scene “\(name)” was not connected: Tango measures it across the shorter side, so it only matches in a square perspective view.")
-            }
+            routedInputs[id, default: [:]][field.id] = scenePort("fieldOfView")
+        }
+        for (tag, input) in [(Tag.near, "cameraNear"), (Tag.far, "cameraFar")] {
+            if let clip = cabledPort(tag) { routedInputs[id, default: [:]][clip.id] = scenePort(input) }
         }
         if let projection = cabledPort(Tag.projection) {
-            routedInputs[id, default: [:]][projection.id] = scenePort("cameraOrthographic")
-            warnings.append("The field of view of 3D Scene “\(name)” was converted for its \(view.orthographic ? "orthographic" : "perspective") camera; a cabled Projection frames the other mode differently.")
+            // Origami truncates and clamps the projection index; a negative or fractional
+            // value below one is still perspective, unlike a number coerced to Bool.
+            let mode = scene3DAdapter("greaterEqual", at: origin, &index, inputs: ["b": .number(1)])
+            routedInputs[id, default: [:]][projection.id] = PortRef(node: mode.id, port: "a")
+            cables.append(Connection(from: .init(node: mode.id, port: "result"), to: scenePort("cameraOrthographic")))
         }
-        if cabledPort(Tag.image) != nil {
-            warnings.append("The cabled environment Image of 3D Scene “\(name)” was not connected.")
+        if let image = cabledPort(Tag.image) {
+            routedInputs[id, default: [:]][image.id] = scenePort("environment")
         }
         let lighting = cabledPort(Tag.lighting), intensity = cabledPort(Tag.intensity), background = cabledPort(Tag.background)
         if lighting != nil || intensity != nil || background != nil {
@@ -867,7 +963,8 @@ nonisolated extension OrigamiGraph {
         }
     }
 
-    private mutating func connectScene3DNode(_ source: SourcePatch, id: UInt64, record: OrigamiScene3D.Placed, cables: inout [Connection]) {
+    private mutating func connectScene3DNode(_ source: SourcePatch, id: UInt64, record: OrigamiScene3D.Placed,
+                                             groupOpacities: inout [UInt64: PortRef], cables: inout [Connection]) {
         let name = scene3DName(source)
         let cabled = scene3DCabled(id)
         let view = record.view
@@ -887,47 +984,112 @@ nonisolated extension OrigamiGraph {
             cables.append(Connection(from: PortRef(node: flip.id, port: "result"), to: to))
         }
 
+        /// Origami's Y-down Position or Offset onto an object's x, y and z.
+        func moveCable(_ port: SourcePort, _ object: String) {
+            let split = scene3DAdapter("split3D", at: origin, &index)
+            route(port, PortRef(node: split.id, port: "vector"))
+            if let x = target(object, "x") { cables.append(Connection(from: .init(node: split.id, port: "x"), to: x)) }
+            negated(.init(node: split.id, port: "y"), into: target(object, "y"))
+            if let z = target(object, "z") { cables.append(Connection(from: .init(node: split.id, port: "z"), to: z)) }
+        }
+        /// DRQuaternionForRotation's X·Y·Z onto a pitch group and the turn group inside it.
+        func turnCable(_ port: SourcePort, pitch: String, turn: String) {
+            let split = scene3DAdapter("split3D", at: origin, &index)
+            route(port, PortRef(node: split.id, port: "vector"))
+            negated(.init(node: split.id, port: "x"), into: target(pitch, "rotationX"))
+            if let y = target(turn, "rotationY") { cables.append(Connection(from: .init(node: split.id, port: "y"), to: y)) }
+            negated(.init(node: split.id, port: "z"), into: target(turn, "rotationZ"))
+        }
+
         if let enable = cabledPort(Tag.enable) { route(enable, target(record.top, "visible")) }
+        if let setup = cabledPort(Tag.setup) { route(setup, target(record.guide, "setup")) }
         if record.live {
-            if let position = cabledPort(Tag.position) {
-                let split = scene3DAdapter("split3D", at: origin, &index)
-                route(position, PortRef(node: split.id, port: "vector"))
-                if let x = target(record.position, "x") { cables.append(Connection(from: .init(node: split.id, port: "x"), to: x)) }
-                negated(.init(node: split.id, port: "y"), into: target(record.position, "y"))
-                if let z = target(record.position, "z") { cables.append(Connection(from: .init(node: split.id, port: "z"), to: z)) }
-            }
-            if let rotation = cabledPort(Tag.rotation) {
-                let split = scene3DAdapter("split3D", at: origin, &index)
-                route(rotation, PortRef(node: split.id, port: "vector"))
-                negated(.init(node: split.id, port: "x"), into: target(record.pitch, "rotationX"))
-                if let y = target(record.turn, "rotationY") { cables.append(Connection(from: .init(node: split.id, port: "y"), to: y)) }
-                negated(.init(node: split.id, port: "z"), into: target(record.turn, "rotationZ"))
-            }
+            if let position = cabledPort(Tag.position) { moveCable(position, record.position) }
+            if let rotation = cabledPort(Tag.rotation) { turnCable(rotation, pitch: record.pitch, turn: record.turn) }
             if let scale = cabledPort(Tag.scale) {
-                let split = scene3DAdapter("split3D", at: origin, &index)
-                route(scale, PortRef(node: split.id, port: "vector"))
-                if let uniform = target(record.scale, "scale") {
-                    cables.append(Connection(from: .init(node: split.id, port: "x"), to: uniform))
+                let axes = ["scaleX", "scaleY", "scaleZ"].map { target(record.scale, $0) }
+                let source = connections.first { $0.2 == id && $0.3 == scale.id }
+                    .flatMap { link in patches[link.0]?.outputs.first { $0.id == link.1 } }
+                if let type = source?.type, [0, 5, 6].contains(type) {
+                    // A FLOAT, BOOLEAN or INTEGER read as a VEC3 is the same on every axis.
+                    let each = scene3DAdapter("value", at: origin, &index, inputs: ["value": .number(1)], valueType: .number)
+                    route(scale, PortRef(node: each.id, port: "value"))
+                    for to in axes.compactMap({ $0 }) {
+                        cables.append(Connection(from: .init(node: each.id, port: "value"), to: to))
+                    }
+                } else {
+                    let split = scene3DAdapter("split3D", at: origin, &index)
+                    route(scale, PortRef(node: split.id, port: "vector"))
+                    let x = PortRef(node: split.id, port: "x")
+                    if let to = axes[0] { cables.append(Connection(from: x, to: to)) }
+                    for (axis, to) in zip(["y", "z"], axes.dropFirst()) {
+                        guard let to else { continue }
+                        // resolveVectorDependency: the Scale port's Auto (-10000) on Y and Z
+                        // follows X in whatever reaches it.
+                        let own = PortRef(node: split.id, port: axis)
+                        let auto = scene3DAdapter("equal", at: origin, &index, inputs: ["b": .number(-10_000)])
+                        let pick = scene3DAdapter("if", at: origin, &index, valueType: .number)
+                        cables += [
+                            Connection(from: own, to: .init(node: auto.id, port: "a")),
+                            Connection(from: .init(node: auto.id, port: "result"), to: .init(node: pick.id, port: "condition")),
+                            Connection(from: x, to: .init(node: pick.id, port: "then")),
+                            Connection(from: own, to: .init(node: pick.id, port: "else")),
+                            Connection(from: .init(node: pick.id, port: "value"), to: to),
+                        ]
+                    }
                 }
             }
         }
-        if let opacity = cabledPort(Tag.opacity) {
-            if let model = record.model {
-                if abs(record.opacityFactor - 1) < 1e-12 {
-                    route(opacity, target(model, "opacity"))
-                } else if let to = target(model, "opacity") {
-                    let product = scene3DAdapter("multiply", at: origin, &index, inputs: ["b": .number(record.opacityFactor)])
-                    route(opacity, PortRef(node: product.id, port: "a"))
-                    cables.append(Connection(from: .init(node: product.id, port: "result"), to: to))
-                }
+        let inherited = record.parentGroup.flatMap { groupOpacities[$0] }
+        let opacity = cabledPort(Tag.opacity)
+        if let model = record.model, inherited == nil, record.opacityFactor == 1, let opacity {
+            route(opacity, target(model, "opacity"))
+        } else if inherited != nil || opacity != nil {
+            // SceneKit clamps each node before multiplication. A cable replaces the
+            // local stored value, not the product of the stored ancestors.
+            var output: PortRef?
+            if let opacity {
+                let clamp = scene3DAdapter("clamp", at: origin, &index, inputs: ["value": .number(record.opacity)])
+                route(opacity, PortRef(node: clamp.id, port: "value"))
+                output = PortRef(node: clamp.id, port: "result")
+            }
+            if inherited != nil || record.opacityFactor != 1 {
+                let product = scene3DAdapter("multiply", at: origin, &index,
+                                             inputs: ["a": .number(record.opacity), "b": .number(record.opacityFactor)])
+                if let output { cables.append(Connection(from: output, to: .init(node: product.id, port: "a"))) }
+                if let inherited { cables.append(Connection(from: inherited, to: .init(node: product.id, port: "b"))) }
+                output = PortRef(node: product.id, port: "result")
+            }
+            if let model = record.model, let output, let to = target(model, "opacity") {
+                cables.append(Connection(from: output, to: to))
             } else {
-                warnings.append("The cabled Opacity of 3D Group “\(name)” was not connected: Tango’s scene groups have no opacity.")
+                groupOpacities[id] = output
             }
         }
         guard let model = record.model else { return }
         if let file = cabledPort(Tag.model) { route(file, target(model, "model")) }
-        if [Tag.setup, Tag.offset, Tag.orientation, Tag.scaleFactor, Tag.upAxis].contains(where: { cabledPort($0) != nil }) {
-            warnings.append("Setup inputs of “\(name)” were applied once at import; their cables were not connected.")
+        if let offset = cabledPort(Tag.offset), let group = record.setupOffset { moveCable(offset, group) }
+        if let factor = cabledPort(Tag.scaleFactor), let group = record.setupOffset { route(factor, target(group, "scale")) }
+        if let orientation = cabledPort(Tag.orientation), let pitch = record.setupPitch, let turn = record.setupTurn {
+            turnCable(orientation, pitch: pitch, turn: turn)
+        }
+        if let upAxis = cabledPort(Tag.upAxis), let group = record.setupUp {
+            // Convert before shifting so values in (-1, 0) still select +X. The two end
+            // slots catch out-of-range indices when Option Picker clamps them to either end.
+            let axis = scene3DAdapter("origamiValueIndex", at: origin, &index, name: "\(name) Up Axis",
+                                      inputs: ["value": .number(scene3DNumber(port(Tag.upAxis), 2))])
+            route(upAxis, .init(node: axis.id, port: "value"))
+            let option = scene3DAdapter("add", at: origin, &index, inputs: ["b": .number(1)])
+            cables.append(Connection(from: .init(node: axis.id, port: "value"), to: .init(node: option.id, port: "a")))
+            let turns = (-1...6).map { OrigamiScene3DMath.upAxisTurn($0) }
+            for (input, degrees) in [("rotationX", turns.map { $0.x }), ("rotationZ", turns.map { $0.z })] {
+                var slots: [String: Value] = [:]
+                for (slot, degree) in degrees.enumerated() { slots["value\(slot)"] = .number(degree) }
+                let picker = scene3DAdapter("origamiOptionPicker", at: origin, &index, inputs: slots, valueType: .number,
+                                            inputCount: degrees.count)
+                cables.append(Connection(from: .init(node: option.id, port: "result"), to: .init(node: picker.id, port: "option")))
+                if let to = target(group, input) { cables.append(Connection(from: .init(node: picker.id, port: "value"), to: to)) }
+            }
         }
         guard record.duration > 0, let progress = target(model, "animationProgress") else {
             if [Tag.play, Tag.loop, Tag.rate, Tag.scrub, Tag.scrubTime].contains(where: { cabledPort($0) != nil })

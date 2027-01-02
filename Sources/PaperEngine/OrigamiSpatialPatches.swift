@@ -33,15 +33,25 @@ package struct OrigamiCornerRadii {
     }
 }
 
-/// Origami Layer Info's Scale: a VEC3 as X, Y, Z, in which a Y or Z of -10000 follows X.
+/// Origami's layer Scale (LayerPorts::Scale) and Layer Info's report of it: a VEC3 as X, Y,
+/// Z, in which a Y or Z of -10000 follows X.
 package enum OrigamiLayerScale {
     /// What it reports with no layer to read (LayerDefaults::SCALE): the follow markers kept.
-    package static let fallback: Value = .array([.number(1), .number(-10000), .number(-10000)])
+    package static let fallback: Value = .array([.number(1), .number(auto), .number(auto)])
 
-    /// A drawn layer's scale with the axes that follow X filled in. Tango draws one scale
-    /// on every axis.
-    package static func drawn(_ scale: Double) -> Value {
-        .array([.number(scale), .number(scale), .number(scale)])
+    /// The Scale port's TypeInfo::AutoSentinelValue: an axis holding it follows X.
+    package static let auto = -10000.0
+
+    /// Whether an axis holds the auto marker, compared as `FloatsEqual` does in
+    /// `_resolveSingleComponentFromDependencyVector`.
+    package static func isAuto(_ axis: Double) -> Bool {
+        let difference = abs(axis - auto)
+        return difference < .ulpOfOne * abs(axis + auto) || difference < .leastNormalMagnitude
+    }
+
+    /// A drawn layer's scale with the axes that follow X filled in (`ResolvedLayer.scaleAxes`).
+    package static func drawn(_ axes: SIMD3<Double>) -> Value {
+        .array([.number(axes.x), .number(axes.y), .number(axes.z)])
     }
 }
 
@@ -208,6 +218,21 @@ public enum OrigamiSpatialConversion {
         return [.array([.number(position.x.clampedFinite), .number(position.y.clampedFinite),
                         .number(position.z.clampedFinite)]), .bool(false)]
     }
+    /// A Map View measures its own basis in each copy. Unlike a standalone Convert
+    /// Position (which always targets copy zero), the destination is the repeated end.
+    static func mapProbeRows(_ inputs: [[Value]], layer: LayerID, copy: Int?, in root: ResolvedLayer) -> [[Value]] {
+        guard !inputs.contains(where: \.isEmpty) else { return [] }
+        let screen = Target(steps: [], width: root.size.width, height: root.size.height)
+        let matches = resolve(fromID: layer, toID: nil, in: root)
+        let count = max(inputs.map(\.count).max() ?? 1, copy == nil ? (matches.maxInstance ?? 0) + 1 : 1)
+        return (0..<count).map { row in
+            guard let target = matches.byInstance[copy ?? row] else {
+                return [.array([.number(0), .number(0), .number(0)]), .bool(true)]
+            }
+            return convert(inputs.map { $0[row % $0.count] }, from: screen, to: target, screenWidth: root.size.width)
+        }
+    }
+
     /// One row per repetition of the `from` layer, or per input loop, as Origami's
     /// Convert Position patch does. On the first frame there is no laid-out tree yet,
     /// so every row reports the error and a zero position.

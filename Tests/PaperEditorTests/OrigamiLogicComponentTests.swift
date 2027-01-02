@@ -484,6 +484,14 @@ import PaperEngine
         let (document, warnings, graph, _) = try load(b.data)
         #expect(warnings.filter { $0.contains("no matching component definition") }.count == 1)
         #expect(warnings.contains { $0.contains("“absent” has no matching") })
+        // Two versions of the same library main reuse every local ID, including the root.
+        let insideRoot = try #require(graph.nodes[20]?.origamiOrigin)
+        let repeatedRoot = try #require(graph.nodes[30]?.origamiOrigin)
+        #expect(insideRoot.path == [20, 130])
+        #expect(repeatedRoot.path == [30, 130])
+        #expect(insideRoot.localPath == [130] && repeatedRoot.localPath == [130])
+        #expect(insideRoot.definition != nil && repeatedRoot.definition != nil)
+        #expect(insideRoot.definition != repeatedRoot.definition)
         #expect(!warnings.contains { $0.contains("connection") })
         let runtime = Runtime(document: document)
         runtime.tick(dt: 0)
@@ -1006,6 +1014,9 @@ import PaperEngine
             #expect(trace.components[id] == nil)
         }
         let products = trace.paths.filter { $0.value.last == 1020 }
+        let square = try #require(document.graph.nodes.first { $0.kind == "multiply" }?.origamiOrigin?.definition)
+        let nest = try #require(document.graph.nodes.first { $0.name == "Plus One" }?.origamiOrigin?.definition)
+        #expect(square != nest)
         #expect(Set(products.values) == [[20, 1020], [30, 1020], [60, 2020, 1020]])
         #expect(Set(products.keys).count == 3)
         for (id, path) in products {
@@ -1016,6 +1027,9 @@ import PaperEngine
             #expect(output.id != 1023 && trace.ports[output.id] == 1023)
             let node = try #require(graph.nodes[id])
             #expect(document.graph.node(node.id)?.kind == "multiply")
+            let expected = OrigamiOrigin(path: path, definition: square, localPath: [1020])
+            #expect(node.origamiOrigin == expected)
+            #expect(document.graph.node(node.id)?.origamiOrigin == expected)
         }
         // The nested instance inside Nest's copy is replaced too, with no path of its own left behind.
         #expect(!trace.paths.values.contains([60, 2020]))
@@ -1044,6 +1058,11 @@ import PaperEngine
             #expect(document.graph.node(output.node) != nil)
             #expect(runtime.outputValue(output) == value, "\(instance):\(port)")
         }
+        // Pass-through and undriven outputs use synthetic value relays, not authored patches.
+        for (instance, port) in [(UInt64(20), UInt64(23)), (30, 33), (20, 24)] {
+            let relay = try #require(graph.routedOutputs[instance]?[port])
+            #expect(document.graph.node(relay.node)?.origamiOrigin == nil)
+        }
         // Square B's Idle has no cable, so nothing carries it.
         #expect(graph.routedOutputs[30]?[34] == nil)
     }
@@ -1058,12 +1077,50 @@ import PaperEngine
         #expect(!document.graph.nodes.contains { $0.name == "Unknown" })
     }
 
+    @Test func plainImportKeepsGroupPathsAndFullWidthIDsAfterReopening() throws {
+        var b = Builder()
+        let file = b.file()
+        let root = b.container(0, prototype: "", kind: 1, count: 1, cables: [])
+        b.link(b.slot(file, 4), root.patch)
+        let group = b.container(42, prototype: "builtin.group", kind: 4, count: 1, cables: [])
+        b.place(group.patch, in: root.subpatches, at: 0)
+        let copy = b.patch(43, builtin: 7000, prototype: "test.Card", name: "Card", instance: true)
+        b.place(copy, in: group.subpatches, at: 0)
+        b.definitions([("test.Card", { b in
+            let body = b.container(100, prototype: "test.Card", kind: 2, count: 2, cables: [], layers: [(110, nil)])
+            self.layer(&b, 110, "Base", in: body.subpatches, at: 0)
+            let inner = b.container(42, prototype: "builtin.group", kind: 4, count: 1, cables: [])
+            b.place(inner.patch, in: body.subpatches, at: 1)
+            let value = b.patch(UInt64.max - 10, builtin: 4001, prototype: "builtin.value", name: "Grouped",
+                                inputs: [(101, "", 0, 3)], outputs: [(102, "", 0, nil)])
+            b.place(value, in: inner.subpatches, at: 0)
+            return body.patch
+        })], in: file)
+        let document = try OrigamiImport.load(b.data).package.document
+        let grouped = try #require(document.graph.nodes.first { $0.name == "Grouped" })
+        let origin = try #require(grouped.origamiOrigin)
+        #expect(origin.path == [42, 43, 42, UInt64.max - 10])
+        #expect(origin.localPath == [42, UInt64.max - 10])
+        #expect(origin.definition != nil)
+        let reopened = try PaperModel.Document.decode(from: document.encoded())
+        #expect(reopened.graph.node(grouped.id)?.origamiOrigin == origin)
+    }
+
     @Test func importsWithoutAnObserverBuildTheSameGraph() throws {
         var plain = OrigamiGraph(data: Self.data(), assets: [:])
         let document = try plain.load()
         var traced = OrigamiGraph(data: Self.data(), assets: [:])
         let observed = try traced.load(retainSource: true)
         #expect(plain.trace == nil)
+        let source = OrigamiOrigin(path: [10], definition: nil, localPath: [10])
+        #expect(plain.nodes[10]?.origamiOrigin == source)
+        #expect(traced.nodes[10]?.origamiOrigin == source)
+        let products = document.graph.nodes.filter { $0.kind == "multiply" }.compactMap(\.origamiOrigin)
+        #expect(Set(products.map(\.path)) == [[20, 1020], [30, 1020], [60, 2020, 1020]])
+        let definition = try #require(products.first?.definition)
+        #expect(products.allSatisfy { $0.definition == definition && $0.localPath == [1020] })
+        let independent = try #require(observed.graph.nodes.first { $0.kind == "multiply" }?.origamiOrigin?.definition)
+        #expect(independent != definition)
         #expect(plain.warnings == traced.warnings)
         #expect(document.graph.nodes.map(\.kind).sorted() == observed.graph.nodes.map(\.kind).sorted())
         #expect(document.graph.connections.count == observed.graph.connections.count)
@@ -1201,6 +1258,11 @@ import PaperEngine
         #expect(!warnings.contains { warning in unexpected.contains { warning.contains($0) } }, "\(warnings)")
         let items = document.screen.children
         try #require(items.map(\.name) == ["Outer One", "Outer Two", "Deep"])
+        let roots = try items.map { item in try #require(document.graph.viewNode(layer: item.id)?.origamiOrigin) }
+        #expect(roots.map(\.path) == [[10, 110, 220], [20, 110, 220], [60, 310, 110, 220]])
+        let inner = try #require(roots.first?.definition)
+        #expect(roots.allSatisfy { $0.definition == inner && $0.localPath == [220] })
+        #expect(trace.paths[10] == nil && trace.paths[20] == nil && trace.paths[60] == nil)
         // Each view is Inner's Base under the instance's name: what Outer nests under its root fills
         // Inner's slot, and what is placed under the instance fills Outer's.
         for (item, placed) in zip(items, [["Placed One"], ["Placed Two"], ["Deep Slot"]]) {

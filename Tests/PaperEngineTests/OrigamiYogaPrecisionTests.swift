@@ -133,6 +133,21 @@ import PaperModel
     }
 
     @Test(arguments: [true, false])
+    func stretchedCellUsesTheSameMarginForItsOriginAndWidth(origami: Bool) {
+        // Loop_Delay, frame 23. The incoming patch retains the double.
+        let left = -76.87028152339414
+        var stack = view(Size2(width: 315, height: 600), [
+            .layout: .text("Stack"), .axis: .text("Vertical"),
+        ], origami: origami)
+        stack.children = [view(Size2(width: 100, height: 126.75), [
+            .widthMode: .text("Grow"), .margin: .array([.number(0), .number(0), .number(0), .number(left)]),
+        ], origami: origami)]
+        let cell = laid(stack).children[0]
+        #expect(cell.origin.x == (origami ? -76.87028503417969 : left))
+        #expect(cell.size.width == (origami ? 391.87030029296875 : 315 - left))
+    }
+
+    @Test(arguments: [true, false])
     func rowPlacesChildrenAcrossAsYogaAligns(origami: Bool) {
         // Layer_List's Cell at frame 96, collapsed to 30.50666618347168: a row aligned End
         // holds a Grow-high Group with 25 top and bottom margins and a 40 Switch with 12.

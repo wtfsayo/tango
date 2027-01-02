@@ -1,6 +1,20 @@
 import CoreGraphics
 import PaperModel
 
+/// Path::computeBounds rejects the entire contour for an arc or quadratic, even though
+/// the renderer can draw both. measureShape treats a flat box as empty on both axes.
+func origamiShapeSize(_ value: Value) -> CGSize {
+    for command in value.arrayValue {
+        guard case let .object(fields) = command else { continue }
+        switch fields["op"]?.textValue {
+        case "arc", "quad": return .zero
+        default: break
+        }
+    }
+    let box = origamiShapePath(value).boundingBoxOfPath
+    return box.isEmpty ? .zero : box.size
+}
+
 package func origamiShapePath(_ value: Value, fitting bounds: CGRect? = nil) -> CGPath {
     let path = CGMutablePath()
     guard case let .array(commands) = value else { return path }

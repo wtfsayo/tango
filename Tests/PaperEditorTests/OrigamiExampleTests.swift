@@ -384,6 +384,21 @@ struct OrigamiExampleTests {
         #expect(!runtime.isEditingText)
     }
 
+    /// The component's Layer Info reads the Text Container as 0 on the first frame, so the
+    /// empty field's text overflows there: the reference draws its Display Text "..." on
+    /// frame 0 only.
+    @Test func textFieldMeasuresAgainstAnUnlaidTextContainerOnTheFirstFrame() throws {
+        let file = try examples().appendingPathComponent("Component_Text Input.origami")
+        let runtime = Runtime(document: try OrigamiImport.load(Data(contentsOf: file)).package.document)
+        let input = try #require(runtime.document.graph.nodes.first { $0.kind == "textInput" }?.layerID)
+        #expect(runtime.tick(dt: 1 / 60))
+        let first = try #require(runtime.resolved.find(input))
+        #expect(first.origamiFieldCursor != nil && first.value(.text).textValue.isEmpty)
+        #expect(first.fieldInfoWidth == 0 && first.fieldContainerWidth == 257)
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.resolved.find(input)?.fieldInfoWidth == 257)
+    }
+
     @Test func hoveringRowsRequestsTheirCursors() throws {
         let imported = try open("Interaction_Hover")
         let runtime = Runtime(document: try PaperModel.Document.decode(from: imported.document.encoded()))

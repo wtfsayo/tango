@@ -4,7 +4,8 @@ import PaperModel
 import Testing
 @testable import PaperHost
 
-/// A player that makes no sound: the test moves its clock.
+/// A player that makes no sound: the test moves its clock, and while it is metered the test
+/// hands its tap a signal, which the real `SoundMeter` analyses.
 final class FakeSoundVoice: SoundVoice {
     var isLoaded = true
     var duration = 2.0
@@ -16,6 +17,28 @@ final class FakeSoundVoice: SoundVoice {
     var completions: [@MainActor @Sendable () -> Void] = []
     var applied: [Double] = []
     var stopped = false
+    /// The analysis behind the tap, only while metering, as `AudioEngineVoice` keeps it.
+    private(set) var meter: SoundMeter?
+    private(set) var meteringStarts = 0
+
+    func startMetering() {
+        guard meter == nil else { return }
+        meter = SoundMeter()
+        meteringStarts += 1
+    }
+
+    func stopMetering() { meter = nil }
+    var metering: AudioMeteringInfo? { meter?.reading }
+
+    /// The tap's next buffer: one array of samples per channel. Nothing reaches a voice
+    /// that is not metered.
+    func deliver(_ channels: [[Float]]) {
+        guard let meter, let frames = channels.first?.count else { return }
+        meter.analyze(frames: frames, channels: channels.count) { channel, destination in
+            for (index, sample) in channels[channel].enumerated() { destination[index] = sample }
+            return true
+        }
+    }
 
     func configure() {
         configured += 1

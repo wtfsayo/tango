@@ -284,14 +284,16 @@ Hold three fingers or shake the simulator to open the player menu. **Show GPU Ti
 - sound: an imported audio file plays at the patch's volume. An imported Origami Sound Kit plays, restarts, pauses and stops the document's own sounds per loop row (`AssetSounds.perform`). Built-in sounds use the nearest iOS system sound to the Mac's name, at the ringer's volume (the patch's Volume is not heard, and a silenced phone plays none);
 - the clock;
 - the appearance: the phone's name, dark mode (reported again when it changes) and its scale;
-- the camera (`PlayerCamera`): the back camera's live picture in Camera views (`LayerRenderer.cameraLayerProvider`), and photos from the Camera patch, upright, kept by the host's `PictureStore` (`keepPhoto`, the last five) so a live prototype closed and opened again, a new view on the same host, still shows them. Available turns on only once the session runs, and off while it is interrupted or failed; Take Photo does nothing until then, since AVFoundation stops the app when asked for a photo with no live picture. The phone asks for the camera the first time a prototype shows one; the purpose string in `project.yml` names both uses. A phone with no camera (the simulator) does not offer it, and Camera views show their glyph.
+- the camera (`PlayerCamera`): Camera views show the back camera by default. Imported **Camera Stream** patches can switch to the front camera. When both are requested, the front camera takes priority. Rear streams show a placeholder and can’t take photos until the front camera is released. The highest **Quality** requested for the active camera wins. **Available** turns on only while the session runs. The host keeps the last five photos upright when the same live prototype reopens. The phone asks for camera permission on first use. On the simulator, Camera views show their glyph.
 - motion (`PlayerDevice.phoneMotion`, Core Motion's device motion at 60 Hz, which needs no permission) for the Device Motion patch: the tilt is counted from how the phone was held when the prototype began, in its own axes as it was then (`motionAngles`), so a phone held tipped back reads 0 until it moves. Core Motion's attitude matrix is read whichever way round it is, by which way turns the reference frame's down into the gravity the phone feels (`attitudeMapsWorldToDevice`). The simulator has no motion sensors, so there the patch says it is unavailable.
 
 **Origami Device Motion** reads the accelerometer and gyroscope independently of tilt. With Hardware set to 1, the Player asks for headphone motion access (`NSMotionUsageDescription`) when the patch first requests readings from supported AirPods. It stops each source when no enabled patch needs it or the prototype leaves the screen. The simulator supplies neither source.
 
 On-device Speak plays through PaperHost’s `SpeechPlayback` and exposes the same [audio readings](voice-design.md#read-the-audio) as the Mac. Stopping speech releases its audio session after the last voice ends.
 
-They run only while the prototype is showing. Not on the phone: the microphone and location, whose patches say they are unavailable. The Mac's `DeviceServices` has them. `PlayerDeviceTests` hold the clock, what starts and the effects, with the iOS parts handed in as closures.
+**Location** asks before sharing coordinates with the prototype, then requests iOS permission if needed. Only a fresh reading taken after consent counts. Leaving the prototype or switching away from the player stops updates and clears the coordinates. Simulated cities and fully wired coordinates don’t request access.
+
+**Microphone** asks before sharing sound levels, frequency bands, a waveform and a spectrum. If a prototype needs location and microphone access together, the player asks once for both, then iOS checks each permission. The player clears the readings when listening stops. It doesn’t save the audio.
 
 ### The keyboard
 
@@ -342,7 +344,6 @@ Found in the simulator:
 
 - Extensions: `PrototypeHost.registry(for:)` registers what a document carries as unavailable, so its patches keep their ports and run nothing.
 - AI patches other than Apple's on-device ones: a cloud model fails at once with `PrototypeHost.noAI`; Transcribe does not record there.
-- The microphone and location (see [Device services](#device-services)).
 
 ### Player tests
 

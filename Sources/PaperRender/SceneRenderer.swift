@@ -83,6 +83,8 @@ final class SceneRendering {
     private(set) lazy var debugCoverage = try? makeInspection(.coverage)
     private(set) lazy var debugCoverageCopies = try? makeInspection(.coverageCopies)
     private(set) lazy var debugDisplay = try? makeInspection(.display)
+    /// Groups' Setup guides (`SceneSetupGuide`): made the first time a scene shows one.
+    private(set) lazy var setupGuide = makeSetupGuide()
     /// Reads a picture of light between its pixels, and nothing past its edges.
     let clampedSampler: MTLSamplerState
     /// The same with rays: shadows, what a shiny thing mirrors of the others, and the
@@ -337,6 +339,41 @@ final class SceneRendering {
         buffer.label = "Cloud noise"
         buffer.commit()
         return texture
+    }
+
+    /// What draws Setup guides over a toned picture: flat colors with no depth, as
+    /// `DRSetupGuideMaterial` neither reads nor writes it, back faces culled as SceneKit's
+    /// single-sided materials are, one sample a pixel as the reference's renderer draws.
+    struct SetupGuide {
+        let pipeline: MTLRenderPipelineState
+        let pieces: [(geometry: SceneGeometry, transform: simd_float4x4, color: SIMD4<Float>)]
+    }
+
+    /// One piece as `setup_guide_vertex` and `setup_guide_fragment` read it.
+    struct SetupGuideUniforms {
+        var clip: simd_float4x4
+        var color: SIMD4<Float>
+    }
+
+    private func makeSetupGuide() -> SetupGuide? {
+        let descriptor = MTLRenderPipelineDescriptor()
+        guard let vertex = try? Self.function("setup_guide_vertex", in: library),
+              let fragment = try? Self.function("setup_guide_fragment", in: library) else { return nil }
+        descriptor.vertexFunction = vertex
+        descriptor.fragmentFunction = fragment
+        descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+        let layout = MTLVertexDescriptor()
+        layout.attributes[0].format = .float3
+        layout.attributes[0].offset = 0
+        layout.layouts[0].stride = SceneGeometry.stride
+        descriptor.vertexDescriptor = layout
+        guard let pipeline = try? compiler.device.makeRenderPipelineState(descriptor: descriptor) else { return nil }
+        var pieces: [(geometry: SceneGeometry, transform: simd_float4x4, color: SIMD4<Float>)] = []
+        for piece in SceneSetupGuide.pieces {
+            guard let geometry = SceneGeometry(piece.mesh, device: compiler.device) else { return nil }
+            pieces.append((geometry, piece.transform, SIMD4(piece.color, 1)))
+        }
+        return SetupGuide(pipeline: pipeline, pieces: pieces)
     }
 
     /// A shape made in code, as the GPU holds it; made once.
@@ -595,6 +632,7 @@ final class SceneRendering {
         "scene_debug", "scene_debug_traced", "post_debug",
         "ocean_detail", "ocean_vertex", "ocean_fragment", "spray_vertex", "spray_fragment",
         "weather_vertex", "weather_fragment", "scene_motion", "post_vertex", "post_focus", "post_bright", "post_blur", "post_average", "post_tone",
+        "setup_guide_vertex", "setup_guide_fragment",
     ]
 
     struct MissingFunction: Error, CustomStringConvertible {
@@ -717,8 +755,11 @@ nonisolated final class SceneGeometry {
 /// shape is one part; a model file has one for each mesh in it.
 nonisolated struct ScenePart {
     var geometry: SceneGeometry
-    /// From the mesh's space to the object's.
+    /// From the mesh's space to the file's (a shape's: to the object's).
     var transform = matrix_identity_float4x4
+    /// From the file's space into the object's one unit (`SceneMesh.fitting`), shared by every
+    /// part of a file; applied unless the object keeps the file's own units.
+    var fit = matrix_identity_float4x4
     var track: SceneTrack?
     /// What the file says the part is made of; nil for a shape, which has only the object's.
     var color: SIMD3<Float>?
@@ -919,7 +960,8 @@ final class SceneSurface {
             let material = object.shape == .cloud ? nil : maps(object)
             let made: [ScenePart]
             let count = object.shape == .particles ? SceneRendering.ParticleUniforms.count(of: object) : 0
-            if object.shape == .model || (object.shape == .particles && object.modelName != nil) {
+            let usesFile = object.shape == .model || (object.shape == .particles && object.modelName != nil)
+            if usesFile {
                 made = parts(object)
             } else if object.shape == .sphere, material?.height != nil, object.number("relief") != 0 {
                 made = rendering.rock.map { [ScenePart(geometry: $0)] } ?? []
@@ -938,6 +980,7 @@ final class SceneSurface {
             let finish = object.finish
             for var part in made {
                 if let track = part.track { part.transform = track.pose(object, rest: part.transform) }
+                if usesFile && !object.keepsFileUnits { part.transform = part.fit * part.transform }
                 if let material { part.apply(material) }
                 // An emitter's copies are placed in the object's own space: a model's fitting
                 // and its parts' places belong to each copy, not to the box they are spread in.
@@ -994,7 +1037,7 @@ final class SceneSurface {
                     own.detail.z = 1 / Float(SceneRendering.reliefCells)
                     if object.shape == .sphere { own.detail.w = 1 }
                     if object.shape == .model {
-                        // Relief is in fitted object units. Undo the file's fitting scale.
+                        // Relief is in object units. Undo the part's scale into them.
                         own.detail.w = 2
                         own.detail.y /= max(1e-6, simd_length(part.transform.columns.0))
                     }
@@ -1038,7 +1081,8 @@ final class SceneSurface {
             let spill = SceneRendering.clamp(object.number("lightSpill"), 0, 10)
             if strength > 0, spill > 0, result.items.count > drawnBefore, let any = result.items.last, any.uniforms.emission != .zero {
                 let middle = placement.columns.3
-                let size = simd_reduce_max(SceneMath.size(of: object)) * simd_length(entry.parent[0]) * 0.5
+                // Its longest axis in the scene, whatever scales the groups above it hold.
+                let size = max(simd_length(placement.columns.0), simd_length(placement.columns.1), simd_length(placement.columns.2)) * 0.5
                 result.glows.append((SIMD3(middle.x, middle.y, middle.z), max(size, 0.01), SIMD3(any.uniforms.emission.x, any.uniforms.emission.y, any.uniforms.emission.z) * spill))
             } else if result.items.count == drawnBefore + 1 {
                 result.slots[index] = drawnBefore
@@ -1526,6 +1570,43 @@ final class SceneSurface {
             post(rendering.tone, into: output.texture, reading: [light, near.0, wide.0], step: .zero)
         } else {
             post(rendering.tone, into: output.texture, reading: [light, dark, dark], step: .zero)
+        }
+        if debugMode == .normal, !postFailed {
+            // Over the finished picture, untouched by exposure, grading, bloom or the lens, at
+            // the picture's own size and without the sample jitter, as SceneKit draws its
+            // constant guides last over everything with no depth test.
+            let guides = SceneSetupGuide.guides(in: scene, size: Size2(width: size.width, height: size.height), space: prepared.space)
+            if !guides.isEmpty, let drawing = rendering.setupGuide {
+                let into = MTLRenderPassDescriptor()
+                into.colorAttachments[0].texture = output.texture
+                into.colorAttachments[0].loadAction = .load
+                into.colorAttachments[0].storeAction = .store
+                counters?.attach(into, name: "Setup guides")
+                if let encoder = buffer.makeRenderCommandEncoder(descriptor: into) {
+                    encoder.setRenderPipelineState(drawing.pipeline)
+                    encoder.setCullMode(.back)
+                    encoder.setFrontFacing(.counterClockwise)
+                    // Rendering order 20000 before 20010: every guide's arrows, then every ball.
+                    let places = guides.map { camera * $0.transform }
+                    for layer in [drawing.pieces.dropLast(), drawing.pieces.suffix(1)] {
+                        for place in places {
+                            for piece in layer {
+                                var own = SceneRendering.SetupGuideUniforms(clip: place * piece.transform, color: piece.color)
+                                encoder.setVertexBytes(&own, length: MemoryLayout<SceneRendering.SetupGuideUniforms>.stride, index: 1)
+                                encoder.setFragmentBytes(&own, length: MemoryLayout<SceneRendering.SetupGuideUniforms>.stride, index: 1)
+                                encoder.setVertexBuffer(piece.geometry.vertices, offset: 0, index: 0)
+                                encoder.drawIndexedPrimitives(type: .triangle, indexCount: piece.geometry.indexCount, indexType: .uint32,
+                                                              indexBuffer: piece.geometry.indices, indexBufferOffset: 0)
+                            }
+                        }
+                    }
+                    encoder.endEncoding()
+                } else {
+                    postFailed = true
+                }
+            } else if !guides.isEmpty {
+                postFailed = true
+            }
         }
         // A partially encoded post chain has undefined output. Commit the
         // resource work above via defer, without publishing it to the ring.

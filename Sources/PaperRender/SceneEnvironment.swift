@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import Metal
 
 /// Reads Radiance `.hdr` pictures (RGBE): the format Poly Haven's HDRIs come in. Written
@@ -225,6 +227,13 @@ final class SceneEnvironments {
             return .failure(Problem("The file could not be read."))
         }
         guard data.count <= mostBytes else { return .failure(Problem("The HDRI file is too large.")) }
+        // Keep Radiance on the bounded RGBE decoder, including malformed or oversized files.
+        guard data.starts(with: [0x23, 0x3F]) else {
+            guard let picture = prepareImage(data) else {
+                return .failure(Problem("The file is not a readable image or Radiance HDR picture."))
+            }
+            return .success(picture)
+        }
         guard let decoded = RadianceHDR.decode(data) else { return .failure(Problem("The file is not a Radiance HDR picture.")) }
         let picture = RadianceHDR.shrunk(decoded, to: mostWidth)
         var halves = [Float16](repeating: 0, count: picture.width * picture.height * 4)
@@ -236,6 +245,41 @@ final class SceneEnvironments {
             halves[index * 4 + 3] = 1
         }
         return .success(Prepared(width: picture.width, height: picture.height, halves: halves))
+    }
+
+    /// A scene's Image cable can name an ordinary picture too. Convert its color profile
+    /// into linear light directly in the same RGBA half-float buffer the HDRI path uploads.
+    private nonisolated static func prepareImage(_ data: Data) -> Prepared? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+              width > 0, height > 0, width <= RadianceHDR.mostWidth, height <= RadianceHDR.mostPixels / width
+        else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: min(mostWidth, max(width, height)),
+            kCGImageSourceShouldAllowFloat: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete,
+              image.width <= mostWidth, image.height <= mostWidth,
+              let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) else { return nil }
+        let info = CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder16Little.rawValue
+            | CGImageAlphaInfo.premultipliedLast.rawValue
+        var pixels = [Float16](repeating: 0, count: image.width * image.height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { bytes in
+            guard let context = CGContext(data: bytes.baseAddress, width: image.width, height: image.height,
+                                          bitsPerComponent: 16, bytesPerRow: image.width * 8,
+                                          space: space, bitmapInfo: info) else { return false }
+            context.setBlendMode(.copy)
+            context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return true
+        }
+        guard drawn else { return nil }
+        return Prepared(width: image.width, height: image.height, halves: pixels)
     }
 
     nonisolated struct Problem: Error {

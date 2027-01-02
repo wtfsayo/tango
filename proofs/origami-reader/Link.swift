@@ -22,5 +22,42 @@ import Foundation
                 }
             }
         }
+        func check(_ body: String, helpers: String = "") {
+            do {
+                var program = try OrigamiShaderProgram(helpers + "half4 main(float2 p) { \(body) }")
+                _ = try program.translate()
+                print(1)
+            } catch {
+                print(0)
+            }
+        }
+        for depth in 0...18 {
+            for arms in [0, 1, 15, 16, 17, 109, 110, 111, 126, 127, 128, 129] {
+                let open = String(repeating: "if (true) {", count: depth)
+                let chain = String(repeating: "if (false) return half4(0); else ", count: arms)
+                let close = String(repeating: "} else return half4(1);", count: depth)
+                check(open + chain + "return half4(1);" + close)
+            }
+        }
+        func branch(_ count: Int) -> String {
+            let locals = (0..<count).map { "float v\($0) = 1;" }.joined()
+            return "{ \(locals) return half4(1); }"
+        }
+        let sizes = [0, 1, 63, 64, 126, 127, 128]
+        for left in sizes {
+            for right in sizes {
+                check("if (true) \(branch(left)) else \(branch(right))")
+                let a = String(repeating: "v = 1;", count: left)
+                let b = String(repeating: "v = 0;", count: right)
+                check("float v = 0; if (true) { \(a) } else { \(b) } return half4(v);")
+            }
+        }
+        for n in [0, 1, 63, 64, 65, 128] {
+            let locals = (0..<n).map { "float v\($0) = 1;" }.joined()
+            for m in [1, 190, 191, 192, 254, 255, 256] {
+                let sum = String(repeating: "1 + ", count: m - 1) + "1"
+                check("return half4(f());", helpers: "float f() { \(locals) return \(sum); }")
+            }
+        }
     }
 }

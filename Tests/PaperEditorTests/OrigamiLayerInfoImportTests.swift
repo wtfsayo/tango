@@ -4,8 +4,7 @@ import PaperModel
 import PaperEngine
 @testable import PaperEditor
 
-/// An imported Layer Info keeps its Scale output, and Scale cabled into a view's Scale
-/// gives it X, as Origami does when a VEC3 reaches a scalar.
+/// Layer Info's Scale drives all three axes of another imported view.
 @MainActor
 @Suite struct OrigamiLayerInfoImportTests {
     @Test func layerInfoScaleDrivesAnotherViewsScale() throws {
@@ -29,10 +28,10 @@ import PaperEngine
         let scale = PortRef(node: info.id, port: "scale")
         runtime.tick(dt: 1 / 60)
         #expect(runtime.outputValues(scale) == [.array([.number(1), .number(-10000), .number(-10000)])])
-        #expect(runtime.resolved.find(target.id)?.scale == 1)
+        #expect(runtime.resolved.find(target.id)?.scaleAxes == SIMD3<Double>(1, 1, 1))
         runtime.tick(dt: 1 / 60)
-        #expect(runtime.outputValues(scale) == [.array([.number(1.5), .number(1.5), .number(1.5)])])
-        #expect(runtime.resolved.find(target.id)?.scale == 1.5)
+        #expect(runtime.outputValues(scale) == [.array([.number(1.5), .number(1.5), .number(3)])])
+        #expect(runtime.resolved.find(target.id)?.scaleAxes == SIMD3<Double>(1.5, 1.5, 3))
     }
 
     @Test(arguments: [nil, UInt64(0), UInt64(99)])
@@ -161,7 +160,7 @@ import PaperEngine
         b.link(b.slot(sourceScale, 3), scaleInfo)
         let vector = b.table(6, [0, 3])
         b.number(b.slot(vector, 0), 2, 1)
-        for (component, value) in [1.5, -10000, -10000].enumerated() {
+        for (component, value) in [1.5, -10000, 3].enumerated() {
             b.number(b.slot(vector, 3) + component * 8, value.bitPattern, 8)
         }
         b.link(b.slot(sourceScale, 4), vector)

@@ -88,6 +88,34 @@ import PaperModel
         #expect((hidden["matches"] as? [Any])?.isEmpty == true)
     }
 
+    @Test func importedOriginsNameTheirDefinitionWithDecimalIDs() throws {
+        let definition = UUID()
+        let big = UInt64(1) << 53
+        let card = Layer(name: "Imported Card", kind: .view)
+        var view = PatchNode.view(of: card.id)
+        view.origamiOrigin = OrigamiOrigin(path: [UInt64.max, big + 1], definition: definition, localPath: [big + 1])
+        var step = PatchNode(kind: "counter", name: "Imported Step")
+        step.origamiOrigin = OrigamiOrigin(path: [UInt64.max, big], definition: definition, localPath: [big])
+        var top = PatchNode(kind: "counter", name: "Imported Top")
+        top.origamiOrigin = OrigamiOrigin(path: [9], definition: nil, localPath: [9])
+        let plain = PatchNode(kind: "counter", name: "Imported Plain")
+        let document = PaperModel.Document(screen: Layer(kind: .screen, children: [card]),
+                                           graph: Graph(nodes: [view, step, top, plain]))
+        let store = DocumentStore(package: DocumentPackage(document: document))
+        let rows = try #require(try call(store, ["query": "Imported"])["matches"] as? [[String: Any]])
+        #expect(rows.compactMap { $0["node"] as? String } == [view, step, top, plain].map(\.id.uuidString))
+        #expect(rows.compactMap { $0["type"] as? String } == ["view", "patch", "patch", "patch"])
+        let origins = rows.map { $0["origin"] as? [String: Any] }
+        #expect(origins[0]?["path"] as? [String] == ["18446744073709551615", "9007199254740993"])
+        #expect(origins[0]?["localPath"] as? [String] == ["9007199254740993"])
+        #expect(origins[1]?["path"] as? [String] == ["18446744073709551615", "9007199254740992"])
+        #expect(origins[1]?["localPath"] as? [String] == ["9007199254740992"])
+        #expect(origins[0]?["definition"] as? String == definition.uuidString)
+        #expect(origins[1]?["definition"] as? String == definition.uuidString)
+        #expect(origins[2]?["path"] as? [String] == ["9"] && origins[2]?["definition"] == nil)
+        #expect(origins[3] == nil)
+    }
+
     @Test func rejectsInvalidQueriesAndPageBounds() throws {
         let store = DocumentStore()
         let invalid: [[String: Any]] = [

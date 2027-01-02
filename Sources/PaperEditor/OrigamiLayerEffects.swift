@@ -50,6 +50,12 @@ nonisolated extension OrigamiGraph {
         return effects
     }
 
+    private func effectImageName(_ resource: UInt64) -> String? {
+        guard resource != 0, !nonImageResources.contains(resource),
+              let name = resourceNames[resource], assets[name] != nil else { return nil }
+        return name
+    }
+
     /// A filter need not be drawable to be part of the value or travel on a cable.
     mutating func importedEffects(_ effects: [LayerEffect], owner: String) -> Value {
         .array(effects.compactMap { effect in
@@ -60,7 +66,19 @@ nonisolated extension OrigamiGraph {
             if !effect.canDraw {
                 warnings.append("“\(owner)” uses the \(effect.filter) effect. Tango keeps its settings but does not draw it.")
             }
-            return effect.stored
+            var bound = effect
+            if let key = LayerEffect.Diamond.Drawing(effect.filter)?.imageKey,
+               case var .object(reference) = effect.parameters[key],
+               reference["type"] == .number(7), case let .text(id) = reference["id"],
+               let resource = UInt64(id), resource != 0 {
+                if let name = effectImageName(resource) {
+                    reference["asset"] = .text(name)
+                    bound.parameters[key] = .object(reference)
+                } else {
+                    warnings.append("“\(owner)” uses \(effect.filter) without its image \(id). Tango skips this effect.")
+                }
+            }
+            return bound.stored
         })
     }
 
@@ -124,9 +142,16 @@ nonisolated extension OrigamiGraph {
                     node.inputs[key] = try jsonLiteral(port)
                 } else if input.port.type == .fixed(.text), let raw = valueTables[port.id] ?? port.defaultTable,
                           try [6, 7].contains(buffer.scalar(raw, 0, 1)) {
-                    // Keep the original 64-bit image reference even without the asset.
                     let resource = try buffer.scalar(raw, 7, 8)
-                    node.inputs[key] = .text(resource == 0 ? "" : String(resource))
+                    if input.key == diamond.drawing?.imageKey {
+                        let name = effectImageName(resource)
+                        if resource != 0, name == nil, !connected.contains(port.id) {
+                            warnings.append("“\(title)” is missing image \(resource) for \(input.port.name). Tango skips this effect.")
+                        }
+                        node.inputs[key] = .text(name ?? "")
+                    } else {
+                        node.inputs[key] = .text(resource == 0 ? "" : String(resource))
+                    }
                 } else {
                     node.inputs[key] = values[port.id] ?? port.defaultValue
                 }
@@ -164,19 +189,5 @@ nonisolated extension OrigamiGraph {
         }
         nodes[id] = node
         ports[id] = mapped
-    }
-
-    /// A Blur Effect layer's Effects filter what it shows: the picture of what is behind it,
-    /// which Tango takes only when its Blur Radius, Saturation or Blur Scale asks for one.
-    /// Named when none of them does, since the Effects then have nothing behind it to filter.
-    mutating func noteBackdropEffects(on id: UInt64, name: String) {
-        guard let layer = layers[id], let source = patches[id] else { return }
-        let cabled = source.inputs.contains { port in
-            Self.backdropBlurInput(tag: port.tag) != nil && connections.contains { $0.2 == id && $0.3 == port.id }
-        }
-        let reads = layer.value(.backgroundBlur).numberValue > 0 || layer.value(.backgroundSaturation).numberValue != 1
-            || layer.value(.backgroundBlurScale).numberValue < 1
-        guard !cabled, !reads else { return }
-        warnings.append("“\(name)” filters what is behind it with Effects, but with no Blur Radius, Saturation or Blur Scale Tango takes no picture of what is behind it, so they filter only the view’s own fill.")
     }
 }

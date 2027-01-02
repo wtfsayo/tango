@@ -41,7 +41,7 @@ let inspectorSections: [(title: String, symbol: String, rows: [InspectorRow])] =
         .group("Position", ["x", "y"], ["X", "Y"]),
         .group("Size", ["width", "height"], ["W", "H"]),
         .one("positionZ"), .one("anchor"), .one("pivot"), .one("pivotZ"),
-        .one("rotation"), .one("rotationX"), .one("rotationY"), .one("scale"),
+        .one("rotation"), .one("rotationX"), .one("rotationY"), .one("scale"), .one("scaleY"), .one("scaleZ"),
     ]),
     ("Clone", "rectangle.on.rectangle.dashed", [.one("cloneLayer")]),
     ("In a Stack or Grid", "rectangle.split.3x1", [.one("widthMode"), .one("heightMode"), .one("absolute")]),
@@ -1432,6 +1432,7 @@ struct PatchInputRow: View {
     var body: some View {
         let ref = PortRef(node: node.id, port: port.id)
         let source = store.cableSource(into: ref)
+        let curve = node.kind == "origamiCurvesEffect" || node.kind == "origamiLuminanceCurveMapEffect"
         LabeledContent {
             if let source {
                 VStack(alignment: .trailing, spacing: 2) {
@@ -1456,11 +1457,12 @@ struct PatchInputRow: View {
                 }
                 .labelsHidden()
             } else if port.type == .json && (node.kind == "origamiJSONValue" || node.kind == "origamiOptionPicker"
-                        || node.kind == "origamiKeyframes1" || node.kind == "origamiCurvesEffect"
+                        || node.kind == "origamiKeyframes1" || curve
                         || (node.kind == OrigamiMapPins.kind && port.id == "annotations")
                         || node.kind == "origamiBase64Encode" || node.kind == OrigamiNetworkRequest.kind
-                        || node.kind == OrigamiSoundPlayback.kind || OrigamiWebSocket.kinds.contains(node.kind)) {
-                OrigamiJSONEditor(value: store.literal(for: port, of: node), curve: node.kind == "origamiCurvesEffect") {
+                        || node.kind == OrigamiSoundPlayback.kind || node.kind == OrigamiSoundPlayback.rawDataKind
+                        || OrigamiWebSocket.kinds.contains(node.kind)) {
+                OrigamiJSONEditor(value: store.literal(for: port, of: node), curve: curve) {
                     store.setLiteral($0, node: node.id, port: port.id)
                 }
             } else if node.isCoordinatedGesture && port.id == "requireFailure" {

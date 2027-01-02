@@ -13,7 +13,7 @@ enum StandardPatches {
         let core = input + state + [dragValue] + logic + math + animation + [impulse]
         let services = loops + data + [webSocket] + ai + media + device + HardwarePatches.all + controls + utility
         let interactions = motionPhysics + motionComposition + collectionOperators + particlePatches
-        let imported = origamiPresentation + origamiSpatial + origamiScroll + origamiSignals + [origamiTouches, origamiVirtualTouch, origamiGesture] + origamiShapes + origamiMedia + origamiDevice
+        let imported = origamiPresentation + [origamiScreenEdgeSwipe] + origamiSpatial + origamiScroll + origamiSignals + [origamiTouches, origamiVirtualTouch, origamiGesture] + origamiShapes + origamiMedia + origamiDevice
             + [origamiImageInfo, origamiResourceInfo, origamiTextInputInfo] + origamiAnimation + origamiColor + origamiGradient + origamiTextOperations + [origamiTextSize]
             + origamiStructure + origamiBase64 + [origamiNetworkRequest, origamiOpenURL, origamiSpeechSynthesis, origamiMapView, origamiMapPins]
             + origamiWebSocket + origamiBluetooth
@@ -1418,7 +1418,7 @@ enum StandardPatches {
                 PortSpec("options", "Choices", .text),
             ],
             outputs: [.generic("value", "Value")],
-            genericTypes: PatchRegistry.publishedTypes
+            genericTypes: PatchRegistry.publishedTypes + [.json]
         ) { ctx in ctx.outputs[0] = ctx.inputs[0] },
         PatchDefinition(
             kind: PatchKind.componentOutput,

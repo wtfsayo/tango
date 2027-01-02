@@ -3,6 +3,7 @@ import QuartzCore
 
 /// Keep the tiled bitmap in ordinary layer contents, so snapshots, masks and offscreen
 /// rendering see the same pattern as the Viewer. A moving view needn't redraw the pattern.
+/// An imported Image view's animated GIF plays here, over its still picture.
 nonisolated final class ImageLayer: CALayer {
     private var source: CGImage?
     private var sourceScale: CGFloat = 0
@@ -12,6 +13,8 @@ nonisolated final class ImageLayer: CALayer {
     func clearTile() { source = nil }
 
     func tile(_ image: CGImage, scale: CGFloat) {
+        // Origami plays a picture's frames only outside Tile (DRViewRenderer.mm:1131).
+        stopAnimating()
         guard image !== source || scale != sourceScale || size != bounds.size || density != contentsScale else { return }
         source = image
         sourceScale = scale
@@ -34,5 +37,74 @@ nonisolated final class ImageLayer: CALayer {
         // A bitmap context is y-up. Leave any partial row at the bottom of the view.
         context.draw(image, in: CGRect(x: 0, y: size.height - tile.height, width: tile.width, height: tile.height), byTiling: true)
         contents = context.makeImage()
+    }
+
+    // MARK: Animated GIF
+
+    /// The key Origami plays a picture's frames under (DRViewRenderer.mm:1131).
+    static let animationKey = "contents"
+    /// The frames shown over the still picture, if any.
+    private(set) var animated: AnimatedImage?
+    /// The layer time at which the loop playing now began, or would have, had it played
+    /// from its first frame.
+    private var origin: CFTimeInterval = 0
+    /// How far into the loop it is, while held still; nil while Core Animation plays it.
+    private(set) var heldPhase: Double?
+    /// Reads the time the frames play by; tests give their own.
+    package var clock: () -> CFTimeInterval = { CACurrentMediaTime() }
+
+    private var now: CFTimeInterval { convertTime(clock(), from: nil) }
+
+    /// Puts `image`'s frames over the still picture the renderer has just given `contents`.
+    /// Playing, Core Animation runs them, added once: later frames of the prototype leave
+    /// the loop where it is, as Origami adds the animation only in its cacheable path so it
+    /// is not reset to frame 0 each frame. Held, the frame the loop had reached is shown as
+    /// the contents (the still, on the first frame), and playing again goes on from there.
+    /// Other frames, other bytes or another picture start from the first frame.
+    func animate(_ image: AnimatedImage?, playing: Bool) {
+        guard let image else { return stopAnimating() }
+        if image !== animated {
+            removeAnimation(forKey: Self.animationKey)
+            animated = image
+            heldPhase = 0
+        }
+        if playing {
+            if let phase = heldPhase {
+                origin = now - phase
+                heldPhase = nil
+                add(image.animation(beginTime: origin), forKey: Self.animationKey)
+            } else if animation(forKey: Self.animationKey) == nil {
+                // Taken off by someone else: it goes on where the loop is now.
+                add(image.animation(beginTime: origin), forKey: Self.animationKey)
+            }
+        } else {
+            if heldPhase == nil {
+                heldPhase = image.phase(after: now - origin)
+                removeAnimation(forKey: Self.animationKey)
+            }
+            let frame = image.frame(at: heldPhase ?? 0)
+            if frame > 0 { contents = image.frames[frame] }
+        }
+    }
+
+    /// Takes the frames off and leaves the still picture.
+    func stopAnimating() {
+        guard animated != nil else { return }
+        removeAnimation(forKey: Self.animationKey)
+        animated = nil
+        heldPhase = nil
+    }
+
+    /// The prototype started over: the frames do too, from the first, playing or held.
+    func restartAnimation() {
+        guard let image = animated else { return }
+        if heldPhase != nil {
+            heldPhase = 0
+            contents = image.frames[0]
+        } else {
+            origin = now
+            removeAnimation(forKey: Self.animationKey)
+            add(image.animation(beginTime: origin), forKey: Self.animationKey)
+        }
     }
 }

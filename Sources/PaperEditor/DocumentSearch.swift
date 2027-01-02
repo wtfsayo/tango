@@ -66,6 +66,15 @@ extension AgentServer {
                 ]
                 if let target = node.layerID { row[view == nil ? "view" : "id"] = target.uuidString }
                 if view != nil, let definition = node.componentID { row["definition"] = definition.uuidString }
+                // Where an imported Origami patch, or a view through its patch, came from. Its
+                // ids can pass 2^53, so they are decimal strings, never JSON numbers.
+                if let origin = node.origamiOrigin {
+                    var described: [String: Any] = [
+                        "path": origin.path.map { String($0) }, "localPath": origin.localPath.map { String($0) },
+                    ]
+                    if let definition = origin.definition { described["definition"] = definition.uuidString }
+                    row["origin"] = described
+                }
                 rows.append(row)
                 index += 1
             }

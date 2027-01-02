@@ -4,12 +4,13 @@ import PaperModel
 
 /// Where a document, as stored, names one of its package's files: on its screens and inside
 /// each component definition. Only places whose text is read as a file count, the ones
-/// copying and library adoption follow (`DocumentFragment.assetNames`, `collectSounds`,
+/// copying and library adoption follow (`DocumentFragment.assetNames`, `collectAssets`,
 /// `ComponentDefinition.assetSlots`): a label that reads `photo.png` is not a reference.
 struct AssetUsage {
     struct Reference {
         enum Place {
             case view(LayerID, String, property: String, shaderInput: String?, object: (id: String, name: String)?)
+            case effectImage(LayerID, String, index: Int, key: String)
             case instance(LayerID, String, component: ComponentID, port: String, portName: String?)
             case patch(NodeID, kind: String, name: String?, port: String, portName: String?, index: Int?)
         }
@@ -53,6 +54,12 @@ struct AssetUsage {
             }
             for property in DocumentFragment.assetProperties where layer.properties[property] == target {
                 viewRow(property.rawValue)
+            }
+            for (index, entry) in (layer.properties[.effects]?.arrayValue ?? []).enumerated() {
+                if let effect = LayerEffect(entry), effect.imageAsset.map(Value.text) == target,
+                   let key = LayerEffect.Diamond.Drawing(effect.filter)?.imageKey {
+                    add(.effectImage(layer.id, layer.name, index: index, key: key), on: layer.id)
+                }
             }
             if let shader = layer.shader {
                 for input in ShaderSource.uniforms(of: shader) where input.kind == .texture && shader.inputs[input.name] == target {
@@ -119,6 +126,13 @@ struct AssetUsage {
             row["shaderInput"] = shaderInput
             row["object"] = object?.id
             row["objectName"] = object?.name
+        case let .effectImage(id, name, index, key):
+            row["where"] = "view"
+            row["view"] = id.uuidString
+            row["viewName"] = name
+            row["property"] = LayerProperty.effects.rawValue
+            row["index"] = index
+            row["parameter"] = key
         case let .instance(id, name, component, port, portName):
             row["where"] = "instanceInput"
             row["view"] = id.uuidString

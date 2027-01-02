@@ -37,6 +37,12 @@ public struct AudioReading: Sendable, Hashable {
     }
 
     public func publishMicrophone(to runtime: Runtime) {
-        for (port, value) in zip(Self.ports, values) { runtime.setDevice("microphone." + port.id, value) }
+        publishMicrophone { runtime.setDevice($0, $1) }
+    }
+
+    /// Each reading as the hardware key the Microphone patch reads (`microphone.level` and
+    /// the rest), for a host that hands values on itself, as the iPhone player does.
+    public func publishMicrophone(_ set: (String, Value) -> Void) {
+        for (port, value) in zip(Self.ports, values) { set("microphone." + port.id, value) }
     }
 }

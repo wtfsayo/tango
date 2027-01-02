@@ -524,6 +524,37 @@ theorem rawPlayerOverran : (3 : Int) > 1 ∧ (scrubReadback false 2 0 3 1).2 = 1
 #print axioms releaseBeforeReady
 #print axioms rawPlayerOverran
 
+-- One enabled Video File step with a fixed source. `advanced` is the graph
+-- clock after integration; the host supplies integral player and duration samples.
+def videoTime (asyncMode scrub : Bool) (advanced target player duration : Nat) : Nat :=
+  if scrub then min target duration else if asyncMode then min player duration else advanced
+
+theorem seekWins (mode : Bool) (advanced target player duration : Nat) :
+    videoTime mode true advanced target player duration = min target duration := by
+  simp [videoTime]
+
+theorem asyncReadsPlayer (advanced target player duration : Nat) :
+    videoTime true false advanced target player duration = min player duration := by
+  simp [videoTime]
+
+theorem syncIgnoresPlayer (advanced target player duration : Nat) :
+    videoTime false false advanced target player duration = advanced := by
+  simp [videoTime]
+
+theorem alwaysAsyncLostClock : videoTime true false 2 0 1 4 ≠ videoTime false false 2 0 1 4 := by decide
+
+#print axioms seekWins
+#print axioms asyncReadsPlayer
+#print axioms syncIgnoresPlayer
+#print axioms alwaysAsyncLostClock
+
+def printClockTraces : IO Unit := do
+  for mode in [false, true] do
+    for seek in [false, true] do
+      for target in [:6] do
+        for player in [:6] do
+          IO.println (videoTime mode seek 2 target player 4)
+
 def previousReadback (_scrub : Bool) (_target player : Int) := player
 theorem previousReadbackLagged :
     previousReadback true 2 1 ≠ (scrubReadback true 0 2 1 4).2 := by decide
@@ -1006,6 +1037,77 @@ def printTraces : IO Unit := do
 
 end MapPin
 
+namespace Location
+
+-- A row is true if its converted Override selects the device.
+def request (xWired yWired : Bool) : List Bool → Bool
+  | [] => false
+  | device :: rest => (device && (!xWired || !yWired)) || request xWired yWired rest
+
+theorem demand (x y : Bool) (rows : List Bool) :
+    request x y rows = true ↔ true ∈ rows ∧ (x = false ∨ y = false) := by
+  induction rows with
+  | nil => simp [request]
+  | cons head rest ih =>
+    simp only [request, Bool.or_eq_true, Bool.and_eq_true, ih, List.mem_cons]
+    cases head <;> simp <;> grind
+
+-- An unconditional Location feeder requested GPS even for a city-only graph.
+theorem presetOnly : true ≠ request false false [false] := by decide
+
+#print axioms demand
+#print axioms presetOnly
+
+def printTraces : IO Unit := do
+  for x in [false, true] do
+    for y in [false, true] do
+      for count in [:7] do
+        for mask in [:2^count] do
+          IO.println (request x y ((List.range count).map fun i => mask.testBit i))
+
+end Location
+
+namespace SensorDemand
+
+-- The compiler separates independent microphones from feeders used only for metering.
+def microphone (independent hasRows : Bool) (enabled : List Bool) : Bool :=
+  independent || (hasRows && enabled.any id)
+
+theorem gated (rows : Bool) (flags : List Bool) :
+    microphone false rows flags = true ↔ rows = true ∧ true ∈ flags := by
+  simp [microphone, List.any_eq_true]
+
+theorem independentReader (rows : Bool) (flags : List Bool) :
+    microphone true rows flags = true := by simp [microphone]
+
+theorem formerlyAlwaysActive : true ≠ microphone false true [false] := by decide
+
+def mapRequest (enabled allowed : Bool) (mode : Nat) : Bool :=
+  enabled && allowed && decide (1 ≤ mode ∧ mode ≤ 3)
+
+theorem optIn (enabled allowed : Bool) (mode : Nat) :
+    mapRequest enabled allowed mode = true ↔
+      enabled = true ∧ allowed = true ∧ 1 ≤ mode ∧ mode ≤ 3 := by
+  simp [mapRequest, and_assoc]
+
+theorem reachable : mapRequest true true 2 = true ∧ microphone false true [false, true] = true := by decide
+
+#print axioms gated
+#print axioms independentReader
+#print axioms formerlyAlwaysActive
+#print axioms optIn
+#print axioms reachable
+
+def printTraces : IO Unit := do
+  for a in [false, true] do
+    for b in [false, true] do
+      for mode in [:5] do
+        IO.println (mapRequest a b mode)
+      for mask in [:8] do
+        IO.println (microphone a b ((List.range 3).map fun i => mask.testBit i))
+
+end SensorDemand
+
 def main : IO Unit := do
   for d in [:5] do
     for mask in [:256] do
@@ -1049,6 +1151,7 @@ def main : IO Unit := do
   printOptionTraces
   printPositionTraces
   printScrubTraces
+  printClockTraces
   printVisibilityTraces
   printShimmerTraces
   Edge.printTraces
@@ -1060,3 +1163,5 @@ def main : IO Unit := do
   OpenLink.printTraces
   RadioConsent.printTraces
   MapPin.printTraces
+  Location.printTraces
+  SensorDemand.printTraces

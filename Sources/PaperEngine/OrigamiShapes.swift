@@ -16,19 +16,31 @@ import PaperModel
 // a dot under a round cap.
 extension StandardPatches {
     public static let origamiShapes: [PatchDefinition] = [
+        // Origami's ShapeEllipse (builtin 6004): PathBuilder.ellipse around Position with half
+        // of Size as its axes. A negative Size mirrors the contour, as Origami's does, so a
+        // trim starts on the other side and runs the other way.
         PatchDefinition(kind: "origamiEllipse", name: "Oval", category: .math,
                         summary: "Makes an elliptical path around a position.",
                         inputs: [PortSpec("position", "Position", .point), PortSpec("size", "Size", .point, .point(Point2(x: 20, y: 20)))],
                         outputs: [PortSpec("shape", "Shape", .array)]) { ctx in
-            ctx.outputs[0] = .array([.object(["op": .text("ellipse"), "position": .point(ctx.point(0)), "size": .point(ctx.point(1))])])
+            let size = ctx.point(1)
+            var path = OrigamiPathBuilder()
+            path.ellipse(center: ctx.point(0), axes: Point2(x: size.x * 0.5, y: size.y * 0.5))
+            ctx.outputs[0] = .array(path.commands)
         },
+        // Origami's ShapeTriangle (builtin 6003): a moveTo First Point, lineTo the other two, a close.
         PatchDefinition(kind: "origamiTriangle", name: "Triangle", category: .math,
                         summary: "Makes a closed path through three points.",
                         inputs: [PortSpec("first", "First Point", .point),
                                  PortSpec("second", "Second Point", .point, .point(Point2(x: 0, y: -100))),
                                  PortSpec("third", "Third Point", .point, .point(Point2(x: 100, y: 0)))],
                         outputs: [PortSpec("shape", "Shape", .array)]) { ctx in
-            ctx.outputs[0] = .array([.object(["op": .text("triangle"), "first": .point(ctx.point(0)), "second": .point(ctx.point(1)), "third": .point(ctx.point(2))])])
+            var path = OrigamiPathBuilder()
+            path.move(to: ctx.point(0))
+            path.line(to: ctx.point(1))
+            path.line(to: ctx.point(2))
+            path.close()
+            ctx.outputs[0] = .array(path.commands)
         },
         // Origami's ShapeRoundRect (builtin 6000): PathBuilder.roundRect from the top-left
         // Position, its corners' radius limited to half the smaller side.

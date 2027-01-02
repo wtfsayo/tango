@@ -376,7 +376,13 @@ public enum AssistantPrompt {
         - `set_device` {device} (such as "iPhone 18 Pro", "MacBook Pro" or "Resizable", which lets the person drag the Viewer to any size) or {width, height}
         - `set_preview_screen` {screen} shows that screen immediately in the Viewer ("first" resets to the first screen)
         - `insert_component` {component: name, name?, parent?, properties?, inputs?, ref?}
-        - `set_component_inputs` {view, inputs: {input name: value}}
+        - `set_component_inputs` {view, inputs: {input name: value}} sets an instance's inputs. \
+        {patch, inputs: {port: value}} instead takes one logic patch imported from inside an Origami component (by \
+        id; `search_document` shows its `origin`) and sets those literals on every copy of it in the graph being \
+        edited: the patches with the same origin `definition` and `localPath`. Other edits, `set_inputs` too, change \
+        one patch only. All or nothing: refused when a copy differs in kind or types, holds a different value or \
+        override in an input set, has a cable into it, lacks the input, or the input names a view or patch of its \
+        own copy. The answer lists the copies under `componentCopies`
         - `insert_template` {template: name, name?, parent?, properties?, ref?}
         - `set_ports` {view, show?: [..], hide?: [..]} chooses which inputs show as ports on the \
         view's patch (rarely needed: an input with a cable always shows). Frame outputs are named \
@@ -396,6 +402,12 @@ public enum AssistantPrompt {
         `subtract`). Keeps its id, name, position, type, inputs and cables. Stored, wired and \
         published ports must keep their ids, directions and types. Not for views, attached \
         patches, component ports, controls, scripts or patches that use external services.
+        - `replace_asset` {asset, replacement} points every use of the document's file `asset` at \
+        `replacement`, another of its files (exact names): views, shader textures, scene files, \
+        sound patches, instances' inputs and this document's components. Files and text that only \
+        reads like the name stay. Outside components only. Refused whole when nothing uses `asset`, \
+        a use is in a library component or also reaches a non-file, or `replacement` is the wrong \
+        kind (picture, movie, sound, 3D model or environment).
         - `rename_patch` {patch, name} · `delete_patch` {patch} · `set_script` {patch, script}
         - `set_shader` {view, shader?, inputs?: {input name: value}} replaces a shader view's \
         code, sets its inputs, or both. `add_view` with kind `shader` takes `shader` and `inputs` too.
@@ -755,7 +767,7 @@ public enum AssistantPrompt {
         - generate takes 1–32 entries {kind,name,seed?,width?,depth?,height?,count?,fields?}. Use terrain for a displaced plane, forest or scatter for GPU copies (fields.model for an asset, terrainSeed and matching dimensions for relief), city for grouped towers, water for ocean. Fields override object inputs. Use fresh names, then edit by name or id. Limit 512 objects. Explicit objects follow generated ones.
         - animate takes 1–32 {object?,input,mode?,from?,to?,seconds?,name?}. Omit object for scene inputs. Use the id of a numeric input. tap (default) eases to the target and reverses on the next tap. loop repeats linearly. clock sends raw seconds for weatherTime, ocean time or particle time. Edit existing drivers by patch id.
         - For Blender, use the manifest from scripts/scene-import.py. Include imports (file name to digest) and/or geometry (digest of a named JSON object list) on the scene operation. Give model and map inputs their file names. Never send paths or binary data.
-        - Use shape `group` for a movable assembly. Set a child's `parent` to its group name. Positions and rotations are local. Group Scale is uniform.
+        - Use shape `group` for a movable assembly. Set a child's `parent` to its group name. Positions and rotations are local. `scaleX`, `scaleY` and `scaleZ` override `scale` per axis.
         - Use `materials:{"Metal":"aluminum","Lens":"glass"}` for named presets (also carbon and wax). Set `material` on a surface or generator fields. Customize with an object edit by material name.
         - Define shape `material` once, then set `material` on surfaces to its name. Stored or cabled surface inputs override shared values. Send null for an override to inherit again. Empty parent or material names unlink.
         - Spatial patches carry arrays [x,y,z]. Pack with vector3D, split with split3D. Attach sceneObject, project3D, unproject3D, surfaceSample and drag3D to a Scene. Use stable object IDs for target. sceneObject.position is world space. project3D.point is scene-local on output, so use a child view with top-left anchor. Wire drag3D x/y/z to the object's local axes. orbitCamera takes Pan translation, panning and velocity plus Pinch scale and pinching. Wire yaw, pitch and distance to the camera.
@@ -774,14 +786,14 @@ public enum AssistantPrompt {
         `roughness` is polished metal; 0 with a high one is matte plastic or clay.
         - The scene: \(SceneUse.inputs.map { "`\($0.id)` (\($0.options.isEmpty ? $0.defaultValue.summary : $0.options.joined(separator: " | ")))" }.joined(separator: ", ")). \
         The camera orbits `cameraTargetX`, `cameraTargetY`, `cameraTargetZ` (all zero by default): `cameraYaw` round it (90 looks from the \
-        right), `cameraPitch` above the horizon, at `cameraDistance`. The light is a direction \
+        right), `cameraPitch` above the horizon, at `cameraDistance`. `cameraRoll` turns the picture clockwise in degrees. The light is a direction \
         given the same way. `lightSoftness` controls traced shadow spread (0 for hard shadows). \
         For depth of field try `aperture` 0.05 to 0.15 in scene units. `focusDistance` is depth \
         from the eye (0 tracks the target). For haze, set `fogColor` and `fogDensity` (try 0.1), \
         starting `fogStart` units from the eye. Fog affects objects, leaving the sky clear. `environment` is what stands round the scene and shows in \
         anything shiny: a preset, or an HDRI, a photograph of everything round a real place, \
         which lights the scene far more convincingly (`polyhaven:<id>@1k` from a \
-        `polyHavenHDRI` patch, or a `.hdr` file among the document's). With an HDRI set \
+        `polyHavenHDRI` patch, or a `.hdr` file in the document). A picture in the document also works. With an HDRI set \
         `backdrop` true to stand the scene in that place, turn it with `environmentRotation` \
         (degrees), scale it with `environmentIntensity`, and lower `lightIntensity` (often to \
         0-1), since the HDRI's own sun already lights it.

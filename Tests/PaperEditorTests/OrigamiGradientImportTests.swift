@@ -149,6 +149,87 @@ import PaperRender
         }
     }
 
+    @Test func colorValuesRelayBothOutputsAndRemainEditableAfterSaving() throws {
+        let (package, warnings) = try OrigamiImport.load(GradientFixture.graph(relays: true), sourceProfile: .sRGB)
+        #expect(!warnings.contains { $0.contains("first color") || $0.contains("omitted") })
+        var document = package.document
+        let builder = try #require(document.graph.nodes.first { $0.kind == LayerGradient.builderKind })
+        let value = try #require(document.graph.nodes.first { $0.name == "Tint" })
+        let output = try #require(document.graph.nodes.first { $0.name == "Published" })
+        let card = try #require(document.screen.children.first { $0.name == "Card" })
+        let backdrop = try #require(document.screen.children.first { $0.name == "Backdrop" })
+        let view = try #require(document.graph.viewNode(layer: card.id))
+        let fill = try #require(document.graph.nodes.first { $0.kind == LayerGradient.fillKind })
+        let cables = Set(document.graph.connections)
+        #expect(cables.contains(Connection(from: .init(node: builder.id, port: "gradient"), to: .init(node: value.id, port: "value"))))
+        #expect(cables.contains(Connection(from: .init(node: value.id, port: "gradient"), to: .init(node: output.id, port: "value"))))
+        #expect(cables.contains(Connection(from: .init(node: output.id, port: "gradient"), to: .init(node: view.id, port: "gradient"))))
+        #expect(cables.contains(Connection(from: .init(node: output.id, port: "color"), to: .init(node: fill.id, port: "endColor"))))
+
+        func check(_ document: PaperModel.Document, colors: [ColorValue]) throws {
+            let runtime = Runtime(document: document)
+            runtime.tick(dt: 0)
+            let gradient = try #require(runtime.resolvedLayer(card.id).flatMap { LayerGradient($0.value(.gradient)) })
+            #expect(gradient.stops.map(\.color) == colors)
+            let painted = try #require(runtime.resolvedLayer(backdrop.id).flatMap { LayerGradient($0.value(.gradient)) })
+            #expect(painted.stops.last?.color == colors.first)
+        }
+        try check(document, colors: [Self.red, Self.green, Self.blue])
+        document.graph.update(builder.id) { $0.inputs["stop0"] = .object(["color": .text("#FFFFFF")]) }
+        try check(document, colors: [.white, Self.green, Self.blue])
+        document.graph.disconnect(input: .init(node: value.id, port: "value"))
+        try check(document, colors: [Self.yellow])
+        document.graph.update(value.id) { $0.inputs["value"] = LayerGradient.origamiFill(
+            type: 1, start: .zero, end: .init(x: 1, y: 1), startColor: Self.blue, endColor: Self.red).value }
+        let reopened = try JSONDecoder().decode(PaperModel.Document.self, from: JSONEncoder().encode(document))
+        #expect(reopened.graph.node(value.id)?.origamiOrigin?.path == [4])
+        #expect(reopened.graph.node(output.id)?.origamiOrigin?.path == [5])
+        try check(reopened, colors: [Self.blue, Self.red])
+    }
+
+    @Test func publishedInputSelectsTheGradientBeforeSplittingItsOutputs() throws {
+        var graph = OrigamiGraph(data: Data(), assets: [:], sourceProfile: .sRGB)
+        graph.patches = [
+            1: .init(builtin: 8015, prototype: "builtin.gradient.builder", name: "Sky", inputs: [],
+                     outputs: [Port(id: 18, name: "Color", type: 30, tag: 10)]),
+            2: .init(builtin: 4001, prototype: "builtin.group.input", name: "Tint",
+                     inputs: [Port(id: 21, name: "", defaultValue: .color(Self.blue), type: 30, tag: 1)],
+                     outputs: [Port(id: 22, name: "", type: 30, tag: 2)], componentRoot: 3,
+                     repeatsComponent: true, bodies: [UUID()], loopBoundary: true),
+            3: .init(builtin: 7014, prototype: "builtin.layer.rectangle", name: "Card",
+                     inputs: [Port(id: 31, name: "Color", defaultValue: .color(.black), type: 30)], outputs: []),
+        ]
+        graph.patchOrder = [1, 2, 3]
+        graph.connections = [(2, 22, 3, 31), (1, 18, 2, 21)]
+        try graph.createNodes()
+        try graph.prepareGradient()
+        let layer = try #require(graph.layers[3])
+        let screen = OrigamiGraph.importedScreen(children: [layer])
+        var cables: [Connection] = []
+        graph.attachInputs(to: screen, cables: &cables)
+        graph.connectGradient(cables: &cables)
+        for (a, x, b, y) in graph.connections {
+            let route = try #require(graph.gradientCable(a, x, b, y))
+            cables.append(.init(from: route.output, to: route.target))
+        }
+        let input = try #require(graph.nodes[2])
+        #expect(input.kind == PatchKind.componentInput && input.layerID == layer.id)
+        #expect(input.inputs["loops"] == .text(PatchKind.repeatComponent))
+        let document = PaperModel.Document(screen: screen, graph: Graph(nodes: graph.patchOrder.compactMap { graph.nodes[$0] } + graph.generated,
+                                                                       connections: cables))
+        var reopened = try JSONDecoder().decode(PaperModel.Document.self, from: JSONEncoder().encode(document))
+        let boundary = try #require(reopened.graph.node(input.id))
+        #expect(PatchRegistry.standard.ports(for: boundary).input("value")?.type == .json)
+        let expected: [[ColorValue]] = [[.white, .black], [Self.blue]]
+        for colors in expected {
+            let runtime = Runtime(document: reopened)
+            runtime.tick(dt: 0)
+            let gradient = try #require(runtime.resolvedLayer(layer.id).flatMap { LayerGradient($0.value(.gradient)) })
+            #expect(gradient.stops.map(\.color) == colors)
+            reopened.graph.disconnect(input: .init(node: input.id, port: "value"))
+        }
+    }
+
     /// In Display P3 the builder reads its hex stops in that space.
     @Test func displayP3SetsTheBuilderColorSpace() throws {
         let (package, _) = try OrigamiImport.load(GradientFixture.graph(), sourceProfile: .displayP3)
@@ -190,7 +271,7 @@ private enum GradientFixture {
         var literal: Literal? = nil
     }
 
-    static func graph() -> Data {
+    static func graph(relays: Bool = false) -> Data {
         var b = OrigamiFixture.Builder()
         let root = b.file()
         let graph = b.table(11, [3, 9, 10])
@@ -207,7 +288,7 @@ private enum GradientFixture {
             b.number(b.slot(entry, 0), id, 8)
         }
 
-        let patches: [(UInt64, UInt64, String, String, [Spec], [Spec])] = [
+        var patches: [(UInt64, UInt64, String, String, [Spec], [Spec])] = [
             (1, 8015, "builtin.gradient.builder", "Sky", [
                 Spec(id: 11, tag: 1, name: "Type", type: 6, subtype: 2, literal: .integer(0)),
                 Spec(id: 12, tag: 2, name: "Start", type: 1, subtype: 5, literal: .point(0, 0.5)),
@@ -230,6 +311,13 @@ private enum GradientFixture {
                 Spec(id: 37, tag: 7, name: "Opacity", type: 0, subtype: 6, literal: .number(1)),
             ], []),
         ]
+        if relays {
+            patches.append((4, 4001, "builtin.value", "Tint",
+                            [Spec(id: 41, tag: 1, name: "", type: 30, literal: .color(1, 1, 0, 1))],
+                            [Spec(id: 42, tag: 2, name: "", type: 30)]))
+            patches.append((5, 4001, "builtin.group.output", "Published",
+                            [Spec(id: 51, tag: 1, name: "", type: 30)], [Spec(id: 52, tag: 2, name: "", type: 30)]))
+        }
         let list = b.vector(patches.count)
         b.link(b.slot(graph, 9), list)
         for (index, (id, builtin, prototype, name, inputs, outputs)) in patches.enumerated() {
@@ -261,7 +349,9 @@ private enum GradientFixture {
                 }
             }
         }
-        let cables: [((UInt64, UInt64), (UInt64, UInt64))] = [((1, 18), (2, 21)), ((1, 18), (3, 36))]
+        let cables: [((UInt64, UInt64), (UInt64, UInt64))] = relays
+            ? [((5, 52), (2, 21)), ((5, 52), (3, 36)), ((4, 42), (5, 51)), ((1, 18), (4, 41))]
+            : [((1, 18), (2, 21)), ((1, 18), (3, 36))]
         let cableList = b.vector(cables.count)
         b.link(b.slot(graph, 10), cableList)
         for (index, (from, to)) in cables.enumerated() {

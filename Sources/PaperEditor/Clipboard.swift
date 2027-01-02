@@ -15,18 +15,52 @@ public struct DocumentFragment: Codable, Sendable {
 
     public var isEmpty: Bool { layers.isEmpty && nodes.isEmpty }
 
+    /// Use the library's typed cable and instance slots for the copied level too.
+    fileprivate var copiedLevel: ComponentDefinition {
+        ComponentDefinition(name: "", root: Layer(name: "", kind: .screen, children: layers),
+                            graph: Graph(nodes: nodes, connections: connections))
+    }
+
+    @MainActor fileprivate mutating func renameAssets(_ renamed: [String: String]) {
+        let ports = LibraryAssetPorts(components)
+        var level = copiedLevel
+        level.renameAssets(renamed, ports: ports)
+        layers = level.root.children
+        nodes = level.graph.nodes
+        for index in components.indices { components[index].renameAssets(renamed, ports: ports) }
+    }
+
     /// The properties whose text names a file of the document. Only these: a label that
     /// happens to read `photo.png` is words, not a reference.
     static let assetProperties: [LayerProperty] = [.image, .video]
 
     static let sceneFiles = ["model", "texture", "normalMap", "armMap", "emissionMap", "heightMap", "scatterMask"]
 
-    /// The asset names `layers` refer to: a picture or movie property, a shader texture or a scene model.
+    /// Imported images keep their resource ID; only the binding is a filename.
+    /// Change just that field, retaining unknown fields and disabled effects.
+    static func renameEffectImage(in entry: inout Value, key: String, to name: String) {
+        guard case var .object(fields) = entry, case var .object(parameters)? = fields["parameters"],
+              case var .object(image)? = parameters[key] else { return }
+        if case .text? = image["asset"] {
+            image["asset"] = .text(name)
+        } else {
+            image["id"] = .text(name)
+            if UInt64(name) != nil { image["asset"] = .text(name) }
+        }
+        parameters[key] = .object(image)
+        fields["parameters"] = .object(parameters)
+        entry = .object(fields)
+    }
+
+    /// The asset names `layers` refer to, including effect masks and color maps.
     static func assetNames(in layers: [Layer], among names: Set<String>) -> Set<String> {
         var found: Set<String> = []
         func visit(_ layer: Layer) {
             for property in assetProperties {
                 if case let .text(text)? = layer.properties[property], names.contains(text) { found.insert(text) }
+            }
+            for entry in layer.properties[.effects]?.arrayValue ?? [] {
+                if let name = LayerEffect(entry)?.imageAsset, names.contains(name) { found.insert(name) }
             }
             if let shader = layer.shader {
                 for input in ShaderSource.uniforms(of: shader) where input.kind == .texture {
@@ -50,6 +84,9 @@ public struct DocumentFragment: Codable, Sendable {
         switch node.kind {
         case "playSound", "origamiSoundPlayer": "sound"
         case "origamiBase64EncodeImage", "origamiBase64EncodeSound": "data"
+        case "origamiImageInfo": "image"
+        case "origamiVariableBlurEffect", "origamiDisplacementMapEffect", "origamiChromaticAberrationMapEffect": "maskImage"
+        case "origamiLuminanceMapEffect", "origamiLUTEffect": "colorMap"
         default: nil
         }
     }
@@ -81,6 +118,15 @@ public struct DocumentFragment: Codable, Sendable {
         var copy = layer
         for property in assetProperties {
             if case let .text(text)? = copy.properties[property], let new = renamed[text] { copy.properties[property] = .text(new) }
+        }
+        if case var .array(entries)? = copy.properties[.effects] {
+            for index in entries.indices {
+                if let effect = LayerEffect(entries[index]), let name = effect.imageAsset, let new = renamed[name],
+                   let key = LayerEffect.Diamond.Drawing(effect.filter)?.imageKey {
+                    renameEffectImage(in: &entries[index], key: key, to: new)
+                }
+            }
+            copy.properties[.effects] = .array(entries)
         }
         if var shader = copy.shader {
             for input in ShaderSource.uniforms(of: shader) where input.kind == .texture {
@@ -158,17 +204,17 @@ extension DocumentStore {
         }
         layers.forEach(collect)
         let components = fullDocument.components.filter { used.contains($0.id) }
-        var named = DocumentFragment.assetNames(in: layers + components.map(\.root), among: Set(assets.keys))
-        for node in nodes { DocumentFragment.collectAssets(in: node, among: assets, into: &named) }
-        for component in components {
-            for node in component.graph.nodes { DocumentFragment.collectAssets(in: node, among: assets, into: &named) }
-        }
-        return DocumentFragment(
+        var fragment = DocumentFragment(
             layers: layers, nodes: nodes,
             connections: document.graph.connections.filter { ids.contains($0.to.node) },
-            components: components,
-            assets: named.isEmpty ? nil : assets.filter { named.contains($0.key) }
+            components: components
         )
+        guard !assets.isEmpty else { return fragment }
+        let ports = LibraryAssetPorts(components)
+        var named = fragment.copiedLevel.files(among: assets, ports: ports)
+        for component in components { named.formUnion(component.files(among: assets, ports: ports)) }
+        if !named.isEmpty { fragment.assets = assets.filter { named.contains($0.key) } }
+        return fragment
     }
 
     /// Deep-clones a single view (its subtree, attached/homed patches, internal cables, and
@@ -218,16 +264,7 @@ extension DocumentStore {
                 if given != name { renamed[name] = given }
                 added.append(given)
             }
-            if !renamed.isEmpty {
-                fragment.layers = fragment.layers.map { DocumentFragment.renaming($0, renamed) }
-                fragment.nodes = fragment.nodes.map { DocumentFragment.renamingAssets(in: $0, renamed) }
-                for index in fragment.components.indices {
-                    fragment.components[index].graph.nodes = fragment.components[index].graph.nodes.map {
-                        DocumentFragment.renamingAssets(in: $0, renamed)
-                    }
-                    fragment.components[index].root = DocumentFragment.renaming(fragment.components[index].root, renamed)
-                }
-            }
+            if !renamed.isEmpty { fragment.renameAssets(renamed) }
         }
         guard let copied = insertCopy(fragment, into: containerForNewViews.id, home: openView, actionName: actionName) else {
             // Refused after all: the files brought for it go again.

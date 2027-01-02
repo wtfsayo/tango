@@ -277,13 +277,25 @@ public enum SceneMath {
         return cameraTarget(of: scene) + cameraDirection(of: scene) * distance
     }
 
+    /// The camera's own axes in the scene: right and up across the picture, forward into
+    /// it. Level, then turned round the view by Camera Roll, counterclockwise as seen from
+    /// behind the camera, so the picture turns clockwise. The render, projection to the
+    /// screen and picking all take the camera's turn from here, through `view(of:)`.
+    public static func cameraBasis(of scene: SceneUse) -> (right: SIMD3<Float>, up: SIMD3<Float>, forward: SIMD3<Float>) {
+        let forward = -cameraDirection(of: scene)
+        let horizontal = -direction(yaw: scene.number("cameraYaw"), pitch: 0)
+        let level = simd_normalize(simd_cross(horizontal, SIMD3(0, 1, 0)))
+        let above = simd_cross(level, forward)
+        let turn = scene.number("cameraRoll")
+        guard turn.isFinite, turn != 0 else { return (level, above, forward) }
+        let roll = Float(turn.truncatingRemainder(dividingBy: 360) * .pi / 180)
+        return (level * cos(roll) + above * sin(roll), above * cos(roll) - level * sin(roll), forward)
+    }
+
     /// From the scene's space to the camera's: the camera looks at its orbit target.
     public static func view(of scene: SceneUse) -> simd_float4x4 {
         let eye = cameraPosition(of: scene)
-        let forward = -cameraDirection(of: scene)
-        let horizontal = -direction(yaw: scene.number("cameraYaw"), pitch: 0)
-        let right = simd_normalize(simd_cross(horizontal, SIMD3(0, 1, 0)))
-        let up = simd_cross(right, forward)
+        let (right, up, forward) = cameraBasis(of: scene)
         return simd_float4x4(rows: [
             SIMD4(right.x, right.y, right.z, -simd_dot(right, eye)),
             SIMD4(up.x, up.y, up.z, -simd_dot(up, eye)),
@@ -292,21 +304,52 @@ public enum SceneMath {
         ])
     }
 
-    /// The perspective for a view `aspect` times as wide as it is high. The field of view
-    /// is across the view's shorter side, so a tall view shows as much as a wide one.
+    /// Vertical half extent, at unit depth for perspective or in world units for orthographic.
+    private static func verticalSpan(of scene: SceneUse, aspect: Float, orthographic: Bool) -> Float {
+        let field = scene.number("fieldOfView")
+        if scene.longSideProjection == true {
+            // DRView3DLayer chooses the projection axis from the current drawable, not
+            // the size saved in the file. Its parallel rays ignore the orbit distance.
+            let value = finite(field, 60)
+            let half = orthographic ? max(value, 0.001) : tan(min(max(value, 1), 179) * .pi / 360)
+            return half / max(aspect, 1)
+        }
+        // Tango measures the shorter side and matches the target plane in orthographic.
+        let angle = min(max(finite(field, 35), 5), 150) * .pi / 180
+        let half = tan(angle / 2)
+        let vertical = aspect >= 1 ? half : half / aspect
+        return orthographic ? vertical * min(max(finite(scene.number("cameraDistance"), 3), 0.05), 1000) : vertical
+    }
+
+    /// How near and how far from the eye, along the view, the camera sees: what the render
+    /// clips and picking reaches. Camera Near and Camera Far both zero (or not finite) keep
+    /// Tango's own 0.05 to 2,000. Either set, they are the explicit range of DRView3DLayer's
+    /// `_applyCameraProjectionSettings`: a Near that isn't positive is 1, a Far that isn't
+    /// positive is 100, and a Far not past Near is Near + 1. Each is then kept within a
+    /// millionth and a million units, Far past Near, so the projection stays invertible in
+    /// single precision.
+    public static func clipRange(of scene: SceneUse) -> (near: Float, far: Float) {
+        func stored(_ input: String) -> Double {
+            let value = scene.number(input)
+            return value.isFinite ? value : 0
+        }
+        let near = stored("cameraNear"), far = stored("cameraFar")
+        guard near != 0 || far != 0 else { return (0.05, 2000) }
+        let kept = Float(min(max(near > 0 ? near : 1, 1e-6), 1_000_000))
+        let reach = Float(min(far > 0 ? far : 100, 1_000_001))
+        // Two distinct Doubles can collapse to the same plane in the GPU matrix.
+        return (kept, reach > kept ? reach : kept + 1)
+    }
+
     public static func projection(of scene: SceneUse, aspect: Float) -> simd_float4x4 {
         let aspect = aspect.isFinite && aspect > 0 ? aspect : 1
-        let field = min(max(finite(scene.number("fieldOfView"), 35), 5), 150) * .pi / 180
-        let half = tan(field / 2)
-        // The tangent of half the vertical angle.
-        let vertical = aspect >= 1 ? half : half / aspect
-        let near: Float = 0.05, far: Float = 2000
-        if scene.value("cameraOrthographic").boolValue {
-            // Match the perspective camera at the target plane.
-            let span = vertical * min(max(finite(scene.number("cameraDistance"), 3), 0.05), 1000)
+        let orthographic = scene.value("cameraOrthographic").boolValue
+        let vertical = verticalSpan(of: scene, aspect: aspect, orthographic: orthographic)
+        let (near, far) = clipRange(of: scene)
+        if orthographic {
             return simd_float4x4(rows: [
-                SIMD4(1 / (span * aspect), 0, 0, 0),
-                SIMD4(0, 1 / span, 0, 0),
+                SIMD4(1 / (vertical * aspect), 0, 0, 0),
+                SIMD4(0, 1 / vertical, 0, 0),
                 SIMD4(0, 0, 1 / (near - far), near / (near - far)),
                 SIMD4(0, 0, 0, 1),
             ])
@@ -330,19 +373,26 @@ public enum SceneMath {
             * scale(size(of: object))
     }
 
-    /// How large an object is along each of its own axes.
+    /// How large an object is along each of its own axes. A group's axes, like any
+    /// object's, follow its Scale until one is set. Negative only for an object that
+    /// mirrors (`SceneObject.mirrors`); any other's negative scale is nothing.
     public static func size(of object: SceneObject) -> SIMD3<Float> {
-        func along(_ input: String) -> Float { min(max(finite(object.number(input), 1), 0), 1e4) }
-        if object.shape == .group { return SIMD3(repeating: along("scale")) }
+        let mirrors = object.mirrors == true
+        func along(_ input: String) -> Float {
+            let value = finite(object.number(input), 1)
+            return mirrors && value < 0 ? max(value, -1e4) : min(max(value, 0), 1e4)
+        }
         return SIMD3(along("scaleX"), along("scaleY"), along("scaleZ"))
     }
 
     /// Where a point of the scene shows in a view of `size` points, from its top left; nil
-    /// for a point behind the camera.
+    /// for a point behind the camera (in orthographic, nearer than Tango's own 0.05),
+    /// whatever Camera Near and Camera Far clip: `clipRange` says what the render shows.
     public static func screenPoint(_ point: SIMD3<Float>, in scene: SceneUse, size: Size2) -> Point2? {
         let aspect = Float(size.width / max(size.height, 1e-6))
-        let clip = projection(of: scene, aspect: aspect) * view(of: scene) * SIMD4(point.x, point.y, point.z, 1)
-        guard clip.w > 0, !scene.value("cameraOrthographic").boolValue || clip.z >= 0 else { return nil }
+        let seen = view(of: scene) * SIMD4(point.x, point.y, point.z, 1)
+        let clip = projection(of: scene, aspect: aspect) * seen
+        guard clip.w > 0, !scene.value("cameraOrthographic").boolValue || -seen.z >= 0.05 else { return nil }
         return Point2(
             x: Double((clip.x / clip.w + 1) / 2) * size.width,
             y: Double((1 - clip.y / clip.w) / 2) * size.height

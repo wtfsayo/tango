@@ -49,7 +49,7 @@ public final class PrototypeHost {
     private func syncSounds() {
         guard playsSound, isOnScreen, !isStopped, !runtime.soundPlayback.isEmpty || sounds.count > 0 else { return }
         let assets = self.assets
-        runtime.setSoundStatus(sounds.sync(runtime.soundPlayback) { [runtime] name in
+        runtime.setSoundStatus(sounds.sync(runtime.soundPlayback, metered: runtime.soundMeteringRequests) { [runtime] name in
             runtime.base64Resources.decoded[name] ?? assets[name]
         })
     }
@@ -212,6 +212,7 @@ public final class PrototypeHost {
             self.hardware.sync([:])
             self.hardware.syncOrigamiBluetooth(.init(), allowsWrites: false)
             self.refreshPhotos()
+            self.renderer.restartAnimatedImages()
         }
         runtime.onPickedPhotos = { [weak self] names in
             guard let self, !isStopped else { return }
@@ -249,6 +250,13 @@ public final class PrototypeHost {
         renderer.imageProvider = { [weak self, pictures] name in
             pictures.picture(named: name, assets: self?.assets ?? [:], registry: self?.registry)
         }
+        renderer.effectMaskProvider = { [weak self, pictures] name in
+            pictures.documentAsset(named: name, in: self?.assets ?? [:])
+        }
+        // A GIF among the document's assets plays in an imported Image view.
+        renderer.animatedImageProvider = { [weak self, pictures] name in
+            pictures.animatedAsset(named: name, in: self?.assets ?? [:])
+        }
         runtime.pictureMetadata = { [weak self, pictures] name in
             guard var metadata = pictures.metadata(named: name, assets: self?.assets ?? [:], registry: self?.registry) else { return nil }
             if let scale = self?.runtime.document.screen.origamiImageScales?[name] { metadata.scale = scale }
@@ -274,6 +282,7 @@ public final class PrototypeHost {
             return url
         }
         runtime.videoStreamReading = { [weak renderer] node in renderer?.streamReading(for: node) }
+        runtime.videoPlayerTime = { [weak renderer] node in renderer?.playerTime(for: node) ?? 0 }
         renderer.onStreamChange = { [weak self] in
             self?.runtime.setNeedsFrame()
             self?.onWake?()
@@ -337,6 +346,10 @@ public final class PrototypeHost {
             }
             self.onWake?()
         }
+        runtime.cancelImageRequest = { [weak self] id in
+            self?.lookups.removeValue(forKey: id)?.cancel()
+            self?.inFlight.removeValue(forKey: id)?.cancel()
+        }
         runtime.requestHandler = { [weak self] request in
             guard let self else { return }
             // A Poly Haven listing the document carries answers at once, whether or not this
@@ -347,9 +360,8 @@ public final class PrototypeHost {
                 return self.answer(request.id, with: NetworkResponse(status: 200, body: kept, headers: ["content-type": "application/json"]))
             }
             guard sendsRequests else {
-                // A Poly Haven thumbnail is answered as not loaded, so the patch's Loading
-                // settles in a picture instead of staying on.
-                if request.origin == nil, request.service == PolyHaven.service {
+                // Offline pictures settle on the fallback instead of staying in Loading.
+                if self.runtime.isImageRequest(request.id) || (request.origin == nil && request.service == PolyHaven.service) {
                     self.answer(request.id, with: NetworkResponse(status: 0, error: "Nothing is fetched here."))
                 }
                 return
@@ -720,7 +732,8 @@ public final class PrototypeHost {
     /// so a closed prototype that is kept (the live one) is never heard over another.
     public var isOnScreen = true {
         didSet {
-            guard isOnScreen != oldValue else { return }
+            // The phone can attach an already-visible host that was rendering still previews.
+            guard isOnScreen != oldValue || playsVideo != isOnScreen else { return }
             playsVideo = isOnScreen
             if !isOnScreen {
                 imageScanner.stop(runtime: runtime)

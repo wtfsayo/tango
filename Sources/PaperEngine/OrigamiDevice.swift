@@ -158,6 +158,7 @@ extension StandardPatches {
         PatchDefinition(kind: OrigamiDeviceButtons.kind, name: "Device Buttons", category: .device,
             summary: "Pulses Back when the device’s back button is pressed, or Escape on a keyboard.",
             outputs: [PortSpec("back", "Back", .pulse)]).device(nil, outputs: [OrigamiDeviceButtons.backEvent]),
+        origamiInterfaceOrientation,
     ]
 
     static func previewIdentifier(for document: PaperModel.Document) -> String {

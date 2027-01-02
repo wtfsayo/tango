@@ -52,6 +52,13 @@ import PaperModel
         }
     }
 
+    @Test func transitionKeepsTheLeadingEdgeOutsideTheClipAtOneThird() throws {
+        let host = try render(view(progress: 1.0 / 3))
+        let up = try #require(host.sublayers?.last)
+        // Component_Shimmer, frame 28: the transition rounds once, then CA centers the layer.
+        #expect(up.frame.minX == -1.4210854715202004e-14)
+    }
+
     @Test func baseFillIsOpaqueWithTheFillAlphaAsItsOpacity() throws {
         let layer = view(progress: 0.25, fill: ColorValue(red: 0.2, green: 0.4, blue: 0.6, alpha: 0.5))
         let host = try render(layer)

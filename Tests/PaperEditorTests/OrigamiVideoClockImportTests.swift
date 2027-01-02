@@ -189,12 +189,70 @@ import PaperEngine
         #expect(runtime.resolved.find(made.layer.id)?.playhead == Playhead(time: 4, isPlaying: false))
     }
 
-    @Test func aCabledPlaybackTypeImportsAsAsynchronousWithAWarning() throws {
-        var graph = source(playbackType: .number(0)).graph
-        graph.connections = [(1, 11, videoID, 77)]
+    @Test(arguments: [0.0, 1.0])
+    func durationFeedsAScrubLoopOnTheNextFrameAfterReopening(_ playback: Double) throws {
+        let made = source(playbackType: .number(playback))
+        var graph = made.graph
+        graph.connections = [(1, 11, videoID, 76)]
+        graph.values[75] = .bool(true)
+        let screen = Layer(kind: .screen, children: [made.layer])
         var cables: [Connection] = []
-        try graph.connectMedia(screen: Layer(kind: .screen), cables: &cables)
-        #expect(!graph.generated.contains { $0.kind == "origamiVideoClock" })
-        #expect(graph.warnings.contains { $0.contains("Playback") })
+        try graph.connectMedia(screen: screen, cables: &cables)
+        let duration = try #require(graph.routedOutputs[videoID]?[82])
+        let current = try #require(graph.routedOutputs[videoID]?[81])
+        let target = try #require(graph.routedInputs[videoID]?[76])
+        let half = PatchNode(kind: "multiply", inputs: ["b": .number(0.5)])
+        cables.append(.init(from: duration, to: .init(node: half.id, port: "a")))
+        cables.append(.init(from: .init(node: half.id, port: "result"), to: target))
+        let nodes = Array(graph.nodes.values) + [half] + graph.generated
+        var model = Graph(nodes: nodes, connections: cables)
+        model.origamiFeedback = true
+        let document = Document(screen: screen, graph: model)
+        let runtime = Runtime(document: try Document.decode(from: document.encoded()))
+        runtime.setVideoDuration(4, for: "clip.mov")
+        for _ in 0..<3 { runtime.tick(dt: frame) }
+        #expect(runtime.outputValue(duration) == .number(4))
+        #expect(runtime.outputValue(current) == .number(0))
+        #expect(runtime.outputValue(.init(node: half.id, port: "result")) == .number(0))
+        runtime.tick(dt: frame)
+        #expect(runtime.outputValue(current) == .number(2))
+    }
+
+    @Test func aPlaybackCableSwitchesClocksAndScrubOverridesBothAfterReopening() throws {
+        let made = source(playbackType: .number(0))
+        var graph = made.graph
+        graph.connections = [(1, 11, videoID, 77)]
+        graph.values[76] = .number(3)
+        var cables: [Connection] = []
+        let screen = Layer(kind: .screen, children: [made.layer])
+        try graph.connectMedia(screen: screen, cables: &cables)
+        let mode = try #require(graph.routedInputs[videoID]?[77])
+        let current = try #require(graph.routedOutputs[videoID]?[81])
+        let control = PatchNode(kind: "value", inputs: ["value": .number(0)], valueType: .number)
+        cables.append(.init(from: .init(node: control.id, port: "value"), to: mode))
+        let nodes = Array(graph.nodes.values) + graph.generated + [control]
+        var document = try PaperModel.Document.decode(from: Document(screen: screen, graph: Graph(nodes: nodes, connections: cables)).encoded())
+        let runtime = Runtime(document: document)
+        runtime.videoPlayerTime = { _ in 1.25 }
+        runtime.setVideoDuration(4, for: "clip.mov")
+        for _ in 0..<4 { runtime.tick(dt: frame) }
+        #expect(abs((runtime.outputValue(current)?.numberValue ?? -1) - 3 * frame) < 1e-9)
+        func set(_ node: NodeID, _ port: String, _ value: Value) {
+            document.graph.update(node) { $0.inputs[port] = value }
+            runtime.update(document: document)
+            runtime.tick(dt: frame)
+        }
+        set(control.id, "value", .number(1))
+        #expect(runtime.outputValue(current) == .number(1.25))
+        #expect(runtime.resolved.find(made.layer.id)?.usesPlayerClock == true)
+        set(mode.node, "scrub", .bool(true))
+        #expect(runtime.outputValue(current) == .number(3))
+        #expect(runtime.resolved.find(made.layer.id)?.usesPlayerClock == true)
+        runtime.videoPlayerTime = { _ in 1.75 }
+        set(mode.node, "scrub", .bool(false))
+        #expect(runtime.outputValue(current) == .number(1.75))
+        set(control.id, "value", .number(0))
+        #expect(runtime.resolved.find(made.layer.id)?.usesPlayerClock == false)
+        #expect(abs((runtime.outputValue(current)?.numberValue ?? -1) - (1.75 + frame)) < 1e-9)
     }
 }

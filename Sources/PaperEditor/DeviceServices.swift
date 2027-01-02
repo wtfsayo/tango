@@ -86,6 +86,8 @@ final class DeviceServices: NSObject {
             capturePhoto()
         case let .cameraQuality(quality):
             setCameraQuality(quality)
+        case .cameraFacing:
+            break // The Mac's one camera serves both; it reports no `camera.facing`.
         case let .mouseCursor(index, image, size):
             let cursor: NSCursor?
             switch index {
@@ -294,8 +296,15 @@ final class DeviceServices: NSObject {
 
     private var locator: CLLocationManager?
 
-    private func startLocation() {
+    private func clearLocation(failed: Bool = false) {
+        set("location.failed", .bool(failed))
+        set("location.latitude", .number(0))
+        set("location.longitude", .number(0))
         set("location.available", .bool(false))
+    }
+
+    private func startLocation() {
+        clearLocation()
         let manager = CLLocationManager()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
@@ -308,6 +317,7 @@ final class DeviceServices: NSObject {
         locator?.stopUpdatingLocation()
         locator?.delegate = nil
         locator = nil
+        clearLocation()
     }
 
     // MARK: Camera
@@ -463,10 +473,14 @@ extension DeviceServices: CLLocationManagerDelegate {
         guard let coordinate = locations.last?.coordinate else { return }
         let latitude = coordinate.latitude
         let longitude = coordinate.longitude
+        let id = ObjectIdentifier(manager)
         Task { @MainActor [weak self] in
-            self?.set("location.latitude", .number(latitude))
-            self?.set("location.longitude", .number(longitude))
-            self?.set("location.available", .bool(true))
+            guard let self, let locator = self.locator, ObjectIdentifier(locator) == id,
+                  locator.authorizationStatus == .authorizedAlways || locator.authorizationStatus == .authorized else { return }
+            self.set("location.latitude", .number(latitude))
+            self.set("location.longitude", .number(longitude))
+            self.set("location.failed", .bool(false))
+            self.set("location.available", .bool(true))
         }
     }
 
@@ -479,14 +493,18 @@ extension DeviceServices: CLLocationManagerDelegate {
             guard let self, let locator = self.locator, ObjectIdentifier(locator) == id else { return }
             switch status {
             case .authorizedAlways, .authorized: locator.startUpdatingLocation()
-            case .denied, .restricted: self.set("location.available", .bool(false))
+            case .denied, .restricted: self.clearLocation(failed: true)
             default: break
             }
         }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        Task { @MainActor [weak self] in self?.set("location.available", .bool(false)) }
+        let id = ObjectIdentifier(manager)
+        Task { @MainActor [weak self] in
+            guard let self, let locator = self.locator, ObjectIdentifier(locator) == id else { return }
+            self.clearLocation(failed: true)
+        }
     }
 }
 

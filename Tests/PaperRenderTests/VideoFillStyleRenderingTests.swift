@@ -55,6 +55,32 @@ import PaperEngine
     private func isGreen(_ p: (red: UInt8, green: UInt8, blue: UInt8)) -> Bool { p.green > 200 && p.red < 60 && p.blue < 60 }
     private func isBlue(_ p: (red: UInt8, green: UInt8, blue: UInt8)) -> Bool { p.blue > 200 && p.red < 60 && p.green < 60 }
 
+    @Test func changingPlaybackModeClearsThePreviousImportedFrame() throws {
+        let source = "capture:stream:1"
+        var video = Layer(kind: .video, properties: [
+            .size: .size(Size2(width: 80, height: 40)), .video: .text(source),
+        ])
+        video.origamiTransform = true
+        let picture = try frame()
+        let renderer = LayerRenderer()
+        func draw(_ live: Bool, _ frame: CGImage?) {
+            renderer.playsVideo = live
+            renderer.imageProvider = { _ in frame }
+            renderer.render(ResolvedLayer(Layer(kind: .screen, children: [video])))
+        }
+        draw(false, picture)
+        #expect(renderer.videoFrame(layer: video.id, source: source) === picture)
+        draw(true, nil)
+        #expect(renderer.videoFrame(layer: video.id, source: source) == nil)
+        let layer = try #require(renderer.layer(for: video.id))
+        #expect(layer.contents == nil)
+        draw(true, picture)
+        #expect(renderer.videoFrame(layer: video.id, source: source) === picture)
+        draw(false, nil)
+        #expect(renderer.videoFrame(layer: video.id, source: source) == nil)
+        #expect(layer.sublayers?.allSatisfy { $0.isHidden } == true)
+    }
+
     @Test func fillStyleDecidesHowTheFrameCoversTheView() throws {
         // Fill scales the square to 80 × 80 and crops its middle: the band is cut away.
         let fill = try render("Fill")

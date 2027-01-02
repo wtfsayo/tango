@@ -92,11 +92,11 @@ struct SceneObjectInspector: View {
                 axes("Position", ["x", "y", "z"])
                 if object.shape != .light {
                     axes("Rotation", ["rotationX", "rotationY", "rotationZ"])
-                    if object.shape != .group { axes("Scale", ["scaleX", "scaleY", "scaleZ"]) }
+                    axes("Scale", ["scaleX", "scaleY", "scaleZ"])
                 }
             }.frame(maxWidth: .infinity)
             if object.shape != .light, let scale = SceneObject.input("scale") {
-                field(scale, label: object.shape == .group ? "Scale" : "Base Scale")
+                field(scale, label: "Base Scale")
             }
         } header: {
             HStack {
@@ -107,9 +107,7 @@ struct SceneObjectInspector: View {
                     if object.shape != .light {
                         Button("Reset Rotation") { reset(["rotationX", "rotationY", "rotationZ"]) }
                         Button("Reset Scale") { reset(["scale", "scaleX", "scaleY", "scaleZ"]) }
-                        if object.shape != .group {
-                            Button("Use Base Scale on All Axes") { reset(["scaleX", "scaleY", "scaleZ"]) }
-                        }
+                        Button("Use Base Scale on All Axes") { reset(["scaleX", "scaleY", "scaleZ"]) }
                     }
                 }
                 .labelStyle(.iconOnly).menuStyle(.borderlessButton).fixedSize().help("Reset editable axes")

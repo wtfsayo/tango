@@ -79,6 +79,13 @@ public struct OrigamiMapAnnotation: Sendable, Hashable {
 /// The pins an imported Map View shows over its map (`OrigamiMapView.attach`): DRMapView's
 /// annotation views, which Tango draws as views that follow the region every frame, with
 /// no picture of the map needed, so they show offline too. Each row is one pin in view.
+///
+/// A tap on a pin selects it, as DRMapView's `processMapInteractionEvent:` does: each map
+/// keeps one selected pin, by `id`, which shows a callout of its title and subtitle when it
+/// has either (`canShowCallout`) and is drawn over the map's other pins, as MapKit brings a
+/// selected annotation view to the front. A tap or double tap on the map away from the
+/// pins deselects it, and so do Annotations that no longer hold its `id`
+/// (`reconcileAnnotations:` selects again only the identifiers it still has).
 public enum OrigamiMapPins {
     public static let kind = "origamiMapPins"
     /// The most pins drawn at once: the first ones in Annotations' order that are in view.
@@ -91,6 +98,21 @@ public enum OrigamiMapPins {
     public static let markerSymbol = "mappin.circle.fill"
     /// MKMarkerAnnotationView's default tint, the system red.
     public static let markerColor = ColorValue(red: 1, green: 59.0 / 255, blue: 48.0 / 255)
+    /// How far above the top of its pin a selected pin's callout points.
+    public static let calloutGap = 6.0
+    /// The callout's text, as DRMapView's callout accessory sets it (DRMapView.mm,
+    /// `mapView:viewForAnnotation:`): the title in the bold system font at
+    /// `NSFont.systemFontSize`, the subtitle at `smallSystemFontSize` in the secondary label color.
+    public static let titleFontSize = 13.0
+    public static let subtitleFontSize = 11.0
+    public static let titleColor = ColorValue(white: 0, alpha: 0.85)
+    public static let subtitleColor = ColorValue(white: 0, alpha: 0.5)
+
+    /// Input ports that are not one per map: Pin Tapped has one row per pin drawn, and the
+    /// map's taps one per copy of the map, read by copy rather than wrapped.
+    static let pinTappedPort = 6
+    static let mapTappedPort = 7
+    static let mapDoubleTappedPort = 8
 
     /// A pin and where it is in MapKit's map points.
     struct Pin: Sendable {
@@ -101,8 +123,15 @@ public enum OrigamiMapPins {
 
     /// The last Annotations read, and its pins, so a map that moves does not read it again.
     struct State: Sendable {
-        var source: Value
-        var pins: [Pin]
+        var sources: [Value] = []
+        var pins: [[Pin]] = []
+        /// One slice of the ordinary output loop per map, including maps with no visible pins.
+        var ranges: [Range<Int>] = []
+        /// The `id` of each row last output: the pins a tap on a row's Pin view landed on,
+        /// as they were drawn when it landed.
+        var rowIDs: [String] = []
+        /// Each map's selected pin, by `id`.
+        var selected: [String?] = []
     }
 
     public static let definition = PatchDefinition(
@@ -115,6 +144,9 @@ public enum OrigamiMapPins {
             PortSpec("width", "Width", .number),
             PortSpec("height", "Height", .number),
             PortSpec("pictures", "Pictures", .json, .object([:])),
+            PortSpec("pinTapped", "Pin Tapped", .pulse),
+            PortSpec("mapTapped", "Map Tapped", .pulse),
+            PortSpec("mapDoubleTapped", "Map Double Tapped", .pulse),
         ],
         outputs: [
             PortSpec("pinX", "Pin X", .number),
@@ -128,27 +160,68 @@ public enum OrigamiMapPins {
             PortSpec("title", "Title", .text),
             PortSpec("subtitle", "Subtitle", .text),
             PortSpec("coordinate", "Coordinate", .point),
+            PortSpec("selected", "Selected", .bool),
+            PortSpec("showsCallout", "Shows Callout", .bool),
+            PortSpec("showsTitle", "Shows Title", .bool),
+            PortSpec("showsSubtitle", "Shows Subtitle", .bool),
         ]
     ).wholeLoop { ctx in OrigamiMapPins.evaluate(&ctx) }
 
+    /// Identifiers are told apart by their code units, as `parse` and NSString tell them apart.
+    static func same(_ a: String, _ b: String) -> Bool { a.utf8.elementsEqual(b.utf8) }
+
     static func evaluate(_ ctx: inout LoopContext) {
-        // A map in a loop: its first copy's region places the pins.
-        let source = ctx.first(0) ?? .array([])
-        let pins: [Pin]
-        if let state = ctx.state(as: State.self), state.source == source {
-            pins = state.pins
-        } else {
-            pins = OrigamiMapAnnotation.parse(source).map {
-                Pin(annotation: $0, x: OrigamiMapProjection.x(longitude: $0.longitude),
-                    y: OrigamiMapProjection.y(latitude: $0.latitude))
-            }
-            ctx.state = State(source: source, pins: pins)
+        let inputs = ctx.inputs
+        var state = ctx.state(as: State.self) ?? State()
+        let perMap = inputs.indices.filter { $0 < pinTappedPort }
+        let count = perMap.contains { inputs[$0].isEmpty } ? 0 : perMap.reduce(1) { max($0, inputs[$1].count) }
+        var selected = Array(state.selected.prefix(count))
+        if selected.count < count { selected += Array(repeating: nil, count: count - selected.count) }
+        // A tap or a double tap on a map, not on one of its pins, deselects: clickCount 1
+        // deselects, and a double click's first click is one.
+        for port in [mapTappedPort, mapDoubleTappedPort] {
+            for (copy, tap) in inputs[port].prefix(count).enumerated() where tap.pulseValue { selected[copy] = nil }
         }
-        var pictures: [String: Value] = [:]
-        if case let .object(table)? = ctx.first(5) { pictures = table }
-        ctx.outputs = rows(pins, center: ctx.first(1)?.pointValue ?? .zero, span: ctx.first(2)?.pointValue ?? .zero,
-                           size: Size2(width: ctx.first(3)?.numberValue ?? 0, height: ctx.first(4)?.numberValue ?? 0),
-                           pictures: pictures)
+        // A tap on a Pin view landed on the row it was drawn as, in the rows last output.
+        for (row, tap) in inputs[pinTappedPort].enumerated() where tap.pulseValue && row < state.rowIDs.count {
+            guard let copy = state.ranges.firstIndex(where: { $0.contains(row) }), copy < count else { continue }
+            selected[copy] = state.rowIDs[row]
+        }
+        let changed = state.sources != inputs[0]
+        if changed {
+            state.sources = inputs[0]
+            state.pins = state.sources.map { source in
+                OrigamiMapAnnotation.parse(source).map {
+                    Pin(annotation: $0, x: OrigamiMapProjection.x(longitude: $0.longitude),
+                        y: OrigamiMapProjection.y(latitude: $0.latitude))
+                }
+            }
+        }
+        var rows: [[Value]] = []
+        var ranges: [Range<Int>] = []
+        ranges.reserveCapacity(count)
+        for copy in 0..<count {
+            func value(_ port: Int) -> Value { inputs[port][copy % inputs[port].count] }
+            let pins = state.pins[copy % state.pins.count]
+            // Annotations that lost the selected pin's id deselect it.
+            if changed, let id = selected[copy], !pins.contains(where: { same($0.annotation.identifier, id) }) {
+                selected[copy] = nil
+            }
+            let start = rows.count
+            if start < StandardPatches.loopLimit {
+                var pictures: [String: Value] = [:]
+                if case let .object(table) = value(5) { pictures = table }
+                appendRows(pins, center: value(1).pointValue, span: value(2).pointValue,
+                           size: Size2(width: value(3).numberValue, height: value(4).numberValue),
+                           pictures: pictures, selected: selected[copy], to: &rows)
+            }
+            ranges.append(start..<rows.count)
+        }
+        state.ranges = ranges
+        state.rowIDs = rows.map { $0[7].textValue }
+        state.selected = selected
+        ctx.state = state
+        ctx.outputs = rows
     }
 
     /// The map rect a Map View shows, from the region it reports: its middle at the visible
@@ -182,11 +255,15 @@ public enum OrigamiMapPins {
         return size
     }
 
-    static func rows(_ pins: [Pin], center: Point2, span: Point2, size: Size2, pictures: [String: Value]) -> [[Value]] {
-        guard !pins.isEmpty, let visible = visibleRect(center: center, span: span, size: size) else { return [] }
+    /// One row per pin in view, in Annotations' order, the selected one last, so its pin
+    /// and callout are drawn over the others.
+    static func appendRows(_ pins: [Pin], center: Point2, span: Point2, size: Size2,
+                           pictures: [String: Value], selected: String? = nil, to rows: inout [[Value]]) {
+        guard !pins.isEmpty, let visible = visibleRect(center: center, span: span, size: size) else { return }
         let world = OrigamiMapProjection.world
         let scale = visible.width / size.width
-        var rows: [[Value]] = []
+        let end = min(rows.count + mostPins, StandardPatches.loopLimit)
+        var front: [Value]?
         for pin in pins {
             // The copy of the pin nearest the middle of the view, as the map repeats east and west.
             let x = pin.x - ((pin.x - visible.midX) / world).rounded() * world
@@ -202,19 +279,67 @@ public enum OrigamiMapPins {
             }
             guard frame.x < size.width, frame.x + frame.width > 0, frame.y < size.height, frame.y + frame.height > 0 else { continue }
             let annotation = pin.annotation
-            rows.append([
+            let title = annotation.title ?? "", subtitle = annotation.subtitle ?? ""
+            let isSelected = front == nil && selected.map { same(annotation.identifier, $0) } == true
+            let row: [Value] = [
                 .number(frame.x.clampedFinite), .number(frame.y.clampedFinite),
                 .number(frame.width), .number(frame.height),
                 .text(annotation.image ?? ""), .bool(annotation.image != nil), .bool(annotation.image == nil),
-                .text(annotation.identifier), .text(annotation.title ?? ""), .text(annotation.subtitle ?? ""),
+                .text(annotation.identifier), .text(title), .text(subtitle),
                 .point(Point2(x: annotation.latitude, y: annotation.longitude)),
-            ])
-            if rows.count == mostPins { break }
+                .bool(isSelected), .bool(isSelected && (!title.isEmpty || !subtitle.isEmpty)),
+                .bool(!title.isEmpty), .bool(!subtitle.isEmpty),
+            ]
+            if isSelected { front = row } else { rows.append(row) }
+            if rows.count + (front == nil ? 0 : 1) == end { break }
         }
-        return rows
+        if let front { rows.append(front) }
     }
 }
 
 extension StandardPatches {
     static let origamiMapPins = OrigamiMapPins.definition
+}
+
+extension OrigamiMapPins {
+    /// The parts a selected pin shows, inside the map's repeated Pin view: a Callout whose
+    /// top middle is `calloutGap` above the pin's top middle, holding a Bubble whose bottom
+    /// middle is on it, a stack as wide and tall as its Title and Subtitle.
+    static func callout() -> (callout: Layer, bubble: Layer, title: Layer, subtitle: Layer) {
+        func label(_ name: String, size: Double, weight: Double, color: ColorValue) -> Layer {
+            var layer = Layer(name: name, kind: .text)
+            layer.set(.fontSize, .number(size))
+            layer.set(.fontWeight, .number(weight))
+            layer.set(.textColor, .color(color))
+            layer.set(.singleLine, .bool(true))
+            layer.set(.widthMode, .text("Auto"))
+            layer.set(.heightMode, .text("Auto"))
+            layer.set(.text, .text(""))
+            return layer
+        }
+        let title = label("Title", size: titleFontSize, weight: 700, color: titleColor)
+        let subtitle = label("Subtitle", size: subtitleFontSize, weight: 400, color: subtitleColor)
+        var bubble = Layer(name: "Bubble", kind: .view)
+        bubble.set(.absolute, .bool(true))
+        bubble.set(.anchor, .point(Point2(x: 0.5, y: 1)))
+        bubble.set(.layout, .text("Stack"))
+        bubble.set(.axis, .text("Vertical"))
+        bubble.set(.spacing, .number(2))
+        bubble.set(.paddingHorizontal, .number(12))
+        bubble.set(.paddingVertical, .number(8))
+        bubble.set(.widthMode, .text("Auto"))
+        bubble.set(.heightMode, .text("Auto"))
+        bubble.set(.fill, .color(.white))
+        bubble.set(.cornerRadius, .number(8))
+        bubble.set(.shadowRadius, .number(6))
+        bubble.children = [title, subtitle]
+        var callout = Layer(name: "Callout", kind: .view)
+        callout.set(.absolute, .bool(true))
+        callout.set(.anchor, .point(Point2(x: 0.5, y: 0)))
+        callout.set(.position, .point(Point2(x: 0, y: -calloutGap)))
+        callout.set(.size, .size(Size2(width: 0, height: 0)))
+        callout.set(.visible, .bool(false))
+        callout.children = [bubble]
+        return (callout, bubble, title, subtitle)
+    }
 }

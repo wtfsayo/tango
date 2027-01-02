@@ -6,6 +6,8 @@ import PaperEngine
 /// layer stays an editable view that clips its map, and an `origamiMapView` patch beside it
 /// holds the region, takes Map Center, Map Span, Map Style, Show POI, Appearance and Enable
 /// (their cables included), and gives the patch's seven outputs (`OrigamiMapView.attach`).
+/// Show Scale reaches the patch too, which draws the scale in the map's Scale view, and so
+/// does User Location, which reads the device only once Use Device Location is turned on.
 /// Annotations (its constant or its cable) reaches the `origamiMapPins` patch beside them.
 nonisolated extension OrigamiGraph {
     static let mapViewBuiltin: UInt64 = 7029
@@ -20,7 +22,18 @@ nonisolated extension OrigamiGraph {
         case (12005, _), (0, "Map Style"): "style"
         case (12002, _), (0, "Show POI"): "showPOI"
         case (12003, _), (0, "Appearance"): "appearance"
+        case (12006, _), (0, "Show Scale"): "showScale"
+        case (12008, _), (0, "User Location"): "userLocationMode"
         default: nil
+        }
+    }
+
+    /// MapKit's scale measures in the locale's units: miles and feet (1, Imperial) where
+    /// distances are given in miles, meters and kilometers (0, Metric) elsewhere.
+    static func mapScaleUnits(_ locale: Locale) -> Double {
+        switch locale.measurementSystem {
+        case .us, .uk: 1
+        default: 0
         }
     }
 
@@ -46,27 +59,35 @@ nonisolated extension OrigamiGraph {
             var patch = attached.patch
             var added = attached.nodes
             guard let pins = added.firstIndex(where: { $0.kind == OrigamiMapPins.kind }) else { continue }
-            if sizes == nil { sizes = storedPictures(pictures, forLayer: false) ?? [:] }
+            if sizes == nil { sizes = storedPictures(pictures, forLayer: false) }
             added[pins].inputs["pictures"] = .object(sizes ?? [:])
             layers[id] = layer
             func cabled(_ port: SourcePort) -> Bool { connections.contains { $0.2 == id && $0.3 == port.id } }
-            var missing: [String] = []
+            patch.inputs["scaleUnits"] = .number(Self.mapScaleUnits(.current))
+            // Opening a file never reads where the person is: the map asks for it only once
+            // they turn this on.
+            patch.inputs["useDeviceLocation"] = .bool(false)
+            var drawsScale = false
+            var showsUser = false
             for input in source.inputs {
                 if let port = Self.mapViewInput(input) {
                     routedInputs[id, default: [:]][input.id] = .init(node: patch.id, port: port)
                     if let value = values[input.id] ?? input.defaultValue { patch.inputs[port] = value }
+                    if port == "showScale", cabled(input) || patch.inputs[port]?.boolValue == true { drawsScale = true }
+                    if port == "userLocationMode", cabled(input) || (patch.inputs[port]?.numberValue ?? 0).whole != 0 {
+                        showsUser = true
+                    }
                     // The patch takes it, not the view.
                     warnings.removeAll { $0 == "Property “\(input.name)” on “\(layer.name)” was not imported." }
                     continue
                 }
-                let stored = values[input.id] ?? input.defaultValue
                 switch (input.tag, input.name) {
                 case (12004, _), (0, "Annotations"):
                     routedInputs[id, default: [:]][input.id] = .init(node: added[pins].id, port: "annotations")
                     let literal = try mapAnnotationsLiteral(input, resources: pictures)
                     added[pins].inputs["annotations"] = literal.value
                     if cabled(input) || !literal.value.arrayValue.isEmpty {
-                        warnings.append("Map View “\(layer.name)” draws its pins (Annotations) itself over the map: Tango’s marker, or the pin’s picture at most 64 points on a side, and at most \(OrigamiMapPins.mostPins) pins in view at once. Titles and subtitles, callouts, selecting a pin and MapKit’s own marker and clustering aren’t shown.")
+                        warnings.append("Map View “\(layer.name)” draws its pins (Annotations) itself over the map: Tango’s marker, or the pin’s picture at most 64 points on a side, and at most \(OrigamiMapPins.mostPins) pins in view at once. Tapping a pin selects it and shows its title and subtitle in Tango’s callout above it, and tapping the map away from the pins deselects it. MapKit’s own marker and callout, a selected marker growing and clustering aren’t shown.")
                     }
                     if !literal.missing.isEmpty {
                         warnings.append("Map View “\(layer.name)”: the pictures of pins \(Self.quoted(literal.missing)) weren’t found in the document, so they show markers, as Origami does.")
@@ -77,12 +98,6 @@ nonisolated extension OrigamiGraph {
                     if !literal.onlyOrigami.isEmpty {
                         warnings.append("Map View “\(layer.name)” doesn’t show pins \(Self.quoted(literal.onlyOrigami)) that Origami shows.")
                     }
-                case (12008, _), (0, "User Location"):
-                    if cabled(input) || (stored?.numberValue ?? 0).whole != 0 {
-                        missing.append("the device’s location (User Location): Locating User, User Location Available and User Location stay off and (0, 0)")
-                    }
-                case (12006, _), (0, "Show Scale"):
-                    if cabled(input) || stored?.boolValue == true { missing.append("a scale (Show Scale)") }
                 case (12007, _), (0, "Show Compass"):
                     // MapKit shows its compass only on a rotated map, and this one never rotates.
                     break
@@ -98,9 +113,12 @@ nonisolated extension OrigamiGraph {
             generated.append(patch)
             generated += added
             cables += attached.cables
-            warnings.append("Map View “\(layer.name)” shows a picture of its map drawn once the region settles, and moves it while you pan, pinch or double-tap. Rotating, tilting and scroll-wheel panning aren’t supported, and snapshots and offline viewers draw no map.")
-            if !missing.isEmpty {
-                warnings.append("Map View “\(layer.name)” doesn’t show \(missing.joined(separator: "; ")).")
+            warnings.append("Map View “\(layer.name)” shows a picture of its map drawn once the region settles, and moves it while you pan, scroll, pinch or double-tap. Rotating and tilting aren’t supported, and snapshots and offline viewers draw no map.")
+            if drawsScale {
+                warnings.append("“\(layer.name)” uses Tango’s scale in the top left corner instead of MapKit’s scale. Change Scale Units or turn off Show Scale on the Map View patch.")
+            }
+            if showsUser {
+                warnings.append("Map View “\(layer.name)” shows the device’s location (User Location) only after you turn on Use Device Location on its Map View patch. Until then, Locating User and User Location Available stay off and User Location stays (0, 0). Tango draws its own location dot, and Follow with Heading follows without turning the map.")
             }
         }
     }

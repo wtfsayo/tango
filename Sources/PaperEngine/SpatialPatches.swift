@@ -247,7 +247,8 @@ extension SpatialPatches {
                 let depth = -(SceneMath.view(of: scene) * world).z
                 guard let p = SceneMath.screenPoint(world.xyz, in: scene, size: size),
                       p.x.isFinite, p.y.isFinite, depth.isFinite else { return nil }
-                let inside = (0...size.width).contains(p.x) && (0...size.height).contains(p.y) && (0.05...2000).contains(depth)
+                let range = SceneMath.clipRange(of: scene)
+                let inside = (0...size.width).contains(p.x) && (0...size.height).contains(p.y) && (range.near...range.far).contains(depth)
                 return [.point(p), .number(p.x), .number(p.y), .number(Double(depth)), .bool(inside), .bool(true)]
             }
             guard let item, let placement else { return nil }

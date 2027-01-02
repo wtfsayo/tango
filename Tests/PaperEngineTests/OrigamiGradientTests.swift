@@ -125,6 +125,20 @@ import PaperModel
         #expect(built.stops[1].color == ColorValue(white: 128.0 / 255))
     }
 
+    @Test func colorSplitterClampsAllStopsButNotTheirPositionsOrGeometry() throws {
+        var gradient = LayerGradient(shape: .radial, stops: [
+            .init(position: 1.3, color: .init(red: 1.5, green: -1, blue: 0.25, alpha: 2)),
+            .init(position: -1, color: .init(white: 0.5, alpha: -1)),
+        ], start: .init(x: 0.3, y: 0.25), end: .init(x: 2, y: 1), ratio: 0.45)
+        let node = PatchNode(kind: LayerGradient.relayKind, inputs: ["value": gradient.value])
+        let runtime = Runtime(document: Document(graph: Graph(nodes: [node])))
+        runtime.tick(dt: 0)
+        gradient.stops[0].color = .init(red: 1, green: 0, blue: 0.25)
+        gradient.stops[1].color = .init(white: 0.5, alpha: 0)
+        #expect(try self.gradient(runtime, node.id) == gradient)
+        #expect(runtime.outputValue(.init(node: node.id, port: "color")) == .color(gradient.firstColor))
+    }
+
     /// The Gradient Fill layer's two stops: its colors at 0 and 1. Only a type that
     /// truncates to 1 is radial.
     @Test(arguments: [(0.0, false), (1.0, true), (1.5, true), (2.0, false), (-1.0, false)])

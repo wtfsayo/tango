@@ -72,6 +72,7 @@ struct LayerEffectsEditor: View {
 
     private func setting(_ input: LayerEffect.Diamond.Input, on effect: LayerEffect) -> Value {
         if input.key.isEmpty { return .number(effect.amount) }
+        if input.port.type == .fixed(.text) { return .text(effect.imageAsset ?? "") }
         let fallback = input.port.defaultValue ?? .number(0)
         guard let stored = effect.parameters[input.key] else { return fallback }
         if input.port.type == .fixed(.json) { return stored }

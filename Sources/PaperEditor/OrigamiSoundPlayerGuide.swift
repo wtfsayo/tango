@@ -15,8 +15,23 @@ extension PatchGuide {
             outputs: [
                 "currentTime": "Seconds into the sound, as its player last reported; 0 with no player.",
                 "duration": "The sound's length in seconds; 0 until it is loaded or with no player.",
+                "metering": "Names this row's player for Audio Metering, which measures what it plays.",
             ],
             tags: ["origami", "audio", "sound", "music", "loop", "playback"]
+        ),
+        OrigamiSoundPlayback.rawDataKind: PatchGuide(
+            "Plays raw audio samples from the graph while Play is on, in the Viewer that is on screen and on the iPhone Player. Each time Raw Data changes while Play is on, its bytes join the end of what is waiting and play in order; off pauses and keeps them. A Raw Data loop is joined into one stream, and each Play or Settings row has its own player. There is no Reset, Loop, time or length, and Volume is not applied, as in Origami.",
+            tip: "Set Format to an object such as {\"sampleType\": \"Int16\", \"channels\": 1, \"sampleRate\": 16000}.",
+            inputs: [
+                "rawData": "Bytes written as Base64: interleaved little-endian samples in Format. Text that is not Base64 adds nothing, and a change of more than 4 MiB is skipped.",
+                "format": "A JSON object with sampleType (Float32, Float64, Int16 or Int32), channels (1 or 2) and sampleRate (1000 to 384000). Anything else plays nothing; a new format drops what was waiting.",
+                "play": "On plays what arrives, off pauses. At most 256 changes, or 32 MiB of decoded audio, wait to play; past that new ones are dropped.",
+                "settings": "A JSON object with Rate, Pitch and Pan; a missing key keeps 1, 1 and 0. Volume is not applied.",
+            ],
+            outputs: [
+                "metering": "Names this row's player for Audio Metering, which measures what it plays.",
+            ],
+            tags: ["origami", "audio", "sound", "stream", "raw data", "pcm", "samples", "playback"]
         ),
         OrigamiSoundPlayback.settingsKind: PatchGuide(
             "Bundles volume, rate, pitch and pan into the Settings object a Sound Player reads. Each value is held to its range.",

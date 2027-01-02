@@ -40,8 +40,9 @@ public struct LayerGradient: Sendable, Hashable {
         self.ratio = ratio
     }
 
-    /// The patch kinds that make one: Origami's Gradient Builder and the Gradient Fill layer's.
+    /// The patches that produce a gradient or relay one.
     public static let builderKind = "origamiGradientBuilder"
+    public static let relayKind = "origamiGradientValue"
     public static let fillKind = "origamiGradientFill"
 
     /// Reads a Gradient input. Nil for anything without a `stops` array, the empty default
@@ -128,6 +129,27 @@ extension LayerGradient {
                       start: start, end: end)
     }
 
+    /// BaseSplitterPatch<Color> clamps every stop in the document's color space, not
+    /// its position or the gradient's geometry (splitter.h, dmath.h). Keep the original
+    /// value when nothing clips, especially for extended sRGB colors from Display P3.
+    fileprivate static func relay(_ input: Value, space: OrigamiColorSpace) -> (Value, ColorValue) {
+        let parsed = LayerGradient(input)
+        var gradient = parsed ?? LayerGradient(
+            shape: .linear, stops: [Stop(position: 0, color: input.converted(to: .color).colorValue)],
+            start: .zero, end: .init(x: 1, y: 1))
+        var changed = parsed == nil
+        for index in gradient.stops.indices {
+            let color = space.sourceComponents(of: gradient.stops[index].color)
+            let clipped = ColorValue(red: color.red.clampedFinite(0...1), green: color.green.clampedFinite(0...1),
+                                     blue: color.blue.clampedFinite(0...1), alpha: color.alpha.clampedFinite(0...1))
+            if clipped != color {
+                gradient.stops[index].color = space.color(fromSource: clipped)
+                changed = true
+            }
+        }
+        return (changed ? gradient.value : input, gradient.firstColor)
+    }
+
     /// The stop port literal a new Gradient Builder gives its `index`th stop: white at 0 for
     /// the first and black at 1 after it, since Origami copies the last default when a port
     /// is added.
@@ -182,6 +204,15 @@ extension StandardPatches {
                 ratio: radial ? inputs[3].first?.numberValue ?? 1 : 1)
             // Always one value, whatever loops arrive.
             ctx.outputs = [[gradient.value, .color(gradient.firstColor)]]
+        },
+        PatchDefinition(kind: LayerGradient.relayKind, name: "Gradient Value", category: .utility,
+            summary: "Shares a gradient or solid color with both gradient and single-color inputs.",
+            inputs: [PortSpec("value", "Value", .json, .color(.black)), gradientColorSpace],
+            outputs: [PortSpec("gradient", "Gradient", .json), PortSpec("color", "First Color", .color)]
+        ) { ctx in
+            let (gradient, first) = LayerGradient.relay(ctx.inputs[0], space: OrigamiColorSpace(ctx.inputs[1]))
+            ctx.outputs[0] = gradient
+            ctx.outputs[1] = .color(first)
         },
         PatchDefinition(kind: LayerGradient.fillKind, name: "Gradient Fill", category: .utility,
             summary: "Makes the two-color gradient Origami's Gradient Fill layer paints, for a view's Gradient.",

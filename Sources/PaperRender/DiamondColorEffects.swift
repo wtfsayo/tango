@@ -3,6 +3,22 @@ import PaperEngine
 import PaperModel
 
 extension LayerEffectsHost {
+    /// 4057 and 4058 publish their inputs, not the private CA lookup math.
+    /// Look up straight luminance on a horizontal ramp; composite the result
+    /// atop the source so a clear map sample is neutral and coverage is unchanged.
+    static func diamondLuminance(_ image: CIImage, gradient: CIImage, amount: Double) -> CIImage {
+        let opaque = image.applyingFilter("CIColorMatrix", parameters: [
+            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+            "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+        ])
+        let mapped = opaque.applyingFilter("CIColorMap", parameters: ["inputGradientImage": gradient])
+            .applyingFilter("CISourceAtopCompositing", parameters: ["inputBackgroundImage": image])
+        guard amount < 1 else { return mapped }
+        return image.applyingFilter("CIDissolveTransition", parameters: [
+            "inputTargetImage": mapped, "inputTime": amount,
+        ])
+    }
+
     /// Spec 8, layer effects. Diamond supplies the operands but not Apple's pixel math.
     /// CIColorMatrix works on straight colors in the chain's working color space.
     static func diamondColor(_ effect: LayerEffect, to image: CIImage, pixelsPerPoint: CGFloat) -> CIImage {

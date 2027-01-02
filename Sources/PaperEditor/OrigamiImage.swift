@@ -1,5 +1,6 @@
 import Foundation
 import PaperModel
+import PaperEngine
 import UniformTypeIdentifiers
 
 /// The size Origami stored for an image resource when it was added to the document.
@@ -17,7 +18,7 @@ nonisolated extension OrigamiGraph {
     /// The main file uses the resource ID and the declared extension, or, in
     /// older archives, the original name. A same-ID preview isn't the main file.
     private static let resourceExtensions: Set<String> = [
-        "jpg", "png", "gif", "jpeg", "tiff", "tif", "webp", "mp4", "mov", "m4v", "mp3", "aif",
+        "jpg", "png", "gif", "jpeg", "tiff", "tif", "webp", "hdr", "exr", "mp4", "mov", "m4v", "mp3", "aif",
         "aiff", "wav", "m4a", "json", "js", "kf", "lottie", "jlottie", "arexport", "dae", "usdz",
     ]
 
@@ -26,6 +27,7 @@ nonisolated extension OrigamiGraph {
         func add(_ id: UInt64, _ info: Int) throws {
             guard id != 0 else { return }
             let type = try buffer.scalar(info, 1, 1)
+            if type != OrigamiImageResource.imageType { nonImageResources.insert(id) }
             let name = try buffer.string(info, 8) ?? ""
             // Root and component resource maps share one ID space and resources/ directory.
             // Never select one script by traversal order if declarations disagree.
@@ -102,8 +104,19 @@ nonisolated extension OrigamiGraph {
         return table
     }
 
+    /// The Image layer's URL input (`LayerPorts::ImageURL`), by tag or, untagged, by name.
+    static func imageURLPort(_ source: SourcePatch) -> SourcePort? {
+        source.inputs.first { $0.tag == 36 || ($0.tag == 0 && ($0.name == "URL" || $0.name == "Image URL")) }
+    }
+
     /// The view owns the editable image. Its attached reader follows that
     /// property, including a loop on the Image cable.
+    ///
+    /// A layer with a stored or cabled URL (`ImageLayerPatch::evaluate`) is lowered onto the
+    /// same reader: the URL and its cable go to the reader's URL, Image stays the picture shown
+    /// until one loads (a cable into Image moves to the reader too), and `connectMedia` cables
+    /// the reader's Shown Image into the view. Allow Requests is always written off, so an
+    /// imported document loads nothing until the person turns it on.
     mutating func prepareImageOutputs(_ id: UInt64, resources: [UInt64: OrigamiImageResource]) throws {
         guard let source = patches[id], let layer = layers[id], let view = nodes[id] else { return }
         func input(_ tag: UInt64, _ names: Set<String>) -> SourcePort? {
@@ -120,16 +133,12 @@ nonisolated extension OrigamiGraph {
             ports.contains { port in port.map { port in connections.contains { $0.0 == id && $0.1 == port.id } } ?? false }
         }
         let naturalSize = output(1004, "Natural Size"), scale = output(1003, "Scale"), loading = output(2001, "Loading")
-        let url = input(36, ["URL", "Image URL"]), image = input(9, ["Image"])
+        let url = Self.imageURLPort(source), image = input(9, ["Image"])
         let address = url.flatMap { values[$0.id] ?? $0.defaultValue }?.textValue ?? ""
-        if cabled(url) || !address.isEmpty {
-            if used([naturalSize, scale, loading]) {
-                warnings.append("“\(layer.name)” loads its picture from a URL; its Natural Size, Scale and Loading outputs were not imported.")
-            }
-            return
-        }
+        let remote = cabled(url) || !address.isEmpty
         let wired = cabled(image)
         var pictures: [String: Value] = [:]
+        var shown: String?
         if let image {
             ports[id, default: [:]][image.id] = LayerProperty.image.rawValue
             let literal = values[image.id] ?? image.defaultValue
@@ -146,12 +155,25 @@ nonisolated extension OrigamiGraph {
                 }
             }
             layers[id]?.set(.image, .text(name))
+            shown = name
         }
-        guard naturalSize != nil || scale != nil || loading != nil else { return }
+        guard remote || naturalSize != nil || scale != nil || loading != nil else { return }
         if wired { pictures = storedPictures(resources, forLayer: true) }
         var info = PatchNode(kind: "origamiImageInfo", position: Point2(x: view.position.x + 300, y: view.position.y),
                              name: "\(layer.name) Image Info", inputs: ["pictures": .object(pictures)], layerID: layer.id)
         if !source.bodies.isEmpty { info.origamiBodies = source.bodies }
+        if remote {
+            info.inputs[OrigamiImageURL.urlPort] = .text(address)
+            // Consent stays with the person: nothing imported switches it on.
+            info.inputs[OrigamiImageURL.consentPort] = .bool(false)
+            if let url { routedInputs[id, default: [:]][url.id] = PortRef(node: info.id, port: OrigamiImageURL.urlPort) }
+            if let image, wired {
+                routedInputs[id, default: [:]][image.id] = PortRef(node: info.id, port: "image")
+            } else if let shown {
+                // The fallback is the reader's own, editable beside its URL.
+                info.inputs["image"] = .text(shown)
+            }
+        }
         generated.append(info)
         func route(_ output: SourcePort?, _ name: String) {
             if let output { routedOutputs[id, default: [:]][output.id] = PortRef(node: info.id, port: name) }

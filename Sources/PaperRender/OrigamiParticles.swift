@@ -1,3 +1,4 @@
+import Accelerate
 import CoreGraphics
 import Foundation
 import QuartzCore
@@ -15,9 +16,9 @@ final class OrigamiParticleSurface {
         var time: Double
         var rect: CGRect
         var scale: CGFloat
-        var imageName: String
     }
     private var lastKey: Key?
+    private var lastImage: CGImage?
 
     init() {
         display.anchorPoint = .zero
@@ -36,19 +37,27 @@ final class OrigamiParticleSurface {
             return
         }
         let particles = settings.particles(at: time)
-        let sprite = image.map { CGSize(width: $0.width, height: $0.height) } ?? CGSize(width: 20, height: 20)
-        let radius = max(sprite.width, sprite.height) * 0.5
+        // DRViewRenderer's defaultParticleImage fills (0, 0, 20, 20) in a 40 × 40
+        // Quartz bitmap. In the viewer's y-down space the dot is at bottom left.
+        let sprite = image.map { CGRect(x: -Double($0.width) / 2, y: -Double($0.height) / 2,
+                                        width: Double($0.width), height: Double($0.height)) }
+            ?? CGRect(x: -20, y: 0, width: 20, height: 20)
+        func frame(_ particle: OrigamiParticle) -> CGRect {
+            let scale = particle.scale
+            return CGRect(x: particle.position.x + sprite.minX * scale, y: particle.position.y + sprite.minY * scale,
+                          width: sprite.width * scale, height: sprite.height * scale)
+        }
         var minX = Double.infinity, minY = Double.infinity
         var maxX = -Double.infinity, maxY = -Double.infinity
         var drawn = false
         for particle in particles {
             guard particle.scale.isFinite, particle.scale > 0, particle.color.alpha.isFinite, particle.color.alpha > 0,
                   particle.position.x.isFinite, particle.position.y.isFinite else { continue }
-            let reach = Double(radius) * particle.scale
-            minX = min(minX, particle.position.x - reach)
-            minY = min(minY, particle.position.y - reach)
-            maxX = max(maxX, particle.position.x + reach)
-            maxY = max(maxY, particle.position.y + reach)
+            let bounds = frame(particle)
+            minX = min(minX, bounds.minX)
+            minY = min(minY, bounds.minY)
+            maxX = max(maxX, bounds.maxX)
+            maxY = max(maxY, bounds.maxY)
             drawn = true
         }
         guard drawn else {
@@ -79,8 +88,8 @@ final class OrigamiParticleSurface {
             clear()
             return
         }
-        let key = Key(settings: settings, time: time, rect: rect, scale: pixelScale, imageName: imageName)
-        if key == lastKey, display.contents != nil { return }
+        let key = Key(settings: settings, time: time, rect: rect, scale: pixelScale)
+        if key == lastKey, image === lastImage, display.contents != nil { return }
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(
                 data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
@@ -98,22 +107,19 @@ final class OrigamiParticleSurface {
             guard particle.scale.isFinite, particle.scale > 0, particle.position.x.isFinite, particle.position.y.isFinite else { continue }
             let color = Self.clamped(particle.color)
             guard color.alpha > 0 else { continue }
-            let center = CGPoint(x: particle.position.x, y: particle.position.y)
+            let bounds = frame(particle)
+            guard bounds.intersects(rect) else { continue }
             if let image {
                 guard let tinted = Self.tinted(image, color: color, cache: &tints) else { continue }
-                let w = CGFloat(image.width) * CGFloat(particle.scale)
-                let h = CGFloat(image.height) * CGFloat(particle.scale)
-                guard w > 0, h > 0, w.isFinite, h.isFinite else { continue }
                 context.saveGState()
-                context.translateBy(x: center.x, y: center.y + h / 2)
+                context.setAlpha(color.alpha)
+                context.translateBy(x: bounds.minX, y: bounds.maxY)
                 context.scaleBy(x: 1, y: -1)
-                context.draw(tinted, in: CGRect(x: -w / 2, y: 0, width: w, height: h))
+                context.draw(tinted, in: CGRect(origin: .zero, size: bounds.size))
                 context.restoreGState()
             } else {
-                let diameter = 20 * CGFloat(particle.scale)
-                guard diameter > 0, diameter.isFinite else { continue }
                 context.setFillColor(color.cgColor)
-                context.fillEllipse(in: CGRect(x: center.x - diameter / 2, y: center.y - diameter / 2, width: diameter, height: diameter))
+                context.fillEllipse(in: bounds)
             }
         }
         guard let picture = context.makeImage() else {
@@ -127,6 +133,7 @@ final class OrigamiParticleSurface {
         display.contentsScale = 1
         CATransaction.commit()
         lastKey = key
+        lastImage = image
     }
 
     private func clear() {
@@ -136,6 +143,7 @@ final class OrigamiParticleSurface {
         display.frame = .zero
         CATransaction.commit()
         lastKey = nil
+        lastImage = nil
     }
 
     private static func clamped(_ color: ColorValue) -> ColorValue {
@@ -150,12 +158,13 @@ final class OrigamiParticleSurface {
 
     private static func tintKey(_ color: ColorValue) -> UInt32 {
         func byte(_ value: Double) -> UInt32 { UInt32((min(max(value, 0), 1) * 255).rounded()) }
-        return byte(color.red) << 24 | byte(color.green) << 16 | byte(color.blue) << 8 | byte(color.alpha)
+        return byte(color.red) << 16 | byte(color.green) << 8 | byte(color.blue)
     }
 
     /// The sprite multiplied by a particle's tint, kept for the other particles of this frame.
     private static func tinted(_ image: CGImage, color: ColorValue, cache: inout [UInt32: CGImage]) -> CGImage? {
         let key = tintKey(color)
+        if key == 0xffffff { return image }
         if let cached = cache[key] { return cached }
         let width = image.width, height = image.height
         guard width > 0, height > 0, width <= 4096, height <= 4096,
@@ -166,11 +175,21 @@ final class OrigamiParticleSurface {
               ) else { return nil }
         let area = CGRect(x: 0, y: 0, width: width, height: height)
         context.draw(image, in: area)
-        context.setBlendMode(.sourceIn)
-        context.setFillColor(color.cgColor)
-        context.fill(area)
-        guard let result = context.makeImage() else { return nil }
-        cache[key] = result
+        // CAEmitterCell.color modulates the sprite, not just its silhouette. Scale
+        // premultiplied RGB in place; the draw carries the particle's own opacity.
+        var source = vImage_Buffer(data: context.data, height: vImagePixelCount(height),
+                                   width: vImagePixelCount(width), rowBytes: context.bytesPerRow)
+        var destination = source
+        let matrix: [Int16] = [
+            Int16(key >> 16), 0, 0, 0,
+            0, Int16((key >> 8) & 255), 0, 0,
+            0, 0, Int16(key & 255), 0,
+            0, 0, 0, 255,
+        ]
+        guard vImageMatrixMultiply_ARGB8888(&source, &destination, matrix, 255, nil, nil, vImage_Flags(kvImageNoFlags)) == kvImageNoError,
+              let result = context.makeImage() else { return nil }
+        // A long colour ramp can otherwise retain thousands of full-size images.
+        if (cache.count + 1) * context.bytesPerRow * height <= 16 * 1024 * 1024 { cache[key] = result }
         return result
     }
 }

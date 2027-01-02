@@ -68,6 +68,70 @@ import simd
         #expect(try SceneViewTests.color(picture, at: SIMD3(0, 0, 0.5), in: document)[0] > 120)
     }
 
+    /// One read of a file draws both ways: fitted into one unit for an ordinary model, and
+    /// at the file's own size and origin for one that keeps its units, whichever file it is
+    /// switched to.
+    @Test func aModelThatKeepsFileUnitsShowsEachFileAtItsOwnSizeAndOrigin() throws {
+        try #require(LayerRenderer.drawsScenes)
+        // The cube fixture halved toward its lowest corner: 98–100, 48–50, -1–1.
+        let cubeText = String(decoding: try Self.cube, as: UTF8.self)
+        let half = cubeText.split(separator: "\n").map { line -> String in
+            let parts = line.split(separator: " ")
+            guard parts.first == "v", parts.count == 4, let x = Double(parts[1]), let y = Double(parts[2]), let z = Double(parts[3])
+            else { return String(line) }
+            return "v \(98 + (x - 98) / 2) \(48 + (y - 48) / 2) \(z / 2)"
+        }.joined(separator: "\n")
+        let assets = ["cube.obj": try Self.cube, "half.obj": Data(half.utf8)]
+        let red: [String: Value] = ["color": .color(SceneViewTests.red), "rotationY": .number(0)]
+        let fitted = SceneObject(id: "fitted", shape: .model, model: "cube.obj", values: red.merging(["x": .number(-0.75)]) { $1 })
+        // A quarter of the file's units: the cube's center (100, 50, 0) lands on (0.75, 0, 0).
+        func own(_ file: String) -> SceneObject {
+            SceneObject(id: "own", shape: .model, model: file, values: red.merging([
+                "x": .number(-24.25), "y": .number(-12.5), "scale": .number(0.25),
+            ]) { $1 }, fileUnits: true)
+        }
+        func picture(_ file: String) throws -> (NSBitmapImageRep?, PaperModel.Document) {
+            let document = SceneViewTests.document([fitted, own(file)], values: ["cameraDistance": .number(6)])
+            let reopened = try JSONDecoder().decode(PaperModel.Document.self, from: JSONEncoder().encode(document))
+            #expect(reopened.screen.children.first?.scene?.object("own")?.keepsFileUnits == true)
+            return (ViewerSnapshot.bitmap(of: reopened, assets: assets), reopened)
+        }
+        func color(_ point: SIMD3<Float>, _ shot: (NSBitmapImageRep?, PaperModel.Document)) throws -> [Int] {
+            try SceneViewTests.color(shot.0, at: point, in: shot.1)
+        }
+        let cube = try picture("cube.obj")
+        SceneViewTests.keep(cube.0, "model-file-units")
+        // The ordinary one is still fitted: one unit round (-0.75, 0, 0).
+        #expect(SceneViewTests.isMostly(0, try color(SIMD3(-0.75, 0, 0.5), cube)))
+        // The other is the file's four units, quartered: one unit round (0.75, 0, 0).
+        #expect(SceneViewTests.isMostly(0, try color(SIMD3(0.75, 0, 0.5), cube)))
+        #expect(SceneViewTests.isMostly(0, try color(SIMD3(1.15, 0.4, 0.5), cube)))
+        #expect(ShaderViewTests.near(try color(SIMD3(0, 0, 0.5), cube), SceneViewTests.white))
+        #expect(ShaderViewTests.near(try color(SIMD3(1.5, 0, 0.5), cube), SceneViewTests.white))
+
+        // Another file, half as large and off center, stands where its own units put it.
+        let other = try picture("half.obj")
+        #expect(SceneViewTests.isMostly(0, try color(SIMD3(0.5, -0.25, 0.25), other)))
+        #expect(ShaderViewTests.near(try color(SIMD3(1, 0.3, 0.25), other), SceneViewTests.white))
+        #expect(SceneViewTests.isMostly(0, try color(SIMD3(-0.75, 0, 0.5), other)))
+    }
+
+    @Test func framingUsesTheImportedFilesCenterWithoutMovingNativeModels() throws {
+        let model = SceneObject(id: "cube", shape: .model, model: "cube.obj", values: ["rotationY": .number(0)], fileUnits: true)
+        let document = SceneViewTests.document([model])
+        let layer = try #require(document.screen.children.first)
+        var scene = try #require(layer.scene)
+        let store = DocumentStore(package: DocumentPackage(document: document, assets: ["cube.obj": try Self.cube]))
+        let tools = AssistantToolbox(store: store)
+        try tools.frameScene(&scene, target: "cube", layer: layer)
+        #expect(scene.number("cameraTargetX") == 100 && scene.number("cameraTargetY") == 50)
+        let distance = scene.number("cameraDistance")
+        scene.objects[0].fileUnits = nil
+        try tools.frameScene(&scene, target: "cube", layer: layer)
+        #expect(scene.number("cameraTargetX") == 0 && scene.number("cameraTargetY") == 0)
+        #expect(distance > 3 * scene.number("cameraDistance"))
+    }
+
     @Test func aUSDFileKeepsTheColorItsMaterialGives() throws {
         try #require(LayerRenderer.drawsScenes)
         let kind = ["usdz", "usdc", "usda"].first { MDLAsset.canExportFileExtension($0) }

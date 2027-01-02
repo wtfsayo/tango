@@ -2,7 +2,8 @@ import PaperModel
 import simd
 
 /// The same transform chain drives rendering, editing and runtime hit testing.
-/// Only groups have descendants. Their scale is uniform, so no inherited shear.
+/// Only groups have descendants. A group scales uniformly unless an axis of it is set;
+/// then a child turned inside it inherits the shear, as SceneKit's nodes do.
 public struct SceneSpace: Sendable {
     public struct Placement: Sendable {
         public let parent: simd_float4x4
@@ -18,7 +19,8 @@ public struct SceneSpace: Sendable {
         public let normal: SIMD3<Float>
     }
 
-    /// File geometry fitted to object space by the host. Small contiguous
+    /// File geometry in the file's space, with the host's fit of it into one unit, which
+    /// applies unless the object keeps the file's own units. Small contiguous
     /// triangle ranges share bounds so a hover can skip whole patches of mesh.
     public final class Model: Sendable {
         /// A known missing or pending model has no pickable triangles.
@@ -35,8 +37,10 @@ public struct SceneSpace: Sendable {
             let blocks: [Block]
         }
         fileprivate let parts: [Part]
+        fileprivate let fit: simd_float4x4
 
-        public init(parts: [(SceneMesh, simd_float4x4)], tracks: [SceneTrack?] = []) {
+        public init(parts: [(SceneMesh, simd_float4x4)], tracks: [SceneTrack?] = [], fit: simd_float4x4 = matrix_identity_float4x4) {
+            self.fit = fit
             self.parts = parts.enumerated().compactMap { index, pair in
                 let (mesh, transform) = pair
                 guard mesh.isSound else { return nil }
@@ -90,9 +94,10 @@ public struct SceneSpace: Sendable {
                 let local = SceneMath.placement(of: item)
                 let world = ancestor == nil ? local : parent * local
                 let visible = (ancestor?.visible ?? true) && item.value("visible").boolValue
-                // Reject singular or overflowing chains before sending them to Metal.
+                // Reject singular or overflowing chains before sending them to Metal. A
+                // negative determinant is a mirrored one, which is drawn and picked.
                 let det = world.determinant
-                let valid = det.isFinite && det > 0 && simd_reduce_max(abs(world.columns.3)) < 1e15
+                let valid = det.isFinite && det != 0 && simd_reduce_max(abs(world.columns.3)) < 1e15
                 placements[item.id] = Placement(parent: parent, world: world, visible: visible && valid)
             }
         }
@@ -127,10 +132,12 @@ public struct SceneSpace: Sendable {
     public func pick(_ point: Point2, size: Size2, editing: Bool = false, models: [String: Model] = [:]) -> Hit? {
         guard point.x >= 0, point.y >= 0, point.x <= size.width, point.y <= size.height,
               let (eye, direction) = cameraRay(at: point, size: size) else { return nil }
-        let forward = -SceneMath.cameraDirection(of: scene)
+        let forward = SceneMath.cameraBasis(of: scene).forward
         let cosine = simd_dot(forward, direction)
-        let near = 0.05 / cosine
-        var closest = 2000 / cosine
+        // Only what the render shows is hit: the camera's clip range, measured along the view.
+        let range = SceneMath.clipRange(of: scene)
+        let near = range.near / cosine
+        var closest = range.far / cosine
         var result: Hit?
         for object in scene.objects {
             guard let placement = placements[object.id], placement.visible,
@@ -148,7 +155,8 @@ public struct SceneSpace: Sendable {
             func intersect(_ part: Model.Part?) {
                 let mesh = part?.mesh ?? fallback
                 let rest = part?.rest ?? matrix_identity_float4x4
-                let transform = part?.track?.pose(object, rest: rest) ?? rest
+                var transform = part?.track?.pose(object, rest: rest) ?? rest
+                if let model, !object.keepsFileUnits { transform = model.fit * transform }
                 let inverse = part == nil ? objectInverse : (placement.world * transform).inverse
                 let a = inverse * SIMD4(eye, 1), b = inverse * SIMD4(direction, 0)
                 let origin = SIMD3(a.x, a.y, a.z), ray = SIMD3(b.x, b.y, b.z)

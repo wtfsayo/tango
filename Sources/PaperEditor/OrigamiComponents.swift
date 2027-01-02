@@ -129,6 +129,8 @@ nonisolated extension OrigamiGraph {
         // Logic-only instances whose bodies replaced them.
         var replaced = Set<UInt64>()
         var logicBodies: [ComponentKey: Bool] = [:]
+        // Different references can resolve to the same definition table (e.g. a migrated library).
+        var definitionIDs: [Int: UUID] = [:]
         var depths: [UInt64: Int] = [:]
         // The definitions each layer instance's chain of single roots has expanded in its place.
         var rootDefinitions: [UInt64: Set<Int>] = [:]
@@ -168,7 +170,6 @@ nonisolated extension OrigamiGraph {
             var inner = OrigamiGraph(data: buffer.data, assets: assets, sourceProfile: sourceProfile)
             inner.resourceNames = resourceNames
             inner.dataFiles = dataFiles
-            if trace != nil { inner.trace = SourceTrace() }
             try inner.readValues(buffer.table(definition, 1))
             try inner.collect(root, depth: 0, isRoot: true)
             guard body?.id.map({ inner.patches[$0] != nil }) ?? true, inner.patchOrder.count <= 10_000 - patchOrder.count,
@@ -183,12 +184,11 @@ nonisolated extension OrigamiGraph {
                 let slot = inner.patchOrder.first { inner.patches[$0]?.builtin == 7008 }.flatMap { ids[$0] }
                 componentChildren[id, default: []].append((body.layer, ids, slot, body.id == nil))
             }
-            // This instance is expanded here; each copy's path continues from its own.
-            var base: [UInt64] = [], enclosing: [UInt64] = []
-            if trace != nil {
-                base = trace!.components.removeValue(forKey: id) ?? trace!.paths[id] ?? [id]
-                enclosing = (trace!.enclosing[id] ?? []) + [id]
-            }
+            guard let instanceOrigin = instance.origin else { throw OrigamiImport.Error.invalidGraph }
+            let definitionID = definitionIDs[definition] ?? UUID()
+            definitionIDs[definition] = definitionID
+            trace?.components[id] = nil
+            let enclosing = trace.map { ($0.enclosing[id] ?? []) + [id] }
             // A logic body keeps its own arrangement, moved to where its instance was placed.
             var shift = Point2.zero
             if logic, let origin = instance.position {
@@ -199,7 +199,9 @@ nonisolated extension OrigamiGraph {
             }
             var portIDs: [UInt64: UInt64] = [:]
             for old in inner.patchOrder {
-                guard let new = ids[old], var patch = inner.patches[old] else { throw OrigamiImport.Error.invalidGraph }
+                guard let new = ids[old], var patch = inner.patches[old], let local = patch.origin else {
+                    throw OrigamiImport.Error.invalidGraph
+                }
                 func copy(_ port: SourcePort) -> SourcePort {
                     let newID = fresh()
                     portIDs[port.id] = newID
@@ -213,14 +215,16 @@ nonisolated extension OrigamiGraph {
                 }
                 patch.inputs = patch.inputs.map(copy)
                 patch.outputs = patch.outputs.map(copy)
-                if let local = inner.trace {
-                    let relative = local.paths[old] ?? [old]
-                    // The body stands in for the instance, which keeps its own path.
+                let path = instanceOrigin.path + local.localPath
+                patch.origin = OrigamiOrigin(path: path, definition: definitionID, localPath: local.localPath)
+                // A single root takes the instance's ID. Diagnostics still observe the instance
+                // at its own path, while edits address the actual patch inside its definition.
+                if let enclosing {
                     if new != id {
-                        trace?.paths[new] = base + relative
+                        trace?.paths[new] = path
                         trace?.enclosing[new] = enclosing
                     }
-                    if let nested = local.components[old] { trace?.components[new] = base + nested }
+                    if patch.reference != nil { trace?.components[new] = path }
                 }
                 if patch.prototype == "builtin.group.input" { patch.componentRoot = id }
                 if new == id {

@@ -132,8 +132,18 @@ struct TangoCapture {
         try prepareOutputDirectory(outputDirectory)
         let loaded = try loadImported(input, sourceProfile: srgb ? .sRGB : nil)
         let source = loaded.source
-        let packageURL = outputDirectory.appendingPathComponent("document.tango", isDirectory: true)
-        // This package is new. Atomic replacement would stage it outside the private directory.
+        // A killed renderer can leave its package behind. Keep it in the private
+        // invocation, outside the frame directory that the parent validates.
+        let scratch = outputDirectory.deletingLastPathComponent()
+            .appendingPathComponent("reopen-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer {
+            do { try FileManager.default.removeItem(at: scratch) }
+            catch { fputs("Could not remove the reopened package: \(error)\n", stderr) }
+        }
+        let packageURL = scratch.appendingPathComponent("document.tango", isDirectory: true)
+        // Atomic replacement would stage it outside the private directory.
         try loaded.package.fileWrapper().write(to: packageURL, options: [], originalContentsURL: nil)
         let package = try DocumentPackage(contentsOf: packageURL)
         guard package.document.graph.connections == loaded.package.document.graph.connections else {
@@ -239,7 +249,6 @@ struct TangoCapture {
                 try json.write(to: outputDirectory.appendingPathComponent("\(index).json"), options: .withoutOverwriting)
             }
         }
-        try FileManager.default.removeItem(at: packageURL)
     }
 
     private static func paritySeedFromEnvironment() throws -> UInt32? {
@@ -553,7 +562,7 @@ struct TangoCapture {
             let position = live.position
             let bounds = live.bounds.size
             let anchor = live.anchorPoint
-            let scale = resolved?.scale ?? 1
+            let scale = resolved?.scaleAxes ?? SIMD3(repeating: 1)
             // Match OrigamiCapture's single-rounded subtraction from the rendered pivot position.
             let values: [String: Double] = [
                 "x": Double(position.x).addingProduct(-Double(bounds.width), Double(anchor.x)),
@@ -562,7 +571,7 @@ struct TangoCapture {
                 "width": Double(bounds.width), "height": Double(bounds.height), "opacity": opacity,
                 "pivotX": Double(anchor.x), "pivotY": Double(anchor.y), "pivotZ": resolved?.pivotZ ?? Double(live.anchorPointZ),
                 "rotationX": resolved?.rotationX ?? 0, "rotationY": resolved?.rotationY ?? 0, "rotationZ": resolved?.rotation ?? 0,
-                "scaleX": scale, "scaleY": scale, "scaleZ": scale,
+                "scaleX": scale.x, "scaleY": scale.y, "scaleZ": scale.z,
             ]
             for (key, value) in values where !value.isFinite {
                 throw CaptureError.geometry("\(context): layer \(name).\(key) is not finite")
@@ -778,8 +787,8 @@ struct TangoCapture {
                 continue
             }
 
-            // Scroll hits the viewport, but Origami observes its Content Layer input.
-            // Neither a single dimension nor the child order identifies that view.
+            // The gesture owner and both dimensions must identify the same content.
+            // A sibling can share the viewport without sharing the scroll.
             func dimensionView(width: String, height: String) -> LayerID? {
                 var widthNode: NodeID?
                 var heightNode: NodeID?
@@ -800,16 +809,11 @@ struct TangoCapture {
             }
 
             if node.kind == "scroll",
-               let contentID = dimensionView(width: "contentWidth", height: "contentHeight"),
-               contentID != hitID, document.screen.parent(of: contentID)?.id == hitID,
-               dimensionView(width: "viewportWidth", height: "viewportHeight") == hitID,
-               let content = source.layerSources[contentID] {
-                layers[id] = content
+               dimensionView(width: "contentWidth", height: "contentHeight") == hitID,
+               let viewport = document.screen.parent(of: hitID),
+               dimensionView(width: "viewportWidth", height: "viewportHeight") == viewport.id {
+                layers[id] = source.layerSources[hitID]
             }
-            // The viewport may be an internal screen container without a root patch ID.
-            let hit = source.layerSources[hitID] ?? "internal"
-            let evidence = "Scroll source=\(id) hitViewport=\(hit) contentLayer=\(layers[id] ?? "unavailable")\n"
-            FileHandle.standardError.write(Data(evidence.utf8))
         }
         return layers
     }

@@ -27,8 +27,9 @@ import PaperModel
         var resolved = ResolvedLayer(Layer(kind: .screen, children: [field]))
         resolved.children[0].isEditing = editing
         renderer.render(resolved)
+        // The Text Container's row: the Cursor, the Display Text, the Placeholder Group.
         let row = try #require(renderer.layer(for: field.id)?.sublayers?.first?.sublayers)
-        return (resolved.children[0], try #require(row.last as? OrigamiTextLayer))
+        return (resolved.children[0], try #require(row[text.isEmpty ? 2 : 1] as? OrigamiTextLayer))
     }
 
     private func width(_ string: String, spacing: Double = OrigamiTextSize.autoCharacterSpacing) -> Double {

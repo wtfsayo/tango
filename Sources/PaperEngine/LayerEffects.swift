@@ -56,6 +56,16 @@ public struct LayerEffect: Sendable, Hashable {
     package var diamond: Diamond? { Diamond.drawable.first { $0.filter == filter } }
     package var canDraw: Bool { kind != nil || Diamond.Drawing(filter) != nil }
 
+    /// An ORGM resource ID is not a filename. Only the importer can bind one
+    /// to a document asset. Image cables already carry filenames.
+    package var imageAsset: String? {
+        guard let key = Diamond.Drawing(filter)?.imageKey,
+              case let .object(fields) = parameters[key], fields["type"] == .number(7),
+              case let .text(id) = fields["id"], !id.isEmpty else { return nil }
+        if case let .text(name) = fields["asset"] { return name.isEmpty ? nil : name }
+        return UInt64(id) == nil ? id : nil
+    }
+
     /// A Blur Effect's Hard Edges: `inputHardEdges` true in its parameters.
     public var hardEdges: Bool { parameters["inputHardEdges"] == .bool(true) }
 

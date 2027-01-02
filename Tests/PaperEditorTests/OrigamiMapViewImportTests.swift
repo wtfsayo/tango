@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 import PaperModel
 import PaperEngine
@@ -65,13 +65,19 @@ import PaperEngine
         ])
         let layer = try #require(graph.layers[1])
         #expect(layer.kind == .view && layer.value(.clips) == .bool(true))
-        #expect(layer.children.map(\.name) == ["Map", "Map (Loading)", "Pin"])
+        #expect(layer.children.map(\.name) == ["Map", "Map (Loading)", "Pin", "User Location", "Scale"])
+        #expect(layer.children[3].value(.visible) == .bool(false) && layer.children[3].children.map(\.name) == ["User Dot"])
         #expect(layer.children.prefix(2).allSatisfy { $0.kind == .image && $0.value(.contentMode) == .text("Stretch") })
-        #expect(layer.children.last?.children.map(\.name) == ["Marker", "Pin Image"])
+        #expect(layer.children[2].children.map(\.name) == ["Marker", "Pin Image", "Callout"])
+        #expect(layer.children[2].children.last?.children.first?.children.map(\.name) == ["Title", "Subtitle"])
+        #expect(layer.children[4].children.map(\.name) == ["Scale Text", "Scale Bar"])
         let patch = try #require(graph.generated.first { $0.kind == OrigamiMapView.kind })
         #expect(patch.inputs["center"] == .point(.init(x: 37.7749, y: -122.4194)))
         #expect(patch.inputs["style"] == .number(1) && patch.inputs["showPOI"] == .bool(false) && patch.inputs["appearance"] == .number(2))
-        for (port, name) in [(11 as UInt64, "enable"), (14, "center"), (15, "span"), (17, "style"), (18, "showPOI"), (22, "appearance")] {
+        #expect(patch.inputs["showScale"] == .bool(false))
+        #expect(patch.inputs["userLocationMode"] == .number(0) && patch.inputs["useDeviceLocation"] == .bool(false))
+        for (port, name) in [(11 as UInt64, "enable"), (14, "center"), (15, "span"), (17, "style"), (18, "showPOI"),
+                             (19, "showScale"), (21, "userLocationMode"), (22, "appearance")] {
             #expect(graph.routedInputs[1]?[port] == PortRef(node: patch.id, port: name))
         }
         for (port, name) in [(31 as UInt64, "loading"), (32, "regionChanged"), (33, "visibleCenter"), (34, "visibleSpan"),
@@ -79,12 +85,14 @@ import PaperEngine
             #expect(graph.routedOutputs[1]?[port] == PortRef(node: patch.id, port: name))
         }
         #expect(!graph.warnings.contains { $0.contains("was not imported") || $0.contains("approximated") }, "\(graph.warnings)")
-        #expect(graph.warnings.contains { $0.contains("Rotating, tilting") })
-        #expect(!graph.warnings.contains { $0.contains("doesn’t show") }, "\(graph.warnings)")
+        #expect(graph.warnings.contains { $0.contains("Rotating and tilting") })
+        #expect(!graph.warnings.contains { $0.contains("doesn’t show") || $0.contains("Show Scale") }, "\(graph.warnings)")
 
         let reopened = try PaperModel.Document.decode(from: document.encoded())
         let runtime = Runtime(document: reopened)
         for _ in 0..<4 { runtime.tick(dt: 1 / 60) }
+        #expect(runtime.outputValue(PortRef(node: patch.id, port: "showsScale")) == .bool(false))
+        #expect(runtime.resolved.find(layer.id)?.children.contains { $0.name == "Scale" } == false)
         let center = try #require(runtime.outputValue(PortRef(node: patch.id, port: "visibleCenter"))?.pointValue)
         #expect(abs(center.x - 37.7749) < 1e-9 && abs(center.y - -122.4194) < 1e-9)
         let requests = runtime.takeEffects().compactMap { effect -> OrigamiMapViewRequest? in
@@ -98,6 +106,13 @@ import PaperEngine
         // A pan on the reopened view moves the region and pulses Region Changed.
         let drawn = try #require(runtime.resolved.find(layer.id))
         let start = Point2(x: drawn.origin.x + 160, y: drawn.origin.y + 120)
+        runtime.send(.scrollWheel(dx: 0, dy: 12, at: start))
+        runtime.tick(dt: 1 / 60)
+        let scrolled = try #require(runtime.outputValue(PortRef(node: patch.id, port: "visibleCenter"))?.pointValue)
+        #expect(scrolled.x > center.x && abs(scrolled.y - center.y) < 1e-9)
+        #expect(runtime.outputValue(.init(node: patch.id, port: "regionChanged")) == .pulse(true))
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(.init(node: patch.id, port: "regionChanged")) == .pulse(false))
         runtime.send(.touchBegan(id: 0, start))
         runtime.tick(dt: 1 / 60)
         var pulses = 0
@@ -107,19 +122,137 @@ import PaperEngine
             if runtime.outputValue(PortRef(node: patch.id, port: "regionChanged"))?.pulseValue == true { pulses += 1 }
         }
         let panned = try #require(runtime.outputValue(PortRef(node: patch.id, port: "visibleCenter"))?.pointValue)
-        #expect(pulses > 0 && panned.x > center.x && abs(panned.y - center.y) < 1e-9)
+        #expect(pulses > 0 && panned.x > scrolled.x && abs(panned.y - center.y) < 1e-9)
+    }
+
+    @Test func viewerScrollReachesAReopenedMapWithoutAMousePatch() throws {
+        let (graph, document) = try imported(values: [:])
+        let map = try #require(graph.generated.first { $0.kind == OrigamiMapView.kind })
+        let reopened = try PaperModel.Document.decode(from: document.encoded())
+        let viewer = ViewerView(store: DocumentStore(package: DocumentPackage(document: reopened)))
+        defer { viewer.stop() }
+        viewer.fillsWindow = true
+        viewer.frame = NSRect(x: 0, y: 0, width: 390, height: 844)
+        viewer.layoutSubtreeIfNeeded()
+        let runtime = viewer.runtime
+        for _ in 0..<4 { runtime.tick(dt: 1 / 60) }
+        let layer = try #require(graph.layers[1])
+        let drawn = try #require(runtime.resolved.find(layer.id))
+        viewer.screenPointFromWindow = { _ in CGPoint(x: drawn.origin.x + 150, y: 844 - drawn.origin.y - 150) }
+        let wheel = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: -6, wheel2: 3, wheel3: 0))
+        let event = try #require(NSEvent(cgEvent: wheel))
+        let center = PortRef(node: map.id, port: "visibleCenter")
+        let before = runtime.outputValue(center)
+        viewer.scrollWheel(with: event)
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValue(center) != before)
+        #expect(runtime.outputValue(.init(node: map.id, port: "regionChanged")) == .pulse(true))
     }
 
     @Test func unsupportedMapFeaturesAreNamed() throws {
         let pins = Value.array([.object(["id": .text("a"), "latitude": .number(1), "longitude": .number(2)])])
         let (graph, _) = try imported(values: [16: pins, 19: .bool(true), 21: .number(2)])
-        let warning = try #require(graph.warnings.first { $0.contains("doesn’t show") })
-        #expect(!warning.contains("Annotations") && warning.contains("Show Scale") && warning.contains("User Location"))
-        #expect(graph.warnings.contains { $0.contains("draws its pins (Annotations) itself") && $0.contains("at most 100 pins") })
+        #expect(!graph.warnings.contains { $0.contains("doesn’t show") }, "\(graph.warnings)")
+        let location = try #require(graph.warnings.first { $0.contains("(User Location)") })
+        #expect(location.contains("Use Device Location") && location.contains("Follow with Heading"))
+        let scale = try #require(graph.warnings.first { $0.contains("Show Scale") })
+        #expect(scale.contains("top left corner") && scale.contains("Scale Units"))
+        let pinWarning = try #require(graph.warnings.first { $0.contains("draws its pins (Annotations) itself") })
+        #expect(pinWarning.contains("at most 100 pins") && pinWarning.contains("Tapping a pin selects it"))
+        #expect(!pinWarning.contains("selecting a pin"), "selection is shown now")
         #expect(!graph.warnings.contains { $0.contains("was not imported") }, "\(graph.warnings)")
         let patch = try #require(graph.generated.first { $0.kind == OrigamiMapPins.kind })
         #expect(patch.inputs["annotations"] == pins)
         #expect(graph.routedInputs[1]?[16] == PortRef(node: patch.id, port: "annotations"))
+    }
+
+    @Test func showScaleDrawsAnEditableScaleThatSurvivesReopening() throws {
+        let (graph, document) = try imported(values: [
+            13: .size(.init(width: 320, height: 240)), 14: .point(.init(x: 51.5, y: -0.12)), 19: .bool(true),
+        ])
+        let patch = try #require(graph.generated.first { $0.kind == OrigamiMapView.kind })
+        #expect(patch.inputs["showScale"] == .bool(true))
+        #expect(patch.inputs["scaleUnits"] == .number(OrigamiGraph.mapScaleUnits(.current)))
+        #expect(!graph.warnings.contains { $0.contains("doesn’t show") }, "\(graph.warnings)")
+        let layer = try #require(graph.layers[1])
+
+        var reopened = try PaperModel.Document.decode(from: document.encoded())
+        let index = try #require(reopened.graph.nodes.firstIndex { $0.id == patch.id })
+        reopened.graph.nodes[index].inputs["scaleUnits"] = .number(0)
+        let runtime = Runtime(document: reopened)
+        for _ in 0..<4 { runtime.tick(dt: 1 / 60) }
+        func out(_ port: String) -> Value? { runtime.outputValue(PortRef(node: patch.id, port: port)) }
+        #expect(out("showsScale") == .bool(true))
+        let center = try #require(out("visibleCenter")?.pointValue), span = try #require(out("visibleSpan")?.pointValue)
+        let perPoint = span.y / 360 * 2 * .pi * 6_378_137 * cos(center.x * .pi / 180) / 320
+        let meters = try #require(out("scaleDistance")?.numberValue), width = try #require(out("scaleWidth")?.numberValue)
+        #expect(abs(width * perPoint - meters) < 1e-9 * meters)
+        let text = try #require(out("scaleText")?.textValue)
+        #expect(text.hasSuffix(" m") || text.hasSuffix(" km"))
+        let plate = try #require(runtime.resolved.find(layer.id)?.children.first { $0.name == "Scale" })
+        #expect(plate.children.first?.value(.text) == .text(text))
+        #expect(abs((plate.children.last?.size.width ?? 0) - width) < 1e-9)
+
+        // Show Scale stays an ordinary input of the reopened map: off, the scale goes.
+        reopened.graph.nodes[index].inputs["showScale"] = .bool(false)
+        runtime.update(document: reopened)
+        for _ in 0..<2 { runtime.tick(dt: 1 / 60) }
+        #expect(out("showsScale") == .bool(false))
+        #expect(runtime.resolved.find(layer.id)?.children.contains { $0.name == "Scale" } == false)
+    }
+
+    @Test func userLocationWaitsForOptInAndKeepsItsRoutingAndSettingAfterReopening() throws {
+        let (graph, document) = try imported(values: [13: .size(.init(width: 300, height: 200)), 21: .number(2)])
+        let patch = try #require(graph.generated.first { $0.kind == OrigamiMapView.kind })
+        #expect(patch.inputs["userLocationMode"] == .number(2) && patch.inputs["useDeviceLocation"] == .bool(false))
+        #expect(graph.routedInputs[1]?[21] == PortRef(node: patch.id, port: "userLocationMode"))
+        let layer = try #require(graph.layers[1])
+        func out(_ runtime: Runtime, _ port: String) -> Value? { runtime.outputValue(PortRef(node: patch.id, port: port)) }
+        func locate(_ runtime: Runtime, _ fix: Point2) {
+            runtime.setDevice("location.latitude", .number(fix.x))
+            runtime.setDevice("location.longitude", .number(fix.y))
+            runtime.setDevice("location.available", .bool(true))
+        }
+
+        // Opening the file reads nothing, even with a fix at hand.
+        var reopened = try PaperModel.Document.decode(from: document.encoded())
+        let runtime = Runtime(document: reopened)
+        let fix = Point2(x: 37.7749, y: -122.4194)
+        locate(runtime, fix)
+        for _ in 0..<4 { runtime.tick(dt: 1 / 60) }
+        #expect(!runtime.capabilities.contains(.location))
+        #expect(out(runtime, "locatingUser") == .bool(false) && out(runtime, "userLocation") == .point(.zero))
+        let start = try #require(out(runtime, "visibleCenter")?.pointValue)
+        #expect(abs(start.x - OrigamiMapView.defaultCenter.x) < 1e-9)
+
+        // Turned on, it asks, shows the dot and follows, as the imported Follow says.
+        let index = try #require(reopened.graph.nodes.firstIndex { $0.id == patch.id })
+        reopened.graph.nodes[index].inputs["useDeviceLocation"] = .bool(true)
+        runtime.update(document: reopened)
+        for _ in 0..<40 { runtime.tick(dt: 1 / 60) }
+        #expect(runtime.capabilities.contains(.location))
+        #expect(out(runtime, "locatingUser") == .bool(true) && out(runtime, "userLocation") == .point(fix))
+        let followed = try #require(out(runtime, "visibleCenter")?.pointValue)
+        #expect(abs(followed.x - fix.x) < 1e-9 && abs(followed.y - fix.y) < 1e-9)
+        let dot = try #require(runtime.resolved.find(layer.id)?.children.first { $0.name == "User Location" })
+        let half = OrigamiMapView.userDotSize / 2
+        #expect(abs(dot.origin.x + half - 150) < 1e-6 && abs(dot.origin.y + half - 100) < 1e-6, "the fix is in the middle")
+
+        // The setting is saved with the document: reopened again, it follows from the start.
+        let saved = try PaperModel.Document.decode(from: reopened.encoded())
+        let again = Runtime(document: saved)
+        locate(again, fix)
+        for _ in 0..<40 { again.tick(dt: 1 / 60) }
+        #expect(again.capabilities.contains(.location) && out(again, "userLocationAvailable") == .bool(true))
+        let resumed = try #require(out(again, "visibleCenter")?.pointValue)
+        #expect(abs(resumed.x - fix.x) < 1e-9 && abs(resumed.y - fix.y) < 1e-9)
+    }
+
+    @Test func showScaleFollowsTheLocaleUnitsAsMapKitDoes() {
+        #expect(OrigamiGraph.mapScaleUnits(Locale(identifier: "en_US")) == 1)
+        #expect(OrigamiGraph.mapScaleUnits(Locale(identifier: "en_GB")) == 1)
+        #expect(OrigamiGraph.mapScaleUnits(Locale(identifier: "fr_FR")) == 0)
+        #expect(OrigamiGraph.mapScaleUnits(Locale(identifier: "ja_JP")) == 0)
     }
 
     /// An `UnstructuredF` (schemas/unstructured.fbs), with the RESOURCE_REFERENCE an image

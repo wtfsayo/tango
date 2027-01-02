@@ -94,6 +94,38 @@ import PaperModel
         #expect(shapes("origamiCircle").first?.arrayValue.first == move(10, 0))
     }
 
+    // ShapeEllipse is PathBuilder.ellipse(center, size * 0.5): Circle's four quarters with
+    // their own axes. A negative width mirrors it: it starts on the left and still reaches
+    // the bottom first, so it turns the other way on screen.
+    @Test func ovalFollowsPathBuilderWithHalfItsSize() throws {
+        let shape = shapes("origamiEllipse", ["position": .point(Point2(x: 5, y: -3)), "size": .point(Point2(x: 16, y: 10))])
+        #expect(shape == [.array([
+            move(13, -3),
+            curve((13, -3 + c * 5), (13 - (1 - c) * 8, 2), (5, 2)),
+            curve((5 - c * 8, 2), (-3, 2 - (1 - c) * 5), (-3, -3)),
+            curve((-3, -3 - c * 5), (-3 + (1 - c) * 8, -8), (5, -8)),
+            curve((5 + c * 8, -8), (13, -8 + (1 - c) * 5), (13, -3)),
+            close,
+        ])])
+        #expect(shape.first.map { bounds($0, equal: CGRect(x: -3, y: -8, width: 16, height: 10)) } == true)
+
+        let mirrored = try #require(shapes("origamiEllipse", [
+            "position": .point(Point2(x: 5, y: -3)), "size": .point(Point2(x: -16, y: 10)),
+        ]).first).arrayValue
+        #expect(mirrored.count == 6)
+        #expect(mirrored.prefix(3).map { position($0) } == [Point2(x: -3, y: -3), Point2(x: 5, y: 2), Point2(x: 13, y: -3)])
+        #expect(bounds(.array(mirrored), equal: CGRect(x: -3, y: -8, width: 16, height: 10)))
+        // The prototype's defaults: Position (0, 0), Size (20, 20).
+        #expect(shapes("origamiEllipse").first?.arrayValue.first == move(10, 0))
+    }
+
+    // ShapeTriangle: moveTo First Point, lineTo Second and Third, then a close.
+    @Test func triangleJoinsItsPointsInOrderAndCloses() {
+        #expect(shapes("origamiTriangle", ["first": .point(Point2(x: 1, y: 2))]) == [.array([
+            move(1, 2), line(0, -100), line(100, 0), close,
+        ])])
+    }
+
     // Every input is read per loop index; a shorter loop repeats, as valueAtLoopIndex does.
     @Test func shapesMakeOnePathPerLoopIndex() {
         var b = SampleDocuments.Builder(screen: Layer(kind: .screen))

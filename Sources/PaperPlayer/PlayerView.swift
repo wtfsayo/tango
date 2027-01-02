@@ -1,9 +1,31 @@
+import PaperEngine
+import QuartzCore
+
+/// UIKit stays portrait. Only this parent turns, so host fitting, touches and
+/// safe-area conversion all use the same unrotated coordinate system.
+enum PlayerPresentation {
+    static func fit(_ layer: CALayer, in bounds: CGRect, orientation: OrigamiInterfaceOrientation?) {
+        let turned = orientation?.isLandscape == true
+        let size = turned ? CGSize(width: bounds.height, height: bounds.width) : bounds.size
+        let angle: CGFloat = switch orientation {
+        case .landscapeLeft: -.pi / 2
+        case .landscapeRight: .pi / 2
+        case .upsideDown: .pi
+        default: 0
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.bounds = CGRect(origin: .zero, size: size)
+        layer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        layer.setAffineTransform(CGAffineTransform(rotationAngle: angle))
+        CATransaction.commit()
+    }
+}
+
 #if os(iOS)
 import AVFoundation
-import PaperEngine
 import PaperHost
 import PaperModel
-import QuartzCore
 import SwiftUI
 import UIKit
 
@@ -15,9 +37,17 @@ public final class PlayerView: UIView, UIKeyInput {
     private var lastTimestamp: CFTimeInterval?
     /// Each finger on the glass, by the number the runtime knows it by.
     private var fingers: [ObjectIdentifier: Int] = [:]
-    /// Haptics, sound, the clock, the appearance and the camera (`PlayerDevice`).
+    /// Haptics, sound, the clock, the appearance, the camera, motion, location and the
+    /// microphone (`PlayerDevice`).
     private var device: PlayerDevice?
-    /// The back camera, for Camera views and the Camera patch. Runs only while one is shown.
+    /// The alert asking whether the prototype may use the phone's location or microphone,
+    /// while it is up, what it asks for, and the requests its answer goes to.
+    private weak var consentAlert: UIAlertController?
+    private var consentAsks: Set<DeviceCapability> = []
+    private var consentRequests: [(asks: Set<DeviceCapability>, answer: (Bool) -> Void)] = []
+    private let presentation = CALayer()
+    private var presentedOrientation: OrigamiInterfaceOrientation?
+    /// Shared by Camera views, Camera patches and live tracking.
     private var camera: PlayerCamera?
     /// Called when three fingers are held down: the player's own bar, since every other
     /// touch belongs to the prototype.
@@ -39,7 +69,8 @@ public final class PlayerView: UIView, UIKeyInput {
         super.init(frame: .zero)
         backgroundColor = .black
         isMultipleTouchEnabled = true
-        layer.addSublayer(host.layer)
+        layer.addSublayer(presentation)
+        presentation.addSublayer(host.layer)
         host.onWake = { [weak self] in self?.wake() }
         host.hardware.requestAuthorization = { [weak self] answer in
             guard let self, self.isShowing, var presenter = self.window?.rootViewController else { answer(false); return }
@@ -77,6 +108,10 @@ public final class PlayerView: UIView, UIKeyInput {
         }
         device.onChange = { [weak self] in self?.wake() }
         device.onMotion = { [weak host] in host?.onMotion?($0) }
+        device.requestConsent = { [weak self] asks, answer in
+            guard let self else { answer(false); return }
+            self.askForConsent(asks, answer)
+        }
         host.onRecenterMotion = { [weak device] in device?.recenterMotion() }
         self.device = device
         host.runtime.pickPhoto = { [weak self, weak host] request in
@@ -108,6 +143,53 @@ public final class PlayerView: UIView, UIKeyInput {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    /// Asks the person before the prototype may ask the system for the phone's location or
+    /// microphone. Only a prototype on screen asks, and only a yes given while it still is
+    /// counts. One alert answers every request made while it is up: asked again (the app
+    /// went away and came back) it stays, and asked for more (the prototype started the
+    /// microphone too) it is replaced by one asking for both.
+    private func askForConsent(_ asks: Set<DeviceCapability>, _ answer: @escaping (Bool) -> Void) {
+        guard isShowing, window?.rootViewController != nil else { answer(false); return }
+        consentRequests.append((asks: asks, answer: answer))
+        let wanted = consentRequests.reduce(into: Set<DeviceCapability>()) { $0.formUnion($1.asks) }
+        guard let alert = consentAlert, let presenting = alert.presentingViewController else { return presentConsent(wanted) }
+        if wanted == consentAsks { return }
+        consentAlert = nil
+        presenting.dismiss(animated: false) { [weak self] in self?.presentConsent(wanted) }
+    }
+
+    private func presentConsent(_ asks: Set<DeviceCapability>) {
+        guard isShowing, var presenter = window?.rootViewController else { return answerConsent(false) }
+        while let next = presenter.presentedViewController { presenter = next }
+        let location = asks.contains(.location), microphone = asks.contains(.microphone)
+        let hearing = "Tango measures sound levels, frequencies and waveforms without saving audio."
+        let (title, message, allow) = location && microphone
+            ? ("Share your location and microphone with this prototype?",
+               "The prototype can read your coordinates and microphone measurements while it’s on screen. \(hearing)",
+               "Allow both")
+            : microphone
+            ? ("Let this prototype use the microphone?",
+               "The prototype can read microphone measurements while it’s on screen. \(hearing)",
+               "Allow microphone")
+            : ("Share your location with this prototype?",
+               "The prototype can read your coordinates while it’s on screen.",
+               "Allow location")
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Don’t allow", style: .cancel) { [weak self] _ in self?.answerConsent(false) })
+        alert.addAction(UIAlertAction(title: allow, style: .default) { [weak self] _ in self?.answerConsent(true) })
+        consentAlert = alert
+        consentAsks = asks
+        presenter.present(alert, animated: true)
+    }
+
+    private func answerConsent(_ allowed: Bool) {
+        let requests = consentRequests
+        consentRequests = []
+        consentAlert = nil
+        consentAsks = []
+        for request in requests { request.answer(allowed && isShowing) }
+    }
 
     isolated deinit {
         link?.invalidate()
@@ -144,9 +226,20 @@ public final class PlayerView: UIView, UIKeyInput {
         setNeedsLayout()
     }
 
+    private var orientation: OrigamiInterfaceOrientation? {
+        host.runtime.document.resizable ? nil : host.runtime.interfaceOrientation
+    }
+
+    private func fitPresentation() {
+        presentedOrientation = orientation
+        PlayerPresentation.fit(presentation, in: bounds, orientation: presentedOrientation)
+        host.layout(in: presentation.bounds, fills: true, backingScale: window?.screen.scale ?? traitCollection.displayScale)
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
-        host.layout(in: bounds, fills: true, backingScale: window?.screen.scale ?? traitCollection.displayScale)
+        fitPresentation()
+        if isShowing, host.runtime.usesOrigamiDeviceInfo { reportSafeArea() }
         let keyboard = keyboardLayoutGuide.layoutFrame
         let height = max(0, bounds.intersection(keyboard).height - safeAreaInsets.bottom)
         host.runtime.setDevice("keyboard.height", .number(height / max(host.scale, 0.001)))
@@ -164,13 +257,16 @@ public final class PlayerView: UIView, UIKeyInput {
 
     private func reportSafeArea() {
         guard let insets = window?.safeAreaInsets else { return }
-        device?.reportSafeArea(top: insets.top, left: insets.left, bottom: insets.bottom, right: insets.right)
+        let safe = presentation.convert(bounds.inset(by: insets), from: layer)
+        device?.reportSafeArea(top: max(0, safe.minY), left: max(0, safe.minX),
+                               bottom: max(0, presentation.bounds.height - safe.maxY),
+                               right: max(0, presentation.bounds.width - safe.maxX))
     }
 
     private func syncDevice() {
         device?.sync(host.runtime.capabilities)
         device?.syncOrigamiMotion(host.runtime.origamiMotionSources)
-        device?.syncOrientation(host.runtime.usesOrigamiDeviceInfo) { reportSafeArea() }
+        device?.syncOrientation(host.runtime.usesOrigamiDeviceInfo || host.runtime.usesInterfaceOrientation) { reportSafeArea() }
     }
 
     public override func didMoveToWindow() {
@@ -194,7 +290,12 @@ public final class PlayerView: UIView, UIKeyInput {
         } else {
             device?.stop()
             link?.isPaused = true
+            // The requests are over; an alert still up answers those made when it is back.
+            consentRequests = []
             if window == nil {
+                consentAlert?.dismiss(animated: false)
+                consentAlert = nil
+                consentAsks = []
                 host.photoPicker.cancel()
                 link?.invalidate()
                 link = nil
@@ -251,6 +352,10 @@ public final class PlayerView: UIView, UIKeyInput {
         }
         lastTimestamp = link.targetTimestamp
         _ = host.step(dt: dt, waits: false)
+        if orientation != presentedOrientation {
+            fitPresentation()
+            reportSafeArea()
+        }
         // A recompile may have added or taken away a patch that needs the phone; one that
         // starts reports its values to the runtime, which then wants another frame. So the
         // runtime is asked after that, not what the step returned before it.
@@ -262,7 +367,7 @@ public final class PlayerView: UIView, UIKeyInput {
     // MARK: Touches
 
     private func point(of touch: UITouch) -> Point2 {
-        host.screenPoint(touch.location(in: self))
+        host.screenPoint(presentation.convert(touch.location(in: self), from: layer))
     }
 
     /// The pressure last sent for each finger down, so an unchanged one is not sent again.

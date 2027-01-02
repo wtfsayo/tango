@@ -420,16 +420,177 @@ import PaperHost
         #expect(try output(3) == .size(.init(width: 23, height: 9)))
     }
 
-    @Test func urlKeepsNothing() throws {
-        var remote = imageGraph(url: .text("https://example.com/photo.png"))
-        try remote.prepareMedia()
-        #expect(remote.routedOutputs[Self.imageID] == nil)
-        #expect(remote.generated.isEmpty)
+    /// A stored URL goes to the layer's Image Info with Allow Requests off; the stored picture
+    /// stays the reader's fallback, measured as before, and nothing is asked for.
+    @Test func storedURLLowersOntoTheImageInfoWithRequestsOff() throws {
+        let fixture = Fixture()
+        var remote = imageGraph(fixture.data, url: .text("https://example.com/photo.png"))
+        remote.resourceNames[11] = "11.png"
+        remote.valueTables[91] = fixture.pictureValue
+        try remote.prepareMedia(pictures: pictures(fixture.data))
         #expect(remote.warnings.isEmpty)
-        remote.connections = [(Self.imageID, 95, 1, 1)]
-        try remote.prepareMedia()
-        #expect(remote.routedOutputs[Self.imageID] == nil)
-        #expect(remote.warnings.contains { $0.contains("URL") && $0.contains("Loading") })
+        let info = try #require(remote.generated.first { $0.kind == "origamiImageInfo" })
+        #expect(info.inputs[OrigamiImageURL.urlPort] == .text("https://example.com/photo.png"))
+        #expect(info.inputs[OrigamiImageURL.consentPort] == .bool(false))
+        #expect(info.inputs["image"] == .text("11.png"))
+        #expect(remote.layers[Self.imageID]?.value(.image) == .text("11.png"))
+        #expect(remote.routedInputs[Self.imageID]?[90] == PortRef(node: info.id, port: OrigamiImageURL.urlPort))
+        #expect(remote.routedInputs[Self.imageID]?[91] == nil)
+        let routes = try #require(remote.routedOutputs[Self.imageID])
+        #expect(routes[95] == PortRef(node: info.id, port: "loading"))
+        let values = try outputs(remote)
+        #expect(values[93] == .size(Size2(width: 750, height: 750)))
+        #expect(values[94] == .number(2))
+        #expect(values[95] == .bool(false))
+    }
+
+    /// Cables into URL and Image both move to the reader, whose Shown Image drives the view.
+    @Test func cabledURLAndImageMoveToTheImageInfo() throws {
+        var cabled = imageGraph()
+        cabled.connections = [(1, 1, Self.imageID, 90), (2, 2, Self.imageID, 91)]
+        try cabled.prepareMedia()
+        #expect(cabled.warnings.isEmpty)
+        let info = try #require(cabled.generated.first { $0.kind == "origamiImageInfo" })
+        #expect(cabled.routedInputs[Self.imageID]?[90] == PortRef(node: info.id, port: OrigamiImageURL.urlPort))
+        #expect(cabled.routedInputs[Self.imageID]?[91] == PortRef(node: info.id, port: "image"))
+        #expect(info.inputs[OrigamiImageURL.urlPort] == .text(""))
+        #expect(info.inputs[OrigamiImageURL.consentPort] == .bool(false))
+        #expect(info.inputs["image"] == nil)
+    }
+
+    /// Origami's archive with a stored URL: the import cables the reader's Shown Image into the
+    /// view, and after reopening nothing is asked for until Allow Requests is on. Then one GET
+    /// goes to the host, which sends nothing itself here (as for pictures and snapshots), and
+    /// the picture the host keeps from the answer is shown, measured and routed.
+    @Test func archivedImageURLWaitsForConsentThenShowsTheLoadedPictureAfterReopening() throws {
+        let address = "https://example.com/cat.png"
+        var b = OrigamiFixture.Builder()
+        let root = b.file()
+        let graph = b.table(11, [9, 10])
+        b.link(b.slot(root, 4), graph)
+        let patches = b.vector(4)
+        b.link(b.slot(graph, 9), patches)
+        let connections = b.vector(3)
+        b.link(b.slot(graph, 10), connections)
+        func patch(_ id: UInt64, _ builtin: UInt64) -> Int {
+            let table = b.table(7, [0, 1, 5, 6])
+            b.link(patches + Int(id) * 4, table)
+            b.number(b.slot(table, 0), id, 8)
+            b.number(b.slot(table, 1), builtin, 2)
+            return table
+        }
+        enum Literal { case empty, picture(UInt64), text(String) }
+        func port(_ vector: Int, _ index: Int, _ id: UInt64, _ type: UInt64, tag: UInt64 = 0, literal: Literal = .empty) {
+            let hasValue: Bool
+            if case .empty = literal { hasValue = false } else { hasValue = true }
+            let port = b.table(5, hasValue ? [0, 1, 3, 4] : [0, 1, 3])
+            b.link(vector + 4 * (index + 1), port)
+            b.number(b.slot(port, 0), id, 8)
+            b.number(b.slot(port, 1), tag, 8)
+            let info = OrigamiFixture.typeInfo(&b, type: type, subtype: type == 1 ? 2 : 0)
+            b.link(b.slot(port, 3), info)
+            switch literal {
+            case .empty: break
+            case let .picture(resource):
+                let picture = b.table(8, [0, 7])
+                b.link(b.slot(port, 4), picture)
+                b.number(b.slot(picture, 0), 7, 1)
+                b.number(b.slot(picture, 7), resource, 8)
+            case let .text(text):
+                let value = b.table(9, [0, 8])
+                b.link(b.slot(port, 4), value)
+                b.number(b.slot(value, 0), 11, 1)
+                let string = b.string(text)
+                b.link(b.slot(value, 8), string)
+            }
+        }
+        let image = patch(1, 7019)
+        let inputs = b.vector(2), outputs = b.vector(3)
+        b.link(b.slot(image, 5), inputs)
+        b.link(b.slot(image, 6), outputs)
+        port(inputs, 0, 14, 11, tag: 36, literal: .text(address))
+        port(inputs, 1, 10, 7, tag: 9, literal: .picture(40))
+        port(outputs, 0, 11, 1, tag: 1004)
+        port(outputs, 1, 12, 0, tag: 1003)
+        port(outputs, 2, 13, 5, tag: 2001)
+        for (index, type) in [UInt64(1), 0, 5].enumerated() {
+            let id = UInt64(index + 2)
+            let value = patch(id, 4001)
+            let source = b.vector(1), destination = b.vector(1)
+            b.link(b.slot(value, 5), source)
+            b.link(b.slot(value, 6), destination)
+            port(source, 0, id * 10, type)
+            port(destination, 0, id * 10 + 1, type)
+            OrigamiFixture.cable(&b, vector: connections, index: index, from: (1, 11 + UInt64(index)), to: (id, id * 10))
+        }
+        let archive = OrigamiFixture.zip([
+            ("Image.diamond/graph", b.data),
+            ("Image.diamond/resources/40.png", ImageImportTests.png(width: 13, height: 21)),
+        ])
+        var imported: OrigamiGraph?
+        let result = try OrigamiImport.load(archive, sourceProfile: .sRGB, preview: nil) { imported = $0 }
+        #expect(!result.warnings.contains { $0.contains("URL") || $0.contains("omitted") || $0.contains("not imported") }, "\(result.warnings)")
+        let nodes = try #require(imported?.nodes)
+        let reopened = try DocumentPackage(archive: result.package.archived())
+        var document = reopened.document
+        let info = try #require(document.graph.nodes.first { $0.kind == "origamiImageInfo" })
+        #expect(info.inputs[OrigamiImageURL.urlPort] == .text(address))
+        #expect(info.inputs[OrigamiImageURL.consentPort] == .bool(false))
+        #expect(info.inputs["image"] == .text("40.png"))
+        let layer = try #require(info.layerID)
+        let view = try #require(document.graph.viewNode(layer: layer))
+        #expect(document.graph.connection(into: PortRef(node: view.id, port: LayerProperty.image.rawValue))?.from
+                == PortRef(node: info.id, port: OrigamiImageURL.pictureOutput))
+
+        func run(_ document: PaperModel.Document) throws -> (PrototypeHost, () -> [NetworkRequest]) {
+            let package = DocumentPackage(document: document, assets: reopened.assets)
+            let host = PrototypeHost(package: try DocumentPackage(archive: package.archived()), sendsRequests: false, startsAtOnce: false)
+            var sent: [NetworkRequest] = []
+            let hosts = host.runtime.requestHandler
+            host.runtime.requestHandler = { request in
+                sent.append(request)
+                hosts?(request)
+            }
+            return (host, { sent })
+        }
+        func output(_ host: PrototypeHost, _ id: UInt64) throws -> Value? {
+            host.runtime.outputValue(.init(node: try #require(nodes[id]).id, port: "value"))
+        }
+
+        let (refused, refusedSent) = try run(document)
+        defer { refused.stop() }
+        refused.tick(of: 0)
+        refused.tick(of: 1 / 60)
+        #expect(refusedSent().isEmpty)
+        #expect(try output(refused, 2) == .size(.init(width: 13, height: 21)))
+        #expect(try output(refused, 3) == .number(1))
+        #expect(try output(refused, 4) == .bool(false))
+        #expect(refused.runtime.resolvedLayer(layer)?.value(.image) == .text("40.png"))
+
+        #expect(document.graph.update(info.id) { $0.inputs[OrigamiImageURL.consentPort] = .bool(true) })
+        document = try DocumentPackage(archive: DocumentPackage(document: document, assets: reopened.assets).archived()).document
+        let (host, sent) = try run(document)
+        defer { host.stop() }
+        host.tick(of: 0)
+        let asked = try #require(sent().first)
+        #expect(sent().count == 1)
+        #expect(asked.url == address && asked.method == "GET" && asked.body.isEmpty && asked.headers.isEmpty)
+        #expect(asked.origin == nil && asked.service == nil)
+        // A host that sends nothing has nothing in flight: Loading stays on, Image shows.
+        #expect(host.requestsInFlight == 0)
+        #expect(try output(host, 2) == .size(.zero))
+        #expect(try output(host, 3) == .number(1))
+        #expect(try output(host, 4) == .bool(true))
+        #expect(host.runtime.resolvedLayer(layer)?.value(.image) == .text("40.png"))
+
+        host.answer(asked.id, with: NetworkResponse(status: 200, body: ImageImportTests.png(width: 30, height: 20),
+                                                    headers: ["content-type": "image/png"]))
+        host.tick(of: 1 / 60)
+        #expect(sent().count == 1)
+        #expect(try output(host, 2) == .size(.init(width: 30, height: 20)))
+        #expect(try output(host, 3) == .number(1))
+        #expect(try output(host, 4) == .bool(false))
+        #expect(host.runtime.resolvedLayer(layer)?.value(.image) == .text(NetworkRequest.pictureName(for: asked.id)))
     }
 
     @Test func mediaPortsDoNotTurnFloatDefaultsIntoFilenames() throws {

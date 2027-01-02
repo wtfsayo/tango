@@ -34,7 +34,7 @@ extension ComponentDefinition {
         for cable in graph.connections {
             let to = graph.resolved(cable.to, output: false)
             guard let target = graph.node(to.node) else { continue }
-            let media = target.kind == PatchKind.view && (to.port == "image" || to.port == "video")
+            let media = target.kind == PatchKind.view && AssetDestinations.viewFile(to.port) != nil
             let forwarded = target.layerID.map { ports.contains(root.find($0)?.component, to.port) } ?? false
             guard media || forwarded || DocumentFragment.assetPort(of: target) == to.port else { continue }
             let from = graph.resolved(cable.from, output: true)

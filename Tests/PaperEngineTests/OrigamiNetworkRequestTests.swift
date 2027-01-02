@@ -154,6 +154,38 @@ import PaperModel
         }
     }
 
+    @Test func repeatedComponentRequestsDoNotStealEachOthersAnswers() throws {
+        let body = UUID()
+        var graph = Graph()
+        let urls = graph.add(PatchNode(kind: "loopBuilder", inputs: [
+            "value0": .text("https://example.com/one"), "value1": .text("https://example.com/two")
+        ], valueType: .text, inputCount: 2))
+        let start = graph.add(PatchNode(kind: "startPulse"))
+        let input = graph.add(PatchNode(kind: PatchKind.componentInput,
+            inputs: ["loops": .text(PatchKind.repeatComponent)], valueType: .text))
+        let request = graph.add(PatchNode(kind: OrigamiNetworkRequest.kind, inputs: [
+            "resultType": .text("Text"), "allowRequests": .bool(true)
+        ], valueType: .text))
+        for id in [input, request] { graph.update(id) { $0.origamiBodies = [body] } }
+        graph.connect(from: .init(node: urls, port: "loop"), to: .init(node: input, port: "value"))
+        graph.connect(from: .init(node: input, port: "value"), to: .init(node: request, port: "url"))
+        graph.connect(from: .init(node: start, port: "pulse"), to: .init(node: request, port: "request"))
+        let runtime = Runtime(document: .init(graph: graph))
+        var sent: [NetworkRequest] = []
+        runtime.requestHandler = { sent.append($0) }
+        runtime.tick(dt: 0)
+        try #require(sent.map(\.url) == ["https://example.com/one", "https://example.com/two"])
+        runtime.tick(dt: 1 / 60)
+        runtime.complete(sent[1].id, with: .init(status: 200, body: Data("second".utf8)))
+        runtime.tick(dt: 1 / 60)
+        let result = PortRef(node: request, port: "result")
+        #expect(runtime.outputValues(result) == [.text(""), .text("second")])
+        runtime.complete(sent[0].id, with: .init(status: 200, body: Data("first".utf8)))
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.outputValues(result) == [.text("first"), .text("second")])
+        #expect(runtime.openRequestCount == 0)
+    }
+
     @Test func eachLoopIndexSendsItsOwnRequestThroughTheRuntimeAndKeepsItsOwnAnswer() throws {
         let urls = PatchNode(kind: "loopBuilder", inputs: ["value0": .text("https://example.com/one"), "value1": .text("https://example.com/two")],
                              valueType: .text, inputCount: 2)

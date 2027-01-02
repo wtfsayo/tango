@@ -107,11 +107,69 @@ nonisolated extension OrigamiGraph {
         return value.type == .json || value.type == .array ? value : .object([:])
     }
 
-    /// A cable from a Gradient Builder's Color into the fill of a view Origami paints it on
-    /// carries the whole gradient, from Gradient into the view's Gradient.
+    /// Origami's Value, Group Input and Group Output all use BaseSplitterPatch. Follow
+    /// only COLOR splitters (not legacy VEC4 or color operations). Promote each reached
+    /// relay in place, never short-circuiting its editable input with a builder-to-view wire.
+    private mutating func connectGradientRelays(cables: inout [Connection]) {
+        var pending = patchOrder.filter { nodes[$0]?.kind == LayerGradient.builderKind }
+        guard !pending.isEmpty else { return }
+        var next: [UInt64: [UInt64]] = [:]
+        for (from, output, to, input) in connections {
+            guard let source = patches[to], source.builtin == 4001,
+                  source.inputs.count == 1, source.inputs[0].id == input, source.inputs[0].type == 30,
+                  source.outputs.count == 1, source.outputs[0].type == 30,
+                  ports[to]?[input] == "value", ports[to]?[source.outputs[0].id] == "value",
+                  let name = ports[from]?[output], name == "color" || name == "value" else { continue }
+            next[from, default: []].append(to)
+        }
+
+        var reached = Set<UInt64>()
+        while let from = pending.popLast() {
+            for id in next[from] ?? [] {
+                guard reached.insert(id).inserted, let source = patches[id], var node = nodes[id],
+                      node.kind == "value" || node.kind == PatchKind.componentInput else { continue }
+                let output = source.outputs[0].id
+                let boundary = node.kind == PatchKind.componentInput
+                if boundary {
+                    // Keep the actual Component Input to select rows before the splitter
+                    // runs. Both outputs must come from this copy's selected value.
+                    node.valueType = .json
+                    nodes[id] = node
+                    var relay = PatchNode(kind: LayerGradient.relayKind, position: .init(x: node.position.x + 288, y: node.position.y))
+                    relay.origamiBodies = node.origamiBodies
+                    cables.append(.init(from: .init(node: node.id, port: "value"), to: .init(node: relay.id, port: "value")))
+                    routedOutputs[id, default: [:]][output] = .init(node: relay.id, port: "color")
+                    node = relay
+                } else {
+                    node.kind = LayerGradient.relayKind
+                    node.valueType = nil
+                    ports[id]?[output] = "color"
+                }
+                if sourceProfile == .displayP3 { node.inputs["colorSpace"] = .text(OrigamiColorSpace.displayP3.rawValue) }
+                if boundary { generated.append(node) } else { nodes[id] = node }
+                pending.append(id)
+            }
+        }
+    }
+
+    private func gradientOutput(_ patch: UInt64, _ port: UInt64) -> PortRef? {
+        guard let node = nodes[patch] else { return nil }
+        if node.kind == PatchKind.componentInput, node.valueType == .json,
+           let output = routedOutputs[patch]?[port], output.port == "color" {
+            return .init(node: output.node, port: "gradient")
+        }
+        guard node.kind == LayerGradient.builderKind || node.kind == LayerGradient.relayKind,
+              ports[patch]?[port] == "color" else { return nil }
+        return .init(node: node.id, port: "gradient")
+    }
+
+    /// The same output can feed a gradient-capable fill, another Value, and scalar colors.
     func gradientCable(_ fromPatch: UInt64, _ fromPort: UInt64, _ toPatch: UInt64, _ toPort: UInt64) -> (output: PortRef, target: PortRef)? {
-        guard let source = patches[fromPatch], isGradientBuilder(source), let builder = nodes[fromPatch],
-              ports[fromPatch]?[fromPort] == "color" else { return nil }
+        guard let output = gradientOutput(fromPatch, fromPort) else { return nil }
+        if let node = nodes[toPatch], ports[toPatch]?[toPort] == "value",
+           node.kind == LayerGradient.relayKind || (node.kind == PatchKind.componentInput && node.valueType == .json) {
+            return (output, PortRef(node: node.id, port: "value"))
+        }
         let target: PortRef
         if let routed = routedInputs[toPatch]?[toPort] {
             // A screen's fill moves to its content container, itself a view.
@@ -122,7 +180,7 @@ nonisolated extension OrigamiGraph {
                   let kind = layers[toPatch]?.kind, Self.gradientKinds.contains(kind) else { return nil }
             target = PortRef(node: view.id, port: LayerProperty.fill.rawValue)
         }
-        return (PortRef(node: builder.id, port: "gradient"), PortRef(node: target.node, port: LayerProperty.gradient.rawValue))
+        return (output, PortRef(node: target.node, port: LayerProperty.gradient.rawValue))
     }
 
     /// Gives every Gradient Fill layer the Gradient Fill patch that paints it, taking the
@@ -144,15 +202,17 @@ nonisolated extension OrigamiGraph {
             cables.append(Connection(from: PortRef(node: fill.id, port: "gradient"),
                                      to: PortRef(node: view.id, port: LayerProperty.gradient.rawValue)))
         }
+        connectGradientRelays(cables: &cables)
         var warned = Set<[UInt64]>()
         for (fromPatch, fromPort, toPatch, toPort) in connections {
-            guard let source = patches[fromPatch], isGradientBuilder(source), ports[fromPatch]?[fromPort] == "color",
+            guard let source = patches[fromPatch], gradientOutput(fromPatch, fromPort) != nil,
                   gradientCable(fromPatch, fromPort, toPatch, toPort) == nil,
                   // A Gradient Fill layer takes a color's first color, as Tango does.
                   routedInputs[toPatch]?[toPort].map({ route in generated.contains { $0.id == route.node && $0.kind == LayerGradient.fillKind } }) != true,
                   warned.insert([fromPatch, toPatch]).inserted else { continue }
             let target = patches[toPatch].map { $0.name.isEmpty ? $0.prototype : $0.name } ?? "a patch"
-            warnings.append("“\(source.name.isEmpty ? "Gradient Builder" : source.name)” gives “\(target)” only its first color in Tango.")
+            let fallback = isGradientBuilder(source) ? "Gradient Builder" : "Gradient Value"
+            warnings.append("“\(source.name.isEmpty ? fallback : source.name)” gives “\(target)” only its first color in Tango.")
         }
     }
 }

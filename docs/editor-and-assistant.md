@@ -660,7 +660,11 @@ The chat and shared MCP server prepare staged scene files and terrain maps off t
 
 Call `search_document` with a `query` such as `"badge"` or `"spring"`. It searches names and kinds, ignoring case and accents, first in the document graph and then in each component definition. Each result identifies the node, its screen or component and its graph level. A definition appears once, not once per instance. Search doesn't read script source or patch values.
 
+For patches imported from Origami, `origin.path` lists the source IDs as decimal strings. Copies of the same patch share `origin.definition` and `origin.localPath` within an import. To change one copy, use `set_inputs`. To change matching logic patches in the current graph together, use `{"op":"set_component_inputs","patch":"<patch ID>","inputs":{"step":3}}`. The result lists the changed patch IDs in `componentCopies`. The operation changes nothing if the copies are ambiguous, the patches no longer match, or a requested input is wired or holds different values across copies.
+
 Call `asset_usage` with an exact package file name such as `asset: "cover.png"`. `exists` tells you whether the file is present. `total` counts stored references, including those inside component definitions. A missing file can still have references. A label that happens to say "cover.png" isn't one. The tool doesn't open files or follow paths.
+
+To point those references at another file already in the package, use `{"op":"replace_asset","asset":"cover.png","replacement":"poster.jpg"}` at the document level. It changes every typed use, including effect masks and image fallbacks, in one undo step. Neither file changes. Tango refuses the whole operation if a use belongs to a linked library, the replacement has the wrong type, or the same value also supplies ordinary text.
 
 Both tools read the selected document or variation without navigating or starting playback. They return 50 results by default. Pass `next` back as `offset` for another page. Restart if `documentRevision` changes between calls.
 
@@ -687,17 +691,29 @@ Origami can interpret the same RGB values in different display profiles. When yo
 
 To import the layout shown in the recording, use [Layer Padding (recording layout).origami](../Examples/Origami/Layer_Padding.origami). This adaptation changes only the six header paddings and the cell’s bottom padding. The switches, transitions, and connections are unchanged.
 
-For the iPhone 6 preset, Tango starts in portrait unless the saved Interface Orientation settings select landscape. The import uses the saved inputs once; it doesn’t simulate device rotation.
+**Interface Orientation** sets the starting orientation and the directions the screen can turn. Change **Start In** and restart, or cable the allowed directions to turn a running prototype. The iPhone player follows the phone when that direction is allowed. The Mac Viewer uses the patch settings without a physical rotation sensor. A resizable screen follows its window instead.
 
-An **Image layer** keeps its Fill Style as Content Mode. Choose Fill, Fit, Stretch or Tile in the Inspector, or drive the mode with a cable. Tile repeats the picture at its size in points, so a 60-pixel image at 3× repeats every 20 points. The layer reports Natural Size in pixels and Scale for each picture in the loop. A picture that hasn’t arrived reports zero size and scale. Image URL loading isn’t supported.
+An **Image layer** keeps its Fill Style as Content Mode. Choose Fill, Fit, Stretch or Tile in the Inspector, or drive the mode with a cable. Tile repeats the picture at its size in points, so a 60-pixel image at 3× repeats every 20 points. The layer reports Natural Size in pixels and Scale for each picture in the loop.
+
+**Animated GIFs** in the document loop in imported Image layers during live playback. Hiding the Viewer pauses them. Restarting the prototype starts them over. Tile, filtered layers, snapshots and recordings show a still frame. GIFs over 1,024 frames, 4,096 pixels on either side or 64 MiB of decoded frames stay still.
+
+For an imported **Image URL**, turn on **Allow Requests** on the layer’s Image Info patch. It starts off. Edit or cable **URL** and the fallback **Image** there. **Shown Image** drives the view. Each copy keeps its last picture while **Loading** is on. Clearing the URL, turning requests off or receiving an error restores the fallback. Offline previews use the fallback without sending a request.
 
 The separate **Image Info** patch reports Size in points, Scale and the original name saved in the document. A 750-pixel image at 2× measures 375 points. A missing picture reports zero size, scale 1 and an empty name.
 
-**Blur Effect** fills its parent. You can edit its radius, saturation and sampling scale in Appearance. Cables pass through Clamp patches that keep these values in range. Its Effects filter the blurred backdrop; with no radius, saturation or scale Tango takes no picture of what is behind it, so the import warns that they filter only the view's own fill.
+**Blur Effect** fills its parent. You can edit its radius, saturation and sampling scale in Appearance. Cables pass through Clamp patches that keep these values in range. Effects filter the picture behind the layer even when the blur radius is zero. For example, connect Invert to reverse the colors behind a clear bar without softening its edges.
 
 **Effects** import on views, ellipses, text, images, symbols, text fields, video, HLS and Lottie. A stored chain keeps its order. **Layer Effect Combiner** applies cabled effects in input order, and Value patches relay the chain as an array. Tango draws **Blur**, **Brightness**, **Contrast**, **Saturation**, **Hue-Rotate**, **Invert** and **Sepia**. In the Inspector, you can switch effects off, edit their values, reorder them, or add and remove them. Effects follow the frame at the playhead. They don’t start a stream or fetch a video.
 
 Tango also draws **Multiply Color**, **Color Add**, **Color Subtract**, **Luminance to Alpha**, **Chromatic Aberration**, **Alpha Threshold**, **Alpha Smooth Threshold** and **Curves**. These use Tango’s rendering, not a pixel match to Origami. In Curves, edit each channel as a JSON array: `[0, 0.8, 1]` lifts midtones, `[1, 0]` inverts and `[]` leaves the channel alone. Other Diamond filters, including EDR Gain and Meteor, keep their settings and cables but don’t draw. Stored image references keep their resource IDs; cabled images use asset names.
+
+**Distance Field** fills or outlines the shape in a layer’s alpha channel. Increase **Offset** to grow the shape or use a negative value to shrink it. **Invert Shape** swaps inside and outside within the view. Tango approximates the contour, so soft edges can differ from Origami’s.
+
+**Luminance Map** replaces shadows with colors from the left of a picture’s middle row and highlights with colors from the right. **Luminance Curve Map** uses a list of gray levels instead. Try `[1, 0]` for a grayscale negative. **Amount** blends from the original at 0 to the mapped result at 1. Tango skips missing pictures and invalid curves. Both effects approximate Origami’s filters.
+
+**LUT** grades color using a 3D lookup table with 2–64 samples per channel. Supply **Values** as sRGB triples with red changing fastest, then green, then blue. Or choose an opaque **Color Map** with blue slices in a horizontal strip or square grid. The picture takes precedence. **Scale** blends from the original at 0 to the full effect at 1. Invalid tables leave the image unchanged.
+
+**Variable Blur** uses the mask’s alpha, up to a 512-pixel radius. Dither and Normalize Transparent Edges are saved but don’t affect the result. **Displacement Map** reads red and green as horizontal and vertical offsets. **Chromatic Aberration Map** shifts red by **Offset** in points and blue in the opposite direction. Green stays put. **Amount** and mask opacity control the blend. Use a picture from the document, not a URL. Missing masks leave the image unchanged. Tango approximates these filters with Core Image.
 
 **Blend Mode** in Appearance sets how an imported view blends with the views behind it. Choose a mode or cable its number, from 0 (Normal) to 17 (Plus Darker). On Mac, Plus Lighter and Plus Darker draw as Normal, as in Origami’s Core Animation renderer. The iPhone player keeps the setting but draws all modes as Normal.
 
@@ -705,9 +721,19 @@ Tango also draws **Multiply Color**, **Color Add**, **Color Subtract**, **Lumina
 
 A **Reflective Container** shows only its **Reflective Elements** and groups masked by one. Other children stay editable but don’t draw, take up space or receive touches. Smoothness, Gaussian Radius and the element’s Union or Subtract setting are editable, but the open-source renderer doesn’t draw merged glass.
 
-**Map View** keeps its center and span editable. Drag to pan, pinch about the pointer, or double-tap to center there and zoom in 2×. **Region Changed** pulses as gestures or a resize move the map, not when a cable changes its region. **Visible Map Span** can be wider than the requested span because MapKit fits it to the view. The last picture moves with the map until the region settles and MapKit draws a new one. Snapshots and offline viewers don’t fetch map pictures. The map doesn’t locate the device, show a scale, rotate, tilt or pan with the scroll wheel.
+**Map View** keeps its center and span editable. Drag or scroll over the map to pan, pinch about the pointer, or double-tap to center there and zoom in 2×. **Region Changed** pulses as gestures or a resize move the map, not when a cable changes its region. **Visible Map Span** can be wider than the requested span because MapKit fits it to the view. The last picture moves with the map until the region settles and MapKit draws a new one. Snapshots and offline viewers don’t fetch map pictures.
 
-**Map Pins** follows the visible region even offline. Connect an array of objects with a unique text `id` and numeric `latitude` and `longitude` to **Annotations**. An optional `image` names a picture to use instead of Tango’s marker. The first 100 visible pins draw. Titles, callouts, selection and clustering aren’t shown. In a loop, the first map sets the zoom anchor and pin positions, and each copy shows at most one pin.
+**Use Device Location** starts off on every import. Turn it on and set **User Location** to **Show** for a dot or **Follow** to center the map on new readings. A gesture or a change to the center or span stops following. Switch modes to resume. **Follow with Heading** follows without rotating. The map doesn’t tilt.
+
+Turn on **Show Scale** to see the distance across the bar at the map’s center latitude. **Scale Units** switches between metric and imperial. Each map in a loop has its own scale. Reimport older maps to add the scale and pin callout layers.
+
+**Location Override** simulates 13 cities without asking for your location. Choose **None** to use the Mac’s or iPhone’s location, or wire both **Device Latitude** and **Device Longitude** to supply your own coordinates. A loop requests the device only while a row needs it. Unavailable device coordinates read as zero. On iPhone, the player asks before sharing coordinates with a prototype and stops when it leaves the screen.
+
+**Microphone** supplies live readings to **Audio Metering** on Mac and iPhone. Turn off **Enable** on every imported row to stop listening. A separate native Microphone patch or another cable reading the same microphone can keep it active. Tango doesn’t import audio recording.
+
+**Camera Stream** selects the front (0) or rear (1) camera on iPhone. If enabled rows request both, only the front camera runs. The Mac uses its single camera for both. Disable every row to release the camera unless another patch or view still needs it.
+
+**Map Pins** follows the visible region even offline. Connect an array of objects with a unique text `id` and numeric `latitude` and `longitude` to **Annotations**. An optional `image` names a picture to use instead of Tango’s marker. Tap a pin to select it and show its `title` and `subtitle`, if present. Tap elsewhere on the map to deselect it. Wire **Selected** to react to the selection. Each map in a loop keeps its own selection and zoom center and shows up to 100 visible pins. The combined output holds up to 2,000 pins, or 1,000 across copies of an imported component. Pins don’t cluster.
 
 **Shadow Opacity** changes the shadow without dimming the view. Imported shadows keep their own color, opacity, radius and offset. A radius of zero gives an imported shadow a sharp edge.
 
@@ -745,19 +771,41 @@ An imported **Gesture** follows one finger from press to release, even after it 
 
 **WebSocket Connection** imports with **Allow Connections** off. Check the URL and headers before enabling it. The choice is saved with the document. Connect its Connection output to **WebSocket Send** and **WebSocket Receive**. Each Receive gets all matching messages that arrived since the last frame, one row per message. Raw Data uses Base64 on cables and binary on the wire. Unlike Origami’s open-source player, Tango also receives binary frames. Headers have a 64 KiB budget. Each Send accepts up to 256 messages or 4 MB per frame, with a 1 MB limit per message.
 
-**Sound Player** plays document sounds and decoded audio while the Viewer or phone is on screen. Turn Play off to pause, turn it back on to resume, or pulse Reset to rewind. Connect **Sound Player Settings** to adjust volume, rate, pitch and pan. Current Time and Duration are in seconds. Hiding the Viewer stops playback. Each Viewer supports up to 8 players, with a 32 MiB limit per sound before and after decoding. Raw audio streams and metering aren’t supported.
+**Sound Player** plays document sounds and decoded audio while the Viewer or phone is on screen. Turn Play off to pause, turn it back on to resume, or pulse Reset to rewind. Connect **Sound Player Settings** to adjust volume, rate, pitch and pan. Current Time and Duration are in seconds. Hiding the Viewer stops playback. Each Viewer supports up to 8 players including raw streams, with a 32 MiB limit per sound before and after decoding.
+
+**Sound Player Raw Data** queues new Base64 audio while Play is on. For mono 16-bit PCM at 16 kHz, set **Format** to `{"sampleType":"Int16","channels":1,"sampleRate":16000}`. Use little-endian Int16, Int32, Float32 or Float64 samples, interleaved for stereo. Turning Play off pauses the queue. Changing the playback format clears it. The player skips updates over 4 MiB and drops new buffers that would exceed 256 queued buffers or 32 MiB decoded. Rate, pitch and pan apply to streams, but volume doesn’t.
+
+Connect **Metering** to **Audio Metering** to drive interactions from a playing sound’s volume, peak or frequency bands. Set Resolution to the number of bands, up to 512. Format 0 gives linear gain; other values give decibels. Tango measures peak and RMS from playback buffers rather than Origami’s mixer meters. After three frames without a reading, the next frame clears the outputs.
 
 **Text To Speech** reads text aloud with a system voice. Choose a language or use the device default. Play pauses and resumes speech. Reset starts over. Current Text follows the spoken segment, and Range Start and Range Length give its position in UTF-16 units. Hiding the Viewer stops speech. Up to 16 voices can play or pause at once.
 
 **Clone Layer** mirrors the selected view at its own size from the clone’s top left. Pick a different **Layer** or connect a layer reference. Copy both views together to point the new clone at the new source. Missing sources and cycles show nothing. A frame can draw up to 20,000 mirrored views.
 
+On an imported view, **Scale Y** and **Scale Z** follow **Scale** until you set them separately. A number wired to the original Scale input drives all three axes. A 3D vector drives each axis independently. A point or size supplies X and Y and sets depth to zero.
+
 **Perspective Group** gives its children one camera. Change **Perspective**, **Camera Origin** or **Camera Rotation** to move the scene. Set Perspective to zero for a flat projection. Nested perspective groups share the outer camera. Wrap a group in a regular view to give it a separate camera or rotate the whole picture.
 
-**3D Scene** imports models and groups as editable Tango scene objects. You can move the camera and wire model transforms. Tango keeps the camera level and uses its own clipping range. A wired scale uses the X value for all three axes.
+**3D Scene** imports models and groups as editable Tango scene objects. A wired **Scale** sets X, Y and Z independently. A negative value mirrors an imported model or group along that axis. A group’s **Opacity** multiplies the opacity of the models inside it.
+
+Wire **Field of View** or **Projection** to frame the longer side of the view as it resizes. Field of View is an angle in degrees for perspective and half the visible extent in world units for orthographic projection. **Camera Roll** turns the picture clockwise in degrees. Tango limits perspective pitch to ±89°.
+
+Set **Camera Near** and **Camera Far** to limit rendering and picking to a range of distances from the camera. With both at zero, Tango uses 0.05–2,000 units instead of fitting the range to the scene. Otherwise, a nonpositive Near defaults to 1 and a nonpositive Far to 100. If Far isn’t past Near, Tango sets it one unit farther.
+
+An imported **3D Model** keeps each file’s size and origin, even when a cable switches files. Wire **Offset**, **Orientation**, **Scale Factor** or **Up Axis** to move the contents without moving the model’s parent. Turn on **Setup** on the model’s group or a **3D Group** to see its X, Y and Z axes. The arrows follow the group’s position and rotation, stay the same size as the camera moves and let you pick objects through them.
+
+Connect a picture to the scene’s **Environment** to change the lighting and reflections during playback. Turn on **Image Based Lighting** and **Backdrop** to show the picture behind the models.
 
 **Model Animation** gives each moving model its own playhead, even when two models use the same file. Turn on **Scrub** and set **Scrub Time** in seconds to hold a pose. Turn it off with **Play** on to resume from there. Tango samples rigid motion across the file’s timeline. It doesn’t select individual clips or animate bones.
 
-**Shader** imports straight-line SKSL with supported math, numeric and color inputs, pixel coordinates and child sampling. Wire time like any other input. Tango stores the original SKSL with the view and never runs cached Metal from the import. If translation fails, the import warning explains why and you can write a replacement in the shader editor.
+**Shader** imports SKSL with supported math, numeric and color inputs, pixel coordinates and child sampling. Wire time like any other input. Compare two scalars to choose between numbers or vectors of the same type, for example `time < 1 ? tint : half4(0, 0, 1, 1)`. Combine conditions with `&&`, `||` and `!` for early returns such as `if (time < 1 && active) return tint;`.
+
+Use `if`, `else if` and `else` to return a color or change a local variable before a later return. For example, `half4 c = tint; if (active) c.r *= 0.5; return c;`. A component can appear only once on the left of an assignment. Math includes `mod`, `atan(y, x)`, `radians`, `degrees` and `inversesqrt`. Every path must return a color. Uniforms, coordinates and `const` values are read-only. Tango supports 16 levels of nested conditions and up to 128 declarations, assignments and conditions combined.
+
+Define up to 16 helper functions before `main`. Each takes up to four read-only arguments and returns a boolean, scalar or vector. For example, `float fade(float t) { return clamp(t, 0, 1); }`. Helpers can read uniforms and call earlier helpers. Sample child layers in `main`. Each call counts its helper’s work against the program limits, including calls to other helpers.
+
+Tango stores the original SKSL with the view and never runs cached Metal from the import. If translation fails, the import warning explains why and you can write a replacement in the shader editor.
+
+**Video File** follows the prototype clock in Synchronous mode and reads the player’s position in Asynchronous mode. Connect **Playback** to switch between them (0 or 1). **Scrub** overrides Current Time in both modes. Snapshots don’t start a player, so an asynchronous movie shows its first frame and Current Time returns to zero when you release Scrub. Use Synchronous for frame-by-frame exports.
 
 **Video Keyframes** retains legacy Vector Data and reads Duration and Natural Size. It doesn’t draw the artwork. Current Time stays at zero as in open-source Origami. Turn on **Simulate Playback** to test play, looping and scrubbing against the clip’s duration.
 
@@ -777,6 +825,8 @@ Origami’s mobile and desktop artboards become screens. Edit the background, pa
 
 On an imported iOS Push screen, **Present** enables the content’s Interaction. Buttons on that screen still respond, but touches no longer reach buttons behind it. With **Edge Swipe** on, move right from within 30 pt of the left edge. The first movement starts the swipe. Release past halfway or flick right to dismiss; otherwise the screen returns.
 
+A nested iOS Push screen can also dismiss this way without taking its parent off the stack. Cable **Edge Swipe** to turn the gesture on or off while the prototype runs. Modal screens ignore it.
+
 Tango reads Origami file versions 125 and later if they require a reader no newer than 132. It looks for each asset by ID and extension, then by its original name. A bookmark or preview won’t replace a missing picture.
 
 Tango uses the saved version of each embedded library component. Each copy gets its own editable layers and patches. If the component has several root views, the first enabled one appears in the Viewer. A component without a layer expands when Tango recognizes the patches on its cables. Editing one copy doesn’t change the others. A published input set to **Pass Inside** sends the whole loop into the component without repeating its root view.
@@ -795,7 +845,9 @@ An Origami Point set to Size imports as Make Size. Edit Width and Height separat
 
 Point 4D, Edges and Corner Radius unpack in source order: X/Y/Z/W, top/right/bottom/left and top left/top right/bottom left/bottom right. **Spacing** and **Spacing Unpack** keep each axis’s distance and mode together, including in loops. Use **Spacing Axis** to change either input. **Spacing Layout** reads the stack’s active axis and maps Between to Space Between and Around to Space Evenly.
 
-Origami’s Gradient Builder imports as an editable Gradient Builder patch with every stop, in port order. Each stop is a JSON object with a hex `color` and a `progress`; add stops from the patch’s menu. Where Origami cabled its Color into the color of a view, rectangle, ellipse or screen, Tango cables its **Gradient** output into that view’s **Gradient** input, which paints in place of the fill. Other color inputs, such as a text color or a Transition, take its **First Color**; the import lists them. A Gradient Fill layer becomes a view that fills its parent, painted by a Gradient Fill patch that holds its Type, positions and colors. Its Blend Mode isn’t imported; its Effects are, as on any view. Stop colors are read in the import’s color space and drawn in sRGB.
+Origami’s **Gradient Builder** keeps every stop in port order. Each stop is a JSON object with a hex `color` and a `progress`. Add stops from the patch’s menu. A **Gradient Value** passes the stops through a Color Value or published input. Edit the builder to change every connected fill, or disconnect a Gradient Value and edit just that branch.
+
+The **Gradient** output paints a view, rectangle, ellipse or screen in place of its fill. Single-color inputs such as text color take **First Color**. A **Gradient Fill** layer becomes a view that fills its parent, with a patch for its type, positions and colors. Tango reads stop colors in the import’s color space and draws them in sRGB.
 
 Origami’s RGB Color, HSL Color, Hex Color, Color to RGB, Color to HSL and Color to Hex import as editable patches that compute as Origami does, loops included. Their components are 0–1 fractions. An invalid hex string, such as one with a space, gives opaque black. Each patch’s **Color Space** input is set to the import’s profile. With Display P3, a built color outside sRGB is drawn clipped to sRGB, but splitting it returns the original components.
 

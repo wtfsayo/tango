@@ -27,6 +27,20 @@ private func picture() -> CGImage {
 }
 
 @Suite struct PictureStoreTests {
+    @Test func offlineImageURLSettlesOnTheDocumentPicture() {
+        let info = PatchNode(kind: "origamiImageInfo", inputs: [
+            "image": .text("fallback.png"), "url": .text("https://example.com/photo.png"), "allowRequests": .bool(true)
+        ])
+        let host = PrototypeHost(package: .init(document: .init(graph: Graph(nodes: [info])),
+                                                assets: ["fallback.png": png(width: 12, height: 7)]), sendsRequests: false)
+        defer { host.stop() }
+        host.tick(frames: 3, of: 1 / 60)
+        #expect(host.runtime.outputValue(.init(node: info.id, port: "loading")) == .bool(false))
+        #expect(host.runtime.outputValue(.init(node: info.id, port: "picture")) == .text("fallback.png"))
+        #expect(host.runtime.outputValue(.init(node: info.id, port: "size")) == .size(.init(width: 12, height: 7)))
+        #expect(host.requestsInFlight == 0)
+    }
+
     @Test func decodedMediaIsVisibleToTheRunningPrototypeOnly() throws {
         let image = png(width: 11, height: 7)
         let sound = try #require(Data(base64Encoded: "UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQIAAACAgA=="))

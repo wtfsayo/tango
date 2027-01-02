@@ -75,9 +75,9 @@ enum OrigamiTouchLocation {
     /// render_layer_utils.cpp `layerTransform`: about the pivot (with no depth), rotation
     /// through a quaternion, and a perspective only for X or Y rotation or a Z position.
     private static func layerTransform(_ layer: ResolvedLayer, screenWidth: Double) -> Mat4? {
-        let s = layer.scale, rx = layer.rotationX, ry = layer.rotationY, rz = layer.rotation, z = layer.positionZ
+        let s = layer.scaleAxes, rx = layer.rotationX, ry = layer.rotationY, rz = layer.rotation, z = layer.positionZ
         let perspective = abs(z) >= .ulpOfOne || abs(rx) >= .ulpOfOne || abs(ry) >= .ulpOfOne
-        guard s != 1 || rx != 0 || ry != 0 || rz != 0 || perspective else { return nil }
+        guard s != SIMD3<Double>(repeating: 1) || rx != 0 || ry != 0 || rz != 0 || perspective else { return nil }
         let px = layer.pivot.x * layer.size.width, py = layer.pivot.y * layer.size.height
         let half = Double.pi / 2 / 180
         let sinX = sin(rx * half), cosX = cos(rx * half)
@@ -90,10 +90,11 @@ enum OrigamiTouchLocation {
         let x2 = qx + qx, y2 = qy + qy, z2 = qz + qz
         let xx = qx * x2, xy = qx * y2, xz = qx * z2, yy = qy * y2, yz = qy * z2, zz = qz * z2
         let wx = qw * x2, wy = qw * y2, wz = qw * z2
+        // MakeFromComponents: each axis's row is scaled by that axis.
         var m: Mat4 = [
-            (1 - (yy + zz)) * s, (xy + wz) * s, (xz - wy) * s, 0,
-            (xy - wz) * s, (1 - (xx + zz)) * s, (yz + wx) * s, 0,
-            (xz + wy) * s, (yz - wx) * s, (1 - (xx + yy)) * s, (perspective ? -1 / screenWidth : 0) * s,
+            (1 - (yy + zz)) * s.x, (xy + wz) * s.x, (xz - wy) * s.x, 0,
+            (xy - wz) * s.y, (1 - (xx + zz)) * s.y, (yz + wx) * s.y, 0,
+            (xz + wy) * s.z, (yz - wx) * s.z, (1 - (xx + yy)) * s.z, (perspective ? -1 / screenWidth : 0) * s.z,
             px, py, 0, 1,
         ]
         // translateBy(-pivot, +z position)

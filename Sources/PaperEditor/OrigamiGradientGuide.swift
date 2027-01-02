@@ -18,6 +18,18 @@ extension PatchGuide {
                 "color": "The first stop’s color, or clear with no stops.",
             ],
             tags: ["gradient", "linear gradient", "radial gradient", "color stops", "ramp", "fade", "vignette", "origami"]),
+        LayerGradient.relayKind: PatchGuide(
+            "Shares a gradient like Origami’s Color Value. Each stop’s color channels stay between 0 and 1 in the chosen color space. Its position and the gradient’s shape stay unchanged.",
+            tip: "Cable a Gradient Builder into Value, or enter a hex color for a solid fill.",
+            inputs: [
+                "value": "A gradient, a color or a hex string such as #FF5F6D.",
+                "colorSpace": "The color space in which to limit the color channels.",
+            ],
+            outputs: [
+                "gradient": "The whole gradient, for a view’s Gradient or another Gradient Value.",
+                "color": "The first stop’s color, or clear with no stops.",
+            ],
+            tags: ["gradient", "color", "value", "splitter", "origami"]),
         LayerGradient.fillKind: PatchGuide(
             "Makes the two-color gradient of Origami’s Gradient Fill layer: Start Color at Start Position, End Color at End Position, past both ends flat. Type 1 is a circle centred on Start Position whose radius is the distance to End Position in points; any other type is linear. With both positions equal a radial gradient is solid End Color.",
             tip: "Cable Gradient into a view’s Gradient; a view set to grow in both directions and ignore layout fills its parent, as the Origami layer does.",

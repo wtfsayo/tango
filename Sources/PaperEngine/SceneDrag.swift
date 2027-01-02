@@ -54,7 +54,8 @@ public struct SceneDrag: Sendable {
         let step = mode == .rotate ? 15.0 : 0.1
         return raw.mapValues { value in
             let nearest = (value / step).rounded() * step
-            return mode == .scale ? max(step, nearest) : nearest
+            guard mode == .scale else { return nearest }
+            return object?.mirrors == true && value < 0 ? min(-step, nearest) : max(step, nearest)
         }
     }
 
@@ -119,13 +120,19 @@ public struct SceneDrag: Sendable {
             return ["rotationY": object.number("rotationY") + x * 0.5, "rotationX": object.number("rotationX") + y * 0.5]
         case .scale:
             let factor = exp(min(8, max(-8, (x - y) / 160)))
+            // A mirrored axis of an object that mirrors grows and shrinks and stays mirrored.
+            func scaled(_ key: String) -> Double {
+                let value = object.number(key) * factor
+                if object.mirrors == true, value < 0 { return -min(10000, max(0.0001, -value)) }
+                return min(10000, max(0.0001, value))
+            }
             if let axis, object.shape != .group {
                 let key = ["scaleX", "scaleY", "scaleZ"][axis]
-                return [key: min(10000, max(0.0001, object.number(key) * factor))]
+                return [key: scaled(key)]
             }
             var values: [String: Double] = [:]
             for key in ["scale", "scaleX", "scaleY", "scaleZ"] where key == "scale" || object.isSet(key) {
-                values[key] = min(10000, max(0.0001, object.number(key) * factor))
+                values[key] = scaled(key)
             }
             return values
         case .orbit: return [:]

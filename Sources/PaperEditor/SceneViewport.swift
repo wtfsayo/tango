@@ -270,6 +270,7 @@ struct SceneViewport: View {
                     if view != "Perspective" {
                         camera["cameraPitch"] = .number(view == "Top" ? 90 : 0)
                         camera["cameraYaw"] = .number(view == "Side" ? 90 : 0)
+                        camera["cameraRoll"] = .number(0)
                     }
                 }
             }

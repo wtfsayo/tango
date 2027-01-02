@@ -12,6 +12,11 @@ extension SceneRendering {
             encoder.setVertexBytes(&particles, length: MemoryLayout<ParticleUniforms>.stride, index: 3)
         }
         var own = item.uniforms
+        // A mirrored placement turns its triangles' winding round: what faces out of it is
+        // clockwise on screen, for culling and for the side `front_facing` says is seen.
+        var handedness = own.model.determinant
+        if let particles = item.particles { handedness *= particles.part.determinant }
+        encoder.setFrontFacing(handedness < 0 ? .clockwise : .counterClockwise)
         encoder.setVertexBytes(&own, length: MemoryLayout<SceneRendering.ObjectUniforms>.stride, index: 2)
         encoder.setFragmentBytes(&own, length: MemoryLayout<SceneRendering.ObjectUniforms>.stride, index: 2)
         encoder.setFragmentTexture(item.part.picture ?? white, index: 0)

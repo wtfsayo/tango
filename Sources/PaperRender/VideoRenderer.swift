@@ -332,6 +332,12 @@ final class VideoPlayer {
         pullFrame()
     }
 
+    var currentTime: Double {
+        guard !stopped, isReady else { return 0 }
+        let seconds = player.currentTime().seconds
+        return seconds.isFinite ? max(0, seconds) : 0
+    }
+
     func reading(for source: String) -> VideoStream.Reading? {
         guard !stopped, streamSource == source, isReady else { return nil }
         let size = item.presentationSize

@@ -7,8 +7,8 @@ import PaperModel
 import simd
 
 /// Reads model files (USDZ and the other USD kinds, OBJ) for scene views, through Model
-/// I/O, and keeps what it read. A model of any size is fitted into one unit, centered, so
-/// it shows without tuning. Each mesh in the file is a part with the color, metalness and
+/// I/O, and keeps what it read. Native models fit into one unit; imported Origami models
+/// keep the file's coordinates. Each mesh in the file is a part with the color, metalness and
 /// roughness its material gives, and the picture of its color when the file carries one.
 ///
 /// A file comes from a document, which may come from anywhere: it is refused when it is
@@ -25,6 +25,7 @@ final class SceneModels {
     nonisolated struct Model {
         var surface: SceneSpace.Model?
         var parts: [ScenePart] = []
+        var bounds: (low: SIMD3<Float>, high: SIMD3<Float>)?
         var bufferBytes: Int {
             parts.reduce(0) { sum, part in
                 let g = part.geometry
@@ -196,6 +197,8 @@ final class SceneModels {
         guard low.x.isFinite, high.x.isFinite, low.y.isFinite, high.y.isFinite, low.z.isFinite, high.z.isFinite else {
             return Model(problem: "The model's size cannot be read.")
         }
+        // Kept beside the parts, not multiplied into them: an object that keeps the file's
+        // own units draws the same parts unfitted.
         let fit = SceneMesh.fitting(low: low, high: high)
 
         let loader = MTKTextureLoader(device: device)
@@ -206,12 +209,12 @@ final class SceneModels {
         var tracks: [ObjectIdentifier: SceneTrack] = [:]
         for item in read {
             guard let geometry = SceneGeometry(item.mesh, device: device) else { continue }
-            var part = ScenePart(geometry: geometry, transform: fit * item.transform)
+            var part = ScenePart(geometry: geometry, transform: item.transform, fit: fit)
             if !item.frames.isEmpty {
                 let key = item.key
                 if let track = tracks[key] { part.track = track }
                 else {
-                    let track = SceneTrack(item.frames.map { fit * $0 })
+                    let track = SceneTrack(item.frames)
                     tracks[key] = track
                     part.track = track
                 }
@@ -259,6 +262,8 @@ final class SceneModels {
             geometryForPicking.append((item.mesh, part.transform))
             parts.append(part)
         }
-        return parts.isEmpty ? Model(problem: "There is nothing in the file a scene can draw.") : Model(surface: SceneSpace.Model(parts: geometryForPicking, tracks: parts.map(\.track)), parts: parts)
+        return parts.isEmpty ? Model(problem: "There is nothing in the file a scene can draw.")
+            : Model(surface: SceneSpace.Model(parts: geometryForPicking, tracks: parts.map(\.track), fit: fit),
+                    parts: parts, bounds: (low, high))
     }
 }

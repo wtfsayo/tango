@@ -2,8 +2,8 @@ import Foundation
 import PaperEngine
 import PaperModel
 
-/// Origami's Sound Player (builtin 7102) and Sound Player Settings (origami.SoundPlayerSettings)
-/// as Tango's `OrigamiSoundPlayback` patches.
+/// Origami's Sound Player (builtin 7102), its Raw Data variant, and Sound Player Settings
+/// (origami.SoundPlayerSettings) as Tango's `OrigamiSoundPlayback` patches.
 nonisolated extension OrigamiGraph {
     static let soundPlayerBuiltin: UInt64 = 7102
     static let soundPlayerSettingsPrototype = "origami.SoundPlayerSettings"
@@ -13,8 +13,8 @@ nonisolated extension OrigamiGraph {
             || source.prototype == Self.soundPlayerSettingsPrototype
     }
 
-    /// The Raw Data variant, which plays a live stream: its Raw Data input (tag 7) or a
-    /// RAW_DATA variant port (SoundPlayerPatch.h).
+    /// The Raw Data variant, which plays a stream: its Raw Data input (tag 7) or a RAW_DATA
+    /// variant port (SoundPlayerPatch.h).
     private func isStreamingSoundPlayer(_ source: SourcePatch) -> Bool {
         source.inputs.contains { $0.tag == 7 || $0.type == 28 }
     }
@@ -44,11 +44,44 @@ nonisolated extension OrigamiGraph {
                 for port in source.outputs where port.tag == 100 || source.outputs.count == 1 {
                     mapped[port.id] = "settings"
                 }
-            } else {
-                if isStreamingSoundPlayer(source) {
-                    warnings.append("“\(name)” plays a live audio stream (Raw Data), which Tango does not play. It was omitted.")
-                    continue
+            } else if isStreamingSoundPlayer(source) {
+                node = PatchNode(kind: OrigamiSoundPlayback.rawDataKind, position: source.position ?? .zero,
+                                 name: source.name.isEmpty ? nil : source.name)
+                // SoundPlayerPatch::Ports for RAW_DATA: Raw Data 7, Format 6, Play 2, Settings 5;
+                // Metering 20 is its only output.
+                for port in source.inputs {
+                    let input: String
+                    switch (port.tag, port.name) {
+                    case (7, _), (0, "Raw Data"): input = "rawData"
+                    case (6, _), (0, "Format"): input = "format"
+                    case (2, _), (0, "Play"): input = "play"
+                    case (5, _), (0, "Settings"): input = "settings"
+                    default: continue
+                    }
+                    mapped[port.id] = input
+                    switch input {
+                    case "rawData":
+                        // Stored bytes become the Base64 text Raw Data is on a Tango cable.
+                        if let stored = valueTables[port.id] ?? port.defaultTable, try buffer.scalar(stored, 0, 1) == 28,
+                           let data = try buffer.table(stored, 19), let bytes = try buffer.table(data, 0),
+                           try buffer.uint(bytes, 4) > UInt64(OrigamiBase64Type.byteLimit) {
+                            warnings.append("“\(name)” holds raw data over 4 MiB. Its Raw Data was left empty.")
+                            continue
+                        }
+                        if case let .text(text)? = try scalarLiteral(port, builtin: Self.soundPlayerBuiltin)?.coerced(to: .text),
+                           !text.isEmpty {
+                            node.inputs["rawData"] = .text(text)
+                        }
+                    case "format", "settings":
+                        if let literal = try jsonLiteral(port) { node.inputs[input] = literal }
+                    default:
+                        if let value = (values[port.id] ?? port.defaultValue)?.coerced(to: .bool) { node.inputs[input] = value }
+                    }
                 }
+                for port in source.outputs where port.tag == 20 || (port.tag == 0 && port.name == "Metering") {
+                    mapped[port.id] = "metering"
+                }
+            } else {
                 node = PatchNode(kind: OrigamiSoundPlayback.kind, position: source.position ?? .zero,
                                  name: source.name.isEmpty ? nil : source.name)
                 // SoundPlayerPatch::Ports: Sound 1, Play 2, Reset 3, Looped 4, Settings 5;
@@ -83,19 +116,14 @@ nonisolated extension OrigamiGraph {
                         if let value = stored?.coerced(to: .bool) { node.inputs[input] = value }
                     }
                 }
-                var metering = Set<UInt64>()
                 for port in source.outputs {
                     switch (port.tag, port.name) {
                     case (21, _), (0, "Current Time"): mapped[port.id] = "currentTime"
                     case (22, _), (0, "Duration"): mapped[port.id] = "duration"
-                    case (20, _), (0, "Metering"): metering.insert(port.id)
+                    // Names the row's player for Audio Metering, which measures its real output.
+                    case (20, _), (0, "Metering"): mapped[port.id] = "metering"
                     default: continue
                     }
-                }
-                // No metering is faked: an Audio Metering patch cabled to it reads nothing.
-                if connections.contains(where: { $0.0 == id && metering.contains($0.1) }) {
-                    connections.removeAll { $0.0 == id && metering.contains($0.1) }
-                    warnings.append("“\(name)” Metering was not connected: Tango does not measure a Sound Player's levels.")
                 }
             }
             nodes[id] = node

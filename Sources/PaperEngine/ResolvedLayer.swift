@@ -27,6 +27,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
     }
     /// Whether the layer is an Origami Rectangle, whose fill is drawn as a corner path.
     public let origamiRectangle: Bool
+    package let origamiBackdrop: Bool
     package let isScreenContent: Bool
     package let origamiFallbackFace: String?
     package let origamiBorderPosition: Layer.BorderPosition?
@@ -59,6 +60,11 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
     /// Set by the runtime on an imported iOS Text Field being typed in: its Animated
     /// Cursor's opacity this frame. Without one the cursor is opaque.
     public var caretOpacity: Double?
+    /// Set by the runtime on an imported iOS Text Field: the width of its Text Container as
+    /// the component's Layer Info reports it this frame, from the last layout, and 0 when
+    /// the field was not in it (`measureFields`). The field measures its text against it.
+    /// Without one the field measures against the Text Container it has.
+    public var fieldInfoWidth: Double?
     /// For a stack, after layout: how long its content is along its axis, padding included.
     public internal(set) var contentLength = 0.0
     /// After layout: the point in the parent that `position` counts from, the view's anchor
@@ -76,6 +82,8 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
     /// Set on a video by the runtime: where it is this frame and whether it is moving.
     /// Without one (the Canvas) a video shows the frame its `time` names.
     public var playhead: Playhead?
+    /// An asynchronous file's seek target and the frame its player displays can differ.
+    package internal(set) var usesPlayerClock = false
     /// An imported Push screen keeps its backdrop when its spring settles.
     public var importedPush: ImportedPush?
     /// Set on an imported text whose Screen content lays it out with Cap & Baseline on
@@ -259,6 +267,35 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         }
     }
 
+    /// The width of this imported iOS Text Field's Text Container: the field's, less the
+    /// Clear column while the clear button shows.
+    public var fieldContainerWidth: Double {
+        let width = size.width.isFinite ? size.width : 0
+        return max(width - (showsClearButton ? Self.clearColumnWidth : 0), 0)
+    }
+
+    /// Gives every imported iOS Text Field the Text Container width its Layer Info reports
+    /// this frame (`fieldInfoWidth`): the one in `last`, the last layout's, or 0 for a field
+    /// that was not in it, as on the first frame. Returns this layout's widths, which the
+    /// next frame reports, and whether any field reports a width other than the one it has.
+    mutating func measureFields(from last: [Hit: Double]) -> (widths: [Hit: Double], changed: Bool) {
+        var widths: [Hit: Double] = [:]
+        var changed = false
+        func walk(_ node: inout ResolvedLayer) {
+            if node.origamiFieldCursor != nil {
+                let hit = Hit(layer: node.id, instance: node.instance)
+                let width = node.fieldContainerWidth
+                let reported = last[hit] ?? 0
+                node.fieldInfoWidth = reported
+                widths[hit] = width
+                if reported != width { changed = true }
+            }
+            for index in node.children.indices { walk(&node.children[index]) }
+        }
+        walk(&self)
+        return (widths, changed)
+    }
+
     // The stock component trims five joined strings of 100 bullets. Its Option Picker
     // feeds both Display Text and the published Text output, not the editing buffer.
     static func maskedText(_ typed: String) -> String {
@@ -336,6 +373,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         origamiTransform = layer.origamiTransform == true
         origamiImageScales = layer.origamiImageScales
         origamiRectangle = layer.origamiRectangle == true
+        origamiBackdrop = layer.origamiBackdrop == true
         isScreenContent = layer.screenContent == true
         origamiFallbackFace = layer.origamiFallbackFace
         origamiBorderPosition = layer.origamiBorderPosition
@@ -385,12 +423,19 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
     /// `repeats` repeats a layer a number of times without driving any property: a
     /// component whose input receives a loop.
     public init(_ layer: Layer, loops: [LayerID: [LayerProperty: [Value]]], repeats: [LayerID: Int] = [:]) {
-        self.init(layer, loops: loops, repeats: repeats, index: 0, inherited: false, isRoot: true)
+        self.init(layer, loops: loops, repeats: repeats, scopedRows: [:])
+    }
+
+    /// A child with its own loop inside a repeated parent reads a slice of the flat
+    /// output per parent. Its descendants inherit the flat row, not the parent's index.
+    init(_ layer: Layer, loops: [LayerID: [LayerProperty: [Value]]], repeats: [LayerID: Int],
+         scopedRows: [LayerID: [Range<Int>]]) {
+        self.init(layer, loops: loops, repeats: repeats, scopedRows: scopedRows, index: 0, inherited: false, isRoot: true)
     }
 
     private init(
         _ instanceLayer: Layer, loops: [LayerID: [LayerProperty: [Value]]], repeats: [LayerID: Int],
-        index: Int, inherited: Bool, isRoot: Bool
+        scopedRows: [LayerID: [Range<Int>]], index: Int, inherited: Bool, isRoot: Bool
     ) {
         let layer: Layer
         if instanceLayer.origamiRootChoices == true {
@@ -411,6 +456,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         origamiTransform = layer.origamiTransform == true
         origamiImageScales = layer.origamiImageScales
         origamiRectangle = layer.origamiRectangle == true
+        origamiBackdrop = layer.origamiBackdrop == true
         isScreenContent = layer.screenContent == true
         origamiFallbackFace = layer.origamiFallbackFace
         origamiBorderPosition = layer.origamiBorderPosition
@@ -435,7 +481,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
         }
         let inside = repeated && !isRoot
         children = layer.children.flatMap { child in
-            ResolvedLayer.instances(of: child, loops: loops, repeats: repeats, index: index, inherited: inside)
+            ResolvedLayer.instances(of: child, loops: loops, repeats: repeats, scopedRows: scopedRows, index: index, inherited: inside)
         }
         keepReflectiveElements()
         if isScreenContent || isPerspectiveGroup || reflectiveRole != nil { markCapBaselineChildren() }
@@ -443,10 +489,17 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
 
     private static func instances(
         of layer: Layer, loops: [LayerID: [LayerProperty: [Value]]], repeats: [LayerID: Int],
-        index: Int, inherited: Bool
+        scopedRows: [LayerID: [Range<Int>]], index: Int, inherited: Bool
     ) -> [ResolvedLayer] {
         if inherited {
-            return [ResolvedLayer(layer, loops: loops, repeats: repeats, index: index, inherited: true, isRoot: false)].filter(\.isThere)
+            func copy(_ row: Int) -> ResolvedLayer {
+                ResolvedLayer(layer, loops: loops, repeats: repeats, scopedRows: scopedRows, index: row, inherited: true, isRoot: false)
+            }
+            if !scopedRows.isEmpty, let scopes = scopedRows[layer.id] {
+                guard scopes.indices.contains(index) else { return [] }
+                return scopes[index].map(copy).filter(\.isThere)
+            }
+            return [copy(index)].filter(\.isThere)
         }
         // The longest loop decides how often the layer repeats; an empty loop removes it.
         // A Clone Layer repeats once per copy of the view it mirrors, which the runtime
@@ -462,7 +515,7 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
             count = counts.contains(0) ? 0 : (counts.max() ?? 1)
         }
         return (0..<count).map {
-            ResolvedLayer(layer, loops: loops, repeats: repeats, index: $0, inherited: false, isRoot: false)
+            ResolvedLayer(layer, loops: loops, repeats: repeats, scopedRows: scopedRows, index: $0, inherited: false, isRoot: false)
         }.filter(\.isThere)
     }
 
@@ -508,6 +561,17 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
     public var anchor: Point2 { value(.anchor).pointValue }
     public var opacity: Double { value(.opacity).numberValue }
     public var scale: Double { kind == .screen ? 1 : value(.scale).numberValue }
+    /// Unset axes follow X through `LayerProperty.follows`; Origami's auto marker on
+    /// a cable does the same (`resolveVectorDependency`).
+    private func axisScale(_ property: LayerProperty) -> Double {
+        guard kind != .screen else { return 1 }
+        let axis = value(property).numberValue
+        return origamiTransform && OrigamiLayerScale.isAuto(axis) ? scale : axis
+    }
+    public var scaleY: Double { axisScale(.scaleY) }
+    public var scaleZ: Double { origamiTransform ? axisScale(.scaleZ) : scale }
+    /// The local axes shared by drawing, picking, touch conversion and Layer Info.
+    public var scaleAxes: SIMD3<Double> { SIMD3(scale, scaleY, scaleZ) }
     public var rotation: Double { kind == .screen ? 0 : value(.rotation).numberValue }
     public var rotationX: Double { kind == .screen ? 0 : value(.rotationX).numberValue }
     public var rotationY: Double { kind == .screen ? 0 : value(.rotationY).numberValue }
@@ -561,13 +625,15 @@ public struct ResolvedLayer: Sendable, Hashable, Identifiable {
     public var transformToParent: CGAffineTransform {
         let x = rotationX * .pi / 180, y = rotationY * .pi / 180, z = rotation * .pi / 180
         let cx = cos(x), sx = sin(x), cy = cos(y), sy = sin(y), cz = cos(z), sz = sin(z)
-        let a = scale * (cy * cz + sy * sx * sz)
-        let b = scale * cx * sz
-        let c = scale * (-cy * sz + sy * sx * cz)
-        let d = scale * cx * cz
+        // Each of the view's own axes is scaled before it is rotated.
+        let s = scaleAxes
+        let a = s.x * (cy * cz + sy * sx * sz)
+        let b = s.x * cx * sz
+        let c = s.y * (-cy * sz + sy * sx * cz)
+        let d = s.y * cx * cz
         let px = pivot.x * size.width, py = pivot.y * size.height
-        let depthX = scale * sy * cx * pivotZ
-        let depthY = -scale * sx * pivotZ
+        let depthX = s.z * sy * cx * pivotZ
+        let depthY = -s.z * sx * pivotZ
         return CGAffineTransform(a: a, b: b, c: c, d: d,
                                  tx: origin.x + px - a * px - c * py - depthX,
                                  ty: origin.y + py - b * px - d * py - depthY)

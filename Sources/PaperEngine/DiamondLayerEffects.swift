@@ -3,7 +3,15 @@ import PaperModel
 extension LayerEffect {
     package struct Diamond: Sendable {
         package enum Drawing: Sendable {
-            case color, channels, curves
+            case color, channels, curves, variableBlur, displacement, chromaticMap, luminanceMap, luminanceCurveMap, lut, distanceField
+
+            package var imageKey: String? {
+                switch self {
+                case .variableBlur, .displacement, .chromaticMap: "inputMaskImage"
+                case .luminanceMap, .lut: "inputColorMap"
+                default: nil
+                }
+            }
 
             package init?(_ filter: String) {
                 switch filter {
@@ -13,6 +21,13 @@ extension LayerEffect {
                     self = .channels
                 case "DiamondCurves":
                     self = .curves
+                case "DiamondLuminanceMap": self = .luminanceMap
+                case "DiamondLUT": self = .lut
+                case "DiamondLuminanceCurveMap": self = .luminanceCurveMap
+                case "DiamondVariableBlur": self = .variableBlur
+                case "DiamondDistanceField": self = .distanceField
+                case "DiamondDisplacementMap": self = .displacement
+                case "DiamondChromaticAberrationMap": self = .chromaticMap
                 default: return nil
                 }
             }
@@ -46,13 +61,17 @@ extension LayerEffect {
 
             // foundation/unstructured.cpp represents vectors as maps, not arrays. IMAGE
             // cables carry Tango asset names; direct image literals can retain the source ID.
-            func parameter(_ value: Value) -> Value? {
+            func parameter(_ value: Value, drawing: Drawing?) -> Value? {
                 switch port.type {
                 case .fixed(.json):
                     guard case let .array(items) = value, items.allSatisfy({ $0.type == .number }) else { return nil }
                     return value
                 case .fixed(.text):
                     guard case let .text(image) = value, !image.isEmpty else { return nil }
+                    // A numeric filename is still an asset, never an unresolved ORGM ID.
+                    if drawing?.imageKey == key, UInt64(image) != nil {
+                        return .object(["type": .number(7), "id": value, "asset": value])
+                    }
                     return .object(["type": .number(7), "id": value])
                 case .fixed(.point):
                     guard case let .point(point) = value else { return nil }
@@ -90,7 +109,7 @@ extension LayerEffect {
                 let amount = value.numberValue
                 effect.amount = maximum.map { min(max(amount, 0), $0) } ?? amount
             } else {
-                effect.parameters[input.key] = input.parameter(value)
+                effect.parameters[input.key] = input.parameter(value, drawing: drawing)
             }
         }
 
@@ -102,10 +121,17 @@ extension LayerEffect {
             return effect
         }
 
-        private var summary: String {
+        package var summary: String {
             switch drawing {
             case nil: "Builds Origami’s \(name) value. Tango keeps the settings but does not draw this filter."
+            case .distanceField: "Tango approximates the shape from the view’s alpha. Fill paints the inside, Stroke follows the edge, and Fill Stroke does both. Inverts Shape swaps inside and outside within the view."
+            case .variableBlur: "Tango varies blur by mask alpha, up to 512 pixels. Normalize Edges extends edge pixels. Tango saves Normalize Transparent Edges and Dither but doesn’t apply them."
+            case .displacement: "Tango samples the view at the mask’s red and green values minus Offset, scaled by Amount in points. Transparent pixels leave it unchanged."
+            case .chromaticMap: "Tango shifts red by Offset in points and blue the opposite way. Amount (0–1) and mask opacity control the blend. Green stays in place."
             case .curves: "Tango approximates Curves with evenly spaced samples from 0 to 1. Use [1, 0] to invert a channel or [] to leave it unchanged."
+            case .luminanceMap: "Tango maps shadows to the left of the picture’s middle row and highlights to the right. Amount blends from the original (0) to the mapped colors (1)."
+            case .lut: "Tango approximates a 3D color lookup table with 2–64 samples per channel. Color Map takes priority over Values. Missing or invalid tables leave the picture unchanged."
+            case .luminanceCurveMap: "Tango maps brightness to evenly spaced gray levels. Try [1, 0] for a negative. Amount blends from the original (0) to the mapped picture (1)."
             default: "Applies \(name) to a view when connected to Effects."
             }
         }
@@ -147,7 +173,7 @@ extension LayerEffect {
                 Input(tag, id, name, .array([]), key, "An array of numbers. Any other value leaves this parameter out.")
             }
             let values = curve(1124, "values", "Values", "inputValues")
-            let mask = Input(1110, "maskImage", "Mask Image", .text(""), "inputMaskImage", "Image ID or asset name. Leave empty for no mask.")
+            let mask = Input(1110, "maskImage", "Mask Image", .text(""), "inputMaskImage", "Name a picture in this document. With no matching picture the effect is skipped.")
             let map = Input(1134, "colorMap", "Color Map", .text(""), "inputColorMap", "Image ID or asset name. Leave empty for no color map.")
             let scale = Input(1126, "scale", "Scale", .number(1), "inputScale", "Scale factor stored alongside the effect.")
             let start = Input(1132, "start", "Start", .number(0), "inputStart", "The start of the effect’s range.")
@@ -176,9 +202,9 @@ extension LayerEffect {
                     Input(1115, "renderMode", "Render Mode", .number(0), "renderMode", "0 for Fill, 1 for Stroke, 2 for Fill Stroke."),
                     Input(1116, "invertsShape", "Inverts Shape", .bool(false), "invertsShape", "Marks the shape as inverted."),
                     Input(1117, "foregroundColor", "Foreground Color", .color(.white), "foregroundColor", "Solid fill or stroke color."),
-                    Input(1118, "offset", "Offset", .number(0), "offset", "Distance from the shape’s edge."),
-                    Input(1119, "sharpness", "Sharpness", .number(1), "sharpness", "Sharpness of the edge."),
-                    Input(1120, "lineWidth", "Line Width", .number(1), "lineWidth", "Width of the stroke."),
+                    Input(1118, "offset", "Offset", .number(0), "offset", "Positive values expand the shape in points. Negative values shrink it."),
+                    Input(1119, "sharpness", "Sharpness", .number(1), "sharpness", "Lower values soften the edge. At 1 the edge spans one pixel."),
+                    Input(1120, "lineWidth", "Line Width", .number(1), "lineWidth", "Width in points, centered on the shifted edge."),
                 ]),
                 Diamond(4049, "SRL", "SRL", [amount(0.5)], maximum: 1),
                 Diamond(4050, "CompressLuminance", "Compress Luminance", [amount()], maximum: 1),
@@ -203,7 +229,11 @@ extension LayerEffect {
                 ]),
                 Diamond(4057, "LuminanceMap", "Luminance Map", [amount(), map]),
                 Diamond(4058, "LuminanceCurveMap", "Luminance Curve Map", [amount(), values]),
-                Diamond(4059, "LUT", "LUT", [values, map, scale]),
+                Diamond(4059, "LUT", "LUT", [
+                    Input(1124, "values", "Values", .array([]), "inputValues", "A flat array of sRGB triples from 0 to 1, with red changing fastest, then green, then blue. A 2 × 2 × 2 cube needs 24 numbers."),
+                    Input(1134, "colorMap", "Color Map", .text(""), "inputColorMap", "Choose an opaque picture from this document. Arrange blue slices in one horizontal strip or a square grid, left to right from the top. Red increases to the right and green down. Leave empty to use Values."),
+                    Input(1126, "scale", "Scale", .number(1), "inputScale", "0 keeps the original colors. 1 applies the table. Higher values exaggerate the change, up to 10."),
+                ]),
                 Diamond(4060, "Curves", "Curves", [
                     curve(1135, "redValues", "Red Values", "inputRedValues"), curve(1136, "greenValues", "Green Values", "inputGreenValues"),
                     curve(1137, "blueValues", "Blue Values", "inputBlueValues"), curve(1138, "alphaValues", "Alpha Values", "inputAlphaValues"),

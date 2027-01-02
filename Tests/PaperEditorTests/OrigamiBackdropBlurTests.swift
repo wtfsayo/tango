@@ -35,7 +35,7 @@ import PaperEngine
         graph.connections = connections
         try graph.createNodes()
         var cables: [Connection] = []
-        try graph.connectBackdropBlur(cables: &cables)
+        graph.connectBackdropBlur(cables: &cables)
         return (graph, cables)
     }
 
@@ -203,6 +203,65 @@ import PaperEngine
         return (found.redComponent, found.greenComponent, found.blueComponent)
     }
 
+    @Test func neutralBackdropFiltersLivePixelsAfterReopening() throws {
+        let data = BackdropFixture.graph(saturation: .stored(1), radius: 0, effectSaturation: 0)
+        let (package, warnings) = try OrigamiImport.load(data, sourceProfile: .sRGB)
+        #expect(!warnings.contains { $0.contains("Effects") }, "\(warnings)")
+        var document = try PaperModel.Document.decode(from: package.document.encoded())
+        let blur = try #require(document.screen.flattened.first { $0.name == "Blur Effect" })
+        let patch = try #require(document.graph.nodes.firstIndex { $0.kind == LayerEffect.Kind.saturation.patchKind })
+        document.screen.update(blur.id) { $0.name = "Renamed" }
+        let runtime = Runtime(document: document)
+        let renderer = LayerRenderer()
+        renderer.contentsScale = 1
+        renderer.rootLayer.frame = CGRect(x: 0, y: 0, width: 200, height: 200)
+        func draw() throws -> NSColor {
+            runtime.update(document: document)
+            runtime.advance(seconds: 0.1)
+            renderer.render(runtime.resolved)
+            let image = try #require(renderer.snapshot(layer: blur.id))
+            return try #require(NSBitmapImageRep(cgImage: image).sRGBColorAt(x: 30, y: 60))
+        }
+        let gray = try draw()
+        #expect(gray.alphaComponent > 0.95 && gray.redComponent > 0.1)
+        #expect(abs(gray.redComponent - gray.greenComponent) < 0.04 && abs(gray.redComponent - gray.blueComponent) < 0.04)
+        let outside = color(document, at: Point2(x: 50, y: 20))
+        #expect(outside.red > 0.9 && outside.green < 0.1)
+        document.graph.nodes[patch].inputs["saturation"] = .number(1)
+        let red = try draw()
+        #expect(red.alphaComponent > 0.95 && red.redComponent > 0.9 && red.greenComponent < 0.1)
+
+        // Disconnect, then switch the stored filter off and on in the same renderer.
+        let node = try #require(document.graph.nodes.first { $0.layerID == blur.id })
+        document.graph.disconnect(input: .init(node: node.id, port: LayerProperty.effects.rawValue))
+        for enabled in [false, true] {
+            document.screen.update(blur.id) {
+                $0.set(.effects, LayerEffect.stored([LayerEffect.Kind.invert.effect(0, enabled: enabled)]))
+            }
+            let pixel = try draw()
+            #expect(renderer.hasBackdropEntry(for: blur.id) == enabled)
+            if enabled {
+                #expect(pixel.greenComponent > 0.9 && pixel.blueComponent > 0.9 && pixel.redComponent < 0.1)
+            } else {
+                #expect(pixel.alphaComponent < 0.05)
+            }
+        }
+        document.screen.update(blur.id) { $0.set(.effects, .array([])) }
+        let clear = try draw()
+        #expect(clear.alphaComponent < 0.05 && !renderer.hasBackdropEntry(for: blur.id))
+    }
+
+    @Test func ordinaryViewEffectsDoNotSampleBehind() throws {
+        var document = native(blur: 0, saturation: 1)
+        let glass = try #require(document.screen.children.last)
+        document.screen.update(glass.id) {
+            $0.name = "Blur Effect"
+            $0.set(.effects, LayerEffect.stored([LayerEffect.Kind.invert.effect(0)]))
+        }
+        let left = color(document, at: Point2(x: 50, y: 100))
+        #expect(left.red > 0.9 && left.green < 0.1 && left.blue < 0.1)
+    }
+
     @Test func theImportedBackdropIsBlurredAndSaturatedOnlyInsideItsParent() throws {
         let original = try file(saturation: .stored(0)).package.document
         let reopened = try JSONDecoder().decode(PaperModel.Document.self, from: JSONEncoder().encode(original))
@@ -314,7 +373,7 @@ private enum BackdropFixture {
 
     struct Node { let id: UInt64; var children: [Node] = [] }
 
-    static func graph(saturation: Saturation, blend: Double? = nil) -> Data {
+    static func graph(saturation: Saturation, blend: Double? = nil, radius: Double = 8, effectSaturation: Double? = nil) -> Data {
         var b = Builder()
         let root = b.table(5, [1, 4])
         b.number(0, UInt64(root), 4)
@@ -337,15 +396,21 @@ private enum BackdropFixture {
             (1, 7000, "builtin.layer.layer", "Bar", bar, []),
             (2, 7009, "private.layer.blur", "Blur Effect", [
                 PortSpec(id: 21, tag: 1, name: "Enable", type: 5),
-                PortSpec(id: 22, tag: 171, name: "Blur Radius", type: 0, literal: .number(8)),
+                PortSpec(id: 22, tag: 171, name: "Blur Radius", type: 0, literal: .number(radius)),
                 PortSpec(id: 23, tag: 173, name: "Blur Scale", type: 0, literal: .number(1)),
                 saturationPort,
                 PortSpec(id: 25, tag: 7, name: "Opacity", type: 0, literal: .number(1)),
                 PortSpec(id: 26, tag: 38, name: "Blend Mode", type: 6, literal: .number(0)),
-                PortSpec(id: 27, tag: 39, name: "Effects", type: 37),
+                PortSpec(id: 27, tag: 39, name: "Effects", type: 26),
             ], []),
         ]
         var cables: [((UInt64, UInt64), (UInt64, UInt64))] = []
+        if let effectSaturation {
+            patches.append((7, 4032, "builtin.saturationLayerEffect", "Saturation Effect",
+                            [PortSpec(id: 71, tag: 1103, name: "Saturation", type: 0, literal: .number(effectSaturation))],
+                            [PortSpec(id: 72, tag: 1200, name: "Layer Effect", type: 26)]))
+            cables.append(((7, 72), (2, 27)))
+        }
         if let blend {
             patches.append((6, 4001, "builtin.value", "Blend Value",
                             [PortSpec(id: 61, tag: 1, name: "Value", type: 6, literal: .number(blend))],

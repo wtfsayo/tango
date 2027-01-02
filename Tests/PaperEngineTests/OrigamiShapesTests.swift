@@ -97,10 +97,9 @@ import PaperModel
         b.connect(triangle, "shape", to: union, "b")
         let runtime = Runtime(document: b.document)
         runtime.tick(dt: 1 / 60)
-        let shapes = runtime.outputValues(PortRef(node: union, port: "shape"))
-        #expect(shapes == [.array([
-            .object(["op": .text("ellipse"), "position": .point(.zero), "size": .point(Point2(x: 20, y: 20))]),
-            .object(["op": .text("triangle"), "first": .point(.zero), "second": .point(Point2(x: 0, y: -100)), "third": .point(Point2(x: 100, y: 0))]),
-        ])])
+        let oval = runtime.outputValue(PortRef(node: ellipse, port: "shape"))?.arrayValue ?? []
+        let corners = runtime.outputValue(PortRef(node: triangle, port: "shape"))?.arrayValue ?? []
+        #expect(oval.count == 6 && corners.count == 4)
+        #expect(runtime.outputValues(PortRef(node: union, port: "shape")) == [.array(oval + corners)])
     }
 }

@@ -138,6 +138,24 @@ public struct Navigation: Sendable, Equatable {
         var velocity = 0.0
         /// The device width the screens' Width inputs read.
         var width = 0.0
+
+        /// One frame: whether a finger (or the left mouse button) is down, and its X from
+        /// the device's centre, as Origami's Mouse reports it.
+        mutating func sample(down: Bool, x: Double, width: Double) {
+            let velocity = lastX.map { x - $0 } ?? 0
+            self.velocity = velocity
+            lastX = x
+            let starting = down && velocity > 0.2 && wasInEdge
+            if starting && !wasStarting {
+                swiping = true
+            } else if wasDown && !down {
+                swiping = false
+            }
+            wasStarting = starting
+            wasInEdge = x < width / -2 + Navigation.origamiEdgeWidth
+            wasDown = down
+            self.width = width
+        }
     }
 
     /// One ios.Screen's ios.EdgeSwipe (95c72f96) and the switches that decide whether its
@@ -179,6 +197,59 @@ public struct Navigation: Sendable, Equatable {
         var wasBelow = false
         /// Dragging Progress 6000184441418622067: Progress of Output from Width to 0.
         var progress = 1.0
+
+        /// One frame of ios.EdgeSwipe's body, from Dragging through Dragging Progress:
+        /// Dragging is `touched` (Enable and Container touch) while the pointer is Swiping,
+        /// and `present` is its Reset. Returns whether Dragging turned on this frame.
+        mutating func swipe(_ touched: Bool, pointer: EdgePointer, present: Bool, clock: Double) -> Bool {
+            let width = pointer.width
+            let dragging = touched && pointer.swiping
+            let touchUp = self.dragging && !dragging
+            let started = dragging && !self.dragging
+            // The first dragged frame's velocity is not sampled: it spans the last touch.
+            if self.dragging && dragging {
+                held = pointer.velocity
+            } else if touchUp {
+                held = 0
+            }
+            self.dragging = dragging
+            let add = held + output
+            // ios.Reset, then Clip between 0 and Width.
+            let value = present ? 0 : add
+            let position = value < 0 ? 0 : (width < value ? width : value)
+            // ios.StickyBoundaries: where the screen lands once let go, from its Progress and
+            // 12 times its last frame's movement, as shares of the width.
+            let velocity = lastAdd.map { add - $0 } ?? 0
+            lastAdd = add
+            if touchUp {
+                flick = lastVelocity
+            } else if present {
+                flick = 0
+            }
+            lastVelocity = velocity
+            let beyond = width > 0 && Navigation.progress(add, from: 0, to: width) + flick / (width / 12) > 0.5
+            willDismiss = beyond && touchUp
+            // The Reset Delay passes a rise at once and holds a fall for 0.1 s.
+            if present != wasReset {
+                if !present && resetting {
+                    resetFall = clock
+                } else {
+                    resetFall = nil
+                    resetting = present
+                }
+                wasReset = present
+            }
+            if let fall = resetFall, fall + Navigation.edgeResetDelay <= clock + Material.delayTolerance {
+                resetting = false
+                resetFall = nil
+            }
+            // ios.Smoothvalueondragrelease: the finger's position while dragged (and while the
+            // Reset Delay is on), otherwise Smooth Value towards it or the boundary chosen.
+            smooth = Navigation.edgeSmooth(smooth, toward: dragging ? position : (beyond ? width : 0))
+            output = dragging || resetting ? position : smooth
+            progress = Navigation.progress(output, from: width, to: 0)
+            return started
+        }
     }
 
     struct EdgePulse: Sendable, Equatable {
@@ -575,19 +646,7 @@ public struct Navigation: Sendable, Equatable {
     /// finger (or the left mouse button) is down, and its X from the device's centre, as
     /// Origami's Mouse reports it. The runtime calls this before `beginTick`.
     mutating func samplePointer(down: Bool, x: Double, width: Double) {
-        let velocity = pointer.lastX.map { x - $0 } ?? 0
-        pointer.velocity = velocity
-        pointer.lastX = x
-        let starting = down && velocity > 0.2 && pointer.wasInEdge
-        if starting && !pointer.wasStarting {
-            pointer.swiping = true
-        } else if pointer.wasDown && !down {
-            pointer.swiping = false
-        }
-        pointer.wasStarting = starting
-        pointer.wasInEdge = x < width / -2 + Self.origamiEdgeWidth
-        pointer.wasDown = down
-        pointer.width = width
+        pointer.sample(down: down, x: x, width: width)
     }
 
     /// The content Interaction holds the first finger, but blocks touches from
@@ -661,7 +720,6 @@ public struct Navigation: Sendable, Equatable {
     /// One frame of ios.EdgeSwipe and the switches around it, as its graph wires them.
     private mutating func evaluateEdge(_ page: LayerID, present: Bool, dismiss: Bool) {
         guard var edge = edges[page] else { return }
-        let width = pointer.width
         if present {
             edge.interactive = true
         } else if dismiss {
@@ -673,51 +731,8 @@ public struct Navigation: Sendable, Equatable {
         // Interaction's Down.
         let entry = stack.last { $0.page == page }
         let enabled = entry.map { $0.style == .push && $0.edgeSwipe } ?? false
-        let dragging = enabled && edge.interactive && edge.touch != nil && pointer.swiping
-        let touchUp = edge.dragging && !dragging
-        let started = dragging && !edge.dragging
-        // The first dragged frame's velocity is not sampled: it spans the last touch.
-        if edge.dragging && dragging {
-            edge.held = pointer.velocity
-        } else if touchUp {
-            edge.held = 0
-        }
-        edge.dragging = dragging
-        let add = edge.held + edge.output
-        // ios.Reset, then Clip between 0 and Width.
-        let value = present ? 0 : add
-        let position = value < 0 ? 0 : (width < value ? width : value)
-        // ios.StickyBoundaries: where the screen lands once let go, from its Progress and
-        // 12 times its last frame's movement, as shares of the width.
-        let velocity = edge.lastAdd.map { add - $0 } ?? 0
-        edge.lastAdd = add
-        if touchUp {
-            edge.flick = edge.lastVelocity
-        } else if present {
-            edge.flick = 0
-        }
-        edge.lastVelocity = velocity
-        let beyond = width > 0 && Self.progress(add, from: 0, to: width) + edge.flick / (width / 12) > 0.5
-        edge.willDismiss = beyond && touchUp
-        // The Reset Delay passes a rise at once and holds a fall for 0.1 s.
-        if present != edge.wasReset {
-            if !present && edge.resetting {
-                edge.resetFall = edgeClock
-            } else {
-                edge.resetFall = nil
-                edge.resetting = present
-            }
-            edge.wasReset = present
-        }
-        if let fall = edge.resetFall, fall + Self.edgeResetDelay <= edgeClock + Material.delayTolerance {
-            edge.resetting = false
-            edge.resetFall = nil
-        }
-        // ios.Smoothvalueondragrelease: the finger's position while dragged (and while the
-        // Reset Delay is on), otherwise Smooth Value towards it or the boundary chosen.
-        edge.smooth = Self.edgeSmooth(edge.smooth, toward: dragging ? position : (beyond ? width : 0))
-        edge.output = dragging || edge.resetting ? position : edge.smooth
-        edge.progress = Self.progress(edge.output, from: width, to: 0)
+        let started = edge.swipe(enabled && edge.interactive && edge.touch != nil, pointer: pointer,
+                                 present: present, clock: edgeClock)
         if started {
             // A presented screen holds itself on; Dragging Progress takes over from here.
             edge.dismissedByDragging = true

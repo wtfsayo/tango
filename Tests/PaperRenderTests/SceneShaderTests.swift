@@ -26,6 +26,7 @@ import Testing
         #expect(rendering.debugDisplay != nil)
         #expect(rendering.debugMesh != nil)
         #expect(rendering.debugCopies != nil)
+        #expect(rendering.setupGuide?.pieces.count == 7)
         if compiler.device.supportsRaytracing { #expect(rendering.debugTraced != nil) }
         #expect(rendering.cloudNoise.depth == SceneRendering.cloudNoiseSize)
     }

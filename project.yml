@@ -173,6 +173,11 @@ targets:
         NSCameraUsageDescription: tango uses the camera to scan the code your Mac shows, which pairs the two, for prototypes you play that show the camera or take photos, and for a photo you send to tango on your Mac with a request.
         NSSpeechRecognitionUsageDescription: A prototype you are playing turns what you say into text, on this iPhone.
         NSBluetoothAlwaysUsageDescription: A prototype you enable reads nearby Bluetooth devices.
+        # When In Use only: the player never asks for Always nor updates in the background.
+        NSLocationWhenInUseUsageDescription: A prototype you are playing uses your location while it is open, once you allow it.
+        # Levels only (the Microphone patch and imported Origami Microphones): no background
+        # audio mode, and no buffer is written or sent.
+        NSMicrophoneUsageDescription: With your permission, the open prototype can react to sound levels, frequencies and waveforms. Tango doesn’t save audio.
         # Headphone motion only (Origami's Device Motion set to Airpods); the phone's own sensors ask nothing.
         NSMotionUsageDescription: A prototype you are playing follows how your headphones move.
         # A .tango package, which the Mac app exports, opened from Files or AirDrop. The

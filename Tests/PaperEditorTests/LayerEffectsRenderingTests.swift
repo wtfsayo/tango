@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Testing
 import PaperEngine
+import PaperHost
 import PaperModel
 @testable import PaperRender
 @testable import PaperEditor
@@ -11,6 +12,25 @@ import PaperModel
 /// Switched off, cleared or not drawable, the view is drawn as it is.
 @Suite struct LayerEffectsRenderingTests {
     static let red = ColorValue(red: 1, green: 0, blue: 0), blue = ColorValue(red: 0, green: 0, blue: 1)
+
+    // Write exact table samples, independent of AppKit’s named-color conversion.
+    static func colorMap(width: Int, height: Int, pixel: (Int, Int) -> SIMD3<UInt8>) throws -> Data {
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let bytes = try #require(bitmap.bitmapData)
+        for y in 0..<height {
+            for x in 0..<width {
+                let rgb = pixel(x, y)
+                let dest = bytes.advanced(by: y * bitmap.bytesPerRow + x * 4)
+                dest[0] = rgb.x
+                dest[1] = rgb.y
+                dest[2] = rgb.z
+                dest[3] = 255
+            }
+        }
+        return try #require(bitmap.representation(using: .png, properties: [:]))
+    }
 
     /// A white 200 × 200 screen with a 100 × 100 Card at its top-left: red above, blue below.
     func document(_ chain: [LayerEffect]) -> (document: Document, card: Layer) {
@@ -54,6 +74,134 @@ import PaperModel
         made.graph.connect(from: PortRef(node: curves, port: "effect"), to: PortRef(node: view, port: LayerProperty.effects.rawValue))
         let cabled = color(try Document.decode(from: made.encoded()), at: point)
         #expect(cabled.red > 0.9 && cabled.green < 0.1 && cabled.blue > 0.9, "\(cabled)")
+    }
+
+    @MainActor @Test func reopenedChromaticMapRespondsToAllThreeCables() throws {
+        let files = ["42": try OrigamiLayerEffectsImportTests().splitMask(), "bad.png": Data([0])]
+        var stored = LayerEffectsEdit.addDiamond("DiamondChromaticAberrationMap").applied(to: .array([]))
+        stored = LayerEffectsEdit.parameter(0, "maskImage", .text("42")).applied(to: stored)
+        stored = LayerEffectsEdit.parameter(0, "offset", .point(.init(x: 0, y: 12))).applied(to: stored)
+        let fixture = document(LayerEffect.chain(stored))
+        var made = fixture.document
+        let view = try #require(made.graph.viewNode(layer: fixture.card.id)).id
+        let map = made.graph.add(PatchNode(kind: "origamiChromaticAberrationMapEffect"))
+        func cable(_ port: String, _ value: Value) -> NodeID {
+            let source = made.graph.add(PatchNode(kind: "value", inputs: ["value": value], valueType: value.type))
+            made.graph.connect(from: .init(node: source, port: "value"), to: .init(node: map, port: port))
+            return source
+        }
+        let name = cable("maskImage", .text("42"))
+        let amount = cable("amount", .number(1))
+        let offset = cable("offset", .point(.init(x: 3, y: 12)))
+        let input = PortRef(node: view, port: "effects")
+        made.graph.connect(from: .init(node: map, port: "effect"), to: input)
+        let reopened = try DocumentPackage(archive: DocumentPackage(document: made, assets: files).archived())
+        made = reopened.document
+        let host = PrototypeHost(package: reopened, sendsRequests: false)
+        defer { host.stop() }
+        host.layout(in: CGRect(origin: .zero, size: host.screenSize), fills: true, backingScale: 1)
+        func pixel(_ x: Int = 25) throws -> NSColor {
+            host.update(document: made)
+            host.step(dt: 0)
+            let image = try #require(host.picture())
+            return try #require(NSBitmapImageRep(cgImage: image).sRGBColorAt(x: x, y: 55))
+        }
+        func expectBlue(_ x: Int = 25) throws {
+            let color = try pixel(x)
+            #expect(color.redComponent < 0.1 && color.blueComponent > 0.9)
+        }
+        let split = try pixel()
+        #expect(split.redComponent > 0.9 && split.blueComponent > 0.9 && split.greenComponent < 0.1)
+        try expectBlue(75)
+        made.graph.update(amount) { $0.inputs["value"] = .number(0.5) }
+        let mixed = try pixel()
+        #expect(mixed.redComponent > 0.3 && mixed.redComponent < 0.85 && mixed.blueComponent > 0.9)
+        made.graph.update(amount) { $0.inputs["value"] = .number(0) }
+        try expectBlue()
+        made.graph.update(amount) { $0.inputs["value"] = .number(1) }
+        made.graph.update(offset) { $0.inputs["value"] = .point(.zero) }
+        try expectBlue()
+        made.graph.update(offset) { $0.inputs["value"] = .point(.init(x: -4, y: -12)) }
+        let dark = try pixel()
+        #expect(dark.redComponent < 0.1 && dark.blueComponent < 0.1 && dark.greenComponent < 0.1)
+        for file in ["bad.png", "missing.png", ""] {
+            made.graph.update(name) { $0.inputs["value"] = .text(file) }
+            try expectBlue()
+        }
+        made.graph.disconnect(input: input)
+        let restored = try pixel()
+        #expect(restored.redComponent > 0.9 && restored.blueComponent > 0.9)
+    }
+
+    @MainActor @Test func reopenedLuminanceCablesRedrawOnTheSameHost() throws {
+        let green: SIMD3<UInt8> = [0, 255, 0], blue: SIMD3<UInt8> = [0, 0, 255]
+        let files = [
+            "42": try Self.colorMap(width: 16, height: 3) { x, _ in x < 8 ? green : blue },
+            "next.png": try Self.colorMap(width: 16, height: 3) { x, _ in x < 8 ? blue : green },
+            "bad.png": Data([0]),
+        ]
+        let fixture = document([])
+        var made = fixture.document
+        made.screen.update(fixture.card.children[1].id) { $0.set(.fill, .color(.white)) }
+        let view = try #require(made.graph.viewNode(layer: fixture.card.id)).id
+        let amount = made.graph.add(PatchNode(kind: "value", inputs: ["value": .number(1)], valueType: .number))
+        let name = made.graph.add(PatchNode(kind: "value", inputs: ["value": .text("42")], valueType: .text))
+        let curve = made.graph.add(PatchNode(kind: "origamiJSONValue", inputs: ["value": .array([.number(1), .number(0)])]))
+        let map = made.graph.add(PatchNode(kind: "origamiLuminanceMapEffect"))
+        let gray = made.graph.add(PatchNode(kind: "origamiLuminanceCurveMapEffect"))
+        for node in [map, gray] {
+            made.graph.connect(from: .init(node: amount, port: "value"), to: .init(node: node, port: "amount"))
+        }
+        made.graph.connect(from: .init(node: name, port: "value"), to: .init(node: map, port: "colorMap"))
+        made.graph.connect(from: .init(node: curve, port: "value"), to: .init(node: gray, port: "values"))
+        let input = PortRef(node: view, port: "effects")
+        made.graph.connect(from: .init(node: map, port: "effect"), to: input)
+        let reopened = try DocumentPackage(archive: DocumentPackage(document: made, assets: files).archived())
+        made = reopened.document
+        let host = PrototypeHost(package: reopened, sendsRequests: false)
+        defer { host.stop() }
+        host.layout(in: CGRect(origin: .zero, size: host.screenSize), fills: true, backingScale: 1)
+        func pixel(_ y: Int = 25) throws -> NSColor {
+            host.update(document: made)
+            host.step(dt: 0)
+            let image = try #require(host.picture())
+            return try #require(NSBitmapImageRep(cgImage: image).sRGBColorAt(x: 50, y: y))
+        }
+        func expectOriginal() throws {
+            let red = try pixel()
+            #expect(red.redComponent > 0.9 && red.greenComponent < 0.1 && red.blueComponent < 0.1)
+        }
+        #expect(try pixel().greenComponent > 0.9)
+        let highlight = try pixel(75)
+        #expect(highlight.blueComponent > 0.9 && highlight.greenComponent < 0.1)
+        made.graph.update(name) { $0.inputs["value"] = .text("next.png") }
+        #expect(try pixel().blueComponent > 0.9)
+        made.graph.update(amount) { $0.inputs["value"] = .number(0.5) }
+        let mixed = try pixel()
+        #expect(mixed.redComponent > 0.3 && mixed.blueComponent > 0.3 && mixed.greenComponent < 0.1)
+        made.graph.update(amount) { $0.inputs["value"] = .number(0) }
+        try expectOriginal()
+        made.graph.update(amount) { $0.inputs["value"] = .number(1) }
+        for file in ["missing.png", "bad.png", ""] {
+            made.graph.update(name) { $0.inputs["value"] = .text(file) }
+            try expectOriginal()
+        }
+
+        made.graph.disconnect(input: input)
+        made.graph.connect(from: .init(node: gray, port: "effect"), to: input)
+        made = try PaperModel.Document.decode(from: made.encoded())
+        let negative = try pixel(75)
+        #expect(negative.redComponent < 0.1 && negative.greenComponent < 0.1 && negative.blueComponent < 0.1)
+        made.graph.update(curve) { $0.inputs["value"] = .array([.number(1)]) }
+        let white = try pixel()
+        #expect(white.redComponent > 0.9 && white.greenComponent > 0.9 && white.blueComponent > 0.9)
+        made.graph.update(amount) { $0.inputs["value"] = .number(0) }
+        try expectOriginal()
+        made.graph.update(amount) { $0.inputs["value"] = .number(1) }
+        for samples in [Value.array([]), .array([.number(1), .text("0")])] {
+            made.graph.update(curve) { $0.inputs["value"] = samples }
+            try expectOriginal()
+        }
     }
 
     @Test func invertFiltersTheViewAndItsChildrenTheRightWayUp() {

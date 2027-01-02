@@ -87,8 +87,17 @@ public struct SceneObject: Codable, Hashable, Sendable, Identifiable {
     public var materialID: String?
     /// Stored values by input id (`SceneObject.inputs`); one that is not here has its default.
     public var values: [String: Value]
+    /// For a model: true when whatever file it shows keeps that file's own units and origin
+    /// instead of being fitted into one unit round its center, as an Origami 3D Model's
+    /// contents are. Left out of the file when unset.
+    public var fileUnits: Bool?
+    /// True when a negative Scale, Scale X, Y or Z mirrors it along that axis, as an
+    /// Origami 3D Model's or 3D Group's SceneKit node is (DRApplyNodeDescriptorToNode keeps
+    /// the sign), instead of leaving nothing of it, as Tango's own objects take a negative
+    /// scale. Left out of the file when unset.
+    public var mirrors: Bool?
 
-    public init(id: String = SceneObject.newID(), name: String? = nil, shape: Shape, model: String? = nil, parentID: String? = nil, materialID: String? = nil, values: [String: Value] = [:]) {
+    public init(id: String = SceneObject.newID(), name: String? = nil, shape: Shape, model: String? = nil, parentID: String? = nil, materialID: String? = nil, values: [String: Value] = [:], fileUnits: Bool? = nil, mirrors: Bool? = nil) {
         self.id = id
         self.name = name ?? shape.displayName
         self.shape = shape
@@ -96,7 +105,13 @@ public struct SceneObject: Codable, Hashable, Sendable, Identifiable {
         self.parentID = parentID
         self.materialID = materialID
         self.values = values
+        self.fileUnits = fileUnits
+        self.mirrors = mirrors
     }
+
+    /// Whether the file it draws stands in the file's own units, unfitted. Only a model's:
+    /// an emitter's copies are always fitted.
+    public var keepsFileUnits: Bool { shape == .model && fileUnits == true }
 
     public static func newID() -> String {
         String(UUID().uuidString.filter { $0.isLetter || $0.isNumber }.prefix(8)).lowercased()
@@ -178,7 +193,15 @@ public struct SceneObject: Codable, Hashable, Sendable, Identifiable {
         SceneInput("emission", "Emission", .number(0)),
         SceneInput("emissionColor", "Emission Color", .color(ColorValue(white: 0.8))),
         SceneInput("lightSpill", "Light Spill", .number(1)),
-    ] + finishInputs + textureInputs + modelInputs + particleInputs + cloudInputs + oceanInputs + lightInputs + reliefInputs
+    ] + finishInputs + textureInputs + modelInputs + particleInputs + cloudInputs + oceanInputs + lightInputs + reliefInputs + setupInputs
+
+    /// What only a group has: Origami's Setup (view_3d_layer.cpp, makeSetup3DPort), which
+    /// shows red, green and blue arrows along the group's X, Y and Z at its origin, the same
+    /// length on screen however near or far, over everything the scene draws
+    /// (`SceneSetupGuide`). Nothing picks them.
+    public static let setupInputs: [SceneInput] = [
+        SceneInput("setup", "Setup", .bool(false)),
+    ]
 
     public static let textureInputs: [SceneInput] = [
         // A material's maps: a Poly Haven texture (`polyhaven:<id>@1k`) or the name of a
@@ -293,7 +316,8 @@ public struct SceneObject: Codable, Hashable, Sendable, Identifiable {
     private static func makeInputs(for shape: Shape) -> [SceneInput] {
         if shape == .material { return inputs.filter { materialKeys.contains($0.id) } }
         if shape == .group {
-            let keys: Set<String> = ["x", "y", "z", "rotationX", "rotationY", "rotationZ", "scale", "visible"]
+            // Its axes follow Scale until one is set, so a group stays uniform unless asked.
+            let keys: Set<String> = ["x", "y", "z", "rotationX", "rotationY", "rotationZ", "scale", "scaleX", "scaleY", "scaleZ", "visible", "setup"]
             return inputs.filter { keys.contains($0.id) }
         }
         if shape == .light {
@@ -312,7 +336,7 @@ public struct SceneObject: Codable, Hashable, Sendable, Identifiable {
         case .cloud: cloudInputs + particleInputs.filter { $0.id == "seed" }
         default: []
         }
-        var others = Set((modelInputs + particleInputs + cloudInputs + oceanInputs + lightInputs + reliefInputs).map(\.id)).subtracting(own.map(\.id))
+        var others = Set((modelInputs + particleInputs + cloudInputs + oceanInputs + lightInputs + reliefInputs + setupInputs).map(\.id)).subtracting(own.map(\.id))
         // Vapor has no surface to cover.
         if shape == .cloud { others.formUnion((textureInputs + finishInputs).map(\.id)) }
         if shape == .cloud || shape == .particles { others.formUnion(["lightSpill", "pickable"]) }
@@ -357,7 +381,7 @@ public struct SceneObject: Codable, Hashable, Sendable, Identifiable {
     /// Whether an input is stored (or cabled, at run time): a map gives way to it.
     public func isSet(_ input: String) -> Bool { values[input] != nil }
 
-    private enum CodingKeys: String, CodingKey { case id, name, shape, model, parentID, materialID, values }
+    private enum CodingKeys: String, CodingKey { case id, name, shape, model, parentID, materialID, values, fileUnits, mirrors }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -369,6 +393,8 @@ public struct SceneObject: Codable, Hashable, Sendable, Identifiable {
         parentID = try container.decodeIfPresent(String.self, forKey: .parentID)
         materialID = try container.decodeIfPresent(String.self, forKey: .materialID)
         values = try container.decodeIfPresent([String: Value].self, forKey: .values) ?? [:]
+        fileUnits = try container.decodeIfPresent(Bool.self, forKey: .fileUnits)
+        mirrors = try container.decodeIfPresent(Bool.self, forKey: .mirrors)
     }
 }
 
@@ -391,6 +417,9 @@ public struct SceneUse: Codable, Hashable, Sendable {
         $0.hasPrefix("camera") || ["fieldOfView", "aperture", "focusDistance"].contains($0)
     })
     public var shots: [Shot]?
+    /// Imported live lenses measure the longer viewport side: an angle in perspective,
+    /// a half extent in world units in orthographic. Absent for Tango's short-side angle.
+    package var longSideProjection: Bool?
     public var objects: [SceneObject]
     /// Stored values of the scene's own inputs (`SceneUse.inputs`), by id.
     public var values: [String: Value]
@@ -403,11 +432,13 @@ public struct SceneUse: Codable, Hashable, Sendable {
     public static let environments = ["Studio", "Daylight", "Sunset", "Night", "Softbox", "Alpenglow"]
 
     /// The camera turns round its target: yaw round the vertical, pitch above
-    /// the horizon, at a distance. The light is a direction, given the same way.
+    /// the horizon, at a distance, and rolls round its view. The light is a
+    /// direction, given the same way.
     public static let inputs: [SceneInput] = [
         SceneInput("cameraOrthographic", "Orthographic", .bool(false)),
         SceneInput("cameraYaw", "Camera Yaw", .number(0)),
         SceneInput("cameraPitch", "Camera Pitch", .number(12)),
+        SceneInput("cameraRoll", "Camera Roll", .number(0)),
         SceneInput("cameraDistance", "Camera Distance", .number(3)),
         SceneInput("cameraTargetX", "Camera Target X", .number(0)),
         SceneInput("cameraTargetY", "Camera Target Y", .number(0)),
@@ -416,6 +447,11 @@ public struct SceneUse: Codable, Hashable, Sendable {
         SceneInput("focusDistance", "Focus Distance", .number(0)),
         SceneInput("aperture", "Aperture", .number(0)),
         SceneInput("fieldOfView", "Field of View", .number(35)),
+        // How near and how far along its view the camera sees (`SceneMath.clipRange`). Both
+        // zero keep Tango's own 0.05 to 2,000; either set, one that isn't positive is 1 for
+        // Near or 100 for Far, and a Far not past Near is Near + 1, as a SceneKit camera's.
+        SceneInput("cameraNear", "Camera Near", .number(0)),
+        SceneInput("cameraFar", "Camera Far", .number(0)),
         SceneInput("lightYaw", "Light Yaw", .number(35)),
         SceneInput("shadowSpan", "Shadow Span", .number(0)),
         SceneInput("sunShafts", "Sun Shafts", .number(0)),
@@ -640,11 +676,12 @@ public struct SceneUse: Codable, Hashable, Sendable {
         )
     }
 
-    private enum CodingKeys: String, CodingKey { case objects, values, shots }
+    private enum CodingKeys: String, CodingKey { case objects, values, shots, longSideProjection }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         shots = try container.decodeIfPresent([Shot].self, forKey: .shots)
+        longSideProjection = try container.decodeIfPresent(Bool.self, forKey: .longSideProjection)
         objects = try container.decodeIfPresent([SceneObject].self, forKey: .objects) ?? []
         values = try container.decodeIfPresent([String: Value].self, forKey: .values) ?? [:]
     }

@@ -134,6 +134,7 @@ import PaperGallery
         printOptionTraces()
         printPositionTraces()
         printScrubTraces()
+        printClockTraces()
         printVisibilityTraces()
         printShimmerTraces()
         printEdgeTraces()
@@ -152,6 +153,54 @@ import PaperGallery
             let pins = OrigamiMapAnnotation.parse(.array(candidates))
             precondition(pins.count <= 1)
             print(Int(pins.first?.latitude ?? 8))
+        }
+        for x in [false, true] {
+            for y in [false, true] {
+                for count in 0...6 {
+                    for mask in 0..<(1 << count) {
+                        let rows = (0..<count).map { Value.number(mask & (1 << $0) != 0 ? 0 : 5) }
+                        print(OrigamiLocation.evaluate([rows, [.number(1)], [.number(2)]],
+                                                       wired: (x, y), device: [:]).needsDevice)
+                    }
+                }
+            }
+        }
+        printSensorDemand()
+    }
+
+    static func printSensorDemand() {
+        func requests(_ graph: Graph, _ capability: DeviceCapability) -> Bool {
+            let runtime = Runtime(document: Document(screen: Layer(kind: .screen), graph: graph))
+            runtime.tick(dt: 0)
+            let requested = runtime.capabilities.contains(capability)
+            runtime.tick(dt: 0)
+            precondition(requested == runtime.capabilities.contains(capability))
+            return requested
+        }
+        for a in [false, true] {
+            for b in [false, true] {
+                for mode in 0...4 {
+                    let map = PatchNode(kind: OrigamiMapView.kind, inputs: [
+                        "enable": .bool(a), "useDeviceLocation": .bool(b), "userLocationMode": .number(Double(mode)),
+                    ])
+                    print(requests(Graph(nodes: [map]), .location))
+                }
+                for mask in 0..<8 {
+                    var graph = Graph()
+                    let mic = graph.add(PatchNode(kind: "microphone"))
+                    if a { _ = graph.add(PatchNode(kind: "microphone")) }
+                    let pack = graph.add(PatchNode(kind: "origamiMicrophone"))
+                    let flags = Dictionary(uniqueKeysWithValues: (0..<3).map { ("value\($0)", Value.bool(mask & (1 << $0) != 0)) })
+                    let loop = graph.add(PatchNode(kind: "loopBuilder", inputs: flags, valueType: .bool, inputCount: 3))
+                    graph.connect(from: .init(node: mic, port: "level"), to: .init(node: pack, port: "level"))
+                    graph.connect(from: .init(node: loop, port: "loop"), to: .init(node: pack, port: "enable"))
+                    if !b {
+                        let empty = graph.add(PatchNode(kind: "loop", inputs: ["count": .number(0)]))
+                        graph.connect(from: .init(node: empty, port: "index"), to: .init(node: pack, port: "peak"))
+                    }
+                    print(requests(graph, .microphone))
+                }
+            }
         }
     }
 
@@ -441,6 +490,25 @@ import PaperGallery
         }
     }
 
+    static func printClockTraces() {
+        let patch = PatchRegistry.standard.definition("origamiVideoClock")!
+        let held = StandardPatches.OrigamiVideoClockState(currentTime: 2, video: "clip")
+        for mode in [0.0, 1.0] {
+            for seek in [false, true] {
+                for target in 0..<6 {
+                    for player in 0..<6 {
+                        let inputs: [Value] = [.bool(true), .text("clip"), .bool(false), .number(1), .bool(false),
+                                               .bool(seek), .number(Double(target)), .number(4), .number(mode), .number(Double(player))]
+                        var context = EvalContext(inputs: inputs, outputs: Array(repeating: .number(0), count: 7),
+                                                  state: held, dt: 1 / 60, time: 1, valueType: .number)
+                        patch.evaluate(&context)
+                        print(Int(context.outputs[0].numberValue))
+                    }
+                }
+            }
+        }
+    }
+
     static func printScrubTraces() {
         let patch = PatchRegistry.standard.definition("origamiVideoScrub")!
         for duration in 0..<5 {
@@ -449,7 +517,7 @@ import PaperGallery
                 for player in -2..<4 {
                     let inputs: [Value] = [.bool(player.isMultiple(of: 2)), .number(Double(target)),
                                            .number(Double(player)), .number(Double(duration))]
-                    var context = EvalContext(inputs: inputs, outputs: [.number(0), .number(0), .bool(false)],
+                    var context = EvalContext(inputs: inputs, outputs: [.number(0), .number(0), .bool(false), .number(0)],
                                               state: state, dt: 1 / 60, time: 0, valueType: .number)
                     patch.evaluate(&context)
                     state = context.state

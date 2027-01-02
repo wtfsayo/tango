@@ -268,3 +268,29 @@ fragment float4 post_debug(PostVertex in [[stage_in]],
     if (mode == 8.0) { value = float3(value.r); }
     return float4(value, 1);
 }
+
+// Origami's Setup guides (SceneSetupGuide), drawn over the toned picture: each piece in a
+// flat color given as sRGB components, opaque, with no depth. Must match
+// `SceneRendering.SetupGuideUniforms`.
+struct SetupGuidePiece {
+    float4x4 clip;
+    float4 color;
+};
+
+struct SetupGuideIn {
+    float3 position [[attribute(0)]];
+};
+
+struct SetupGuideVertex {
+    float4 position [[position]];
+};
+
+vertex SetupGuideVertex setup_guide_vertex(SetupGuideIn in [[stage_in]], constant SetupGuidePiece &piece [[buffer(1)]]) {
+    SetupGuideVertex out;
+    out.position = piece.clip * float4(in.position, 1.0);
+    return out;
+}
+
+fragment float4 setup_guide_fragment(SetupGuideVertex in [[stage_in]], constant SetupGuidePiece &piece [[buffer(1)]]) {
+    return piece.color;
+}

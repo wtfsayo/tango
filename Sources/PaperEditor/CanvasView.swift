@@ -559,6 +559,9 @@ public final class CanvasView: NSView, NSTextFieldDelegate {
             renderer.imageProvider = { [weak store, pictures] name in
                 pictures.picture(named: name, assets: store?.assets ?? [:], registry: store?.runtimeRegistry)
             }
+            renderer.effectMaskProvider = { [weak store, pictures] name in
+                pictures.documentAsset(named: name, in: store?.assets ?? [:])
+            }
             // A video shows the frame its Time names.
             renderer.videoURL = { [weak store] source in VideoFiles.url(for: source, assets: store?.assets ?? [:]) }
             renderer.animationData = { [weak store] in store?.assets[$0] }

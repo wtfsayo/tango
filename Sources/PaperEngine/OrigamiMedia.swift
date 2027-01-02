@@ -1,72 +1,6 @@
 import Foundation
 import PaperModel
 
-/// Audio metering math adapted from Origami's `getAveragePowersFromFFT` and `AudioMeteringPatch`,
-/// copyright Meta Platforms, Inc. and affiliates and licensed under the Apache License 2.0
-/// (see LICENSE-Origami).
-/// Sources: xplat/diamond/utils/utils/audio.cpp and
-/// xplat/diamond/Engine/Engine/builtins/AudioMeteringPatch.cpp in
-/// https://github.com/facebookincubator/origami-oss.
-private enum OrigamiAudioMetering {
-    static let sampleRate: Float = 22050
-
-    /// Origami's `DEConvertDecibelsToLinearGain`.
-    static func linearGain(decibels: Float) -> Float {
-        guard decibels == 0 || decibels.isNormal else { return 0 }
-        return powf(10, decibels / 20)
-    }
-
-    /// Origami's `zeroValueIfNonsensical`.
-    static func zeroIfNonsensical(_ value: Float) -> Float {
-        value == 0 || value.isNormal ? value : 0
-    }
-
-    /// Origami's `_computeAveragePowersInFrequencyRange`.
-    private static func appendAveragePowers(
-        from lower: Float, to upper: Float, subdivisions: Int, of buffer: [Float], into averages: inout [Float]
-    ) {
-        guard !buffer.isEmpty, subdivisions > 0 else { return }
-        let sliceSize = (upper - lower) / Float(subdivisions)
-        for i in 0..<subdivisions {
-            // Bounds are percentages of the sample rate, floored into buffer indices.
-            let percentRange = (
-                (lower + Float(i) * sliceSize) / sampleRate,
-                (lower + Float(i + 1) * sliceSize) / sampleRate
-            )
-            let start = min(max(Int((percentRange.0 * Float(buffer.count)).rounded(.down)), 0), buffer.count - 1)
-            let end = min(max(Int((percentRange.1 * Float(buffer.count)).rounded(.down)), start), buffer.count)
-            var average: Float = 0
-            for sampleIndex in start..<end {
-                average += buffer[sampleIndex]
-            }
-            // Ranges can be too narrow for a bin; Origami uses the bin at the lower bound.
-            if end > start {
-                average /= Float(end - start)
-            } else {
-                average = buffer[start]
-            }
-            averages.append(average)
-        }
-    }
-
-    /// Origami's `getAveragePowersFromFFT`.
-    static func averagePowersFromFFT(_ fft: [Float], frequencyRangeCount: Int) -> [Float] {
-        var averages: [Float] = []
-        averages.reserveCapacity(max(0, frequencyRangeCount))
-        if frequencyRangeCount < 10 {
-            let subdivisions = Int((Float(frequencyRangeCount) / 3).rounded(.down))
-            appendAveragePowers(from: 0, to: 250, subdivisions: subdivisions, of: fft, into: &averages)
-            appendAveragePowers(from: 250, to: 4000, subdivisions: subdivisions, of: fft, into: &averages)
-            appendAveragePowers(
-                from: 4000, to: 6000, subdivisions: subdivisions + (frequencyRangeCount % 3), of: fft, into: &averages
-            )
-        } else {
-            appendAveragePowers(from: 20, to: 22000, subdivisions: frequencyRangeCount, of: fft, into: &averages)
-        }
-        return averages
-    }
-}
-
 /// An imported Origami Camera patch's Stream. Origami's Stream is never empty: it names the
 /// live feed while Enable is on and Camera is 0 or 1, and otherwise a placeholder stream
 /// (`CameraPatch::evaluate` in xplat/diamond/Engine/Engine/builtins/media_capture_patches.cpp;
@@ -87,38 +21,131 @@ enum OrigamiCameraStream {
         name == disabled || name == invalidDirection || name == live
     }
 
-    static func stream(enabled: Bool, camera: Double, frame: String) -> String {
+    /// The camera a Camera port names: CameraType after Origami's integer conversion, 0
+    /// Front-Facing and 1 Rear-Facing; anything else is no camera (`CameraPatch::evaluate`).
+    static func facing(_ camera: Double) -> CameraFacing? {
+        guard camera.isFinite else { return nil }
+        return CameraFacing(rawValue: OrigamiAnimation.integer(camera))
+    }
+
+    /// One item's Stream. `running` is the camera the player's one session runs (its
+    /// `camera.facing`), nil where nothing says: an item asking for the other camera gets
+    /// no frame of it, only the live placeholder, as Origami's stream of a camera that
+    /// sends no frames.
+    static func stream(enabled: Bool, camera: Double, frame: String, running: CameraFacing? = nil) -> String {
         guard enabled else { return disabled }
-        guard camera.isFinite else { return invalidDirection }
-        let type = OrigamiAnimation.integer(camera)
-        // CameraType: 0 Front-Facing, 1 Rear-Facing; Tango has one camera for both.
-        guard type == 0 || type == 1 else { return invalidDirection }
+        guard let facing = facing(camera) else { return invalidDirection }
+        if let running, running != facing { return live }
         return frame.isEmpty ? live : frame
     }
 
-    /// The Quality the Camera patches ask of the camera, as `CameraPatch::evaluate` adds
-    /// it to the media capture settings and `DRCaptureSession`'s
-    /// `updateSessionWithMediaCaptures:` keeps the highest (Apps/Diamond/Renderer/Renderer/
-    /// MediaCapture/DRCaptureSession.mm): only an enabled loop item whose Camera is 0 or 1
-    /// asks, with Quality unchecked (0 Low, 1 Medium, 2 High, 3 Full). Tango has one camera
-    /// for both directions, so it takes the highest of all. `inputs` are each Camera
-    /// Stream's input loops in port order: Enable, Camera, Live Stream, Capture Image, Quality.
-    static func requestedQuality(_ streams: [[[Value]]]) -> Int? {
-        var highest: Int?
+    /// Whether an item's Capture Image takes a photo: only an enabled item naming a camera
+    /// (`CameraPatch::evaluate`), and never with the other camera than the one it names.
+    static func captures(enabled: Bool, camera: Double, running: CameraFacing?) -> Bool {
+        guard enabled, let facing = facing(camera) else { return false }
+        return running == nil || running == facing
+    }
+
+    /// What the Camera patches ask of the player's camera: which one, and its Quality.
+    struct Request: Equatable {
+        var facing: CameraFacing
+        var quality: Int
+    }
+
+    /// The camera and Quality the Camera patches ask for, as `CameraPatch::evaluate` adds
+    /// them to the media capture settings and `DRCaptureSession`'s
+    /// `updateSessionWithMediaCaptures:` keeps the highest Quality per camera
+    /// (Apps/Diamond/Renderer/Renderer/MediaCapture/DRCaptureSession.mm): only an enabled
+    /// loop item whose Camera is 0 or 1 asks, with Quality unchecked (0 Low, 1 Medium, 2
+    /// High, 3 Full). Tango's player runs one session, one camera at a time, so when both
+    /// are asked for it keeps the front one and lets the rear go, as `DRCaptureSession`
+    /// does where several cameras cannot run at once ("Disabling the rear camera"). nil
+    /// when no item asks. `inputs` are each Camera Stream's input loops in port order:
+    /// Enable, Camera, Live Stream, Capture Image, Quality.
+    static func request(_ streams: [[[Value]]]) -> Request? {
+        var front: Int?
+        var rear: Int?
         for inputs in streams where inputs.count > 4 {
             // Loop lifting: the longest loop sets the count and an empty one empties it.
             let count = inputs.contains(where: \.isEmpty) ? 0 : (inputs.map(\.count).max() ?? 0)
             for row in 0..<count {
                 func value(_ port: Int) -> Value { inputs[port][row % inputs[port].count] }
-                let camera = value(1).numberValue
-                guard value(0).boolValue, camera.isFinite else { continue }
-                let type = OrigamiAnimation.integer(camera)
-                guard type == 0 || type == 1 else { continue }
+                guard value(0).boolValue, let facing = facing(value(1).numberValue) else { continue }
                 let quality = OrigamiAnimation.integer(value(4).numberValue)
-                highest = max(highest ?? quality, quality)
+                switch facing {
+                case .front: front = max(front ?? quality, quality)
+                case .rear: rear = max(rear ?? quality, quality)
+                }
             }
         }
-        return highest
+        if let front { return Request(facing: .front, quality: front) }
+        return rear.map { Request(facing: .rear, quality: $0) }
+    }
+}
+
+/// An imported Origami Location (builtin 7113, `LocationPatch::evaluate` in
+/// xplat/diamond/Engine/Engine/builtins/LocationPatch.cpp, Apache License 2.0, see
+/// LICENSE-Origami). Each row's Override picks a preset, or 0 the device's own location,
+/// and only a row that picks 0 asks for the device (`setNeedsGPS`): a loop of presets
+/// never starts location services. Until they are authorized (Tango's `location.available`)
+/// such a row is 0, 0 and no name, as Origami's is.
+public enum OrigamiLocation {
+    public static let kind = "origamiLocation"
+
+    /// `defaultLocations`, taken from Xcode's location scenarios. Origami keeps them as
+    /// floats; 0 ("None") stands for the device.
+    package static let presets: [(name: String, latitude: Float, longitude: Float)] = [
+        ("None", 0, 0), ("London, England", 51.50998, -0.1337),
+        ("Johannesburg, South Africa", -26.2041028, 28.0473051), ("Moscow, Russia", 55.755786, 37.617633),
+        ("Mumbai, India", 19.0176147, 72.8561644), ("Tokyo, Japan", 35.7020691, 139.7753269),
+        ("Sydney, Australia", -33.8634, 151.211), ("Hong Kong, China", 22.284681, 114.158177),
+        ("Honolulu, HI, USA", 21.2827778, -157.8294444), ("San Francisco, CA, USA", 37.7873589, -122.408227),
+        ("Menlo Park, CA, USA", 37.4846, -122.1495), ("Mexico City, Mexico", 19.4354778, -99.1364789),
+        ("New York, NY", 40.759211, -73.984638), ("Rio de Janeiro, Brazil", -22.9035393, -43.2095869),
+    ]
+
+    /// Runs the patch over its Override loop: one row per item (none for an empty loop),
+    /// Latitude, Longitude and Name. `needsDevice` is on when any row read the device.
+    /// Override converts as Origami's Integer does (`OrigamiAnimation.integer`). A number
+    /// outside the presets (negative, too large or not finite), which Origami's enum never
+    /// offers and its engine would index out of bounds, gives 0, 0 and no name, and never
+    /// asks for the device.
+    ///
+    /// Inputs: Override, then Device Latitude and Device Longitude. Documents imported before
+    /// the patch read the device itself cable a Location patch into those two; `wired` marks
+    /// one cabled from anything else, whose values a device row shows as they come.
+    package static func evaluate(
+        _ inputs: [[Value]], wired: (latitude: Bool, longitude: Bool), device: [String: Value]
+    ) -> (rows: [[Value]], needsDevice: Bool) {
+        let overrides = inputs.first ?? []
+        let available = device["location.available"]?.boolValue == true
+        var needsDevice = false
+        func coordinate(_ slot: Int, wired: Bool, key: String, row: Int) -> Value {
+            if wired {
+                let loop = inputs.indices.contains(slot) ? inputs[slot] : []
+                return .number(loop.isEmpty ? 0 : loop[row % loop.count].numberValue)
+            }
+            needsDevice = true
+            // Only once authorized: until then, or after refusal, Origami reports 0.
+            return .number(available ? device[key]?.numberValue ?? 0 : 0)
+        }
+        var rows: [[Value]] = []
+        rows.reserveCapacity(overrides.count)
+        for (row, value) in overrides.enumerated() {
+            let number = value.numberValue
+            let index = number.isFinite && number >= 0 ? OrigamiAnimation.integer(number) : -1
+            if index == 0 {
+                // Tango's players report no place name for the device (Origami's `currentLocationName`).
+                rows.append([coordinate(1, wired: wired.latitude, key: "location.latitude", row: row),
+                             coordinate(2, wired: wired.longitude, key: "location.longitude", row: row), .text("")])
+            } else if presets.indices.contains(index) {
+                let place = presets[index]
+                rows.append([.number(Double(place.latitude)), .number(Double(place.longitude)), .text(place.name)])
+            } else {
+                rows.append([.number(0), .number(0), .text("")])
+            }
+        }
+        return (rows, needsDevice)
     }
 }
 
@@ -159,20 +186,10 @@ extension StandardPatches {
         var tap: (start: Double, target: Double, time: Double)?
     }
 
-    // LocationPatch.cpp stores only the presets as floats. Override zero uses live device values.
-    private static let locationPresets: [(name: String, latitude: Float, longitude: Float)] = [
-        ("None", 0, 0), ("London, England", 51.50998, -0.1337),
-        ("Johannesburg, South Africa", -26.2041028, 28.0473051), ("Moscow, Russia", 55.755786, 37.617633),
-        ("Mumbai, India", 19.0176147, 72.8561644), ("Tokyo, Japan", 35.7020691, 139.7753269),
-        ("Sydney, Australia", -33.8634, 151.211), ("Hong Kong, China", 22.284681, 114.158177),
-        ("Honolulu, HI, USA", 21.2827778, -157.8294444), ("San Francisco, CA, USA", 37.7873589, -122.408227),
-        ("Menlo Park, CA, USA", 37.4846, -122.1495), ("Mexico City, Mexico", 19.4354778, -99.1364789),
-        ("New York, NY", 40.759211, -73.984638), ("Rio de Janeiro, Brazil", -22.9035393, -43.2095869),
-    ]
-
     /// Origami's `VideoLayerPatchState`, with the last Video value seen standing in for the
     /// engine's dirty flag on that port.
     struct OrigamiVideoClockState: Sendable {
+        var usesPlayerClock = false
         var playing = false
         var currentTime = 0.0
         var lastTime = 0.0
@@ -211,8 +228,11 @@ extension StandardPatches {
                      PortSpec("quality", "Quality", .number, .number(1))],
             outputs: [PortSpec("stream", "Stream", .text)]
         ) { ctx in
-            ctx.outputs[0] = .text(OrigamiCameraStream.stream(enabled: ctx.bool(0), camera: ctx.number(1), frame: ctx.text(2)))
-            if ctx.bool(0), ctx.pulse(3) { ctx.effects.append(.capturePhoto) }
+            let running = ctx.runningCamera
+            ctx.outputs[0] = .text(OrigamiCameraStream.stream(enabled: ctx.bool(0), camera: ctx.number(1), frame: ctx.text(2), running: running))
+            if ctx.pulse(3), OrigamiCameraStream.captures(enabled: ctx.bool(0), camera: ctx.number(1), running: running) {
+                ctx.effects.append(.capturePhoto)
+            }
         },
         PatchDefinition(
             kind: "origamiImageFillStyle", name: "Image Fill Style", category: .media,
@@ -315,22 +335,16 @@ extension StandardPatches {
                            .size(.init(width: width * progress, height: height)), .number(height),
                            .size(.init(width: diameter, height: diameter))]
         },
+        // The runtime runs it over its whole loop (`OrigamiLocation.evaluate`), reading the
+        // device only for rows that ask for it.
         PatchDefinition(
-            kind: "origamiLocation", name: "Location Override", category: .device,
+            kind: OrigamiLocation.kind, name: "Location Override", category: .device,
             summary: "Chooses the device location or a simulated location.",
-            inputs: [PortSpec("override", "Override", .number), PortSpec("latitude", "Device Latitude", .number),
-                     PortSpec("longitude", "Device Longitude", .number)],
+            inputs: [PortSpec("override", "Override", .number, options: OrigamiLocation.presets.map(\.name)),
+                     PortSpec("latitude", "Device Latitude", .number), PortSpec("longitude", "Device Longitude", .number)],
             outputs: [PortSpec("latitude", "Latitude", .number), PortSpec("longitude", "Longitude", .number),
                       PortSpec("name", "Name", .text)]
-        ) { ctx in
-            let index = min(locationPresets.count - 1, max(0, ctx.number(0).whole))
-            if index == 0 {
-                ctx.outputs = [.number(ctx.number(1)), .number(ctx.number(2)), .text("")]
-            } else {
-                let place = locationPresets[index]
-                ctx.outputs = [.number(Double(place.latitude)), .number(Double(place.longitude)), .text(place.name)]
-            }
-        },
+        ),
         PatchDefinition(
             kind: "origamiMicrophone", name: "Microphone Metering", category: .media,
             summary: "Packages the live microphone spectrum and levels for an audio meter.",
@@ -346,51 +360,7 @@ extension StandardPatches {
             guard ctx.bool(0), hasSamples else { ctx.outputs[0] = .array([]); return }
             ctx.outputs[0] = .array([.number(level), .number(peak)] + spectrum)
         },
-        PatchDefinition(
-            kind: "origamiAudioMeter", name: "Audio Metering", category: .media,
-            summary: "Measures microphone volume and frequency bands at a chosen resolution.",
-            inputs: [PortSpec("metering", "Metering", .array), PortSpec("resolution", "Resolution", .number, .number(3)),
-                     PortSpec("format", "Format", .number)],
-            outputs: [PortSpec("volume", "Volume", .number), PortSpec("peak", "Peak Volume", .number),
-                      PortSpec("bands", "Frequency Bands", .array), PortSpec("indices", "Band Indices", .array)]
-        ) { ctx in
-            let data = ctx.inputs[0].arrayValue
-            let resolution = min(512, max(3, ctx.number(1).whole))
-            let outputAsPercent = ctx.number(2).whole != 1
-            func zeroBands() {
-                let zeros = Value.array(Array(repeating: .number(0), count: resolution))
-                ctx.outputs[2] = zeros
-                ctx.outputs[3] = zeros
-            }
-
-            // No metering from the microphone: Origami clears every output to zero.
-            guard data.count >= 2 else {
-                ctx.outputs[0] = .number(0)
-                ctx.outputs[1] = .number(0)
-                zeroBands()
-                return
-            }
-
-            func output(fromDecibels decibels: Float) -> Double {
-                let level = OrigamiAudioMetering.zeroIfNonsensical(decibels)
-                return Double(outputAsPercent ? OrigamiAudioMetering.linearGain(decibels: level) : level)
-            }
-
-            // Tango reports level and peak normalized 0...1, corresponding to -50...0 dB.
-            ctx.outputs[0] = .number(output(fromDecibels: Float((data[0].numberValue - 1) * 50)))
-            ctx.outputs[1] = .number(output(fromDecibels: Float((data[1].numberValue - 1) * 50)))
-
-            // Tango spectrum bins are linear amplitude; Origami's FFT averaging works in dB.
-            let spectrum = data[2...].map { Float(20 * log10(max(0.00001, $0.numberValue))) }
-            let averages = OrigamiAudioMetering.averagePowersFromFFT(spectrum, frequencyRangeCount: resolution)
-            if averages.isEmpty {
-                // Microphone connected but no FFT data: Origami emits resolution zeros.
-                zeroBands()
-            } else {
-                ctx.outputs[2] = .array(averages.map { .number(output(fromDecibels: $0)) })
-                ctx.outputs[3] = .array(averages.indices.map { .number(Double($0)) })
-            }
-        },
+        OrigamiAudioMetering.definition,
         PatchDefinition(
             kind: "origamiParticleSettings", name: "Particle System", category: .animation,
             summary: "Settings for an imported Origami particle emitter: birthrate, lifetime, velocity, angle, acceleration, colour fade and size change over each particle's life.",
@@ -433,7 +403,7 @@ extension StandardPatches {
             ],
             outputs: [
                 PortSpec("time", "Time", .number), PortSpec("currentTime", "Current Time", .number),
-                PortSpec("scrubbing", "Scrubbing", .bool),
+                PortSpec("scrubbing", "Scrubbing", .bool), PortSpec("duration", "Duration", .number),
             ]
         ) { ctx in
             let scrubbing = ctx.bool(0)
@@ -446,6 +416,7 @@ extension StandardPatches {
             let current = scrubbing ? seek : ctx.number(2)
             ctx.outputs[1] = .number(max(0, min(current, ctx.number(3))))
             ctx.outputs[2] = .bool(scrubbing)
+            ctx.outputs[3] = ctx.inputs[3]
         },
         // Origami's synchronous Video File clock: `_calculatePlayingTime` and
         // `VideoLayerPatch::evaluate` in xplat/diamond/Engine/Engine/builtins/video_patches.cpp
@@ -453,7 +424,7 @@ extension StandardPatches {
         // the video view, and Playing drives it, so the picture follows this time exactly.
         PatchDefinition(
             kind: "origamiVideoClock", name: "Video Clock", category: .media,
-            summary: "Keeps a synchronous Origami video's time on the prototype's clock: it starts where it is, holds while paused or scrubbing, and wraps or stops at the ends.",
+            summary: "Drives video from the prototype clock or the player. Scrubbing overrides both clocks.",
             inputs: [
                 PortSpec("enabled", "Enable", .bool, .bool(true)),
                 PortSpec("video", "Video", .text),
@@ -463,6 +434,8 @@ extension StandardPatches {
                 PortSpec("scrub", "Scrub", .bool),
                 PortSpec("scrubTime", "Scrub Time", .number),
                 PortSpec("duration", "Duration", .number),
+                PortSpec("playback", "Playback", .number, .number(0)),
+                PortSpec("playerTime", "Player Time", .number),
             ],
             outputs: [
                 PortSpec("time", "Current Time", .number),
@@ -475,6 +448,7 @@ extension StandardPatches {
             ]
         ) { ctx in
             var state = ctx.state(as: OrigamiVideoClockState.self) ?? OrigamiVideoClockState()
+            state.usesPlayerClock = ctx.number(8).rounded(.towardZero) == 1
             let now = ctx.time
             let enabled = ctx.bool(0)
             let video = ctx.text(1)
@@ -526,6 +500,10 @@ extension StandardPatches {
                 // A new video starts at its beginning.
                 if !scrub && videoChanged {
                     currentTime = 0
+                    ended = false
+                }
+                if !scrub && state.usesPlayerClock {
+                    currentTime = min(max(0, ctx.number(9)), duration)
                     ended = false
                 }
             }

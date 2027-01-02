@@ -41,8 +41,9 @@ public enum InputEvent: Sendable, Equatable {
     /// a finger never does. Only the Mouse and Touches patches read it.
     case mouseButtons(MouseButtons, Point2)
     /// A scroll wheel or trackpad scrolled by this much, unscaled (AppKit's scrolling
-    /// delta). Only the Mouse patch reads it, for the frame it arrives in.
-    case scrollWheel(dx: Double, dy: Double)
+    /// delta). Mouse reads the last delta. A map under the event (or the current
+    /// pointer if no location was supplied) pans by the distance scrolled.
+    case scrollWheel(dx: Double, dy: Double, at: Point2? = nil)
     /// How hard the held mouse buttons press, in the units of `touchForce`: Origami's Viewer
     /// gives every held button the one pressure. Sent after the `mouseButtons` that held
     /// them; with none held it changes nothing, and letting go of all of them forgets it.
@@ -202,14 +203,24 @@ public final class Runtime {
     public var inspectionMap: ((UUID) -> UUID)?
     // MARK: Device
 
-    /// The services this prototype needs from its player, as of the last compile.
+    /// The services this prototype needs from its player: its patches' as of the last
+    /// compile, with imported location and microphone demand resolved each frame.
     public private(set) var capabilities: Set<DeviceCapability> = []
+    private var hasNativeLocation = false
+    /// Location patches that only feed Location Overrides' Device Latitude and Longitude,
+    /// as imports made before the override read the device itself: they ask for nothing of
+    /// their own, so presets alone never start location services.
+    private var origamiLocationFeeders: Set<Int> = []
+    private var hasNativeMicrophone = false
+    /// Imported meters with a live cable from a native microphone, not just literal readings.
+    private var microphoneReaders: Set<Int> = []
     /// Enabled hardware subscriptions from the most recent frame.
     public private(set) var hardwareRequests: [NodeID: HardwareRequest] = [:]
     private var device: [String: Value] = [:]
     /// Supplied by the player. Sampled once per frame, only when a Device Time patch is enabled.
     package var origamiDeviceTime: (() -> OrigamiDeviceTime)?
     package private(set) var usesOrigamiDeviceInfo = false
+    package private(set) var usesInterfaceOrientation = false
     package private(set) var usesOrigamiPhotos = false
     package var origamiPhotoLibrary = OrigamiPhotoLibrary.unavailable {
         didSet {
@@ -221,10 +232,22 @@ public final class Runtime {
     package var onPickedPhotos: (([String]) -> Void)?
     package private(set) var origamiMotionSources: Set<OrigamiMotionSource> = []
     package private(set) var browserChrome: OrigamiBrowserChrome?
+    /// The orientation an Interface Orientation patch turned the screen to; nil without one.
+    private var interfaceOrientationState = OrigamiInterfaceOrientation.State()
+    package var interfaceOrientation: OrigamiInterfaceOrientation? { interfaceOrientationState.current }
+    /// The screen's size in that orientation. A resizable screen follows its window instead.
+    private var orientedScreenSize: Size2 {
+        let stored = document.screen.value(.size).sizeValue
+        guard !document.resizable, let orientation = interfaceOrientationState.current else { return stored }
+        return orientation.screenSize(stored)
+    }
     package let base64Resources = OrigamiBase64Resources()
     package let imageDetection = OrigamiImageDetection()
     package let speechSynthesis = OrigamiSpeechSynthesis()
     package private(set) var soundPlayback: [SoundPlayback] = []
+    /// The Sound Player rows an Audio Metering patch read this frame
+    /// (`setAudioMeteringRequest`): the host measures these players, and only these.
+    package private(set) var soundMeteringRequests: Set<OrigamiSoundPlayer> = []
     private var soundStatus: [OrigamiSoundPlayer: SoundStatus] = [:]
 
     package func setSoundStatus(_ status: [OrigamiSoundPlayer: SoundStatus]) {
@@ -237,13 +260,25 @@ public final class Runtime {
     private var pendingDeviceEvents: Set<String> = []
     private var deviceEvents: Set<String> = []
     private var effects: [DeviceEffect] = []
-    /// The compiled Origami Camera Stream patches, whose enabled items ask the camera for a Quality.
+    /// The compiled Origami Camera Stream patches, whose enabled items ask for a camera and a Quality.
     private var origamiCameraStreams: [Int] = []
+    /// Camera patches that only feed Camera Streams' Live Stream (and their photos), as an
+    /// imported Origami Camera is made: they ask for nothing of their own, so a Camera
+    /// that is disabled, or names no camera, never starts the camera.
+    private var origamiCameraFeeders: Set<Int> = []
+    /// Whether something other than an imported Origami Camera needs the camera (a Camera
+    /// patch or view of Tango's own, live tracking), as of the last compile.
+    private var hasNativeCamera = false
     /// The Quality the imported Origami Camera patches ask for, as last sent in
     /// `DeviceEffect.cameraQuality`; nil when none does.
     public private(set) var cameraQuality: Int?
-    /// A restart dropped the effect, or the player may hold an older request: send it again.
-    private var cameraQualityUnsent = false
+    /// The camera the imported Origami Camera patches ask for, as last sent in
+    /// `DeviceEffect.cameraFacing`; nil when none does.
+    public private(set) var cameraFacing: CameraFacing?
+    /// A restart dropped the effects, or the player may hold an older request: send them again.
+    private var cameraRequestUnsent = false
+    /// The camera the player's session runs, as it last reported `camera.facing`.
+    private var runningCamera: CameraFacing?
 
     /// The visible player presents the system picker and answers with the selected picture's name.
     public var pickPhoto: ((UUID) -> Void)?
@@ -385,10 +420,20 @@ public final class Runtime {
     private var responses: [UUID: NetworkResponse] = [:]
     /// Requests still waited for. An answer to any other request is ignored.
     private var openRequests: Set<UUID> = []
-    /// Requests made by extension scripts and still waited for: whose they are.
-    private var scriptRequests: [UUID: (node: NodeID, row: Int, token: Int)] = [:]
-    /// Answers that arrived for them, by patch, handed over at the patch's next turn.
-    private var scriptReplies: [NodeID: [(row: Int, reply: ScriptReply)]] = [:]
+    // Repeated component bodies can have identical node and row numbers. Only
+    // the request ID in the copy's own state identifies its answer.
+    private var imageRequests: [UUID: (node: NodeID, frame: Int)] = [:]
+    package var cancelImageRequest: ((UUID) -> Void)?
+    package func isImageRequest(_ id: UUID) -> Bool { imageRequests[id] != nil }
+    private struct ScriptTarget: Hashable {
+        let node: NodeID
+        let copy: Int?
+    }
+    private typealias ScriptOwner = (target: ScriptTarget, row: Int, token: Int)
+    private var scriptRequests: [UUID: ScriptOwner] = [:]
+    private var scriptReplies: [ScriptTarget: [(row: Int, reply: ScriptReply)]] = [:]
+    private var waitingCopies: Set<Int> = []
+    private var nextCopyID = 0
 
     /// Makes the calls AI patches ask for. Without one, they fail.
     public var aiHandler: ((AIRequest) -> Void)?
@@ -476,9 +521,11 @@ public final class Runtime {
 
     private var videos: [ResolvedLayer.Hit: VideoState] = [:]
     package var videoStreamReading: ((ResolvedLayer) -> VideoStream.Reading?)?
+    /// A host reads the displayed player's clock. A bare runtime simulates it.
+    package var videoPlayerTime: ((ResolvedLayer) -> Double)?
     /// An Origami Video Clock always owns the playhead; Video Scrub owns it only during a seek.
     private enum VideoDriver {
-        case clock(node: Int, ended: Int)
+        case clock(node: Int, ended: Int, readsPlayer: Bool)
         case scrub(node: Int, scrubbing: Int)
     }
     private var videoDrivers: [LayerID: VideoDriver] = [:]
@@ -488,6 +535,11 @@ public final class Runtime {
     private var videoSizes: [String: Size2] = [:]
     /// Whether any view is a video.
     private var hasVideos = false
+    /// Whether any view may be an imported iOS Text Field (`origamiFieldCursor`).
+    private var hasImportedFields = false
+    /// The Text Container width of each imported iOS Text Field in the last layout, which
+    /// its component's Layer Info reports on the next frame (`fieldInfoWidth`).
+    private var fieldInfoWidths: [ResolvedLayer.Hit: Double] = [:]
 
     /// Tells the runtime how long the video a `video` value names is, once its player has
     /// loaded it. Until then a video plays on with no end.
@@ -625,6 +677,7 @@ public final class Runtime {
         case origamiDeviceButtons
         case origamiMotion
         case origamiBrowserChrome
+        case origamiInterfaceOrientation
         case imageDetection(OrigamiImageDetection.Kind)
         /// Reads Origami's text input status as the last frame left it (`OrigamiTextInputStatus`).
         case textInputInfo
@@ -715,8 +768,8 @@ public final class Runtime {
         var layerX = 0.0, layerY = 0.0
         /// Layer Info's anchor: zero in a layout parent, the view's anchor otherwise.
         var anchorX = 0.0, anchorY = 0.0
-        /// Layer Info's scale: the one the view was drawn at, on every axis.
-        var scale = 1.0
+        /// Layer Info's scale: the one the view was drawn at, X, Y and Z.
+        var scale = SIMD3<Double>(1, 1, 1)
         /// Layer Info's parent in the imported hierarchy, not a layout wrapper.
         var parent: LayerID?
         /// Whether the layer was in the last layout.
@@ -764,6 +817,7 @@ public final class Runtime {
     /// One copy of a component body: its patches' values, and the copies of the bodies
     /// inside it that ran within this copy.
     private struct CopyFrame {
+        let id: Int
         var slots: [NodeID: CopySlot] = [:]
         var bodies: [UUID: [CopyFrame]] = [:]
     }
@@ -796,7 +850,7 @@ public final class Runtime {
         var copy = 0
         var frames: [CopyFrame] = []
         var wholes: [[[Value]]] = []
-        var outer: (body: Int, index: Int)?
+        var outer: (body: Int, index: Int, id: Int)?
 
         init(body: Int, members: [Int], touched: [Int], sliced: [Int], children: [UUID]) {
             self.body = body
@@ -821,7 +875,7 @@ public final class Runtime {
     /// The copies of each body in the copy that is running (or at the top level).
     private var copyFrames: [UUID: [CopyFrame]] = [:]
     /// The body and copy running now.
-    private var copyContext: (body: Int, index: Int)?
+    private var copyContext: (body: Int, index: Int, id: Int)?
 
     /// Imported cables whose readers have already run by the time the source writes.
     private var feedback: [(reader: Int, slot: Int, source: Int, output: Int)] = []
@@ -895,6 +949,17 @@ public final class Runtime {
     }
     /// The patch that stands for each scroll view in the arena: the first that scrolls it.
     private var scrollOwners: [LayerID: Int] = [:]
+    /// The Pan cable identifies the editable view even after copying or reopening it.
+    private var mapOwners: [LayerID: Int] = [:]
+    /// Screen-to-view probes wired to a Map View's local coordinate basis.
+    private var mapProbes: [Int: LayerID] = [:]
+    /// Map Pins patch → the map supplying its bounds and the direct child it positions.
+    private var mapPinLayers: [Int: (map: LayerID, pin: LayerID)] = [:]
+    /// The rows of each map's repeated Pin view in the last resolved tree, one slice per copy
+    /// of the map: a gesture on the pins reads that tree, so a copy takes its own slice.
+    private var mapPinScopes: [LayerID: [Range<Int>]] = [:]
+    private var mapScroll: [Int: [Int: Point2]] = [:]
+    package var usesScrollWheel: Bool { usesMouse || !mapOwners.isEmpty }
     /// The viewport of each layer an imported Origami Scroll is attached to: the view whose
     /// size is cabled into its Viewport Width or Height, when that is another view. The Scroll
     /// hears touches on its content but sits, among the views under a finger, where its
@@ -1231,6 +1296,7 @@ public final class Runtime {
         clearPress = nil
         fieldsToClear = []
         fieldCaret = OrigamiFieldCaret()
+        fieldInfoWidths = [:]
         hovered = nil
         mouseButtons = []
         mousePoint = nil
@@ -1243,6 +1309,8 @@ public final class Runtime {
         virtualTouches = OrigamiVirtualTouches()
         scrollDelta = .zero
         pendingEvents = []
+        for id in imageRequests.keys { cancelImageRequest?(id) }
+        imageRequests = [:]
         openRequests = []
         responses = [:]
         scriptRequests = [:]
@@ -1253,17 +1321,24 @@ public final class Runtime {
         aiUpdates = [:]
         closeWebSockets()
         origamiBluetooth.restart()
-        if cameraQuality != nil || effects.contains(where: { if case .cameraQuality = $0 { true } else { false } }) {
-            cameraQualityUnsent = true
+        if cameraFacing != nil || effects.contains(where: {
+            switch $0 { case .cameraQuality, .cameraFacing: true; default: false }
+        }) {
+            cameraRequestUnsent = true
         }
         effects = []
         pendingDeviceEvents = []
         hardwareRequests = [:]
         soundPlayback = []
+        soundMeteringRequests = []
         soundStatus = [:]
         speechSynthesis.reset()
         origamiMotionSources.removeAll(keepingCapacity: true)
+        if !hasNativeLocation { capabilities.remove(.location) }
+        if !hasNativeMicrophone { capabilities.remove(.microphone) }
         browserChrome = nil
+        // The screen starts again in Start In, the device's reading applied over it.
+        interfaceOrientationState = .init()
         keyboardStatus = nil
         textInputStatus = nil
         publishedTextInputStatus = nil
@@ -1319,7 +1394,8 @@ public final class Runtime {
         // would keep measuring the old source after a rewire or disconnect.
         if !imageSources.isEmpty {
             for node in graph.nodes where node.kind == "origamiImageInfo" {
-                guard let layer = node.layerID, let image = imageSources[layer], node.inputs["image"] == nil,
+                // An Image URL's Shown Image drives the view: the patch never measures itself.
+                guard let layer = node.layerID, let image = imageSources[layer], image.node != node.id, node.inputs["image"] == nil,
                       incoming[node.id]?.contains(where: { $0.to.port == "image" }) != true else { continue }
                 incoming[node.id, default: []].append(.init(from: image, to: .init(node: node.id, port: "image")))
             }
@@ -1404,6 +1480,7 @@ public final class Runtime {
         hasScenes = layersByID.values.contains { $0.scene != nil }
         usesTwoFinger = order.contains { byID[$0]?.kind == "origamiTwoFinger" }
         hasVideos = layersByID.values.contains { $0.kind.hasPlayhead }
+        hasImportedFields = layersByID.values.contains { $0.kind == .textField && $0.origamiTransform == true }
         if !keepingState { navigation = Navigation() }
         let pages = expanded.screen.pages
         screenContents.removeAll(keepingCapacity: true)
@@ -1422,6 +1499,7 @@ public final class Runtime {
         usesOrigamiDeviceInfo = false
         usesOrigamiPhotos = false
         usesTrackpad = false
+        usesInterfaceOrientation = false
         nodes = order.map { id in
             let node = byID[id]!
             var ports = portsByID[id]!
@@ -1501,6 +1579,9 @@ public final class Runtime {
                 role = .origamiMotion
             } else if node.kind == "origamiBrowserChrome" {
                 role = .origamiBrowserChrome
+            } else if node.kind == OrigamiInterfaceOrientation.kind {
+                usesInterfaceOrientation = true
+                role = .origamiInterfaceOrientation
             } else if node.kind == OrigamiDeviceButtons.kind {
                 role = .origamiDeviceButtons
             } else if let definition = registry.definition(node.kind), let keys = definition.deviceOutputs {
@@ -1611,6 +1692,8 @@ public final class Runtime {
                 frameSlot: frameSlot
             )
         }
+        // Without the patch the screen keeps the document's size.
+        if !usesInterfaceOrientation { interfaceOrientationState = .init() }
         feedback.removeAll(keepingCapacity: true)
         if graph.origamiFeedback == true || !expanded.feedbackOverrides.isEmpty {
             for (reader, node) in nodes.enumerated() {
@@ -1658,7 +1741,12 @@ public final class Runtime {
                   nodes[source].ports.outputs[output].id == "time" else { continue }
             let ports = nodes[source].ports.outputs
             if nodes[source].kind == "origamiVideoClock", let ended = ports.firstIndex(where: { $0.id == "ended" }) {
-                videoDrivers[layer] = .clock(node: source, ended: ended)
+                let clock = nodes[source]
+                let readsPlayer = clock.ports.inputs.indices.contains { slot in
+                    guard clock.ports.inputs[slot].id == "playerTime", case .cable = clock.sources[slot] else { return false }
+                    return true
+                }
+                videoDrivers[layer] = .clock(node: source, ended: ended, readsPlayer: readsPlayer)
             } else if nodes[source].kind == "origamiVideoScrub", let scrub = ports.firstIndex(where: { $0.id == "scrubbing" }) {
                 videoDrivers[layer] = .scrub(node: source, scrubbing: scrub)
             }
@@ -1677,6 +1765,19 @@ public final class Runtime {
         }
         laidOut = frames(in: resolved)
         scrollOwners = [:]
+        mapOwners.removeAll(keepingCapacity: true)
+        mapProbes.removeAll(keepingCapacity: true)
+        mapPinLayers.removeAll(keepingCapacity: true)
+        // Follow the editable cables rather than names or saved IDs. A consumer of
+        // the same patch outside the map still sees an ordinary flat loop.
+        for cable in graph.connections where cable.from.port == "pinX" || cable.from.port == "pinY" {
+            guard let pins = indexByID[cable.from.node], nodes[pins].kind == OrigamiMapPins.kind,
+                  let child = byID[cable.to.node], child.kind == PatchKind.view, let pin = child.layerID,
+                  let bounds = incoming[cable.from.node]?.first(where: { $0.to.port == "width" || $0.to.port == "height" }),
+                  let map = byID[bounds.from.node]?.layerID, layersByID[map]?.children.contains(where: { $0.id == pin }) == true
+            else { continue }
+            mapPinLayers[pins] = (map, pin)
+        }
         scrollViewports = [:]
         shownScrollViews = nil
         navigateNodes = [:]
@@ -1684,6 +1785,16 @@ public final class Runtime {
         for (index, node) in nodes.enumerated() {
             if let slot = node.frameSlot, case let .view(layer, _, _) = node.role {
                 frameSources.append((index, slot, layer))
+            }
+            if node.kind == OrigamiMapView.kind,
+               let slot = node.ports.inputs.firstIndex(where: { $0.id == "panning" }),
+               case let .cable(source, _) = node.sources[slot], case let .pan(layer) = nodes[source].role {
+                mapOwners[layer] = index
+                for (slot, port) in node.ports.inputs.enumerated() where ["origin", "unitX", "unitY"].contains(port.id) {
+                    if case let .cable(probe, _) = node.sources[slot], nodes[probe].kind == "origamiConvertPosition" {
+                        mapProbes[probe] = layer
+                    }
+                }
             }
             switch node.role {
             case let .view(layer, _, true):
@@ -1703,12 +1814,77 @@ public final class Runtime {
             }
         }
 
-        capabilities = Set(nodes.compactMap { registry.definition($0.kind)?.capability })
+        origamiLocationFeeders.removeAll(keepingCapacity: true)
+        if nodes.contains(where: { $0.kind == "location" }), nodes.contains(where: { $0.kind == OrigamiLocation.kind }) {
+            var otherReaders: Set<Int> = []
+            for node in nodes {
+                for (slot, source) in node.sources.enumerated() {
+                    guard case let .cable(feeder, _) = source, nodes[feeder].kind == "location" else { continue }
+                    let port = node.ports.inputs.indices.contains(slot) ? node.ports.inputs[slot].id : ""
+                    if node.kind == OrigamiLocation.kind, port == "latitude" || port == "longitude" {
+                        origamiLocationFeeders.insert(feeder)
+                    } else {
+                        otherReaders.insert(feeder)
+                    }
+                }
+            }
+            origamiLocationFeeders.subtract(otherReaders)
+        }
+        origamiCameraStreams = nodes.indices.filter { nodes[$0].kind == "origamiCameraStream" }
+        origamiCameraFeeders.removeAll(keepingCapacity: true)
+        if !origamiCameraStreams.isEmpty {
+            var otherReaders: Set<Int> = []
+            for node in nodes {
+                for (slot, source) in node.sources.enumerated() {
+                    guard case let .cable(feeder, output) = source, nodes[feeder].kind == "camera" else { continue }
+                    let outputs = nodes[feeder].ports.outputs
+                    let port = outputs.indices.contains(output) ? outputs[output].id : ""
+                    let input = node.ports.inputs.indices.contains(slot) ? node.ports.inputs[slot].id : ""
+                    if node.kind == "origamiCameraStream", port == "stream", input == "frame" {
+                        origamiCameraFeeders.insert(feeder)
+                    } else if port != "photo" {
+                        // A photo already taken needs no camera; anything else read from it does.
+                        otherReaders.insert(feeder)
+                    }
+                }
+            }
+            origamiCameraFeeders.subtract(otherReaders)
+        }
+        capabilities = Set(nodes.indices.compactMap {
+            origamiLocationFeeders.contains($0) || origamiCameraFeeders.contains($0)
+                ? nil : registry.definition(nodes[$0].kind)?.capability
+        })
+        hasNativeLocation = capabilities.contains(.location)
+        microphoneReaders.removeAll(keepingCapacity: true)
+        if capabilities.contains(.microphone), nodes.contains(where: { $0.kind == "origamiMicrophone" }) {
+            // Only a microphone used exclusively for imported metering can be gated.
+            // A standalone patch, or even one other cable (including Enable), needs it always.
+            var feeders: Set<Int> = []
+            var independent = false
+            for (index, node) in nodes.enumerated() {
+                for (slot, source) in node.sources.enumerated() {
+                    guard case let .cable(feeder, _) = source, nodes[feeder].kind == "microphone" else { continue }
+                    if node.kind == "origamiMicrophone", slot != 0 {
+                        feeders.insert(feeder)
+                        microphoneReaders.insert(index)
+                    } else {
+                        independent = true
+                    }
+                }
+            }
+            if !independent, !nodes.indices.contains(where: { nodes[$0].kind == "microphone" && !feeders.contains($0) }) {
+                capabilities.remove(.microphone)
+            }
+        }
+        hasNativeMicrophone = capabilities.contains(.microphone)
         if layersByID.values.contains(where: { $0.kind == .camera })
             || capabilities.contains(.faceTracking) || capabilities.contains(.handTracking) {
             capabilities.insert(.camera)
         }
-        origamiCameraStreams = nodes.indices.filter { nodes[$0].kind == "origamiCameraStream" }
+        hasNativeCamera = capabilities.contains(.camera)
+        // The camera an imported Camera asked for keeps running through the recompile; the
+        // next frame's request decides whether it still does.
+        if cameraFacing != nil { capabilities.insert(.camera) }
 
         outputs = nodes.map(\.initialOutputs)
         states = nodes.map { _ in [nil] }
@@ -1761,7 +1937,8 @@ public final class Runtime {
         }
         planCopies(byID, boundaries: boundaries, keepingState: keepingState, kept: kept)
         // A script that starts over is not waiting for what its old self asked.
-        forgetScriptRequests { !kept.contains($0.node) }
+        forgetScriptRequests { !kept.contains($0.target.node) }
+        for (id, owner) in imageRequests where !kept.contains(owner.node) { forgetImageRequest(id) }
         if let lastPhotoSheet, !kept.contains(lastPhotoSheet.node) { self.lastPhotoSheet = nil }
         photoRequests = photoRequests.filter { kept.contains($0.key) }
         let activePhotoRequests = Set(photoRequests.values)
@@ -1807,7 +1984,7 @@ public final class Runtime {
 
     /// Stops waiting for the scripts' requests that `gone` picks out; a late answer to one
     /// is then ignored.
-    private func forgetScriptRequests(where gone: ((node: NodeID, row: Int, token: Int)) -> Bool) {
+    private func forgetScriptRequests(where gone: (ScriptOwner) -> Bool) {
         for (id, owner) in scriptRequests where gone(owner) {
             scriptRequests[id] = nil
             openRequests.remove(id)
@@ -2246,6 +2423,26 @@ public final class Runtime {
         }
     }
 
+    /// Like a touch, a wheel belongs to the first interactive branch, not a
+    /// sibling behind it. A nested scroll view takes precedence over its map.
+    package func wheelMap(at point: Point2) -> ResolvedLayer.Hit? {
+        guard !mapOwners.isEmpty else { return nil }
+        var hits = resolved.hits(at: point, options: .touch)[...]
+        if let page = hits.firstIndex(where: { layersByID[$0.layer]?.isPage == true && layersByID[$0.layer]?.origamiTransform != true }) {
+            hits = hits[...page]
+        }
+        guard hits.contains(where: { mapOwners[$0.layer] != nil }) else { return nil }
+        let observed = origamiGestureReaders.isEmpty ? [] : origamiGestureObserved()
+        let (front, ancestors) = gestureHits(hits, targets: touchTargets(), observed: observed)
+        guard let front, scrollTarget(front) == nil else { return nil }
+        if mapOwners[front.layer] != nil { return front }
+        for hit in ancestors {
+            if scrollTarget(hit) != nil { return nil }
+            if mapOwners[hit.layer] != nil { return hit }
+        }
+        return nil
+    }
+
     private func processEvents(dt: Double) {
         arena.beginFrame()
         keysPressed = []
@@ -2258,6 +2455,7 @@ public final class Runtime {
         }
         fieldsToClear = []
         scrollDelta = .zero
+        mapScroll.removeAll(keepingCapacity: true)
         screenTouches.beginFrame()
         origamiGestureTouches.retain(screenTouches.down)
         var begunThisTick: Set<Int> = []
@@ -2367,9 +2565,14 @@ public final class Runtime {
                 mousePoint = buttons.isEmpty ? nil : finite(point)
             case let .mouseForce(force):
                 if !mouseButtons.isEmpty { mouseForce = OrigamiScreenTouches.force(force) }
-            case let .scrollWheel(dx, dy):
-                // The last scroll of a frame counts, as in Origami: they are not added up.
+            case let .scrollWheel(dx, dy, location):
+                // Mouse reports only the last event, but a map must travel the full distance.
                 scrollDelta = Point2(x: dx.clampedFinite, y: dy.clampedFinite)
+                if scrollDelta != .zero, let point = location ?? mousePoint ?? hoverPoint,
+                   let hit = wheelMap(at: point), let owner = mapOwners[hit.layer] {
+                    let prior = mapScroll[owner]?[hit.instance] ?? .zero
+                    mapScroll[owner, default: [:]][hit.instance] = finite(prior + scrollDelta)
+                }
             }
             index += 1
         }
@@ -2480,15 +2683,30 @@ public final class Runtime {
         imageDetection.beginFrame()
         speechSynthesis.beginFrame()
         soundPlayback.removeAll(keepingCapacity: true)
+        soundMeteringRequests.removeAll(keepingCapacity: true)
         origamiMotionSources.removeAll(keepingCapacity: true)
+        var locationRequested = hasNativeLocation
+        var microphoneRequested = hasNativeMicrophone
+        // The player switched or let go of its camera: each Camera Stream item looks again
+        // at whether the frames are of the camera it names.
+        var reportedCamera: CameraFacing?
+        if case let .number(facing)? = device["camera.facing"] { reportedCamera = OrigamiCameraStream.facing(facing) }
+        if reportedCamera != runningCamera {
+            runningCamera = reportedCamera
+            for index in origamiCameraStreams { wantsFrame[index] = true }
+        }
         browserChrome = nil
-        // Answers to scripts' requests go to their patches, which run this frame for them.
+        // Keep only requests whose component copies still run this frame.
+        waitingCopies.removeAll(keepingCapacity: true)
         if !scriptRequests.isEmpty {
+            for owner in scriptRequests.values {
+                if let copy = owner.target.copy { waitingCopies.insert(copy) }
+            }
             for (id, response) in responses {
                 guard let owner = scriptRequests.removeValue(forKey: id) else { continue }
                 responses[id] = nil
                 openRequests.remove(id)
-                scriptReplies[owner.node, default: []].append((owner.row, ScriptReply(token: owner.token, response: response, id: id)))
+                scriptReplies[owner.target, default: []].append((owner.row, ScriptReply(token: owner.token, response: response, id: id)))
             }
         }
 
@@ -2500,10 +2718,13 @@ public final class Runtime {
         var driven: [LayerID: [String: [Value]]] = [:]
         var drivenByInstance: [LayerID: [String: [Value]]] = [:]
         var repeats: [LayerID: Int] = [:]
+        var scopedRows: [LayerID: [Range<Int>]] = [:]
         // Where each copy of a repeated scroll view has scrolled to, by layer and instance.
         var contentOffsets: [LayerID: [Value]] = [:]
         var stillActive = !pendingEvents.isEmpty
         var focusedKeyboard: KeyboardStatus?
+        var interfaceOrientationClaimed = false
+        let previousOrientation = interfaceOrientation
         lazy var deviceTime = self.origamiDeviceTime?()
         // Imported screens step their edge swipes and springs before the patches read
         // Progress, so this frame's values are already this frame's. The edge swipes read
@@ -2873,7 +3094,7 @@ public final class Runtime {
                 ]]
             case .device where node.kind == "origamiDeviceInfo":
                 let profile = OrigamiDeviceProfile.byName[inputs[0].first?.textValue ?? ""] ?? .unknown
-                profile.read(into: &outputs[index][0], size: document.screen.value(.size).sizeValue,
+                profile.read(into: &outputs[index][0], size: orientedScreenSize,
                              rotation: inputs[1].first?.textValue, device: device)
             case let .device(definition, keys):
                 if hardwareRequests.count < 16, let request = HardwareRequest.make(kind: node.kind, inputs: inputs) {
@@ -3055,6 +3276,13 @@ public final class Runtime {
                 if !origamiMotionSources.isEmpty { stillActive = true }
             case .origamiBrowserChrome:
                 browserChrome = OrigamiBrowserChrome(inputs)
+            case .origamiInterfaceOrientation:
+                // RendererPatchInfo keeps the first patch in a frame whose Start In is valid.
+                if !interfaceOrientationClaimed, let settings = OrigamiInterfaceOrientation.Settings(inputs) {
+                    interfaceOrientationClaimed = true
+                    let reading = device["device.orientation"].flatMap { OrigamiInterfaceOrientation(deviceDegrees: $0.numberValue) }
+                    interfaceOrientationState.step(settings, device: reading)
+                }
             case let .origamiPhoto(kind):
                 if states[index].first as? Int != photoRevision || lastInputs[index] != inputs {
                     outputs[index] = origamiPhotoLibrary.columns(kind, inputs: inputs)
@@ -3094,14 +3322,57 @@ public final class Runtime {
                     wantsFrame[index] = frame.wantsNextFrame
                     break
                 }
+                if node.kind == OrigamiSoundPlayback.rawDataKind {
+                    // Raw Data is queued only on a frame it changed, or the patch had no rows
+                    // (`isDirtyAtLoopIndex(AudioRawData, 0)`: a dirty port or a new loop index).
+                    // The last Raw Data is kept beside the copy's player id (`mediaID`), so an
+                    // edit to another input does not queue the same bytes again.
+                    let player = mediaID(at: index)
+                    while states[index].count < 2 { states[index].append(nil) }
+                    let fresh = outputs[index].isEmpty || states[index][1] as? [Value] != inputs.first
+                    states[index][1] = inputs.first
+                    let frame = OrigamiSoundPlayback.evaluateStream(inputs, node: player, fresh: fresh)
+                    outputs[index] = frame.rows
+                    soundPlayback += frame.playback
+                    wantsFrame[index] = frame.wantsNextFrame
+                    break
+                }
+                if node.kind == OrigamiAudioMetering.kind {
+                    // Reads what the host last measured of each Sound Player it tracks, and
+                    // asks for it again; it runs every frame while it tracks one.
+                    let frame = OrigamiAudioMetering.evaluate(
+                        inputs, previous: outputs[index], dropped: (states[index].first ?? nil) as? [Int] ?? []
+                    ) { soundStatus[$0]?.metering }
+                    outputs[index] = frame.rows
+                    states[index] = [frame.dropped]
+                    soundMeteringRequests.formUnion(frame.requests)
+                    wantsFrame[index] = frame.wantsNextFrame
+                    break
+                }
+                if node.kind == OrigamiLocation.kind {
+                    // Every frame, as Origami evaluates it: a new reading wakes the runtime
+                    // (`setDevice`), and a row that picks the device asks for it this frame.
+                    func wired(_ slot: Int) -> Bool {
+                        guard node.sources.indices.contains(slot), case let .cable(source, _) = node.sources[slot] else { return false }
+                        return !origamiLocationFeeders.contains(source)
+                    }
+                    let frame = OrigamiLocation.evaluate(inputs, wired: (wired(1), wired(2)), device: device)
+                    outputs[index] = frame.rows
+                    if frame.needsDevice { locationRequested = true }
+                    break
+                }
                 if node.kind == "origamiConvertPosition" {
-                    outputs[index] = spatialConversionRows(inputs, firstFrame: frameCount == 1)
+                    outputs[index] = spatialConversionRows(inputs, at: index, firstFrame: frameCount == 1)
                     // The first frame has no laid-out tree, so the next frame is asked for.
                     wantsFrame[index] = frameCount == 1
                     break
                 }
-                if node.kind == "origamiImageInfo" || node.kind == "origamiResourceInfo" {
-                    outputs[index] = StandardPatches.origamiImageInfoRows(inputs, forLayer: node.kind == "origamiImageInfo", host: pictureMetadata)
+                if node.kind == "origamiImageInfo" {
+                    evaluateImageURL(at: index, inputs: inputs)
+                    break
+                }
+                if node.kind == "origamiResourceInfo" {
+                    outputs[index] = StandardPatches.origamiImageInfoRows(inputs, forLayer: false, host: pictureMetadata)
                     break
                 }
                 // A pulse that arrives two frames running is two pulses, though the inputs
@@ -3114,11 +3385,72 @@ public final class Runtime {
                         && nodes[source.node].ports.outputs[source.output].type == .pulse
                         && outputLoop(source.node, source.output).contains(where: \.pulseValue)
                 } ?? false
-                if wantsFrame[index] || pulsed || forced || lastInputs[index] != inputs || scriptReplies[node.id] != nil {
+                if !mapScroll.isEmpty, let deltas = mapScroll[index] {
+                    for (instance, delta) in deltas {
+                        if let copyContext, copyContext.index != instance { continue }
+                        let row = copyContext == nil ? instance : 0
+                        guard states[index].indices.contains(row), var map = states[index][row] as? OrigamiMapView.State else { continue }
+                        map.wheel = delta
+                        states[index][row] = map
+                        wantsFrame[index] = true
+                    }
+                }
+                let isMapView = node.kind == OrigamiMapView.kind
+                if isMapView {
+                    // A map row that shows the user location is handed the device's fix, or
+                    // none while location is not allowed or read, and runs when it changes.
+                    let reading = OrigamiMapView.reading(device)
+                    let failed = device["location.failed"]?.boolValue == true
+                    for row in states[index].indices {
+                        guard var map = states[index][row] as? OrigamiMapView.State, map.locates,
+                              map.reading != reading || map.locationFailed != failed else { continue }
+                        map.reading = reading
+                        map.locationFailed = failed
+                        states[index][row] = map
+                        wantsFrame[index] = true
+                    }
+                }
+                if wantsFrame[index] || pulsed || forced || lastInputs[index] != inputs ||
+                    (!scriptReplies.isEmpty && scriptReplies[ScriptTarget(node: node.id, copy: copyContext?.id)] != nil) {
                     evaluate(definition, at: index, inputs: inputs, dt: dt, triggerForcedDirty: forced)
+                }
+                // Count actual rows even on a cache hit. Any empty input empties the patch;
+                // an enabled row with no reading yet still needs the first sample.
+                if !microphoneRequested, !microphoneReaders.isEmpty, microphoneReaders.contains(index),
+                   !outputs[index].isEmpty, inputs[0].contains(where: \.boolValue) {
+                    microphoneRequested = true
+                }
+                // Location runs while any row of a map asks for it, as Location Override's do.
+                if isMapView, !locationRequested,
+                   states[index].contains(where: { ($0 as? OrigamiMapView.State)?.locates == true }) {
+                    locationRequested = true
                 }
                 if node.kind == PatchKind.button, pressedControls.remove(node.id) != nil {
                     for row in outputs[index].indices where !outputs[index][row].isEmpty { outputs[index][row][0] = .pulse(true) }
+                }
+                if !mapPinLayers.isEmpty, let layers = mapPinLayers[index],
+                   let pins = states[index].first as? OrigamiMapPins.State {
+                    if copyContext == nil {
+                        scopedRows[layers.pin] = pins.ranges
+                        // Annotations is itself a loopable Map View input in Origami.
+                        if pins.sources.count > 1, repeats[layers.map] != 0 {
+                            repeats[layers.map] = max(repeats[layers.map] ?? 1, pins.sources.count)
+                        }
+                    } else {
+                        // finishCopies joins the copies' rows in order and truncates
+                        // the result. Keep empty slices, including those past the cap.
+                        let start = scopedRows[layers.pin]?.last?.upperBound ?? 0
+                        let limit = StandardPatches.origamiLoopLimit
+                        if pins.ranges.isEmpty {
+                            scopedRows[layers.pin, default: []].append(start..<start)
+                        } else {
+                            for range in pins.ranges {
+                                let lower = min(start + range.lowerBound, limit)
+                                let upper = min(start + range.upperBound, limit)
+                                scopedRows[layers.pin, default: []].append(lower..<upper)
+                            }
+                        }
+                    }
                 }
                 // Inside a copy, the rows of every copy decide it (`finishCopies`).
                 if let layer = node.repeatsLayer, copyContext == nil {
@@ -3137,13 +3469,23 @@ public final class Runtime {
             }
         }
 
-        // What the camera is asked for follows the inputs every Camera Stream saw this frame.
-        if !origamiCameraStreams.isEmpty || cameraQuality != nil || cameraQualityUnsent {
-            let quality = OrigamiCameraStream.requestedQuality(origamiCameraStreams.compactMap { lastInputs[$0] })
-            if quality != cameraQuality || cameraQualityUnsent {
-                cameraQuality = quality
-                cameraQualityUnsent = false
-                effects.append(.cameraQuality(quality))
+        // Which camera, at what Quality, follows the inputs every Camera Stream saw this
+        // frame: the camera first, so a switch starts with the Quality that follows it.
+        if !origamiCameraStreams.isEmpty || cameraFacing != nil || cameraRequestUnsent {
+            let request = OrigamiCameraStream.request(origamiCameraStreams.compactMap { lastInputs[$0] })
+            if request?.facing != cameraFacing || cameraRequestUnsent {
+                cameraFacing = request?.facing
+                effects.append(.cameraFacing(cameraFacing))
+            }
+            if request?.quality != cameraQuality || cameraRequestUnsent {
+                cameraQuality = request?.quality
+                effects.append(.cameraQuality(cameraQuality))
+            }
+            cameraRequestUnsent = false
+            // Only an item that asks for a camera starts it.
+            let wanted = hasNativeCamera || request != nil
+            if wanted != capabilities.contains(.camera) {
+                if wanted { capabilities.insert(.camera) } else { capabilities.remove(.camera) }
             }
         }
 
@@ -3185,11 +3527,22 @@ public final class Runtime {
                 if placement.opacity != 1 { overrides[moving, default: [:]][.opacity] = [.number(placement.opacity)] }
             }
         }
+        if usesInterfaceOrientation {
+            if !interfaceOrientationClaimed { interfaceOrientationState = .init() }
+            // A Device Info earlier in the graph saw the previous size.
+            if previousOrientation != interfaceOrientation && usesOrigamiDeviceInfo { stillActive = true }
+            // A cable on the screen's size still wins.
+            let orientedSize = orientedScreenSize
+            if orientedSize != document.screen.value(.size).sizeValue {
+                overrides[expanded.screen.id, default: [:]][.size] = [.size(orientedSize)]
+            }
+        }
         for (layer, ports) in driven { apply(ports, to: layer, in: &overrides) }
         for clone in cloneLayers { repeats[clone] = cloneCopies[clone] ?? 1 }
-        var tree = ResolvedLayer(expanded.screen, loops: overrides, repeats: repeats)
+        mapPinScopes = scopedRows
+        var tree = ResolvedLayer(expanded.screen, loops: overrides, repeats: repeats, scopedRows: scopedRows)
         if !cloneLayers.isEmpty {
-            countClones(in: &tree, loops: overrides, repeats: &repeats)
+            countClones(in: &tree, loops: overrides, repeats: &repeats, scopedRows: scopedRows)
         }
         if navigation.hasPages, !showsEveryScreen {
             // Presentation order can differ from the layer list after a second push.
@@ -3283,6 +3636,14 @@ public final class Runtime {
         }
         // A press on a clear button that has gone (the field, or the button) is let go.
         if let press = clearPress, !resolved.markClearPressed(press.hit) { clearPress = nil }
+        // An imported iOS Text Field measures its text against its Text Container as Layer
+        // Info last saw it, once its clear button is settled for the frame. A width that is
+        // not yet the laid-out one is reported on the next frame, so that frame is drawn.
+        if hasImportedFields {
+            let measured = resolved.measureFields(from: fieldInfoWidths)
+            fieldInfoWidths = measured.widths
+            if measured.changed { stillActive = true }
+        }
         // Keyboard Info can precede any field in the graph. Publish the final responder’s
         // settings together for the next frame, including a dismissal or a removed field.
         if focusedKeyboard?.field != focus { focusedKeyboard = nil }
@@ -3347,7 +3708,7 @@ public final class Runtime {
                sceneRows(index, layer, inputs) != outputs[index] { stillActive = true }
         }
         for (index, node) in nodes.enumerated() where !stillActive && node.kind == "origamiConvertPosition" {
-            if let inputs = lastInputs[index], spatialConversionRows(inputs) != outputs[index] { stillActive = true }
+            if let inputs = lastInputs[index], spatialConversionRows(inputs, at: index) != outputs[index] { stillActive = true }
         }
         // Video Time patches report where each video was at the end of this frame.
         for (index, node) in nodes.enumerated() where !stillActive {
@@ -3377,13 +3738,23 @@ public final class Runtime {
                 }
             }
         }
-        // A request answered at once, as when there is nobody to make it, is handed over
-        // on the next frame.
-        if responses.keys.contains(where: { scriptRequests[$0] != nil }) { stillActive = true }
+        if !waitingCopies.isEmpty {
+            forgetScriptRequests { owner in owner.target.copy.map(waitingCopies.contains) == true }
+        }
+        // A changed URL, revoked consent or vanished loop copy no longer waits.
+        for (id, owner) in imageRequests where owner.frame != frameCount { forgetImageRequest(id) }
+        // An immediate reply, including an offline refusal, runs the patch next frame.
+        if responses.keys.contains(where: { scriptRequests[$0] != nil || imageRequests[$0] != nil }) { stillActive = true }
         // A field a Clear emptied gives its empty Text on the next frame.
         if !fieldsCleared.isEmpty { stillActive = true }
         // As does a field whose clear button was tapped.
         if !fieldsToClear.isEmpty || restartPending { stillActive = true }
+        if locationRequested != capabilities.contains(.location) {
+            if locationRequested { capabilities.insert(.location) } else { capabilities.remove(.location) }
+        }
+        if microphoneRequested != capabilities.contains(.microphone) {
+            if microphoneRequested { capabilities.insert(.microphone) } else { capabilities.remove(.microphone) }
+        }
         openURLs.endFrame()
         needsFrame = stillActive
         return stillActive
@@ -3431,11 +3802,12 @@ public final class Runtime {
                 let size = node.size
                 let layerPosition = inLayout ? node.origin : position
                 let layerAnchor = inLayout ? Point2.zero : node.anchor
+                let scale = node.scaleAxes
                 found[node.id, default: []].append((node.instance, LaidOutFrame(
                     x: finite(position.x), y: finite(position.y), width: finite(size.width), height: finite(size.height),
                     layerX: finite(layerPosition.x), layerY: finite(layerPosition.y),
                     anchorX: finite(layerAnchor.x), anchorY: finite(layerAnchor.y),
-                    scale: finite(node.scale), parent: parent, enabled: true
+                    scale: SIMD3(finite(scale.x), finite(scale.y), finite(scale.z)), parent: parent, enabled: true
                 )))
             }
             guard !node.children.isEmpty else { return }
@@ -3572,10 +3944,12 @@ public final class Runtime {
             let scrubbing: Bool
             let loadingItem: Bool
             switch videoDrivers[node.id] {
-            case let .clock(index, pulse):
-                // Imported synchronous Origami video: its Video Clock already moved the time
-                // this frame, as Origami's engine does, and its Playing says whether it plays.
-                // Its Ended pulse (this frame's, cleared at its next turn) is when it reached an end.
+            case let .clock(index, pulse, _):
+                // The Video Clock has already advanced or sampled this row.
+                let clocks = states[index]
+                if !clocks.isEmpty, let clock = clocks[node.instance % clocks.count] as? StandardPatches.OrigamiVideoClockState {
+                    node.usesPlayerClock = clock.usesPlayerClock
+                }
                 let isPlaying = playing && rate != 0
                 let rows = outputs[index]
                 let ended = !rows.isEmpty && rows[node.instance % rows.count][pulse].pulseValue
@@ -3588,6 +3962,7 @@ public final class Runtime {
                 if isPlaying || ended { moving = true }
                 return
             case let .scrub(index, active):
+                node.usesPlayerClock = node.kind == .video
                 let rows = outputs[index]
                 scrubbing = !rows.isEmpty && rows[node.instance % rows.count][active].boolValue
                 // DRAVPlayerLayer creates a new item at zero. The render assigning its URL
@@ -3693,7 +4068,17 @@ public final class Runtime {
                 } else {
                     size = known ? videoSize(of: source) ?? .zero : .zero
                 }
-                let time = node.playhead?.time ?? 0
+                let time: Double
+                let readsPlayer: Bool
+                switch videoDrivers[layer] {
+                case .scrub, .clock(_, _, true): readsPlayer = true
+                default: readsPlayer = false
+                }
+                if readsPlayer, node.kind == .video, let videoPlayerTime {
+                    time = known ? videoPlayerTime(node) : 0
+                } else {
+                    time = node.playhead?.time ?? 0
+                }
                 let ended = state?.endedFrame == frame - 1
                 rows.append([
                     .number(time), .number(duration), .number(duration > 0 ? min(max(time / duration, 0), 1) : 0),
@@ -3828,7 +4213,7 @@ public final class Runtime {
         var result: [UUID: [CopyFrame]] = [:]
         for (body, frames) in stores where bodies.contains(body) {
             result[body] = frames.map { frame in
-                var copy = CopyFrame()
+                var copy = CopyFrame(id: frame.id)
                 for (id, slot) in frame.slots where nodes.contains(id) {
                     var slot = slot
                     slot.lastInputs = nil
@@ -3866,7 +4251,10 @@ public final class Runtime {
         run.frames = copyFrames.removeValue(forKey: body.id) ?? []
         // Origami drops the containers past the loop count, and their state with them.
         if run.frames.count > count { run.frames.removeLast(run.frames.count - count) }
-        while run.frames.count < count { run.frames.append(CopyFrame()) }
+        while run.frames.count < count {
+            nextCopyID += 1
+            run.frames.append(CopyFrame(id: nextCopyID))
+        }
         run.count = count
         run.copy = 0
         run.outer = copyContext
@@ -3877,10 +4265,25 @@ public final class Runtime {
     private func beginCopy(_ run: CopyRun) {
         swapCopy(run)
         // A view or gesture of the body has a row per repetition of its layer: one per copy.
-        for (node, whole) in zip(run.sliced, run.wholes) where run.count > 1 && whole.count == run.count {
-            outputs[node] = [whole[run.copy]]
+        // A gesture on a map's pins has a row per pin: each copy takes the rows of its own.
+        for (node, whole) in zip(run.sliced, run.wholes) where run.count > 1 {
+            var pinLayer: LayerID?
+            switch nodes[node].role {
+            case let .tap(layer), let .longPress(layer), let .pan(layer), let .pinch(layer), let .rotation(layer),
+                 let .swipe(layer):
+                pinLayer = layer
+            default: break
+            }
+            if let pinLayer, let scopes = mapPinScopes[pinLayer] {
+                let scope = scopes.indices.contains(run.copy) ? scopes[run.copy].clamped(to: whole.indices) : 0..<0
+                outputs[node] = Array(whole[scope])
+            } else if whole.count == run.count {
+                outputs[node] = [whole[run.copy]]
+            }
         }
-        copyContext = (run.body, run.copy)
+        let id = run.frames[run.copy].id
+        copyContext = (run.body, run.copy, id)
+        if !waitingCopies.isEmpty { waitingCopies.remove(id) }
     }
 
     /// Ends the current copy; true when another follows.
@@ -3927,7 +4330,8 @@ public final class Runtime {
     /// keeps one copy; a view that is not there keeps the last count. A chain of clones
     /// settles one link a pass, so there are at most as many passes as clones.
     private func countClones(
-        in tree: inout ResolvedLayer, loops: [LayerID: [LayerProperty: [Value]]], repeats: inout [LayerID: Int]
+        in tree: inout ResolvedLayer, loops: [LayerID: [LayerProperty: [Value]]], repeats: inout [LayerID: Int],
+        scopedRows: [LayerID: [Range<Int>]]
     ) {
         for _ in 0...cloneLayers.count {
             let counts = tree.instanceCounts()
@@ -3948,7 +4352,7 @@ public final class Runtime {
                 }
             }
             guard changed else { return }
-            tree = ResolvedLayer(expanded.screen, loops: loops, repeats: repeats)
+            tree = ResolvedLayer(expanded.screen, loops: loops, repeats: repeats, scopedRows: scopedRows)
         }
     }
 
@@ -4033,8 +4437,13 @@ public final class Runtime {
         return values
     }
 
-    private func spatialConversionRows(_ inputs: [[Value]], firstFrame: Bool = false) -> [[Value]] {
-        OrigamiSpatialConversion.rows(inputs, in: resolved, firstFrame: firstFrame)
+    private func spatialConversionRows(_ inputs: [[Value]], at index: Int, firstFrame: Bool = false) -> [[Value]] {
+        if !firstFrame, let layer = mapProbes[index], (instanceCounts[layer] ?? 0) > 1,
+           inputs[0].allSatisfy({ $0.textValue.isEmpty }),
+           inputs[3].allSatisfy({ UUID(uuidString: $0.textValue) == layer }) {
+            return OrigamiSpatialConversion.mapProbeRows(inputs, layer: layer, copy: copyContext?.index, in: resolved)
+        }
+        return OrigamiSpatialConversion.rows(inputs, in: resolved, firstFrame: firstFrame)
     }
 
     private func evaluate(_ definition: PatchDefinition, at index: Int, inputs: [[Value]], dt: Double, triggerForcedDirty: Bool = false) {
@@ -4071,7 +4480,8 @@ public final class Runtime {
             // A patch that sees its whole loop makes its requests once, as row 0.
             let node = nodes[index].id
             context.node = node
-            context.replies = (scriptReplies.removeValue(forKey: node) ?? []).map(\.reply)
+            let target = ScriptTarget(node: node, copy: copyContext?.id)
+            context.replies = (scriptReplies.removeValue(forKey: target) ?? []).map(\.reply)
             evaluateLoop(&context)
             effects.append(contentsOf: context.effects)
             for asked in context.requests { send(asked, for: definition, node: node, row: 0) }
@@ -4095,11 +4505,13 @@ public final class Runtime {
 
         // An item that left a loop takes its script with it, and what that was waiting for.
         let node = nodes[index].id
-        let arrived = scriptReplies.removeValue(forKey: node) ?? []
-        if scriptRequests.contains(where: { $0.value.node == node && $0.value.row >= count }) {
-            forgetScriptRequests { $0.node == node && $0.row >= count }
+        let target = ScriptTarget(node: node, copy: copyContext?.id)
+        let arrived = scriptReplies.removeValue(forKey: target) ?? []
+        if scriptRequests.contains(where: { $0.value.target == target && $0.value.row >= count }) {
+            forgetScriptRequests { $0.target == target && $0.row >= count }
         }
 
+        let running = nodes[index].kind == "origamiCameraStream" ? runningCamera : nil
         var wants = false
         for row in 0..<count {
             var context = EvalContext(
@@ -4115,6 +4527,7 @@ public final class Runtime {
             context.scriptNode = node
             context.scriptRow = row
             context.base64Resources = base64Resources
+            context.runningCamera = running
             context.replies = arrived.filter { $0.row == row }.map(\.reply)
             definition.evaluate(&context)
             effects.append(contentsOf: context.effects)
@@ -4136,6 +4549,33 @@ public final class Runtime {
         asked.isFinite ? asked.clampedFinite(-maxVideoRate...maxVideoRate) : 0
     }
 
+    /// An imported Image layer's Image Info, every frame: its rows measure what the layer
+    /// shows, and its URL asks the host for a picture (`OrigamiImageURL`).
+    private func evaluateImageURL(at index: Int, inputs: [[Value]]) {
+        let node = nodes[index].id
+        var state = (states[index].first ?? nil) as? OrigamiImageURL.State ?? OrigamiImageURL.State()
+        outputs[index] = OrigamiImageURL.evaluate(inputs, previous: outputs[index], state: &state, send: { request in
+            imageRequests[request.id] = (node, frameCount)
+            openRequests.insert(request.id)
+            dispatch(request)
+        }, receive: { id in
+            guard let response = responses.removeValue(forKey: id) else {
+                imageRequests[id]?.frame = frameCount
+                return nil
+            }
+            imageRequests[id] = nil
+            openRequests.remove(id)
+            return response
+        }, host: pictureMetadata)
+        states[index] = [state]
+    }
+
+    private func forgetImageRequest(_ id: UUID) {
+        imageRequests[id] = nil
+        openRequests.remove(id)
+        if responses.removeValue(forKey: id) == nil { cancelImageRequest?(id) }
+    }
+
     /// `row` with exactly as many values as `defaults`: the missing ones are the defaults.
     static func fitted(_ row: [Value], to defaults: [Value]) -> [Value] {
         guard row.count != defaults.count else { return row }
@@ -4151,7 +4591,11 @@ public final class Runtime {
         // Only a built-in patch names a service; a script's request never does.
         if definition.origin == nil { request.service = asked.service }
         openRequests.insert(request.id)
-        scriptRequests[request.id] = (node, row, asked.token)
+        scriptRequests[request.id] = (ScriptTarget(node: node, copy: copyContext?.id), row, asked.token)
+        dispatch(request)
+    }
+
+    private func dispatch(_ request: NetworkRequest) {
         if let requestHandler {
             requestHandler(request)
         } else {

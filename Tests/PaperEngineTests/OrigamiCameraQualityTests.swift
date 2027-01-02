@@ -16,9 +16,10 @@ import PaperModel
         return graph.add(PatchNode(kind: "origamiCameraStream", inputs: inputs))
     }
 
-    /// `DRCaptureSession` keeps the highest Quality of the enabled Camera patches whose Camera
-    /// is 0 or 1; the player hears it once, when it changes.
-    @Test func theCameraIsAskedForTheHighestEnabledQualityWhenItChanges() throws {
+    /// `DRCaptureSession` keeps the highest Quality of the enabled Camera patches of each
+    /// camera whose Camera is 0 or 1; the player runs one, and hears it and its Quality
+    /// once, when they change.
+    @Test func theCameraIsAskedForItsHighestEnabledQualityWhenItChanges() throws {
         var graph = Graph()
         let front = stream(&graph, enabled: true, camera: 0, quality: 0)
         // Integer conversion snaps to Origami's decimal grid first: 2.999999 is 3.
@@ -26,34 +27,36 @@ import PaperModel
         var document = Document(graph: graph)
         let runtime = Runtime(document: try reopened(document))
         runtime.tick(dt: 0)
-        #expect(runtime.takeEffects() == [.cameraQuality(3)])
-        #expect(runtime.cameraQuality == 3)
+        // One session: the front camera is kept, at its own Quality, and the rear one let go.
+        #expect(runtime.takeEffects() == [.cameraFacing(.front), .cameraQuality(0)])
+        #expect(runtime.cameraQuality == 0)
+        #expect(runtime.cameraFacing == .front)
         runtime.tick(dt: 1 / 60)
         #expect(runtime.takeEffects().isEmpty)
 
-        document.graph.update(rear) { $0.inputs["enable"] = .bool(false) }
-        runtime.update(document: try reopened(document))
-        runtime.tick(dt: 1 / 60)
-        #expect(runtime.takeEffects() == [.cameraQuality(0)])
-
-        // A direction other than 0 or 1 is not a camera, and a disabled patch asks for nothing.
-        document.graph.update(rear) { $0.inputs = ["enable": .bool(true), "camera": .number(2), "quality": .number(3)] }
         document.graph.update(front) { $0.inputs["enable"] = .bool(false) }
         runtime.update(document: try reopened(document))
         runtime.tick(dt: 1 / 60)
-        #expect(runtime.takeEffects() == [.cameraQuality(nil)])
+        #expect(runtime.takeEffects() == [.cameraFacing(.rear), .cameraQuality(3)])
+
+        // A direction other than 0 or 1 is not a camera, and a disabled patch asks for nothing.
+        document.graph.update(rear) { $0.inputs = ["enable": .bool(true), "camera": .number(2), "quality": .number(3)] }
+        runtime.update(document: try reopened(document))
+        runtime.tick(dt: 1 / 60)
+        #expect(runtime.takeEffects() == [.cameraFacing(nil), .cameraQuality(nil)])
         #expect(runtime.cameraQuality == nil)
+        #expect(runtime.cameraFacing == nil)
 
         // Without a stored Quality, CameraPatch asks for Medium.
         document.graph.update(front) { $0.inputs = ["enable": .bool(true), "camera": .number(0)] }
         runtime.update(document: try reopened(document))
         runtime.tick(dt: 1 / 60)
-        #expect(runtime.takeEffects() == [.cameraQuality(1)])
+        #expect(runtime.takeEffects() == [.cameraFacing(.front), .cameraQuality(1)])
 
         // A restart drops pending effects; the request is sent again.
         runtime.restart()
         runtime.tick(dt: 0)
-        #expect(runtime.takeEffects() == [.cameraQuality(1)])
+        #expect(runtime.takeEffects() == [.cameraFacing(.front), .cameraQuality(1)])
     }
 
     /// Every loop item is its own camera user; Quality goes to the camera unclamped.
@@ -66,7 +69,7 @@ import PaperModel
         graph.connect(from: .init(node: loop, port: "value"), to: .init(node: stream, port: "quality"))
         let runtime = Runtime(document: try reopened(Document(graph: graph)))
         runtime.tick(dt: 0)
-        #expect(runtime.takeEffects() == [.cameraQuality(7)])
+        #expect(runtime.takeEffects() == [.cameraFacing(.rear), .cameraQuality(7)])
     }
 
     /// `ContentMode(Integer(value))`: 0 Fill and 1 Fit; the rest stretch, Tile included. The

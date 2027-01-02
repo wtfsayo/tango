@@ -35,7 +35,9 @@ extension LayerEffectsHost {
         switch effect.filter {
         case DiamondChannels.chromaticAberration:
             let scale = pixelsPerPoint.isFinite && pixelsPerPoint > 0 ? pixelsPerPoint : 1
-            return DiamondChannels.chromaticAberration(effect, image, scale: scale)
+            return DiamondChannels.split(image) { channel in
+                DiamondChannels.offset(effect.parameters[DiamondChannels.offsetKeys[channel]], scale: scale)
+            }
         case DiamondChannels.alphaThreshold:
             return DiamondChannels.threshold(effect, image, smooth: false)
         case DiamondChannels.alphaSmoothThreshold:
@@ -106,14 +108,14 @@ nonisolated enum DiamondChannels {
         }
     }
 
-    static func chromaticAberration(_ effect: LayerEffect, _ image: CIImage, scale: CGFloat) -> CIImage {
+    static func split(_ image: CIImage, shiftForChannel: (Int) -> CGVector) -> CIImage {
         guard !image.extent.isEmpty else { return image }
         let zero = CIVector(x: 0, y: 0, z: 0, w: 0)
         var colors: CIImage?
         var alpha: CIImage?
         var area = CGRect.null
-        for (channel, key) in offsetKeys.enumerated() {
-            let shift = offset(effect.parameters[key], scale: scale)
+        for channel in offsetKeys.indices {
+            let shift = shiftForChannel(channel)
             let moved = image.transformed(by: CGAffineTransform(translationX: shift.dx, y: shift.dy))
             area = area.union(moved.extent)
             // The channel unpremultiplied, opaque wherever this copy lies: the copies cover

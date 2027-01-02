@@ -4,6 +4,7 @@ import Foundation
 import ImageIO
 import PaperEngine
 import PaperModel
+import PaperRender
 
 #if canImport(AppKit)
 import AppKit
@@ -168,6 +169,16 @@ public final class PictureStore {
     /// the bytes are decoded once and again only when the asset's bytes change.
     public func asset(named name: String, in assets: [String: Data]) -> CGImage? {
         guard let data = generated?.decoded[name] ?? assets[name] else { return nil }
+        return cachedAsset(name, data: data, assets: assets)
+    }
+
+    /// Effect masks use only packaged bytes, even if a generated picture has the same name.
+    package func documentAsset(named name: String, in assets: [String: Data]) -> CGImage? {
+        guard let data = assets[name] else { return nil }
+        return cachedAsset(name, data: data, assets: assets)
+    }
+
+    private func cachedAsset(_ name: String, data: Data, assets: [String: Data]) -> CGImage? {
         if let known = decoded[name], known.data.count == data.count,
            Self.sameStorage(known.data, data) || known.data == data {
             Self.touch(name, in: &decodedOrder)
@@ -202,6 +213,62 @@ public final class PictureStore {
         guard order.last != name, let index = order.firstIndex(of: name) else { return }
         order.remove(at: index)
         order.append(name)
+    }
+
+    // MARK: Animated assets
+
+    private var animations: [String: (data: Data, animation: AnimatedImage?)] = [:]
+    /// The animated assets, the one shown longest ago first.
+    private var animationOrder: [String] = []
+    private var animationBytes = 0
+    /// How many animated assets' frames are remembered at most.
+    static let mostAnimations = 32
+    /// How many bytes of frames are remembered at most; past it the one shown longest ago
+    /// goes first. One picture's frames never hold more than `AnimatedImage.mostBytes`.
+    static let mostAnimationBytes = 128 * 1024 * 1024
+    /// How many times an asset's bytes were read for frames; for tests.
+    private(set) var animationDecodes = 0
+    /// How many bytes the remembered frames hold now; for tests.
+    var animationCost: Int { animationBytes }
+
+    /// The frames of the animated GIF a document asset holds, or nil for any other picture,
+    /// or one that lives with the host. Only the packaged bytes move: a picture a patch made
+    /// under the same name is shown still. A renderer asks on every frame, so the bytes are
+    /// read once and again only when they change.
+    package func animatedAsset(named name: String, in assets: [String: Data]) -> AnimatedImage? {
+        guard let data = assets[name], data.starts(with: "GIF8".utf8),
+              !Self.livesWithHost(name), generated?.decoded[name] == nil, moviePoster?(name) == nil else { return nil }
+        if let known = animations[name], known.data.count == data.count,
+           Self.sameStorage(known.data, data) || known.data == data {
+            Self.touch(name, in: &animationOrder)
+            return known.animation
+        }
+        // Frames of assets the document no longer has are let go.
+        if animations.count > assets.count {
+            for gone in animations.keys where assets[gone] == nil { forgetAnimation(gone) }
+        }
+        forgetAnimation(name)
+        animationDecodes += 1
+        let animation = AnimatedImage.decode(data)
+        animations[name] = (data, animation)
+        animationOrder.append(name)
+        animationBytes += animation?.cost ?? 0
+        while animationOrder.count > 1,
+              animationOrder.count > Self.mostAnimations || animationBytes > Self.mostAnimationBytes {
+            forgetAnimation(animationOrder[0])
+        }
+        return animation
+    }
+
+    private func forgetAnimation(_ name: String) {
+        guard let gone = animations.removeValue(forKey: name) else { return }
+        animationBytes -= gone.animation?.cost ?? 0
+        animationOrder.removeAll { $0 == name }
+    }
+
+    /// Names `picture(named:)` finds with the host, never among the document's assets.
+    private static func livesWithHost(_ name: String) -> Bool {
+        ["capture:", "fetched:", "ai:", "library:", "ext:"].contains { name.hasPrefix($0) }
     }
 
     private nonisolated static func sameStorage(_ a: Data, _ b: Data) -> Bool {

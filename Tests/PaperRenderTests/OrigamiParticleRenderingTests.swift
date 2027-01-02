@@ -58,21 +58,37 @@ import PaperEngine
         #expect(empty == nil)
     }
 
+    @Test func defaultDotUsesTheCornerOfTheCellAndWaitsForNamedSprites() {
+        let surface = OrigamiParticleSurface()
+        let settings = OrigamiParticleSettings(birthrate: 1)
+        surface.draw(settings: settings, time: 1, visible: nil, scale: 1, image: nil, imageName: "")
+        #expect(surface.display.frame.midX == -10)
+        #expect(surface.display.frame.midY == 10)
+        surface.draw(settings: settings, time: 1, visible: nil, scale: 1, image: nil, imageName: "waiting.png")
+        #expect(surface.display.contents == nil)
+    }
+
     @Test func spriteImageIsTintedAndDrawn() throws {
         let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
         let context = try #require(CGContext(
             data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
             space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
-        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 1, alpha: 0.5))
         context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
         let sprite = try #require(context.makeImage())
         let renderer = LayerRenderer()
         renderer.rootLayer.bounds = CGRect(x: 0, y: 0, width: 200, height: 200)
         renderer.imageProvider = { $0 == "dot" ? sprite : nil }
-        let (resolved, view) = tree(time: 0.5, image: "dot")
+        let settings = OrigamiParticleSettings(birthrate: 1, colorStart: ColorValue(red: 0.5, green: 1, blue: 0, alpha: 0.5))
+        let (resolved, view) = tree(time: 1, settings: settings, image: "dot")
         renderer.render(resolved)
         let picture = try #require(try picture(renderer, view))
-        #expect(picture.width > 1 && picture.height > 1)
+        let data = try #require(picture.dataProvider?.data as Data?)
+        let center = picture.height / 2 * picture.bytesPerRow + picture.width / 2 * 4
+        // Half-transparent magenta × half-transparent yellow-green: only red survives.
+        #expect((30...34).contains(Int(data[center])))
+        #expect(data[center + 1] == 0 && data[center + 2] == 0)
+        #expect((62...66).contains(Int(data[center + 3])))
     }
 }

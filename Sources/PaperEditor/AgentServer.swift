@@ -667,7 +667,9 @@ public final class AgentServer {
     a time so the person sees it grow. Check interactions with `view_prototype` or `interact_prototype` using \
     semantic `view` names instead of guessing coordinates. For open-ended ideation, call `create_variation` to show 2–4 \
     directions side-by-side live in tango's mirrored-touch Viewer Deck. \
-    Use `search_document` to find views and patches by name or kind across screens and component definitions. \
+    Use `search_document` to find views and patches by name or kind across screens and component definitions; \
+    a patch imported from inside an Origami component has an `origin`, and `set_component_inputs` with that \
+    `patch` sets the same literal inputs on all its copies in the current graph (only that operation reaches the copies). \
     Use `asset_usage` to find references to a package file by its exact name. \
     Read the running Viewer with `runtime_values` and `render_tree`; a port's `instance` (instance view IDs, outermost \
     first) reads a patch in one use of a nested component without entering it, and `row` one repetition of a loop. \
@@ -1203,7 +1205,7 @@ public final class AgentServer {
              required: ["documentRevision", "operations"]),
         tool("changes_since", "Read what changed since a revision you saw, transition by transition (edits, undo and redo; the last 64 are kept). Fields beyond 1 MB are marked omitted: read them with get_document.",
              ["documentRevision": revisionInput], required: ["documentRevision"], readOnly: true),
-        tool("search_document", "Find views and patches by name or kind across screens and component definitions, ignoring case and accents. Returns IDs, scope and graph level, not scripts or values. Pass next as offset. Restart if documentRevision changes.",
+        tool("search_document", "Find views and patches by name or kind across screens and component definitions, ignoring case and accents. Returns IDs, scope and graph level, not scripts or values. A patch or view imported from inside an Origami component has origin {path, definition?, localPath}, its path ids as decimal strings; patches sharing definition and localPath are copies, set together only with the opt-in set_component_inputs {patch, inputs}. Pass next as offset. Restart if documentRevision changes.",
              ["query": ["type": "string", "minLength": 1, "maxLength": 256] as [String: Any],
               "offset": ["type": "integer", "minimum": 0] as [String: Any],
               "limit": ["type": "integer", "minimum": 1, "maximum": 100, "default": 50] as [String: Any]],

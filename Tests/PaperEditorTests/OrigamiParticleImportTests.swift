@@ -8,7 +8,7 @@ import PaperEngine
 @Suite struct OrigamiParticleImportTests {
     typealias Port = OrigamiGraph.SourcePort
 
-    private func source(_ values: [String: Value]) -> (OrigamiGraph, UInt64, [String: UInt64]) {
+    private func source(_ values: [String: Value], data: Data = Data(), effects: Int? = nil) -> (OrigamiGraph, UInt64, [String: UInt64]) {
         let names = [
             "Enable", "Position", "Size Range", "Size Delta", "Image", "Color Start", "Color End",
             "Opacity", "Lifetime", "Birthrate", "Velocity", "Velocity Variance", "Angle", "Angle Range",
@@ -19,9 +19,13 @@ import PaperEngine
         for (index, name) in names.enumerated() {
             let id = UInt64(100 + index)
             ids[name] = id
-            ports.append(Port(id: id, name: name, defaultValue: values[name] ?? .number(0)))
+            switch name {
+            case "Image": ports.append(Port(id: id, name: name, defaultValue: .text(""), type: 7, tag: 9))
+            case "Effects": ports.append(Port(id: id, name: name, defaultTable: effects, type: 26, tag: 39))
+            default: ports.append(Port(id: id, name: name, defaultValue: values[name] ?? .number(0)))
+            }
         }
-        var graph = OrigamiGraph(data: Data(), assets: [:])
+        var graph = OrigamiGraph(data: data, assets: [:])
         let patchID: UInt64 = 10
         let layer = Layer(name: "Particle System", kind: .view)
         graph.patches[patchID] = .init(builtin: 7005, prototype: "builtin.layer.particle", name: "Particle System", inputs: ports, outputs: [], position: nil)
@@ -110,6 +114,104 @@ import PaperEngine
         let blend = try #require(ports["Blend Mode"])
         #expect(graph.ports[id]?[blend] == "blendMode")
         #expect(!graph.warnings.contains { $0.contains("Blend Mode") })
+    }
+
+    @Test func spriteAndEffectCablesOverrideStoredImageAfterReopening() throws {
+        var (graph, id, ports) = source(["Image": .text("star.png"), "Enable": .bool(true), "Opacity": .number(1)])
+        let effects = try #require(ports["Effects"])
+        graph.patches[20] = .init(builtin: 4034, prototype: "builtin.invertLayerEffect", name: "", inputs: [],
+                                  outputs: [Port(id: 21, name: "Layer Effect", type: 26, tag: 1200)])
+        graph.patchOrder.append(20)
+        graph.connections = [(20, 21, id, effects)]
+        try graph.createNodes()
+        try graph.prepareMedia()
+        #expect(!graph.warnings.contains { $0.contains("Effects") }, "\(graph.warnings)")
+        let layer = try #require(graph.layers[id])
+        let view = try #require(graph.nodes[id])
+        let invert = try #require(graph.nodes[20])
+        let imageID = try #require(ports["Image"])
+        let imagePort = try #require(graph.ports[id]?[imageID])
+        let effectPort = try #require(graph.ports[id]?[effects])
+        let output = try #require(graph.ports[20]?[21])
+        var cables: [Connection] = []
+        try graph.connectMedia(screen: Layer(kind: .screen), cables: &cables)
+        var wired = Graph(nodes: Array(graph.nodes.values) + graph.generated, connections: cables)
+        let sprite = wired.add(PatchNode(kind: "value", inputs: ["value": .text("flake.png")], valueType: .text))
+        wired.connect(from: .init(node: sprite, port: "value"), to: .init(node: view.id, port: imagePort))
+        wired.connect(from: .init(node: invert.id, port: output), to: .init(node: view.id, port: effectPort))
+        var document = try Document.decode(from: Document(screen: Layer(kind: .screen, children: [layer]), graph: wired).encoded())
+        let saved = try #require(document.screen.find(layer.id))
+        #expect(saved.inputs.contains { $0.id == "image" })
+        #expect(saved.value(.image) == .text("star.png"))
+        let runtime = Runtime(document: document)
+        runtime.tick(dt: 1 / 60)
+        let live = try #require(runtime.resolved.find(layer.id))
+        #expect(live.value(.image) == .text("flake.png"))
+        #expect(LayerEffect.drawn(live.value(.effects), on: .view).first?.kind == .invert)
+        document.graph.update(sprite) { $0.inputs["value"] = .text("") }
+        runtime.update(document: document)
+        runtime.tick(dt: 0)
+        #expect(runtime.resolved.find(layer.id)?.value(.image) == .text(""))
+    }
+
+    @Test func invertFiltersTheSpriteOutsideTheZeroSizedEmitterAfterReopening() throws {
+        let settings = OrigamiParticleSettings(birthrate: 1, colorStart: ColorValue(red: 1, green: 0, blue: 0))
+        var object = SceneObject(shape: .particles)
+        object.values[OrigamiParticleSettings.markerKey] = .text("1")
+        object.values["scatterMask"] = .text(settings.encoded)
+        object.values["time"] = .number(1)
+        var layer = Layer(kind: .view, properties: [.size: .size(.zero), .position: .point(Point2(x: 50, y: 50))])
+        layer.scene = SceneUse(objects: [object])
+        let screen = Layer(kind: .screen, properties: [.size: .size(Size2(width: 100, height: 100)), .fill: .color(.white)],
+                           children: [layer])
+        var document = Document(screen: screen)
+        let view = try #require(document.graph.viewNode(layer: layer.id))
+        let invert = document.graph.add(PatchNode(kind: LayerEffect.Kind.invert.patchKind))
+        document.graph.connect(from: .init(node: invert, port: "effect"), to: .init(node: view.id, port: "effects"))
+        let reopened = try Document.decode(from: document.encoded())
+        let pixel = LayerEffectsRenderingTests().color(reopened, at: Point2(x: 40, y: 60))
+        #expect(pixel.red < 0.1 && pixel.green > 0.9 && pixel.blue > 0.9)
+    }
+
+    /// ParticleLayerPatch's Effects is LayerPorts::ContentLayerEffects (tag 39, LAYER_EFFECTS),
+    /// which Origami's renderer applies to the emitter layer's contents. A stored chain stays on
+    /// the emitter view next to its particle scene, filters the sprites after reopening and can
+    /// be switched off in the Inspector.
+    @Test func storedEffectsFilterImportedParticlesAndStayEditableAfterReopening() throws {
+        let red = ColorValue(red: 1, green: 0, blue: 0)
+        var b = OrigamiFixture.Builder()
+        let chain = OrigamiLayerEffectsImportTests.effectsValue(&b, [LayerEffect.Kind.invert.effect(0)])
+        var (graph, id, _) = source([
+            "Birthrate": .number(1), "Lifetime": .number(2), "Velocity": .number(200), "Velocity Variance": .number(50),
+            "Angle": .number(90), "Angle Range": .number(45), "Acceleration": .point(Point2(x: 0, y: 100)),
+            "Size Range": .number(0.5), "Size Delta": .number(-0.01), "Color Start": .color(red),
+            "Color End": .color(ColorValue(red: 0, green: 0, blue: 0, alpha: -1)), "Random Seed": .number(0), "Scale": .number(1),
+        ], data: b.data, effects: chain)
+        try graph.createNodes()
+        try graph.prepareMedia()
+        #expect(!graph.warnings.contains { $0.contains("Effects") }, "\(graph.warnings)")
+
+        let imported = try #require(graph.layers[id])
+        #expect(LayerEffect.chain(imported.value(.effects)).map(\.kind) == [.invert])
+        var scene = try #require(imported.scene)
+        #expect(scene.origamiParticle?.settings == OrigamiParticleSettings(birthrate: 1, colorStart: red))
+        scene.objects[0].values["time"] = .number(1)
+        var emitter = Layer(kind: .view, properties: [
+            .size: .size(.zero), .position: .point(Point2(x: 50, y: 50)), .effects: imported.value(.effects),
+        ])
+        emitter.scene = scene
+        let screen = Layer(kind: .screen, properties: [.size: .size(Size2(width: 100, height: 100)), .fill: .color(.white)],
+                           children: [emitter])
+        var reopened = try Document.decode(from: Document(screen: screen).encoded())
+        let point = Point2(x: 40, y: 60)
+        let inverted = LayerEffectsRenderingTests().color(reopened, at: point)
+        #expect(inverted.red < 0.1 && inverted.green > 0.9 && inverted.blue > 0.9, "\(inverted)")
+
+        reopened.screen.update(emitter.id) { $0.set(.effects, LayerEffectsEdit.enabled(0, false).applied(to: $0.value(.effects))) }
+        let saved = try Document.decode(from: reopened.encoded())
+        #expect(LayerEffect.chain(try #require(saved.screen.find(emitter.id)).value(.effects)).first?.enabled == false)
+        let plain = LayerEffectsRenderingTests().color(saved, at: point)
+        #expect(plain.red > 0.9 && plain.green < 0.1 && plain.blue < 0.1, "\(plain)")
     }
 
     @Test func runtimeDrivesTimeAndEditedSettingsIntoTheResolvedScene() throws {

@@ -191,7 +191,15 @@ extension Document {
             let placed = node.position.x.isFinite && node.position.y.isFinite
             guard !bad.isEmpty || !placed else { continue }
             graph.update(node.id) { node in
-                for key in bad { node.inputs[key] = nil }
+                for key in bad {
+                    // Dropping an invalid selector would request the front camera or live GPS
+                    // through the port's default of zero. Keep an out-of-range selection instead.
+                    switch (node.kind, key) {
+                    case ("origamiCameraStream", "camera"), ("origamiLocation", "override"):
+                        node.inputs[key] = .number(-1)
+                    default: node.inputs[key] = nil
+                    }
+                }
                 if !placed { node.position = Point2(x: 0, y: 0) }
             }
         }

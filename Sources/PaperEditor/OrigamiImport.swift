@@ -84,6 +84,7 @@ nonisolated struct OrigamiGraph {
     var largeTextPorts = Set<UInt64>()
     var targets: [UInt64: UInt64] = [:]
     var resourceNames: [UInt64: String] = [:]
+    var nonImageResources = Set<UInt64>()
     var scriptFiles: [String: Data] = [:]
     var dataFiles: [UInt64: String] = [:]
     let assets: [String: Data]
@@ -182,6 +183,8 @@ nonisolated struct OrigamiGraph {
         var valueBounds: ClosedRange<Double>?
         /// A component instance refers to a body stored separately from its own ports.
         var reference: ComponentKey?
+        /// Set by collect for authored patches, not synthesized relays or loop boundaries.
+        var origin: OrigamiOrigin?
         var repeatsComponent = false
         /// The copies of components with per-port loop behaviors this patch is inside, outermost
         /// first (`PatchNode.origamiBodies`).
@@ -331,7 +334,7 @@ nonisolated struct OrigamiGraph {
         try connectSignals(screen: screen, cables: &cables)
         connectPresentation(cables: &cables)
         connectGradient(cables: &cables)
-        try connectBackdropBlur(cables: &cables)
+        connectBackdropBlur(cables: &cables)
         try connectScene3D(cables: &cables)
         routeComponentOutputs()
         let registry = PatchRegistry.standard
@@ -376,6 +379,8 @@ nonisolated struct OrigamiGraph {
             let origin = nodes[toPatch]?.position ?? .zero
             let sourcePort = patches[fromPatch]?.outputs.first { $0.id == fromPort }
             let targetPort = patches[toPatch]?.inputs.first { $0.id == toPort }
+            let scaled = scaleTarget(toPatch, target: target)
+            var scaleAxes: (x: PortRef, y: PortRef, z: PortRef)?
             if right == .json, nodes[fromPatch]?.kind == "origamiDrawing", sourcePort?.type == 13 {
                 // The same published Drawing output feeds both PATH and UNSTRUCTURED inputs.
                 output = .init(node: output.node, port: "structure")
@@ -450,6 +455,11 @@ nonisolated struct OrigamiGraph {
                       let patch = patches[toPatch], let layer = layers[toPatch] {
                 output = layoutAlignmentCable(output, patch: patch, id: toPatch, layer: layer, target: target,
                                               at: origin, cables: &cables)
+            } else if scaled != nil, right == .number, left == .point || left == .size
+                        || left == .array && (sourcePort?.type == 2 || sourcePort?.type == 3 || (patches[fromPatch]?.builtin == 7100 && sourcePort?.tag == 1003)) {
+                let axes = scaleCable(output, vector: left == .array, at: origin, cables: &cables)
+                output = axes.x
+                scaleAxes = axes
             } else if right == .number, left == .point || left == .size {
                 // Origami reads the first component at a scalar input, before arithmetic.
                 let split = PatchNode(kind: "splitPoint", position: .init(x: origin.x - 288, y: origin.y))
@@ -516,6 +526,17 @@ nonisolated struct OrigamiGraph {
                 for index in firstAdapter..<generated.count { generated[index].origamiBodies = bodies }
             }
             cables.append(Connection(from: output, to: target))
+            // A scalar broadcasts to all axes. Unset axes already follow X.
+            if let scaled {
+                for (property, axis) in [(LayerProperty.scaleY, scaleAxes?.y), (.scaleZ, scaleAxes?.z)] {
+                    guard axis != nil || scaled.properties[property] != nil else { continue }
+                    let port = property.rawValue
+                    cables.append(Connection(from: axis ?? output, to: PortRef(node: target.node, port: port)))
+                    for route in routes[toPatch] ?? [] {
+                        cables.append(Connection(from: axis ?? output, to: PortRef(node: route, port: port)))
+                    }
+                }
+            }
             // Feeding Enable back from Drag Position would delay translation by one frame.
             if patches[toPatch]?.prototype == "origami.Drag", target.port == "enabled",
                let interaction = nodes[toPatch], interaction.kind == PatchKind.interaction {
@@ -530,8 +551,9 @@ nonisolated struct OrigamiGraph {
         guard generated.count <= 30_000, cables.count <= 200_000 else { throw OrigamiImport.Error.invalidGraph }
         warnings.append("Origami and Tango use different layout and rendering models; verify imported positions, sizing, masks, fonts, and effects.")
         for id in patchOrder {
-            guard let bodies = patches[id]?.bodies, !bodies.isEmpty else { continue }
-            nodes[id]?.origamiBodies = bodies
+            guard let source = patches[id] else { continue }
+            nodes[id]?.origamiOrigin = source.origin
+            if !source.bodies.isEmpty { nodes[id]?.origamiBodies = source.bodies }
         }
         var ordered = patchOrder.compactMap { consumers.contains($0) ? nodes[$0] : nil }
         for id in patchOrder where !consumers.contains(id) {
@@ -565,7 +587,7 @@ nonisolated struct OrigamiGraph {
     static let particleInputNames: Set<String> = [
         "birthrate", "lifetime", "velocity", "velocity variance", "angle", "angle range",
         "acceleration", "size range", "size delta", "color start", "color end",
-        "random seed", "scale", "blend mode", "effects",
+        "random seed", "scale", "blend mode",
     ]
 
     /// Native viewport sizes for known Origami device keys, adapted from Origami's
@@ -637,9 +659,10 @@ nonisolated struct OrigamiGraph {
             }
             // Tags 102–105 follow Start In's enum order, not the visible port order.
             let start = (input(101)?.numberValue ?? 0).rounded(.towardZero).whole
-            let allowed = (102...105).map { tag in input(UInt64(tag))?.boolValue ?? (tag != 105) }
-            let orientation = allowed.indices.contains(start) && allowed[start] ? start : allowed.firstIndex(of: true) ?? 0
-            initial = orientation == 1 || orientation == 2 ? landscape : portrait
+            let allowed = OrigamiInterfaceOrientation.allCases.filter { input(UInt64(102 + $0.rawValue))?.boolValue ?? ($0 != .upsideDown) }
+            // The orientation the running patch starts in, so playback opens at this size.
+            let settings = OrigamiInterfaceOrientation.Settings(start: start, allowed: Set(allowed))
+            initial = settings.initial.isLandscape ? landscape : portrait
             if start != -1 { break }
         }
         return initial
@@ -879,6 +902,18 @@ nonisolated struct OrigamiGraph {
             part.set(.opacity, .number(ImportedPush.backdropAlpha))
             return (part, port)
         }
+        func pushGradient() -> (Layer, PortRef) {
+            let (layer, port) = decoration("Push Gradient", row: 5)
+            var shadow = layer
+            shadow.set(.size, .size(.init(width: ImportedPush.edgeWidth, height: 0)))
+            shadow.set(.position, .point(.init(x: -ImportedPush.edgeWidth, y: 0)))
+            shadow.set(.opacity, .number(0))
+            shadow.set(.gradient, LayerGradient.origamiFill(
+                type: 0, start: .init(x: 1, y: 0.5), end: .init(x: 0, y: 0.5),
+                startColor: ColorValue(white: 0, alpha: ImportedPush.edgeAlpha), endColor: .clear
+            ).value)
+            return (shadow, port)
+        }
         let showing, amount, drawn: PortRef
         if source.prototype != "ios.Screen" || source.inputs.contains(where: {
             used.contains($0.id) && ["Present", "Dismiss", "Start State", "Transition"].contains($0.name)
@@ -975,15 +1010,15 @@ nonisolated struct OrigamiGraph {
             let begins = patch("startPulse", "Start", 11, 1, output: "pulse")
             let initial = patch("and", "Start State", 10, 1, inputs: ["b": .bool(start)], output: "result")
             let flip = patch("origamiPulse", "Start Presented", 9, 1, output: "turnedOn")
-            showing = patch("origamiSwitch", "Presented", 8, 1, output: "on")
             route("Start State", initial, "b")
             wire(begins, initial, "a")
             wire(initial, flip, "value")
-            wire(flip, showing, "flip")
-            wire(present, showing, "turnOn")
-            wire(dismiss, showing, "turnOff")
 
             if source.prototype == "desktop.Screen" {
+                showing = patch("origamiSwitch", "Presented", 8, 1, output: "on")
+                wire(flip, showing, "flip")
+                wire(present, showing, "turnOn")
+                wire(dismiss, showing, "turnOff")
                 // Desktop keeps its layout slot and clips the dismissed placeholder
                 // one device height below it instead of disabling the outer group.
                 amount = patch("value", "Progress", 7, 1, .number)
@@ -1000,6 +1035,45 @@ nonisolated struct OrigamiGraph {
             let style = patch("value", "Transition", 6, -1, .number,
                               inputs: ["value": setting("Transition", on: id)?.coerced(to: .number) ?? .number(0)])
             route("Transition", style, "value")
+
+            // The Presented Switch and ios.EdgeSwipe are one patch: Will Dismiss turns
+            // Presented off a frame later, and Presented enables the swipe. Its Enable is
+            // Transition Push with Edge Swipe on, cabled or stored.
+            let swipe = patch("origamiScreenEdgeSwipe", "Presented", 8, 1, output: "presented")
+            showing = swipe
+            wire(flip, swipe, "flip")
+            wire(present, swipe, "present")
+            wire(dismiss, swipe, "dismiss")
+            let pushStyle = patch("not", "Push Transition", 10, -1, output: "result")
+            wire(style, pushStyle, "value")
+            let swipes = patch("and", "Edge Swipe", 9, -1,
+                               inputs: ["b": .bool(setting("Edge Swipe", on: id)?.boolValue ?? true)], output: "result")
+            wire(pushStyle, swipes, "a")
+            route("Edge Swipe", swipes, "b")
+            wire(swipes, swipe, "enabled")
+            wire(.init(node: viewport, port: "width"), swipe, "width")
+            // Container touch: the content's Interaction, enabled by Present and disabled by Dismiss.
+            let interactive = patch("origamiSwitch", "Interaction Enable", 10, 7, output: "on")
+            wire(present, interactive, "turnOn")
+            wire(dismiss, interactive, "turnOff")
+            var touch = PatchNode(kind: PatchKind.interaction, position: .init(x: origin.x - 9 * 336, y: origin.y + 7 * 252),
+                                  name: "\(layer.name) Interaction", layerID: screenContainers[id]?.sublayer.id ?? layer.id)
+            touch.origamiInteraction = true
+            touch.observesDescendantTouches = true
+            generated.append(touch)
+            cables.append(.init(from: interactive, to: .init(node: touch.id, port: "enabled")))
+            wire(.init(node: touch.id, port: "down"), swipe, "touch")
+            // ios.EdgeSwipeDetection's Mouse: the first finger, else the left button.
+            let mouse = patch("origamiMouse", "Mouse", 11, 8, output: "position")
+            let finger = patch("origamiSingleTouch", "First Touch", 11, 9, output: "down")
+            let down = patch("or", "Pointer Down", 10, 9, output: "result")
+            wire(finger, down, "a")
+            wire(.init(node: mouse.node, port: "left"), down, "b")
+            let pointer = patch("splitPoint", "Pointer", 10, 8, output: "x")
+            wire(mouse, pointer, "point")
+            wire(down, swipe, "pointerDown")
+            wire(pointer, swipe, "pointerX")
+
             let speed = patch("if", "Modal Speed", 7, 1, .number, inputs: ["then": .number(10), "else": .number(11.5)])
             let push = patch("origamiPopAnimation", "Push", 6, 2, .number, inputs: ["bounciness": .number(0), "speed": .number(10)])
             let modal = patch("origamiPopAnimation", "Modal", 6, 1, .number, inputs: ["bounciness": .number(0)])
@@ -1007,9 +1081,29 @@ nonisolated struct OrigamiGraph {
             wire(speed, modal, "speed")
             wire(showing, push, "value")
             wire(showing, modal, "value")
+            // Dismissed by Dragging: Push Progress is Dragging Progress from the second
+            // dragged frame until the next Present or Dismiss.
+            let started = patch("origamiPulse", "Drag Started", 7, 7, output: "turnedOn")
+            wire(.init(node: swipe.node, port: "dragging"), started, "value")
+            let either = patch("eitherPulse", "Present or Dismiss", 7, 8, output: "pulse")
+            wire(present, either, "a")
+            wire(dismiss, either, "b")
+            let dragged = patch("origamiSwitch", "Dismissed by Dragging", 6, 7, output: "on")
+            wire(started, dragged, "turnOn")
+            wire(either, dragged, "turnOff")
+            let pushProgress = patch("origamiOptionPicker", "Push Progress", 5, 7, .number)
+            wire(dragged, pushProgress, "option")
+            wire(push, pushProgress, "value0")
+            wire(.init(node: swipe.node, port: "progress"), pushProgress, "value1")
+            // Presented and not dragged away: the arrival's longer travel and the shadow fading in.
+            let held = patch("not", "Not Dragged", 5, 8, output: "result")
+            wire(dragged, held, "value")
+            let presenting = patch("and", "Presenting", 4, 8, output: "result")
+            wire(showing, presenting, "a")
+            wire(held, presenting, "b")
             amount = patch("origamiOptionPicker", "Progress", 5, 1, .number)
             wire(style, amount, "option")
-            wire(push, amount, "value0")
+            wire(pushProgress, amount, "value0")
             wire(modal, amount, "value1")
             wire(showing, amount, "value2")
 
@@ -1017,13 +1111,15 @@ nonisolated struct OrigamiGraph {
             // device extent on arrival, or towards 100% on dismissal.
             let distance = patch("if", "Travel", 7, -2, .number, inputs: ["then": .number(1.4), "else": .number(1)])
             wire(showing, distance, "condition")
+            let pushDistance = patch("if", "Push Travel", 7, -3, .number, inputs: ["then": .number(1.4), "else": .number(1)])
+            wire(presenting, pushDistance, "condition")
             let axis = patch("origamiOptionPicker", "Travel Axis", 4, -2, .point, inputs: ["value2": .point(.zero)])
             wire(style, axis, "option")
             for (index, dimension) in ["width", "height"].enumerated() {
                 let span = patch("multiply", dimension, 6, -2 - index, .number, output: "result")
                 let point = patch("makePoint", index == 0 ? "Push Start" : "Modal Start", 5, -2 - index, output: "point")
                 wire(.init(node: viewport, port: dimension), span, "a")
-                wire(distance, span, "b")
+                wire(index == 0 ? pushDistance : distance, span, "b")
                 wire(span, point, index == 0 ? "x" : "y")
                 wire(point, axis, "value\(index)")
             }
@@ -1033,22 +1129,16 @@ nonisolated struct OrigamiGraph {
             cables.append(.init(from: slide, to: .init(node: content, port: LayerProperty.position.rawValue)))
 
             let (background, dim) = backdrop()
-            let (edgeLayer, edge) = decoration("Push Gradient", row: 5)
-            var shadow = edgeLayer
-            shadow.set(.size, .size(.init(width: ImportedPush.edgeWidth, height: 0)))
-            shadow.set(.gradient, LayerGradient.origamiFill(
-                type: 0, start: .init(x: 1, y: 0.5), end: .init(x: 0, y: 0.5),
-                startColor: ColorValue(white: 0, alpha: ImportedPush.edgeAlpha), endColor: .clear
-            ).value)
+            let (shadow, edge) = pushGradient()
             nestedPushLayers[layer.id] = [background, shadow]
             let easing = patch("origamiCurve", "Push Easing", 6, 4, inputs: ["curve": .number(2)], output: "progress")
-            wire(push, easing, "progress")
+            wire(pushProgress, easing, "progress")
             let dimming = patch("transition", "Dimming", 5, 4, .number, inputs: ["end": .number(ImportedPush.backdropAlpha)])
             wire(easing, dimming, "progress")
             let reverse = patch("origamiReverseProgress", "Reverse Shadow", 5, 5, output: "progress")
             wire(easing, reverse, "progress")
             let fade = patch("if", "Shadow", 4, 5, .number)
-            wire(showing, fade, "condition")
+            wire(presenting, fade, "condition")
             wire(reverse, fade, "then")
             wire(easing, fade, "else")
             for (index, pair) in [(dimming, dim), (fade, edge)].enumerated() {
@@ -1078,7 +1168,7 @@ nonisolated struct OrigamiGraph {
             wire(command, active, "a")
             wire(showing, active, "b")
             wire(active, wake, "value")
-            wire(push, below, "a")
+            wire(pushProgress, below, "a")
             wire(below, sleep, "value")
             wire(wake, gate, "turnOn")
             wire(sleep, gate, "turnOff")
@@ -1091,7 +1181,8 @@ nonisolated struct OrigamiGraph {
             wire(showing, amount, "value")
             drawn = showing
             if (setting("Transition", on: id)?.numberValue ?? 0) == 0 {
-                nestedPushLayers[layer.id] = [backdrop().0]
+                // Even at zero opacity the edge separates the two clips in Core Animation.
+                nestedPushLayers[layer.id] = [backdrop().0, pushGradient().0]
             }
         }
 
@@ -1354,7 +1445,7 @@ nonisolated struct OrigamiGraph {
                 }
                 // Origami's Scroll reads the padding and anchor of the layer it scrolls:
                 // the padding counts the pages, the anchor shifts the position it reports.
-                // Tango's Scroll never sees that layer, so its settings carry them. When a
+                // The settings carry that geometry into the scroll calculation. When a
                 // Settings patch is shared or arrives through another patch, writing the
                 // layer's geometry there would lose the other scroll's; keep it on this
                 // Scroll instead and leave the authored settings and their route untouched.
@@ -1493,20 +1584,19 @@ nonisolated struct OrigamiGraph {
             }
             let inputs = try readPorts(5)
             let instance = try buffer.scalar(table, 11, 2) == 5 && buffer.field(table, 9) == nil
+            path = container + [id]
             let source = try SourcePatch(builtin: builtin, prototype: prototype,
                                          name: buffer.string(table, 4) ?? "", inputs: inputs, outputs: readPorts(6),
                                          position: buffer.editorPair(table, key: "position").map {
                                              Point2(x: $0.x * PatchGrid.unit, y: $0.y * PatchGrid.unit)
                                          }, valueBounds: valueBounds,
-                                         reference: instance ? componentKey(table, prototype: prototype) : nil)
+                                         reference: instance ? componentKey(table, prototype: prototype) : nil,
+                                         origin: OrigamiOrigin(path: path, definition: nil, localPath: path))
             guard source.inputs.count + source.outputs.count <= 100_000 - portCount else { throw OrigamiImport.Error.invalidGraph }
             portCount += source.inputs.count + source.outputs.count
             patches[id] = source
             patchOrder.append(id)
-            if trace != nil {
-                path = container + [id]
-                if !container.isEmpty { trace?.paths[id] = path }
-            }
+            if !container.isEmpty { trace?.paths[id] = path }
         }
         let cables = try buffer.vector(table, 10)
         guard cables.count <= 100_000 - connections.count else { throw OrigamiImport.Error.invalidGraph }
@@ -1514,6 +1604,8 @@ nonisolated struct OrigamiGraph {
             connections.append((try buffer.scalar(cable, 0, 8), try buffer.scalar(cable, 1, 8), try buffer.scalar(cable, 2, 8), try buffer.scalar(cable, 3, 8)))
         }
         let children = try buffer.vector(table, 9)
+        // Origami saves a group as a document component and its instance (NormalizedComponents, 117):
+        // only a root or a definition holds subpatches, so a body nested here is not one Origami wrote.
         if !isRoot && !children.isEmpty { warnings.append("Nested patch group was flattened; published ports may not connect.") }
         if let id = path.last, patches[id]?.reference != nil {
             trace?.components[id] = path
@@ -1612,10 +1704,6 @@ nonisolated struct OrigamiGraph {
         var unplaced = 0
         for id in patchOrder {
             let source = patches[id]!
-            if source.isInterfaceOrientation {
-                warnings.append("Interface Orientation uses the stored settings at import. The screen won’t rotate during playback.")
-                continue
-            }
             // The hierarchy puts the instance's layers where a Virtual Sublayer stands; it draws nothing itself.
             if source.isVirtualSublayer { continue }
             if hasDedicatedImporter(source) { continue }
@@ -1700,6 +1788,7 @@ nonisolated struct OrigamiGraph {
                 // (RenderLayer::isKindOfFillType): 100% of its parent from the top-left outside
                 // a layout, taken out of the flow and sized to the parent inside one.
                 let backdropBlur = source.builtin == Self.backdropBlurBuiltin
+                if backdropBlur { layer.origamiBackdrop = true }
                 if visualEffect || backdropBlur {
                     layer.set(.absolute, .bool(true))
                     layer.set(.position, .point(.zero))
@@ -1721,7 +1810,9 @@ nonisolated struct OrigamiGraph {
                         child.set(.heightMode, .text("Grow"))
                         return child
                     }
-                    let blur = part("Blur Effect"), fill = part("Color Fill")
+                    var blur = part("Blur Effect")
+                    blur.origamiBackdrop = true
+                    let fill = part("Color Fill")
                     layer.children = [blur, fill]
                     visualEffectParts[id] = (blur.id, fill.id)
                 }
@@ -1812,7 +1903,12 @@ nonisolated struct OrigamiGraph {
                         if name == "scale" {
                             let x = try buffer.double(vector), y = try buffer.double(vector + 8)
                             layer.set(.scale, .number(x))
-                            if y != -10000 && x != y { warnings.append("Nonuniform scale on “\(layer.name)” was approximated.") }
+                            if source.builtin == Self.view3DBuiltin {
+                                if !OrigamiLayerScale.isAuto(y) && x != y { warnings.append("Nonuniform scale on “\(layer.name)” was approximated.") }
+                            } else {
+                                let z = try buffer.double(vector + 16)
+                                importScaleAxes(y: y, z: z, into: &layer)
+                            }
                             continue
                         }
                         if ["position", "rotation", "pivot"].contains(name) { continue }
@@ -1846,6 +1942,8 @@ nonisolated struct OrigamiGraph {
                         continue
                     }
                     if page, name == "start state" || name == "transition" { continue }
+                    // An Image layer's URL (tag 36) belongs to its Image Info (`prepareImageOutputs`).
+                    if kind == .image, port.tag == 36 || (port.tag == 0 && (name == "url" || name == "image url")) { continue }
                     // A Screen passes Stack and Cap & Baseline to its Sublayer Container
                     // unchanged; they move to its content view below.
                     if page, port.tag == 41 || name == "stack", let number = value.coerced(to: .number) {
@@ -2081,6 +2179,7 @@ nonisolated struct OrigamiGraph {
                 else if source.builtin == 4018 { kind = blend == nil ? "value" : "origamiCombiner" }
                 else if let vector = source.vectorKind { kind = vector }
                 else if pulseCounts[id] == source.inputs.count { kind = "mergePulses" }
+                else if source.isInterfaceOrientation { kind = OrigamiInterfaceOrientation.kind }
                 else { kind = kinds[source.builtin] ?? components[source.prototype] }
                 guard let kind, let definition = registry.definition(kind) else {
                     warnings.append("Patch “\(source.name.isEmpty ? source.prototype : source.name)” (builtin \(source.builtin)) is not supported and was omitted.")
@@ -2244,6 +2343,16 @@ nonisolated struct OrigamiGraph {
                         case 1002: alias = "acceleration"
                         case 1011: alias = "hasRotationRate"
                         case 1012: alias = "rotationRate"
+                        default: alias = nil
+                        }
+                    // DeviceOrientationPatch's tags follow InterfaceOrientation's order.
+                    case (OrigamiInterfaceOrientation.kind, _) where input:
+                        switch port.tag {
+                        case 101: alias = "startIn"
+                        case 102: alias = "portrait"
+                        case 103: alias = "landscapeRight"
+                        case 104: alias = "landscapeLeft"
+                        case 105: alias = "upsideDown"
                         default: alias = nil
                         }
                     case ("origamiDeviceTime", _) where input && port.tag == 3: alias = "enabled"
@@ -2497,7 +2606,7 @@ nonisolated struct OrigamiGraph {
         .fill, .layout, .axis, .alignment, .distribution, .spacing,
         .paddingLeft, .paddingRight, .paddingTop, .paddingBottom, .sublayerStacking, .capBaseline,
     ]
-    private static let materialLayout = screenLayout.union([.scale])
+    private static let materialLayout = screenLayout.union([.scale, .scaleY, .scaleZ])
 
     private static func screenContentProperties(material: Bool) -> Set<LayerProperty> {
         material ? materialLayout : screenLayout

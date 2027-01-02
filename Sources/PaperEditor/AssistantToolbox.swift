@@ -747,6 +747,9 @@ public struct AssistantToolbox {
         /// Patches whose level was given with `inside`.
         var homed: Set<NodeID> = []
         var comments: [(text: String, nodes: Set<NodeID>)] = []
+        /// For each `set_component_inputs` step given a patch: the copies it set, so the
+        /// answer names every patch the one step changed.
+        var copies: [(index: Int, patches: [NodeID])] = []
         /// Tidies asked for, done at the end, once the batch's patches are in their levels
         /// and laid out: the step that asked, the level given with `inside` (nil when none
         /// was, `.some(nil)` for the screen's), and the patches (nil for the whole level).
@@ -918,6 +921,9 @@ public struct AssistantToolbox {
 
         var answer: [String: Any] = ["applied": operations.count - errors.count, "created": batch.created, "documentRevision": store.documentRevision]
         if !errors.isEmpty { answer["errors"] = errors }
+        if !batch.copies.isEmpty {
+            answer["componentCopies"] = batch.copies.map { ["index": $0.index, "patches": $0.patches.map(\.uuidString)] as [String: Any] }
+        }
         if !tidied.isEmpty { answer["tidied"] = tidied }
         let warnings = staticWarnings(after: after, addedLayers: Set(addedLayers), addedNodes: Set(addedNodes))
         if !warnings.isEmpty { answer["warnings"] = warnings }
@@ -1213,6 +1219,7 @@ public struct AssistantToolbox {
         let properties = LayerProperty.properties(for: layer.kind)
         var allowed = properties.map(ViewInput.init)
         if layer.kind == .image, layer.origamiTransform == true { allowed.append(layer.input(for: .contentMode)) }
+        if layer.applicable.contains(.scaleY) { allowed += [ViewInput(.scaleY), ViewInput(.scaleZ)] }
         if properties.contains(.position) { allowed += [ViewInput(.x), ViewInput(.y)] }
         if properties.contains(.size) { allowed += [ViewInput(.width), ViewInput(.height)] }
         let wanted = key.lowercased()
@@ -1561,6 +1568,14 @@ public struct AssistantToolbox {
             made(layer: id)
 
         case "set_component_inputs":
+            guard (operation["view"] == nil) != (operation["patch"] == nil) else {
+                throw Problem("Give \"view\" (a component instance) or \"patch\" (a patch inside an imported Origami component), not both.")
+            }
+            if operation["patch"] != nil {
+                let changed = try setOrigamiCopyInputs(operation["inputs"], representative: try copyID(operation["patch"], batch))
+                batch.copies.append((batch.index, changed))
+                break
+            }
             try setComponentInputs(operation["inputs"], of: try layerID(operation["view"], batch))
 
         case "add_patch":
@@ -1680,6 +1695,12 @@ public struct AssistantToolbox {
                 throw Problem("replace_patch takes only patch and kind. Change inputs or type in a separate step.")
             }
             try replacePatch(node(nodeID(operation["patch"], batch)), with: text(operation, "kind"))
+
+        case "replace_asset":
+            guard operation.keys.allSatisfy({ ["op", "asset", "replacement"].contains($0) }) else {
+                throw Problem("replace_asset takes only asset and replacement.")
+            }
+            try replaceAsset(operation["asset"], with: operation["replacement"])
 
         case "rename_patch":
             store.renamePatch(try nodeID(operation["patch"], batch), to: try givenName(operation))
@@ -2190,12 +2211,11 @@ public struct AssistantToolbox {
         }
         for (key, raw) in (operation["inputs"] as? [String: Any] ?? [:]).sorted(by: { $0.key < $1.key }) {
             let input = try find(key, in: SceneUse.inputs, of: "A scene")
-            // The environment is a preset or an HDRI: a Poly Haven one, or a .hdr file the document has.
             if input.id == "environment", let text = raw as? String,
                !SceneUse.environments.contains(where: { $0.caseInsensitiveCompare(text) == .orderedSame }) {
                 let name = text.trimmingCharacters(in: .whitespaces)
-                guard PolyHaven.Name(name) != nil || (store.assets[name] != nil && name.lowercased().hasSuffix(".hdr")) else {
-                    throw Problem("\"\(text)\" is not an environment. Use one of \(SceneUse.environments.joined(separator: ", ")), a Poly Haven HDRI (polyhaven:<id>@1k, from a polyHavenHDRI patch) or a .hdr file in the document.")
+                guard PolyHaven.Name(name) != nil || (store.assets[name] != nil && Self.assetKinds(ofFile: name).contains(.environment)) else {
+                    throw Problem("\"\(text)\" is not an environment. Use a preset, a Poly Haven HDRI or a picture or .hdr file in the document.")
                 }
                 scene.set(.text(name), for: SceneUse.Key(input: input.id))
                 continue
@@ -2383,12 +2403,10 @@ public struct AssistantToolbox {
             }
             return
         }
-        let ports = store.registry.ports(for: patch).inputs
         var parsed: [(String, Value)] = []
         for (key, raw) in inputs.sorted(by: { $0.key < $1.key }) {
-            let input = try port(key, in: ports, of: patch, "input")
-            let options = input.id == LayerProperty.contentMode.rawValue ? store.options(for: input, of: patch) : input.options
-            var value = try Self.value(raw, as: input.type, options: options)
+            let (input, literalValue) = try literal(raw, for: key, of: patch)
+            var value = literalValue
             if patch.isCoordinatedGesture, input.id == "requireFailure", !value.textValue.isEmpty {
                 let dependency = try nodeID(value.textValue, batch)
                 guard dependency != id, try node(dependency).isCoordinatedGesture else {
@@ -2396,7 +2414,6 @@ public struct AssistantToolbox {
                 }
                 value = .text(dependency.uuidString)
             }
-            if case .pulse = value { value = .pulse(false) }
             parsed.append((input.id, value))
         }
         guard !parsed.isEmpty else { return }
@@ -2405,6 +2422,118 @@ public struct AssistantToolbox {
                 for (portID, value) in parsed { node.inputs[portID] = value }
             }
         }
+    }
+
+    /// One literal for an input of a patch, read as `set_inputs` reads it. A pulse is stored off.
+    private func literal(_ raw: Any, for key: String, of patch: PatchNode) throws -> (port: PaperEngine.Port, value: Value) {
+        let input = try port(key, in: store.registry.ports(for: patch).inputs, of: patch, "input")
+        let options = input.id == LayerProperty.contentMode.rawValue ? store.options(for: input, of: patch) : input.options
+        var value = try Self.value(raw, as: input.type, options: options)
+        if case .pulse = value { value = .pulse(false) }
+        return (input, value)
+    }
+
+    /// A patch named by id alone (a ref, or a whole or short id), never by its title: the
+    /// copies of one imported patch share their titles.
+    private func copyID(_ any: Any?, _ batch: Batch) throws -> NodeID {
+        guard let key = any as? String, !key.isEmpty else { throw Problem("Missing patch.") }
+        let all = store.document.graph.nodes
+        if let id = batch.nodes[key] ?? store.agentRefs.nodes[key], all.contains(where: { $0.id == id }) { return id }
+        if key.count >= Self.shortIDLength {
+            let byID = all.filter { $0.id.uuidString.lowercased().hasPrefix(key.lowercased()) }
+            if byID.count == 1 { return byID[0].id }
+            if byID.count > 1 { throw Problem("More than one patch has an id starting \"\(key)\". Use the whole id from search_document.") }
+        }
+        throw Problem("No patch with id \"\(key)\" in the graph being edited. Use a patch id from search_document or get_document.")
+    }
+
+    /// `set_component_inputs` with a patch: the same literals on every copy in this graph of
+    /// one patch of an imported Origami component, the copies that share the patch's component
+    /// definition and its path inside it. Opt-in, and all or nothing: every copy must be the same
+    /// patch with the same types, hold the same value in each input set, and have no cable into it.
+    private func setOrigamiCopyInputs(_ any: Any?, representative id: NodeID) throws -> [NodeID] {
+        guard let inputs = any as? [String: Any], !inputs.isEmpty else {
+            throw Problem("Missing \"inputs\": give {input: value}.")
+        }
+        let graph = store.document.graph
+        let patch = try node(id)
+        let title = store.title(for: patch)
+        guard let origin = patch.origamiOrigin, let definition = origin.definition, !origin.localPath.isEmpty else {
+            throw Problem("\(title) is not a patch inside an imported Origami component. Use set_inputs.")
+        }
+        guard ![PatchKind.view, PatchKind.layerProperty, PatchKind.component].contains(patch.kind) else {
+            throw Problem("\(title) is a view. set_component_inputs with a patch sets logic patches only; set a view's properties with set_properties.")
+        }
+        let copies = graph.nodes.filter {
+            $0.origamiOrigin?.definition == definition && $0.origamiOrigin?.localPath == origin.localPath
+        }
+        var paths = Set<[UInt64]>()
+        for copy in copies where !paths.insert(copy.origamiOrigin?.path ?? []).inserted {
+            throw Problem("Two patches in this graph come from the same place in the import, so their copies are ambiguous. Nothing was changed; use set_inputs on each.")
+        }
+        func signature(_ node: PatchNode) -> [String] {
+            store.registry.ports(for: node).inputs.map { "\($0.id):\($0.type.rawValue)" }
+        }
+        let expected = signature(patch)
+        // Imported arithmetic and Log keep the Origami type they evaluate in beside the ports'.
+        func corresponds(_ copy: PatchNode) -> Bool {
+            guard copy.kind == patch.kind, copy.valueType == patch.valueType, copy.inputCount == patch.inputCount else { return false }
+            guard copy.origamiArithmetic == patch.origamiArithmetic, copy.origamiLogType == patch.origamiLogType,
+                  copy.script == patch.script, copy.origamiScript == patch.origamiScript else { return false }
+            return signature(copy) == expected
+        }
+        for copy in copies where !corresponds(copy) {
+            throw Problem("\(store.title(for: copy)) (\(copy.id.uuidString)) is a copy of \(title) with a different kind or types. Nothing was changed; use set_inputs on each.")
+        }
+        // A reference to another patch or a view belongs to one copy and is not a literal.
+        var excluded = Set(patch.origamiLayerInputs ?? [])
+        if patch.isCoordinatedGesture { excluded.insert("requireFailure") }
+        if patch.kind == PatchKind.picker { excluded.insert("options") }
+        var values: [String: Value] = [:]
+        for (key, raw) in inputs.sorted(by: { $0.key < $1.key }) {
+            var chosen: (port: PaperEngine.Port, value: Value)?
+            for copy in copies {
+                let parsed = try literal(raw, for: key, of: copy)
+                if let chosen, chosen.port.id != parsed.port.id || chosen.value != parsed.value {
+                    throw Problem("\"\(key)\" reads differently on the copies of \(title). Nothing was changed; use set_inputs on each.")
+                }
+                chosen = parsed
+            }
+            guard let chosen else { continue }
+            guard !excluded.contains(chosen.port.id), copies.allSatisfy({ !($0.origamiLayerInputs ?? []).contains(chosen.port.id) }) else {
+                throw Problem("\"\(key)\" of \(title) refers to a view or patch of its own copy, so it cannot be set on every copy. Nothing was changed; use set_inputs on each.")
+            }
+            guard values[chosen.port.id] == nil else {
+                throw Problem("More than one of the inputs given names \"\(chosen.port.id)\" of \(title). Nothing was changed.")
+            }
+            values[chosen.port.id] = chosen.value
+        }
+        // An input with a cable into it, or into a port that publishes it, takes no literal.
+        let publishers = Set(graph.nodes.lazy.filter { $0.published?.isEmpty == false }.map(\.id))
+        var cabled = Set<PortRef>()
+        for connection in graph.connections {
+            cabled.insert(connection.to)
+            if publishers.contains(connection.to.node) {
+                cabled.insert(graph.resolved(connection.to, output: false))
+            }
+        }
+        for portID in values.keys.sorted() {
+            if let copy = copies.first(where: { cabled.contains(PortRef(node: $0.id, port: portID)) }) {
+                throw Problem("\"\(portID)\" of \(store.title(for: copy)) (\(copy.id.uuidString)) has a cable into it. Nothing was changed; disconnect it first or use set_inputs on the other copies.")
+            }
+            guard copies.allSatisfy({ $0.inputs[portID] == patch.inputs[portID] }) else {
+                throw Problem("The copies of \(title) hold different values in \"\(portID)\". Nothing was changed; use set_inputs on each copy to change one alone.")
+            }
+        }
+        let ids = copies.map(\.id)
+        let targets = Set(ids)
+        let settled = values
+        store.apply("Set Inputs") { document in
+            for i in document.graph.nodes.indices where targets.contains(document.graph.nodes[i].id) {
+                for (portID, value) in settled { document.graph.nodes[i].inputs[portID] = value }
+            }
+        }
+        return ids
     }
 
     private func setComponentInputs(_ any: Any?, of layer: LayerID) throws {

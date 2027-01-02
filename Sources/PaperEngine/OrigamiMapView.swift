@@ -154,6 +154,63 @@ public enum OrigamiMapView {
     static let coastDeceleration = 0.998
     static let coastStopSpeed = 10.0
 
+    /// Show Scale's bar sits this far in from the map's top left corner, on a plate this
+    /// much wider than the bar on each side, and is at most `scaleMostWidth` long.
+    public static let scaleInset = 8.0
+    public static let scalePadding = 6.0
+    public static let scaleMostWidth = 100.0
+    /// A map with less room than this for the bar shows no scale.
+    public static let scaleLeastRoom = 24.0
+    /// MapKit's Earth radius (WGS 84's semi-major axis), as `MKMetersPerMapPointAtLatitude`
+    /// measures a map point.
+    static let earthRadius = 6_378_137.0
+
+    /// The user location dot: a white ring this many points across around a blue dot,
+    /// centered on the device's coordinate, as MapKit draws `MKUserLocation`.
+    public static let userDotSize = 22.0
+    static let userDotColor = ColorValue(red: 0, green: 122.0 / 255, blue: 1)
+
+    /// The device's fix as Tango's location service publishes it (`location.latitude` and
+    /// `location.longitude` once `location.available`), latitude in X: nil until location
+    /// is allowed and read, once it is refused or lost, and for coordinates off the Earth.
+    static func reading(_ device: [String: Value]) -> Point2? {
+        guard device["location.available"]?.boolValue == true,
+              let latitude = device["location.latitude"]?.numberValue,
+              let longitude = device["location.longitude"]?.numberValue,
+              (-90...90).contains(latitude), (-180...180).contains(longitude) else { return nil }
+        return Point2(x: latitude, y: longitude)
+    }
+
+    /// What Show Scale draws: a bar `width` points long standing for `meters`, named `label`.
+    public struct ScaleBar: Sendable, Equatable {
+        public var label: String
+        public var width: Double
+        public var meters: Double
+    }
+
+    /// The scale of a map showing `rect` in a view of `size` points: the longest round
+    /// distance (1, 2 or 5 times a power of ten, in kilometers from one kilometer up and in
+    /// meters below, or in miles and feet) whose bar fits, measured along the latitude in
+    /// the middle of the view, where a map point is `cos φ` times its length at the equator.
+    /// Nil for a map too narrow for a legible bar.
+    public static func scaleBar(of rect: OrigamiMapRect, size: Size2, imperial: Bool) -> ScaleBar? {
+        let room = Swift.min(scaleMostWidth, size.width - 2 * (scaleInset + scalePadding))
+        let latitude = OrigamiMapProjection.latitude(y: rect.midY)
+        let perMapPoint = cos(latitude * .pi / 180) * 2 * .pi * earthRadius / OrigamiMapProjection.world
+        let perPoint = rect.width / size.width * perMapPoint
+        guard room >= scaleLeastRoom, perPoint.isFinite, perPoint > 0 else { return nil }
+        let most = room * perPoint
+        let large: (meters: Double, name: String) = imperial ? (1609.344, "mi") : (1000, "km")
+        let small: (meters: Double, name: String) = imperial ? (0.3048, "ft") : (1, "m")
+        let unit = most >= large.meters ? large : small
+        let reach = most / unit.meters
+        let power = pow(10, (log10(reach) + 1e-9).rounded(.down))
+        let amount = [5.0, 2, 1].map { $0 * power }.first { $0 <= reach * (1 + 1e-9) } ?? power
+        let number = amount >= 1 ? String(Int(amount.rounded())) : String(format: "%g", amount)
+        let meters = amount * unit.meters
+        return ScaleBar(label: "\(number) \(unit.name)", width: meters / perPoint, meters: meters)
+    }
+
     /// A picture the host was asked for.
     struct Picture: Sendable, Equatable {
         var name: String
@@ -185,6 +242,7 @@ public enum OrigamiMapView {
         var center: Value
         var span: Value
         var pan: Point2?
+        var wheel = Point2.zero
         var pinch: Double?
         var coast: Point2?
         var zoom: Zoom?
@@ -192,6 +250,20 @@ public enum OrigamiMapView {
         var pending: Picture?
         var failed: Picture?
         var requests = 0
+        /// Asked for the device's location on its last evaluation; the runtime then hands it
+        /// the device's fix (`OrigamiMapView.reading`) whenever that changes.
+        var locates = false
+        var reading: Point2?
+        var locationFailed = false
+        /// User Location as last read, and whether that evaluation had a fix.
+        var mode = 0
+        var fixed = false
+        /// A fix lost while locating: Locating User stays off until the next one.
+        var lost = false
+        /// Follow's tracking, until a gesture or a new Map Center or Map Span ends it, and
+        /// the fix it last moved the map to.
+        var follows = false
+        var followed: Point2?
     }
 
     /// The view's coordinates from screen points, measured by converting three points
@@ -220,7 +292,7 @@ public enum OrigamiMapView {
 
     public static let definition = PatchDefinition(
         kind: kind, name: "Map View", category: .media,
-        summary: "An imported Origami Map View: keeps the region a map shows, pans and zooms it with the view's gestures, and reports it back.",
+        summary: "An imported Origami Map View: keeps the region a map shows, pans and zooms it with the view's gestures, and reports it back, with the device's location once allowed.",
         inputs: [
             PortSpec("enable", "Enable", .bool, .bool(true)),
             PortSpec("center", "Map Center", .point, .point(defaultCenter)),
@@ -228,6 +300,8 @@ public enum OrigamiMapView {
             PortSpec("style", "Map Style", .number, .number(0), options: ["Standard", "Hybrid", "Satellite"]),
             PortSpec("showPOI", "Show POI", .bool, .bool(true)),
             PortSpec("appearance", "Appearance", .number, .number(0), options: ["Default", "Light", "Dark"]),
+            PortSpec("showScale", "Show Scale", .bool, .bool(false)),
+            PortSpec("scaleUnits", "Scale Units", .number, .number(0), options: ["Metric", "Imperial"]),
             PortSpec("width", "Width", .number, .number(300)),
             PortSpec("height", "Height", .number, .number(300)),
             PortSpec("panning", "Panning", .bool),
@@ -243,6 +317,9 @@ public enum OrigamiMapView {
             PortSpec("unitY", "View Unit Y", .array),
             PortSpec("loaded", "Loaded Size", .size),
             PortSpec("identity", "Identity", .text),
+            PortSpec("userLocationMode", "User Location", .number, .number(0),
+                     options: ["Off", "Show", "Follow", "Follow with Heading"]),
+            PortSpec("useDeviceLocation", "Use Device Location", .bool, .bool(false)),
         ],
         outputs: [
             PortSpec("loading", "Loading", .bool),
@@ -263,12 +340,20 @@ public enum OrigamiMapView {
             PortSpec("nextY", "Next Image Y", .number),
             PortSpec("nextWidth", "Next Image Width", .number),
             PortSpec("nextHeight", "Next Image Height", .number),
+            PortSpec("showsScale", "Shows Scale", .bool),
+            PortSpec("scaleText", "Scale Text", .text),
+            PortSpec("scaleWidth", "Scale Width", .number),
+            PortSpec("scaleSegment", "Scale Segment", .number),
+            PortSpec("scaleDistance", "Scale Distance", .number),
+            PortSpec("showsUserLocation", "Shows User Location", .bool),
+            PortSpec("userX", "User Location X", .number),
+            PortSpec("userY", "User Location Y", .number),
         ]
     ) { ctx in OrigamiMapView.evaluate(&ctx) }
 
     static func evaluate(_ ctx: inout EvalContext) {
         let enabled = ctx.bool(0)
-        let size = Size2(width: ctx.number(6), height: ctx.number(7))
+        let size = Size2(width: ctx.number(8), height: ctx.number(9))
         ctx.outputs[7] = .bool(enabled)
         // No map yet, or none any more: every output is false or (0, 0), and the region
         // starts again from the inputs, with no pulse, once there is one.
@@ -317,14 +402,43 @@ public enum OrigamiMapView {
             baseline = rect
         }
 
-        let affine = Affine(ctx.inputs[16], ctx.inputs[17], ctx.inputs[18])
-        let panning = ctx.bool(8), pinching = ctx.bool(11)
+        // User Location (MapViewLayerPatch's 12008): 0 Off, 1 Show, 2 Follow, 3 Follow with
+        // Heading, which follows without turning, as on Mac. Only a map opted in with Use
+        // Device Location asks for the device, and the runtime hands it the fix from the
+        // next frame on; one that stops keeps no reading.
+        let mode = ctx.number(23).whole
+        let locates = (1...3).contains(mode) && ctx.bool(24)
+        if locates, !state.locates { ctx.wantsNextFrame = true }
+        if !locates {
+            state.reading = nil
+            state.locationFailed = false
+            state.fixed = false
+            state.lost = false
+        }
+        // MapKit's tracking ends when the region is set. Setting the mode starts it again.
+        if applied, !created { state.follows = false }
+        if locates, mode >= 2 {
+            if mode != state.mode || !state.locates {
+                state.follows = true
+                state.followed = nil
+            }
+        } else {
+            state.follows = false
+            state.followed = nil
+        }
+        state.locates = locates
+        state.mode = mode
+
+        let affine = Affine(ctx.inputs[18], ctx.inputs[19], ctx.inputs[20])
+        let panning = ctx.bool(10), pinching = ctx.bool(13)
+        // A pan, pinch, scroll or double tap ends Follow, as it does MapKit's tracking.
+        if panning || pinching || state.wheel != .zero || ctx.pulse(16) { state.follows = false }
         func move(by delta: Point2) {
             state.rect.x -= delta.x * state.rect.width / size.width
             state.rect.y -= delta.y * state.rect.height / size.height
         }
         if panning, let affine {
-            let here = affine.point(ctx.point(9))
+            let here = affine.point(ctx.point(11))
             if let last = state.pan { move(by: here - last) }
             state.pan = here
             state.coast = nil
@@ -332,15 +446,15 @@ public enum OrigamiMapView {
         } else if state.pan != nil {
             state.pan = nil
             if let affine {
-                let velocity = affine.vector(ctx.point(10))
+                let velocity = affine.vector(ctx.point(12))
                 let speed = (velocity.x * velocity.x + velocity.y * velocity.y).squareRoot()
                 if speed.isFinite, speed >= coastStopSpeed { state.coast = velocity }
             }
         }
         if pinching, let affine {
-            let scale = ctx.number(12)
+            let scale = ctx.number(14)
             if let last = state.pinch, last > 0, scale > 0, scale.isFinite, scale != last {
-                zoom(&state.rect, by: scale / last, around: affine.point(ctx.point(13)), size: size)
+                zoom(&state.rect, by: scale / last, around: affine.point(ctx.point(15)), size: size)
             }
             state.pinch = scale
             state.coast = nil
@@ -349,6 +463,12 @@ public enum OrigamiMapView {
             state.pinch = nil
         }
         if !panning, !pinching {
+            if state.wheel != .zero, let affine {
+                // AppKit already supplies momentum as additional scroll events.
+                move(by: affine.vector(state.wheel))
+                state.coast = nil
+                state.zoom = nil
+            }
             if let velocity = state.coast {
                 // UIScrollView's decay: the distance a millisecond's rate covers in dt.
                 let milliseconds = ctx.dt * 1000
@@ -366,8 +486,8 @@ public enum OrigamiMapView {
                 state.zoom = t >= 1 ? nil : zooming
             }
             // DRMapView's double click: the region centers on the point and its span halves.
-            if ctx.pulse(14), let affine {
-                let point = affine.point(ctx.point(15))
+            if ctx.pulse(16), let affine {
+                let point = affine.point(ctx.point(17))
                 let target = OrigamiMapRect(
                     x: state.rect.x + point.x * state.rect.width / size.width - state.rect.width / 4,
                     y: state.rect.y + point.y * state.rect.height / size.height - state.rect.height / 4,
@@ -376,6 +496,16 @@ public enum OrigamiMapView {
                 state.coast = nil
             }
         }
+        // Follow glides the map's middle to each new fix, keeping its zoom.
+        if state.follows, let fix = state.reading, fix != state.followed {
+            state.followed = fix
+            let target = OrigamiMapRect(x: OrigamiMapProjection.x(longitude: fix.y) - state.rect.width / 2,
+                                        y: OrigamiMapProjection.y(latitude: fix.x) - state.rect.height / 2,
+                                        width: state.rect.width, height: state.rect.height)
+            state.zoom = Zoom(from: state.rect, to: OrigamiMapProjection.limited(target, in: size), elapsed: 0)
+            state.coast = nil
+        }
+        state.wheel = .zero
         state.rect = OrigamiMapProjection.limited(state.rect, in: size)
         // The first report after the map appears is a baseline; a region that moves after,
         // by a gesture, an animation or a resize, pulses Region Changed.
@@ -387,7 +517,7 @@ public enum OrigamiMapView {
         let look = Look(size: size, style: ctx.number(3).whole, showsPointsOfInterest: ctx.bool(4),
                         appearance: ctx.number(5).whole)
         if let pending = state.pending, pending.frame < ctx.frameCount {
-            let loaded = ctx.inputs[19].sizeValue
+            let loaded = ctx.inputs[21].sizeValue
             if loaded == OrigamiMapViewRequest.unavailableSize {
                 // Offline and failed snapshots are terminal until the region or style changes.
                 state.failed = pending
@@ -404,7 +534,7 @@ public enum OrigamiMapView {
             if !matches(state.pending), !matches(state.shown), !matches(state.failed) {
                 state.failed = nil
                 state.requests += 1
-                let identity = ctx.text(20)
+                let identity = ctx.text(22)
                 let name = "ai:mapview:\(identity):\(state.token):\(state.requests)"
                 state.pending = Picture(name: name, rect: state.rect, look: look, frame: ctx.frameCount)
                 ctx.effects.append(.origamiMapView(OrigamiMapViewRequest(
@@ -419,11 +549,41 @@ public enum OrigamiMapView {
         ctx.outputs[1] = .pulse(regionChanged)
         ctx.outputs[2] = .point(region.center)
         ctx.outputs[3] = .point(region.span)
-        ctx.outputs[4] = .bool(false)
-        ctx.outputs[5] = .bool(false)
-        ctx.outputs[6] = .point(.zero)
+        // Locating User from when the map starts locating until it stops or a fix is lost;
+        // the fix and the dot only while there is one.
+        if locates {
+            if state.reading != nil {
+                state.fixed = true
+                state.lost = false
+            } else if state.fixed {
+                state.fixed = false
+                state.lost = true
+            }
+        }
+        let fix = locates ? state.reading : nil
+        ctx.outputs[4] = .bool(locates && !state.lost && !state.locationFailed)
+        ctx.outputs[5] = .bool(fix != nil)
+        ctx.outputs[6] = .point(fix ?? .zero)
+        ctx.outputs[23] = .bool(fix != nil)
+        if let fix {
+            let point = OrigamiMapRect(x: OrigamiMapProjection.x(longitude: fix.y), y: OrigamiMapProjection.y(latitude: fix.x),
+                                       width: 0, height: 0)
+            let at = OrigamiMapProjection.placement(of: point, in: state.rect, size: size)
+            ctx.outputs[24] = .number((at.x - userDotSize / 2).clampedFinite)
+            ctx.outputs[25] = .number((at.y - userDotSize / 2).clampedFinite)
+        } else {
+            ctx.outputs[24] = .number(0)
+            ctx.outputs[25] = .number(0)
+        }
         write(state.shown, at: 8, visible: state.rect, size: size, into: &ctx)
         write(state.pending, at: 13, visible: state.rect, size: size, into: &ctx)
+        // The scale follows the region every frame, as MapKit's does while the map moves.
+        let bar = ctx.bool(6) ? scaleBar(of: state.rect, size: size, imperial: ctx.number(7).whole == 1) : nil
+        ctx.outputs[18] = .bool(bar != nil)
+        ctx.outputs[19] = .text(bar?.label ?? "")
+        ctx.outputs[20] = .number((bar?.width ?? 0).clampedFinite)
+        ctx.outputs[21] = .number((bar.map { $0.width / 2 } ?? 0).clampedFinite)
+        ctx.outputs[22] = .number((bar?.meters ?? 0).clampedFinite)
         ctx.state = state
     }
 
@@ -433,8 +593,10 @@ public enum OrigamiMapView {
         for index in [2, 3, 6] { ctx.outputs[index] = .point(.zero) }
         ctx.outputs[4] = .bool(false)
         ctx.outputs[5] = .bool(false)
-        for index in [8, 13] { ctx.outputs[index] = .text("") }
-        for index in [9, 10, 11, 12, 14, 15, 16, 17] { ctx.outputs[index] = .number(0) }
+        ctx.outputs[18] = .bool(false)
+        ctx.outputs[23] = .bool(false)
+        for index in [8, 13, 19] { ctx.outputs[index] = .text("") }
+        for index in [9, 10, 11, 12, 14, 15, 16, 17, 20, 21, 22, 24, 25] { ctx.outputs[index] = .number(0) }
     }
 
     private static func write(_ picture: Picture?, at index: Int, visible: OrigamiMapRect, size: Size2,
@@ -474,10 +636,11 @@ public enum OrigamiMapView {
 
     /// The parts an imported Map View adds to its view: the two pictures it shows (the one
     /// drawn last, and over it the next one while it loads), the pins over them (a view
-    /// repeated once per row of a Map Pins patch, holding a marker and a picture), the
-    /// gestures that move it, the conversions that find where touches land in it and the
-    /// Image Info that says when a picture arrived. `patch` is returned with no literals
-    /// set, for the importer; the Map Pins patch is among `nodes`, with no Annotations.
+    /// repeated once per row of a Map Pins patch, holding a marker, a picture and the
+    /// callout a selected pin shows), the user location dot, the gestures that move it and
+    /// select its pins, the conversions that find where touches land in it and the Image
+    /// Info that says when a picture arrived. `patch` is returned with no literals set, for
+    /// the importer; the Map Pins patch is among `nodes`, with no Annotations.
     public static func attach(to map: inout Layer, view: PatchNode) -> (patch: PatchNode, nodes: [PatchNode], cables: [Connection]) {
         func picture(_ name: String) -> Layer {
             var layer = Layer(name: name, kind: .image)
@@ -493,10 +656,13 @@ public enum OrigamiMapView {
         marker.set(.size, .size(OrigamiMapPins.markerSize))
         var pinImage = picture("Pin Image")
         pinImage.set(.contentMode, .text("Fit"))
+        let parts = OrigamiMapPins.callout()
         var pin = Layer(name: "Pin", kind: .view)
         pin.set(.absolute, .bool(true))
-        pin.children = [marker, pinImage]
-        map.children.insert(contentsOf: [shown, next, pin], at: 0)
+        pin.children = [marker, pinImage, parts.callout]
+        let scale = scaleLayers()
+        let user = userLocationLayer()
+        map.children.insert(contentsOf: [shown, next, pin, user, scale.plate], at: 0)
         // MKMapView clips its tiles and is opaque before they arrive.
         map.set(.clips, .bool(true))
         if map.properties[.fill] == nil { map.set(.fill, .color(ColorValue(white: 0.93))) }
@@ -515,6 +681,21 @@ public enum OrigamiMapView {
         let pan = PatchNode(kind: PatchKind.pan, position: at(-3, 0), layerID: map.id)
         let pinch = PatchNode(kind: PatchKind.pinch, position: at(-3, 1), layerID: map.id)
         let tap = PatchNode(kind: PatchKind.tap, position: at(-3, 2), inputs: ["taps": .number(2)], layerID: map.id)
+        // DRMapView's click: on a pin it selects the pin and goes no further (no zoom); on the
+        // map it deselects. The pin's Tap is deeper, so it wins the touch from the map's.
+        // A tap on the callout is the callout's, and leaves the selection as it is.
+        let pinTap = PatchNode(kind: PatchKind.tap, position: at(-1, 3), name: "\(map.name) Pin Tap", layerID: pin.id)
+        let calloutTap = PatchNode(kind: PatchKind.tap, position: at(-1, 4), name: "\(map.name) Callout Tap",
+                                   layerID: parts.bubble.id)
+        let mapTap = PatchNode(kind: PatchKind.tap, position: at(-3, 3), name: "\(map.name) Tap", layerID: map.id)
+        let calloutView = PatchNode.view(of: parts.callout.id, position: at(1, 5))
+        let titleView = PatchNode.view(of: parts.title.id, position: at(1, 6))
+        let subtitleView = PatchNode.view(of: parts.subtitle.id, position: at(1, 7))
+        let userView = PatchNode.view(of: user.id, position: at(1, 12))
+        let scaleView = PatchNode.view(of: scale.plate.id, position: at(1, 8))
+        let scaleTextView = PatchNode.view(of: scale.text.id, position: at(1, 9))
+        let scaleBarView = PatchNode.view(of: scale.bar.id, position: at(1, 10))
+        let scaleSegmentView = PatchNode.view(of: scale.segment.id, position: at(1, 11))
         func probe(_ x: Double, _ y: Double, row: Double) -> PatchNode {
             PatchNode(kind: "origamiConvertPosition", position: at(-2, row), name: "\(map.name) Touch Point",
                       inputs: ["position": .array([.number(x), .number(y), .number(0)]), "to": .text(map.id.uuidString)])
@@ -561,7 +742,91 @@ public enum OrigamiMapView {
         wire(pins, "showsMarker", markerView, LayerProperty.visible.rawValue)
         wire(pins, "image", pinImageView, LayerProperty.image.rawValue)
         wire(pins, "showsImage", pinImageView, LayerProperty.visible.rawValue)
-        return (patch, [shownView, nextView, pinView, markerView, pinImageView, pins, pan, pinch, tap, origin, unitX, unitY, info], cables)
+        wire(pinTap, "tapped", pins, "pinTapped")
+        wire(mapTap, "tapped", pins, "mapTapped")
+        wire(tap, "tapped", pins, "mapDoubleTapped")
+        wire(pins, "showsCallout", calloutView, LayerProperty.visible.rawValue)
+        wire(pins, "title", titleView, LayerProperty.text.rawValue)
+        wire(pins, "showsTitle", titleView, LayerProperty.visible.rawValue)
+        wire(pins, "subtitle", subtitleView, LayerProperty.text.rawValue)
+        wire(pins, "showsSubtitle", subtitleView, LayerProperty.visible.rawValue)
+        wire(patch, "showsScale", scaleView, LayerProperty.visible.rawValue)
+        wire(patch, "scaleText", scaleTextView, LayerProperty.text.rawValue)
+        wire(patch, "scaleWidth", scaleBarView, ViewInput.Part.width.rawValue)
+        wire(patch, "scaleSegment", scaleSegmentView, ViewInput.Part.width.rawValue)
+        wire(patch, "showsUserLocation", userView, LayerProperty.visible.rawValue)
+        wire(patch, "userX", userView, ViewInput.Part.x.rawValue)
+        wire(patch, "userY", userView, ViewInput.Part.y.rawValue)
+        return (patch, [shownView, nextView, pinView, markerView, pinImageView, calloutView, titleView, subtitleView,
+                        scaleView, scaleTextView, scaleBarView, scaleSegmentView, userView, pins,
+                        pan, pinch, tap, mapTap, pinTap, calloutTap, origin, unitX, unitY, info], cables)
+    }
+
+    /// The user location dot, over the map and its pins and under the scale: a blue dot in
+    /// a white ring with a soft shadow. It takes no touches (Enabled off), so the map's
+    /// gestures and the pins under it still get them. Hidden until the map has a fix.
+    static func userLocationLayer() -> Layer {
+        var dot = Layer(name: "User Dot", kind: .view)
+        dot.set(.absolute, .bool(true))
+        dot.set(.position, .point(Point2(x: 3, y: 3)))
+        dot.set(.size, .size(Size2(width: userDotSize - 6, height: userDotSize - 6)))
+        dot.set(.fill, .color(userDotColor))
+        dot.set(.cornerRadius, .number(userDotSize / 2 - 3))
+        var ring = Layer(name: "User Location", kind: .view)
+        ring.set(.absolute, .bool(true))
+        ring.set(.size, .size(Size2(width: userDotSize, height: userDotSize)))
+        ring.set(.fill, .color(.white))
+        ring.set(.cornerRadius, .number(userDotSize / 2))
+        ring.set(.shadowColor, .color(.black))
+        ring.set(.shadowOpacity, .number(0.25))
+        ring.set(.shadowRadius, .number(3))
+        ring.set(.enabled, .bool(false))
+        ring.set(.visible, .bool(false))
+        ring.children = [dot]
+        return ring
+    }
+
+    /// Show Scale's views, over the map and its pins in the top left corner: a light plate,
+    /// which keeps the scale legible over any style, holding the distance and under it a bar
+    /// of two segments, as MapKit's scale divides its own. The plate takes no touches
+    /// (Enabled off), so pins under it can still be tapped and the map's gestures still
+    /// reach the map. Hidden until Show Scale is on.
+    static func scaleLayers() -> (plate: Layer, text: Layer, bar: Layer, segment: Layer) {
+        let ink = ColorValue(white: 0, alpha: 0.85)
+        var text = Layer(name: "Scale Text", kind: .text)
+        text.set(.fontSize, .number(11))
+        text.set(.fontWeight, .number(600))
+        text.set(.textColor, .color(ink))
+        text.set(.singleLine, .bool(true))
+        text.set(.widthMode, .text("Auto"))
+        text.set(.heightMode, .text("Auto"))
+        text.set(.text, .text(""))
+        var segment = Layer(name: "Scale Segment", kind: .view)
+        segment.set(.absolute, .bool(true))
+        segment.set(.size, .size(Size2(width: 0, height: 4)))
+        segment.set(.fill, .color(ink))
+        var bar = Layer(name: "Scale Bar", kind: .view)
+        bar.set(.size, .size(Size2(width: 0, height: 4)))
+        bar.set(.fill, .color(.white))
+        bar.set(.strokeColor, .color(ink))
+        bar.set(.strokeWidth, .number(1))
+        bar.children = [segment]
+        var plate = Layer(name: "Scale", kind: .view)
+        plate.set(.absolute, .bool(true))
+        plate.set(.position, .point(Point2(x: scaleInset, y: scaleInset)))
+        plate.set(.layout, .text("Stack"))
+        plate.set(.axis, .text("Vertical"))
+        plate.set(.spacing, .number(3))
+        plate.set(.paddingHorizontal, .number(scalePadding))
+        plate.set(.paddingVertical, .number(4))
+        plate.set(.widthMode, .text("Auto"))
+        plate.set(.heightMode, .text("Auto"))
+        plate.set(.fill, .color(ColorValue(white: 1, alpha: 0.85)))
+        plate.set(.cornerRadius, .number(5))
+        plate.set(.enabled, .bool(false))
+        plate.set(.visible, .bool(false))
+        plate.children = [text, bar]
+        return (plate, text, bar, segment)
     }
 }
 
